@@ -17,10 +17,12 @@ const intlMiddleware = createMiddleware({
 const isProtectedRoute = createRouteMatcher([
   '/dashboard(.*)',
   '/:locale/dashboard(.*)',
+  '/dashboard-demo(.*)',
+  '/:locale/dashboard-demo(.*)',
   '/onboarding(.*)',
   '/:locale/onboarding(.*)',
-  '/api(.*)',
-  '/:locale/api(.*)',
+  '/api/onboarding(.*)',
+  '/:locale/api/onboarding(.*)',
 ]);
 
 export default function middleware(
@@ -69,5 +71,5 @@ export default function middleware(
 }
 
 export const config = {
-  matcher: ['/((?!.+\\.[\\w]+$|_next|monitoring).*)', '/', '/(api|trpc)(.*)'], // Also exclude tunnelRoute used in Sentry from the matcher
+  matcher: ['/((?!.+\\.[\\w]+$|_next|monitoring|api).*)', '/'], // Exclude API routes from middleware processing
 };

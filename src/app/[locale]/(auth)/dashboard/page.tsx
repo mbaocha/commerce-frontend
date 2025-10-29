@@ -1,62 +1,2918 @@
-import { useTranslations } from 'next-intl';
+'use client';
 
-import { MessageState } from '@/features/dashboard/MessageState';
-import { TitleBar } from '@/features/dashboard/TitleBar';
-import { SponsorLogos } from '@/features/sponsors/SponsorLogos';
+import { useState, useEffect, useRef } from 'react';
+import { defaultConfig } from '@/config/defaults';
+import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
+
+// TypeScript interfaces
+interface FormData {
+  businessType: 'individual' | 'company';
+  businessName: string;
+  firstName?: string; // For individuals
+  lastName?: string; // For individuals
+  businessCategory: string;
+  businessAddress: string;
+  businessPhone: string;
+  businessAbout: string;
+}
+
+interface Service {
+  name: string;
+  role: string;
+  price: string;
+  duration: string;
+  details: string;
+  // Payment configuration fields
+  reservationFee: string;
+}
+
+interface Holiday {
+  date: string;
+  notes: string;
+}
+
+interface Staff {
+  name: string;
+  role: string;
+  workStart: string;
+  workEnd: string;
+  breakStart: string;
+  breakEnd: string;
+  available: boolean;
+}
+
+interface Leave {
+  staff: string;
+  startDate: string;
+  endDate: string;
+  notes: string;
+}
 
 const DashboardIndexPage = () => {
-  const t = useTranslations('DashboardIndex');
+  console.log('DashboardIndexPage component function called');
+  
+  // Test if useEffect works at all
+  useEffect(() => {
+    console.log('SIMPLE useEffect test - this should run immediately');
+  }, []);
+  
+  // Unique component instance ID for debugging
+  const componentId = useRef(Math.random().toString(36).substr(2, 9));
+  
+  // Request cache to prevent duplicate calls
+  const requestCache = new Map<string, Promise<any>>();
+  
+  // Refs to prevent multiple concurrent operations
+  const isSavingRef = useRef(false);
+  const isLoadingDataRef = useRef(false);
+  
+  // State management
+  const [currentStep, setCurrentStep] = useState<string>('profile');
+  const [formData, setFormData] = useState<FormData>({
+    businessType: 'company', // 'individual' or 'company'
+    businessName: '',
+    firstName: '',
+    lastName: '',
+    businessCategory: '',
+    businessAddress: '',
+    businessPhone: '',
+    businessAbout: '',
+  });
+
+  // Debug form data changes
+  useEffect(() => {
+    console.log('Form data changed:', formData);
+    console.log('Form data values:', {
+      businessName: formData.businessName,
+      businessCategory: formData.businessCategory,
+      businessAddress: formData.businessAddress,
+      businessPhone: formData.businessPhone,
+      businessAbout: formData.businessAbout
+    });
+  }, [formData]);
+
+  // Debug current step
+  useEffect(() => {
+    console.log('Current step changed:', currentStep);
+  }, [currentStep]);
+
+  // Test useEffect to see if useEffect works at all
+  useEffect(() => {
+    console.log('Test useEffect running');
+  }, []);
+
+  const [services, setServices] = useState<Service[]>([
+    { name: 'Haircut', role: 'Barber', price: '25', duration: '30', details: '', reservationFee: '25' },
+    { name: 'Beard Trim', role: 'Barber', price: '15', duration: '20', details: '', reservationFee: '15' },
+  ]);
+
+  // Service form state
+  const [showServiceForm, setShowServiceForm] = useState(false);
+  const [editingServiceIndex, setEditingServiceIndex] = useState<number | null>(null);
+  const [serviceForm, setServiceForm] = useState<Service>({
+    name: '',
+    role: '',
+    price: '',
+    duration: '',
+    details: '',
+    reservationFee: '',
+  });
+
+  // Staff form state
+  const [showStaffForm, setShowStaffForm] = useState(false);
+  const [editingStaffIndex, setEditingStaffIndex] = useState<number | null>(null);
+  const [staffForm, setStaffForm] = useState<Staff>({
+    name: '',
+    role: '',
+    workStart: '08:00',
+    workEnd: '17:00',
+    breakStart: '12:00',
+    breakEnd: '13:00',
+    available: true,
+  });
+
+  // Holiday form state
+  const [showHolidayForm, setShowHolidayForm] = useState(false);
+  const [editingHolidayIndex, setEditingHolidayIndex] = useState<number | null>(null);
+  const [holidayForm, setHolidayForm] = useState<Holiday>({
+    date: '',
+    notes: '',
+  });
+
+  // Leave form state
+  const [showLeaveForm, setShowLeaveForm] = useState(false);
+  const [editingLeaveIndex, setEditingLeaveIndex] = useState<number | null>(null);
+  const [leaveForm, setLeaveForm] = useState<Leave>({
+    staff: '',
+    startDate: '',
+    endDate: '',
+    notes: '',
+  });
+
+  // Dynamic data state
+  const [businessHours, setBusinessHours] = useState<any[]>([]);
+  const [bookingRules, setBookingRules] = useState<any>(null);
+  const [holidays, setHolidays] = useState<Holiday[]>(defaultConfig.holidays);
+  const [staff, setStaff] = useState<Staff[]>([]);
+  const [isLoadingData, setIsLoadingData] = useState(false);
+
+  // Debug holidays state
+  useEffect(() => {
+    console.log('Holidays state changed:', holidays);
+    console.log('Holidays length:', holidays.length);
+  }, [holidays]);
+
+  const [leaves, setLeaves] = useState<Leave[]>([
+    { staff: 'Sarah', startDate: '2025-12-10', endDate: '2025-12-15', notes: 'Annual Leave' },
+  ]);
+
+  // Cancellation rules state
+  const [cancellationRules, setCancellationRules] = useState({
+    policy: 'free', // 'free', 'partial', 'none'
+    timeLimit: 24, // hours
+    refundPercentage: 50, // percentage for partial refund
+    reschedulingPolicy: 'allowed', // 'allowed', 'timeLimit', 'notAllowed'
+    reschedulingTimeLimit: 4 // hours before appointment
+  });
+
+  // Load cancellation rules on component mount
+  useEffect(() => {
+    const loadCancellationRules = async () => {
+      try {
+        const { getCancellationRules } = await import('@/app/actions/cancellation-rules');
+        const result = await getCancellationRules();
+        if (result.success && result.data) {
+          setCancellationRules(result.data);
+        }
+      } catch (error) {
+        console.error('Error loading cancellation rules:', error);
+        // Keep default values if loading fails
+      }
+    };
+
+    loadCancellationRules();
+  }, []);
+
+  // Handle successful payment return from Stripe
+  useEffect(() => {
+    const handlePaymentSuccess = () => {
+      const urlParams = new URLSearchParams(window.location.search);
+      const sessionId = urlParams.get('session_id');
+      const step = urlParams.get('step');
+      
+      if (sessionId && step === 'onboard') {
+        console.log('Payment successful, redirecting to onboard step, session ID:', sessionId);
+        // Clear the URL parameters to avoid showing the success message on refresh
+        const newUrl = window.location.pathname + '?step=onboard';
+        window.history.replaceState({}, '', newUrl);
+        
+        // Set the current step to onboard (not success)
+        setCurrentStep('onboard');
+      }
+    };
+
+    handlePaymentSuccess();
+  }, []);
+
+  // FAQ state - template-based system
+  const [faqTemplates, setFaqTemplates] = useState<any[]>([]);
+  const [faqAnswers, setFaqAnswers] = useState<{[key: number]: string}>({}); // templateId -> answer
+  const [customFAQs, setCustomFAQs] = useState<Array<{question: string, answer: string, category: string}>>([]);
+  
+  // FAQ accordion state
+  const [expandedFAQs, setExpandedFAQs] = useState<{[key: string]: boolean}>({});
+  const [isLoading, setIsLoading] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  
+  // Plan selection and payment state
+  const [selectedPlan, setSelectedPlan] = useState<string>('');
+
+  // Helper function to cache requests
+  const cachedRequest = async (key: string, requestFn: () => Promise<any>): Promise<any> => {
+    if (requestCache.has(key)) {
+      return requestCache.get(key)!;
+    }
+    
+    const promise = requestFn();
+    requestCache.set(key, promise);
+    
+    // Clear cache after request completes
+    promise.finally(() => {
+      requestCache.delete(key);
+    });
+    
+    return promise;
+  };
+
+  // Load all data on component mount
+  useEffect(() => {
+    console.log(`Dashboard component mounted [${componentId.current}]`);
+    let isMounted = true; // Flag to prevent state updates after unmount
+    
+    const loadData = async () => {
+      console.log(`loadData: Starting data loading [${componentId.current}]`);
+      console.log('Current loading states:', { isLoadingData, isLoadingDataRef: isLoadingDataRef.current });
+      
+      // Prevent multiple concurrent loads
+      if (isLoadingData || isLoadingDataRef.current) {
+        console.log('loadData: Skipping due to concurrent load');
+        return;
+      }
+      
+      isLoadingDataRef.current = true;
+      try {
+        setIsLoadingData(true);
+        
+        // Load organization data
+        const orgResult = await cachedRequest('loadOrganization', async () => {
+          const { loadOrganization } = await import('@/app/actions/organization');
+          return loadOrganization();
+        });
+        
+        if (!isMounted) {
+          console.log('Component unmounted, skipping form data update');
+          return; // Check if component is still mounted
+        }
+        
+        if (orgResult.success && orgResult.data) {
+          console.log('Setting form data from organization:', orgResult.data);
+          const newFormData = {
+            businessType: (orgResult.data.businessType as 'individual' | 'company') || 'company',
+            businessName: orgResult.data.businessName || '',
+            firstName: orgResult.data.firstName || '',
+            lastName: orgResult.data.lastName || '',
+            businessCategory: orgResult.data.businessCategory || '',
+            businessAddress: orgResult.data.businessAddress || '',
+            businessPhone: orgResult.data.businessPhone || '',
+            businessAbout: orgResult.data.businessAbout || '',
+          };
+          console.log('New form data:', newFormData);
+          setFormData(newFormData);
+          console.log('Form data set, triggering re-render');
+        } else {
+          console.log('No organization data found or failed to load');
+        }
+
+        // Load availability data
+        const [businessHoursResult, bookingRulesResult, holidaysResult, staffResult, servicesResult] = await Promise.all([
+          cachedRequest('loadBusinessHours', async () => {
+            const { loadBusinessHours } = await import('@/app/actions/business-hours');
+            return loadBusinessHours();
+          }),
+          cachedRequest('loadBookingRules', async () => {
+            const { loadBookingRules } = await import('@/app/actions/booking-rules');
+            return loadBookingRules();
+          }),
+          cachedRequest('loadHolidays', async () => {
+            const { loadHolidays } = await import('@/app/actions/holidays');
+            return loadHolidays();
+          }),
+          cachedRequest('loadStaff', async () => {
+            const { loadStaff } = await import('@/app/actions/staff');
+            return loadStaff();
+          }),
+          cachedRequest('loadServices', async () => {
+            const { loadServices } = await import('@/app/actions/services');
+            return loadServices();
+          })
+        ]);
+
+        if (!isMounted) return; // Check if component is still mounted
+
+        console.log('Business hours result:', businessHoursResult);
+        console.log('Booking rules result:', bookingRulesResult);
+        console.log('Holidays result:', holidaysResult);
+        console.log('Holidays result data:', holidaysResult?.data);
+        console.log('Holidays result success:', holidaysResult?.success);
+        console.log('Staff result:', staffResult);
+        console.log('Services result:', servicesResult);
+        
+        // Set data directly from API results (data should always exist now)
+        if (businessHoursResult.success) {
+          setBusinessHours(businessHoursResult.data || []);
+        }
+        
+        if (bookingRulesResult.success) {
+          setBookingRules(bookingRulesResult.data || defaultConfig.bookingRules);
+        }
+        
+        if (holidaysResult.success) {
+          console.log('Setting holidays data:', holidaysResult.data);
+          // If server returns empty array, keep the default holidays
+          if (holidaysResult.data && holidaysResult.data.length > 0) {
+            setHolidays(holidaysResult.data);
+          } else {
+            console.log('Server returned empty holidays, keeping default holidays');
+            // Keep the default holidays that were already loaded
+          }
+        } else {
+          console.log('Holidays result failed:', holidaysResult);
+        }
+        
+        if (staffResult.success) {
+          setStaff(staffResult.data || []);
+        }
+        
+        if (servicesResult.success && servicesResult.data) {
+          // Transform database format to component format
+          const loadedServices = servicesResult.data.map((service: any) => ({
+            name: service.name,
+            role: service.role,
+            price: service.price.toString(),
+            duration: service.durationMinutes.toString(),
+            details: service.details || '',
+            reservationFee: service.price.toString(), // Default to full price
+          }));
+          setServices(loadedServices);
+        }
+
+        // Load FAQ templates and answers
+        const businessCategory = formData.businessCategory || 'general';
+        const [faqTemplatesResult, faqAnswersResult] = await Promise.all([
+          cachedRequest('loadFAQTemplates', async () => {
+            const { loadFAQTemplates } = await import('@/app/actions/faqs');
+            return loadFAQTemplates(businessCategory);
+          }),
+          cachedRequest('loadFAQAnswers', async () => {
+            const { loadFAQAnswers } = await import('@/app/actions/faqs');
+            return loadFAQAnswers();
+          })
+        ]);
+
+        if (!isMounted) return; // Check if component is still mounted
+
+        if (faqTemplatesResult.success) {
+          setFaqTemplates(faqTemplatesResult.data || []);
+        }
+
+        if (faqAnswersResult.success && faqAnswersResult.data) {
+          // Convert answers array to map for easy lookup
+          const answersMap: {[key: number]: string} = {};
+          const customFAQsList: Array<{question: string, answer: string, category: string}> = [];
+          
+          faqAnswersResult.data.forEach((answer: any) => {
+            if (answer.faqTemplateId) {
+              // Template-based answer
+              answersMap[answer.faqTemplateId] = answer.answer;
+            } else {
+              // Custom FAQ
+              customFAQsList.push({
+                question: answer.question,
+                answer: answer.answer,
+                category: answer.category || 'general'
+              });
+            }
+          });
+
+          setFaqAnswers(answersMap);
+          if (customFAQsList.length > 0) {
+            setCustomFAQs(customFAQsList);
+          }
+        }
+      } catch (error) {
+        console.error('Error loading data:', error);
+        if (!isMounted) return; // Check if component is still mounted
+        // On error, set empty arrays (data should exist in DB after organization save)
+        setBusinessHours([]);
+        setBookingRules(defaultConfig.bookingRules);
+        setHolidays([]);
+        setStaff([]);
+        setFaqTemplates([]);
+        setFaqAnswers({});
+      } finally {
+        if (isMounted) {
+          console.log('Setting isLoadingData to false');
+          setIsLoadingData(false);
+        }
+        isLoadingDataRef.current = false;
+      }
+    };
+
+    loadData();
+
+    // Cleanup function
+    return () => {
+      console.log(`Dashboard component unmounting [${componentId.current}]`);
+      isMounted = false;
+      isLoadingDataRef.current = false; // Reset the ref when component unmounts
+    };
+  }, []); // Empty dependency array to run only once on mount
+
+  // Server Action integration
+  const saveOrganization = async () => {
+    // Prevent multiple concurrent saves
+    if (isLoading || saveStatus === 'saving' || isSavingRef.current) {
+      console.log('saveOrganization: Skipping due to concurrent save');
+      return;
+    }
+    
+    console.log(`saveOrganization: Starting save operation [${componentId.current}]`);
+    isSavingRef.current = true;
+    try {
+      setIsLoading(true);
+      setSaveStatus('saving');
+      
+      const formDataToSend = new FormData();
+      formDataToSend.append('businessType', formData.businessType);
+      formDataToSend.append('businessName', formData.businessName);
+      formDataToSend.append('firstName', formData.firstName || '');
+      formDataToSend.append('lastName', formData.lastName || '');
+      formDataToSend.append('businessCategory', formData.businessCategory);
+      formDataToSend.append('businessAddress', formData.businessAddress);
+      formDataToSend.append('businessPhone', formData.businessPhone);
+      formDataToSend.append('businessAbout', formData.businessAbout);
+
+      const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+      const result = await saveOrgAction(formDataToSend);
+      
+      console.log('saveOrganization result:', result);
+
+      if (result.success) {
+        // Update form data with cleared fields from server
+        if (result.data) {
+          setFormData(prev => ({
+            ...prev,
+            businessName: result.data.businessName || '',
+            firstName: result.data.firstName || '',
+            lastName: result.data.lastName || '',
+          }));
+        }
+        
+        setSaveStatus('saved');
+        setTimeout(() => {
+          setSaveStatus('idle');
+          goToNextStep(); // Navigate to next step after successful save
+        }, 1000);
+      } else {
+        throw new Error(result.error);
+      }
+    } catch (error) {
+      console.error('Error saving organization:', error);
+      setSaveStatus('error');
+    } finally {
+      setIsLoading(false);
+      isSavingRef.current = false;
+    }
+  };
+
+  const saveServices = async () => {
+    // Prevent multiple concurrent saves
+    if (isLoading || saveStatus === 'saving') {
+      console.log('saveServices: Skipping due to concurrent save');
+      return;
+    }
+    
+    console.log('saveServices: Starting save operation');
+    console.log('saveServices: Current services state:', services);
+    console.log('saveServices: Services count:', services.length);
+    try {
+      setIsLoading(true);
+      setSaveStatus('saving');
+      
+      // First, ensure organization exists (in case user jumped directly to this step)
+      console.log('saveServices: Ensuring organization exists first');
+      const formDataToSend = new FormData();
+      formDataToSend.append('businessType', formData.businessType);
+      formDataToSend.append('businessName', formData.businessName);
+      formDataToSend.append('firstName', formData.firstName || '');
+      formDataToSend.append('lastName', formData.lastName || '');
+      formDataToSend.append('businessCategory', formData.businessCategory);
+      formDataToSend.append('businessAddress', formData.businessAddress);
+      formDataToSend.append('businessPhone', formData.businessPhone);
+      formDataToSend.append('businessAbout', formData.businessAbout);
+
+      const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+      const orgResult = await saveOrgAction(formDataToSend);
+      console.log('saveServices: Organization save result:', orgResult);
+      
+      if (!orgResult.success) {
+        throw new Error('Failed to save organization: ' + orgResult.error);
+      }
+      
+      const { saveServices: saveServicesAction } = await import('@/app/actions/services');
+      console.log('saveServices: Calling server action with services:', services);
+      const result = await saveServicesAction(services);
+      console.log('saveServices: Server action result:', result);
+
+      if (result.success) {
+        setSaveStatus('saved');
+        setTimeout(() => {
+          setSaveStatus('idle');
+          goToNextStep(); // Navigate to next step after successful save
+        }, 1000);
+      } else {
+        throw new Error(result.error);
+      }
+    } catch (error) {
+      console.error('Error saving services:', error);
+      setSaveStatus('error');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+
+
+
+  // Payment form handlers
+
+  const handlePaymentSubmit = async () => {
+    // Prevent multiple concurrent saves
+    if (isLoading || saveStatus === 'saving') {
+      return;
+    }
+    
+    try {
+      setIsLoading(true);
+      setSaveStatus('saving');
+      
+      console.log('Creating Stripe checkout session for plan:', selectedPlan);
+
+      // Get price ID and amount from environment variables
+      const planConfig = {
+        basic: {
+          priceId: process.env.NEXT_PUBLIC_STRIPE_BASIC_MONTHLY_PRICE_ID,
+          amount: process.env.NEXT_PUBLIC_STRIPE_BASIC_MONTHLY_PRICE_AMOUNT,
+          displayPrice: '£19.00'
+        },
+        professional: {
+          priceId: process.env.NEXT_PUBLIC_STRIPE_PROFESSIONAL_MONTHLY_PRICE_ID,
+          amount: process.env.NEXT_PUBLIC_STRIPE_PROFESSIONAL_MONTHLY_PRICE_AMOUNT,
+          displayPrice: '£49.00'
+        },
+        premium: {
+          priceId: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_ID,
+          amount: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_AMOUNT,
+          displayPrice: '£99.00'
+        }
+      };
+
+      const selectedPlanConfig = planConfig[selectedPlan as keyof typeof planConfig];
+      
+      if (!selectedPlanConfig) {
+        throw new Error('Invalid plan selected');
+      }
+
+      if (!selectedPlanConfig.priceId) {
+        throw new Error(`Price ID not configured for ${selectedPlan} plan. Please set NEXT_PUBLIC_STRIPE_${selectedPlan.toUpperCase()}_MONTHLY_PRICE_ID in your environment variables.`);
+      }
+
+      console.log('Environment variables check:', {
+        basic: {
+          priceId: process.env.NEXT_PUBLIC_STRIPE_BASIC_MONTHLY_PRICE_ID,
+          amount: process.env.NEXT_PUBLIC_STRIPE_BASIC_MONTHLY_PRICE_AMOUNT
+        },
+        professional: {
+          priceId: process.env.NEXT_PUBLIC_STRIPE_PROFESSIONAL_MONTHLY_PRICE_ID,
+          amount: process.env.NEXT_PUBLIC_STRIPE_PROFESSIONAL_MONTHLY_PRICE_AMOUNT
+        },
+        premium: {
+          priceId: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_ID,
+          amount: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_AMOUNT
+        }
+      });
+
+      console.log(`Plan config for ${selectedPlan}:`, selectedPlanConfig);
+      console.log('Sending to API:', { plan: selectedPlan, priceId: selectedPlanConfig.priceId });
+
+      // Create Stripe checkout session
+      const response = await fetch('/api/stripe/create-checkout-session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          plan: selectedPlan,
+          priceId: selectedPlanConfig.priceId, // Pass the price ID from environment
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        console.error('API Error Response:', errorData);
+        throw new Error(errorData.details || errorData.error || 'Failed to create checkout session');
+      }
+
+      const { url } = await response.json();
+      console.log('Received checkout URL:', url);
+      
+      if (url) {
+        console.log('Redirecting to Stripe checkout:', url);
+        // Redirect to Stripe checkout
+        window.location.href = url;
+      } else {
+        throw new Error('No checkout URL received');
+      }
+      
+    } catch (error) {
+      console.error('Payment submission error:', error);
+      setSaveStatus('error');
+      alert(`Payment setup failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const [showEmbeddedOnboarding, setShowEmbeddedOnboarding] = useState(false);
+  const [stripeAccountId, setStripeAccountId] = useState<string | null>(null);
+  const [stripeClientSecret, setStripeClientSecret] = useState<string>('');
+  const [accountStatus, setAccountStatus] = useState<any>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+
+  const handleStripeConnect = async () => {
+    try {
+      setIsLoading(true);
+      
+      // Call the Stripe Embedded Onboarding API
+      const response = await fetch('/api/stripe/embedded-onboarding', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          country: 'GB' // UK country code - change this based on your needs
+        }),
+      });
+
+      if (!response.ok) {
+        let errorData;
+        try {
+          errorData = await response.json();
+        } catch (jsonError) {
+          throw new Error(`Server error: ${response.status} ${response.statusText}`);
+        }
+        
+        if (errorData.connectNotEnabled) {
+          alert('Stripe Connect is not enabled on your account. Please enable Connect in your Stripe Dashboard at https://dashboard.stripe.com/connect');
+          return;
+        }
+        
+        throw new Error(errorData.error || 'Failed to start embedded onboarding');
+      }
+
+      let data;
+      try {
+        data = await response.json();
+      } catch (jsonError) {
+        throw new Error('Invalid JSON response from server');
+      }
+      
+      if (data.accountId) {
+        if (data.clientSecret) {
+          // Show embedded onboarding component
+          setStripeAccountId(data.accountId);
+          setStripeClientSecret(data.clientSecret);
+          setShowEmbeddedOnboarding(true);
+        } else if (data.onboardingUrl) {
+          // Redirect to Stripe onboarding
+          window.location.href = data.onboardingUrl;
+        } else {
+          // Fallback: Redirect to API to create onboarding link
+          console.log('No embedded onboarding available, creating onboarding link...');
+          const response = await fetch('/api/stripe/connect', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              accountId: data.accountId
+            }),
+          });
+          
+          if (response.ok) {
+            const linkData = await response.json();
+            if (linkData.onboardingUrl) {
+              window.location.href = linkData.onboardingUrl;
+            } else {
+              throw new Error('No onboarding URL available');
+            }
+          } else {
+            throw new Error('Failed to create onboarding link');
+          }
+        }
+      } else {
+        throw new Error('No account ID received');
+      }
+    } catch (error) {
+      console.error('Stripe Embedded Onboarding error:', error);
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
+      alert(`Failed to start account setup: ${errorMessage}. Please check your Stripe configuration.`);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleOnboardingComplete = () => {
+    console.log('Onboarding completed! Redirecting to success step...');
+    setShowEmbeddedOnboarding(false);
+    setStripeAccountId(null);
+    setStripeClientSecret('');
+    // Navigate to success step
+    setCurrentStep('success');
+    
+    // Show appropriate success message
+    alert('Account setup completed! Your information has been submitted to Stripe for review. You\'ll be notified when your account is approved and ready to receive payments.');
+  };
+
+  // Check if onboarding was already completed
+  useEffect(() => {
+    if (stripeAccountId && stripeClientSecret) {
+      // Check if the account is already fully set up
+      const checkAccountStatus = async () => {
+        try {
+          const response = await fetch('/api/stripe/embedded-onboarding', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              accountId: stripeAccountId,
+              country: 'GB'
+            }),
+          });
+          
+          if (response.ok) {
+            const data = await response.json();
+            if (data.accountStatus?.details_submitted && data.accountStatus?.charges_enabled) {
+              console.log('Account already fully set up, redirecting to success');
+              handleOnboardingComplete();
+            }
+          }
+        } catch (error) {
+          console.error('Error checking account status:', error);
+        }
+      };
+      
+      checkAccountStatus();
+    }
+  }, [stripeAccountId, stripeClientSecret]);
+
+  const handleOnboardingError = (error: string) => {
+    console.error('Onboarding error:', error);
+    alert(`Onboarding failed: ${error}`);
+    setShowEmbeddedOnboarding(false);
+    setStripeAccountId(null);
+  };
+
+  const checkAccountStatus = async (accountId: string) => {
+    try {
+      setCheckingStatus(true);
+      const response = await fetch('/api/stripe/account-status', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ accountId }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        setAccountStatus(data);
+        console.log('Account status:', data);
+        
+        if (data.canReceivePayments) {
+          alert('🎉 Your account is fully set up and ready to receive payments!');
+        } else if (data.status === 'under_review') {
+          alert('⏳ Your account is under review by Stripe. You\'ll be notified when it\'s approved.');
+        } else {
+          alert('❌ Account setup is incomplete. Please complete the onboarding process.');
+        }
+      }
+    } catch (error) {
+      console.error('Error checking account status:', error);
+    } finally {
+      setCheckingStatus(false);
+    }
+  };
+
+  // Step navigation
+  const steps = [
+    { id: 'profile', label: '1. Profile' },
+    { id: 'services', label: '2. Services' },
+    { id: 'availability', label: '3. Availability' },
+    { id: 'payments', label: '4. Billing' },
+    { id: 'onboard', label: '5. Onboard' },
+    { id: 'success', label: '6. Success' },
+    { id: 'faq', label: '7. FAQ Setup' },
+  ];
+
+  const handleStepClick = (stepId: string) => {
+    setCurrentStep(stepId);
+  };
+
+  // Check for Stripe onboarding completion
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('onboarded') === 'true') {
+      // User completed Stripe onboarding, redirect to success step
+      setCurrentStep('success');
+      // Clean up the URL parameter
+      const newUrl = window.location.pathname;
+      window.history.replaceState({}, '', newUrl);
+    }
+  }, []);
+
+  // Navigation helper function
+  const goToNextStep = () => {
+    const currentIndex = steps.findIndex(step => step.id === currentStep);
+    const nextStep = steps[currentIndex + 1];
+    if (currentIndex < steps.length - 1 && nextStep) {
+      setCurrentStep(nextStep.id);
+    }
+  };
+
+  // Form handlers
+  const handleInputChange = (field: keyof FormData, value: string) => {
+    setFormData(prev => ({ ...prev, [field]: value }));
+  };
+
+  // Service management functions
+  const openServiceForm = () => {
+    setServiceForm({ 
+      name: '', 
+      role: '', 
+      price: '', 
+      duration: '', 
+      details: '', 
+      reservationFee: ''
+    });
+    setEditingServiceIndex(null);
+    setShowServiceForm(true);
+  };
+
+  const editService = (index: number) => {
+    const service = services[index];
+    if (service) {
+      setServiceForm(service);
+      setEditingServiceIndex(index);
+      setShowServiceForm(true);
+    }
+  };
+
+  const saveService = async () => {
+    try {
+      setIsLoading(true);
+      
+      // Update local state first
+      let updatedServices: Service[];
+      if (editingServiceIndex !== null) {
+        // Update existing service
+        updatedServices = services.map((service, index) => 
+          index === editingServiceIndex ? serviceForm : service
+        );
+      } else {
+        // Add new service
+        updatedServices = [...services, serviceForm];
+      }
+      
+      setServices(updatedServices);
+      
+      // Persist to database immediately
+      // First ensure organization exists
+      const formDataToSend = new FormData();
+      formDataToSend.append('businessType', formData.businessType);
+      formDataToSend.append('businessName', formData.businessName);
+      formDataToSend.append('firstName', formData.firstName || '');
+      formDataToSend.append('lastName', formData.lastName || '');
+      formDataToSend.append('businessCategory', formData.businessCategory);
+      formDataToSend.append('businessAddress', formData.businessAddress);
+      formDataToSend.append('businessPhone', formData.businessPhone);
+      formDataToSend.append('businessAbout', formData.businessAbout);
+
+      const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+      await saveOrgAction(formDataToSend);
+      
+      // Now save services to database
+      const { saveServices: saveServicesAction } = await import('@/app/actions/services');
+      const result = await saveServicesAction(updatedServices);
+      
+      if (result.success) {
+        console.log('Service saved successfully to database');
+      } else {
+        throw new Error(result.error);
+      }
+      
+      // Close the form
+      setShowServiceForm(false);
+      setServiceForm({ 
+        name: '', 
+        role: '', 
+        price: '', 
+        duration: '', 
+        details: '', 
+        reservationFee: ''
+      });
+      setEditingServiceIndex(null);
+    } catch (error) {
+      console.error('Error saving service:', error);
+      alert('Failed to save service. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const deleteService = async (index: number) => {
+    try {
+      setIsLoading(true);
+      
+      // Update local state
+      const updatedServices = services.filter((_, i) => i !== index);
+      setServices(updatedServices);
+      
+      // Persist to database immediately
+      const { saveServices: saveServicesAction } = await import('@/app/actions/services');
+      const result = await saveServicesAction(updatedServices);
+      
+      if (result.success) {
+        console.log('Service deleted successfully from database');
+      } else {
+        throw new Error(result.error);
+      }
+    } catch (error) {
+      console.error('Error deleting service:', error);
+      alert('Failed to delete service. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleServiceFormChange = (field: keyof Service, value: string) => {
+    setServiceForm(prev => {
+      const updated = { ...prev, [field]: value };
+      
+      // Auto-set reservation fee to price when price changes (if reservation fee is empty)
+      if (field === 'price' && !updated.reservationFee) {
+        updated.reservationFee = value;
+      }
+      
+      // Validation: Ensure reservation fee doesn't exceed service price
+      if (field === 'reservationFee' && updated.price) {
+        const reservationFee = parseFloat(value) || 0;
+        const servicePrice = parseFloat(updated.price) || 0;
+        if (reservationFee > servicePrice) {
+          updated.reservationFee = servicePrice.toString();
+        }
+      }
+      
+      // Validation: Ensure reservation fee doesn't exceed service price when price changes
+      if (field === 'price' && updated.reservationFee) {
+        const reservationFee = parseFloat(updated.reservationFee) || 0;
+        const servicePrice = parseFloat(value) || 0;
+        if (reservationFee > servicePrice) {
+          updated.reservationFee = servicePrice.toString();
+        }
+      }
+      
+      return updated;
+    });
+  };
+
+
+  // Staff management functions
+  const openStaffForm = () => {
+    setStaffForm({ 
+      name: '', 
+      role: '', 
+      workStart: '08:00', 
+      workEnd: '17:00', 
+      breakStart: '12:00', 
+      breakEnd: '13:00', 
+      available: true 
+    });
+    setEditingStaffIndex(null);
+    setShowStaffForm(true);
+  };
+
+  const editStaff = (index: number) => {
+    const staffMember = staff[index];
+    if (staffMember) {
+      setStaffForm(staffMember);
+      setEditingStaffIndex(index);
+      setShowStaffForm(true);
+    }
+  };
+
+  const saveStaffForm = async () => {
+    try {
+      if (editingStaffIndex !== null) {
+        // Update existing staff
+        setStaff(prev => prev.map((member, index) => 
+          index === editingStaffIndex ? staffForm : member
+        ));
+      } else {
+        // Add new staff
+        setStaff(prev => [...prev, staffForm]);
+      }
+
+      // Persist to database immediately
+      const updatedStaff = editingStaffIndex !== null 
+        ? staff.map((member, index) => index === editingStaffIndex ? staffForm : member)
+        : [...staff, staffForm];
+
+      const { saveStaff: saveStaffAction } = await import('@/app/actions/staff');
+      const result = await saveStaffAction(updatedStaff);
+      
+      if (!result.success) {
+        console.error('Error saving staff:', result.error);
+        // Revert the local state change if save failed
+        // You could add a toast notification here
+      } else {
+        console.log('Staff saved successfully');
+      }
+
+      setShowStaffForm(false);
+      setStaffForm({ 
+        name: '', 
+        role: '', 
+        workStart: '08:00', 
+        workEnd: '17:00', 
+        breakStart: '12:00', 
+        breakEnd: '13:00', 
+        available: true 
+      });
+      setEditingStaffIndex(null);
+    } catch (error) {
+      console.error('Error saving staff form:', error);
+    }
+  };
+
+  const deleteStaff = (index: number) => {
+    setStaff(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleStaffFormChange = (field: keyof Staff, value: string | boolean) => {
+    setStaffForm(prev => ({ ...prev, [field]: value }));
+  };
+
+  // Holiday management functions
+  const openHolidayForm = () => {
+    setHolidayForm({ date: '', notes: '' });
+    setEditingHolidayIndex(null);
+    setShowHolidayForm(true);
+  };
+
+  const editHoliday = (index: number) => {
+    const holiday = holidays[index];
+    if (holiday) {
+      setHolidayForm(holiday);
+      setEditingHolidayIndex(index);
+      setShowHolidayForm(true);
+    }
+  };
+
+  const saveHoliday = () => {
+    if (editingHolidayIndex !== null) {
+      // Update existing holiday
+      setHolidays(prev => prev.map((holiday, index) => 
+        index === editingHolidayIndex ? holidayForm : holiday
+      ));
+    } else {
+      // Add new holiday
+      setHolidays(prev => [...prev, holidayForm]);
+    }
+    setShowHolidayForm(false);
+    setHolidayForm({ date: '', notes: '' });
+    setEditingHolidayIndex(null);
+  };
+
+  const deleteHoliday = (index: number) => {
+    setHolidays(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleHolidayFormChange = (field: keyof Holiday, value: string) => {
+    setHolidayForm(prev => ({ ...prev, [field]: value }));
+  };
+
+  // Leave management functions
+  const openLeaveForm = () => {
+    setLeaveForm({ staff: '', startDate: '', endDate: '', notes: '' });
+    setEditingLeaveIndex(null);
+    setShowLeaveForm(true);
+  };
+
+  const editLeave = (index: number) => {
+    const leave = leaves[index];
+    if (leave) {
+      setLeaveForm(leave);
+      setEditingLeaveIndex(index);
+      setShowLeaveForm(true);
+    }
+  };
+
+  const saveLeaveForm = () => {
+    if (editingLeaveIndex !== null) {
+      // Update existing leave
+      setLeaves(prev => prev.map((leave, index) => 
+        index === editingLeaveIndex ? leaveForm : leave
+      ));
+    } else {
+      // Add new leave
+      setLeaves(prev => [...prev, leaveForm]);
+    }
+    setShowLeaveForm(false);
+    setLeaveForm({ staff: '', startDate: '', endDate: '', notes: '' });
+    setEditingLeaveIndex(null);
+  };
+
+  const deleteLeave = (index: number) => {
+    setLeaves(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleLeaveFormChange = (field: keyof Leave, value: string) => {
+    setLeaveForm(prev => ({ ...prev, [field]: value }));
+  };
+
+  // Save all availability data
+  const saveAvailability = async () => {
+    // Prevent multiple concurrent saves
+    if (isLoading || saveStatus === 'saving') {
+      console.log('saveAvailability: Skipping due to concurrent save');
+      return;
+    }
+    
+    console.log('saveAvailability: Starting save operation');
+    try {
+      setIsLoading(true);
+      setSaveStatus('saving');
+
+      const [
+        { saveBusinessHours },
+        { saveBookingRules },
+        { saveHolidays },
+        { saveStaff: saveStaffAction },
+        { saveCancellationRules }
+      ] = await Promise.all([
+        import('@/app/actions/business-hours'),
+        import('@/app/actions/booking-rules'),
+        import('@/app/actions/holidays'),
+        import('@/app/actions/staff'),
+        import('@/app/actions/cancellation-rules')
+      ]);
+
+      // Save business hours (if any changes were made)
+      if (businessHours.length > 0) {
+        await saveBusinessHours(businessHours);
+      }
+
+      // Save booking rules (if any changes were made)
+      if (bookingRules) {
+        await saveBookingRules(bookingRules);
+      }
+
+      // Save holidays
+      await saveHolidays(holidays);
+
+      // Save staff
+      await saveStaffAction(staff);
+
+      // Save cancellation rules
+      console.log('Saving cancellation rules:', cancellationRules);
+      await saveCancellationRules(cancellationRules);
+
+      setSaveStatus('saved');
+      setTimeout(() => {
+        setSaveStatus('idle');
+        goToNextStep(); // Navigate to next step after successful save
+      }, 1000);
+    } catch (error) {
+      console.error('Error saving availability:', error);
+      setSaveStatus('error');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const addFAQ = () => {
+    const newFAQ = {
+      question: '',
+      answer: '',
+      category: 'general'
+    };
+    setCustomFAQs(prev => [...prev, newFAQ]);
+  };
+
+  const toggleFAQ = (category: string) => {
+    setExpandedFAQs(prev => ({
+      ...prev,
+      [category]: !prev[category]
+    }));
+  };
+
+  const saveFAQs = async () => {
+    // Prevent multiple concurrent saves
+    if (isLoading || saveStatus === 'saving' || isSavingRef.current) {
+      return;
+    }
+    
+    isSavingRef.current = true;
+    try {
+      setIsLoading(true);
+      setSaveStatus('saving');
+      
+      // Prepare answers for saving
+      const answers: any[] = [];
+      
+      // Add template-based answers
+      faqTemplates.forEach((template: any) => {
+        const answer = faqAnswers[template.id];
+        if (answer && answer.trim() !== '') {
+          answers.push({
+            faqTemplateId: template.id,
+            question: template.question,
+            answer: answer,
+            category: template.category,
+            displayOrder: template.displayOrder
+          });
+        }
+      });
+
+      // Add custom FAQs
+      customFAQs.forEach((faq, index) => {
+        if (faq.question.trim() !== '' && faq.answer.trim() !== '') {
+          answers.push({
+            faqTemplateId: null,
+            question: faq.question,
+            answer: faq.answer,
+            category: faq.category || 'general',
+            displayOrder: 100 + index // Custom FAQs come after template FAQs
+          });
+        }
+      });
+      
+      const { saveFAQAnswers } = await import('@/app/actions/faqs');
+      const result = await saveFAQAnswers(answers);
+      
+      if (result.success) {
+        setSaveStatus('saved');
+        setTimeout(() => setSaveStatus('idle'), 2000);
+      } else {
+        setSaveStatus('error');
+      }
+    } catch (error) {
+      console.error('Error saving FAQs:', error);
+      setSaveStatus('error');
+    } finally {
+      setIsLoading(false);
+      isSavingRef.current = false;
+    }
+  };
+
+  const deleteRow = (index: number, type: 'holidays' | 'staff' | 'leaves' | 'faqs') => {
+    switch (type) {
+      case 'holidays':
+        setHolidays(prev => prev.filter((_, i) => i !== index));
+        break;
+      case 'staff':
+        setStaff(prev => prev.filter((_, i) => i !== index));
+        break;
+      case 'leaves':
+        setLeaves(prev => prev.filter((_, i) => i !== index));
+        break;
+      case 'faqs':
+        setCustomFAQs(prev => prev.filter((_, i) => i !== index));
+        break;
+    }
+  };
 
   return (
-    <>
-      <TitleBar
-        title={t('title_bar')}
-        description={t('title_bar_description')}
-      />
+    <div className="grid min-h-screen grid-cols-1 lg:grid-cols-[260px_1fr]">
+      {/* Sidebar */}
+      <aside className="bg-card border-b lg:border-b-0 lg:border-r border-border p-6 lg:sticky lg:top-0 lg:h-screen">
+        <h2 className="text-base font-semibold mb-4 text-card-foreground">Organization Setup</h2>
+        <nav className="flex flex-col gap-1" aria-label="Onboarding steps">
+          {steps.map((step) => (
+            <button
+              key={step.id}
+              className={`step-item flex items-center gap-2 rounded-md px-3 py-2 text-left hover:bg-accent hover:text-accent-foreground transition-colors ${
+                currentStep === step.id ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'
+              }`}
+              onClick={() => handleStepClick(step.id)}
+            >
+              {step.label}
+            </button>
+          ))}
+        </nav>
+      </aside>
 
-      <MessageState
-        icon={(
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 24 24"
-            fill="none"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M0 0h24v24H0z" stroke="none" />
-            <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3M12 12l8-4.5M12 12v9M12 12L4 7.5" />
-          </svg>
-        )}
-        title={t('message_state_title')}
-        description={t.rich('message_state_description', {
-          code: chunks => (
-            <code className="bg-secondary text-secondary-foreground">
-              {chunks}
-            </code>
-          ),
-        })}
-        button={(
-          <>
-            <div className="mt-2 text-xs font-light text-muted-foreground">
-              {t.rich('message_state_alternative', {
-                url: () => (
-                  <a
-                    className="text-blue-500 hover:text-blue-600"
-                    href="https://nextjs-boilerplate.com/pro-saas-starter-kit"
+      {/* Main Content */}
+      <main className="p-6 md:p-10 overflow-y-auto">
+        {/* Profile Section */}
+        {currentStep === 'profile' && (
+          <section className="content max-w-4xl">
+            {(() => {
+              console.log('Rendering profile section with form data:', formData);
+              return null;
+            })()}
+            <header className="mb-6">
+              <h1 className="text-xl font-semibold text-foreground">Step 1: Tell Us About Your Business</h1>
+              <p className="text-muted-foreground mt-1">Help us understand your business so we can set up the right features for you.</p>
+              {saveStatus === 'saving' && (
+                <div className="mt-2 text-sm text-blue-600">💾 Saving...</div>
+              )}
+              {saveStatus === 'saved' && (
+                <div className="mt-2 text-sm text-green-600">✅ Saved successfully</div>
+              )}
+              {saveStatus === 'error' && (
+                <div className="mt-2 text-sm text-red-600">❌ Error saving data</div>
+              )}
+            </header>
+
+            <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+              <div className="grid gap-5">
+                {/* Business Type Selection */}
+                <div>
+                  <label className="block text-sm font-medium text-card-foreground mb-3">What best describes you?</label>
+                  <div className="space-y-3">
+                    <label className="flex items-center space-x-3 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="businessType"
+                        value="individual"
+                        checked={formData.businessType === 'individual'}
+                        onChange={(e) => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
+                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                      />
+                      <span className="text-sm text-card-foreground">Individual/Sole Trader</span>
+                    </label>
+                    <label className="flex items-center space-x-3 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="businessType"
+                        value="company"
+                        checked={formData.businessType === 'company'}
+                        onChange={(e) => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
+                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                      />
+                      <span className="text-sm text-card-foreground">Company/Business</span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Business/Individual Name */}
+                {formData.businessType === 'individual' ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="firstName" className="block text-sm font-medium text-card-foreground">First Name</label>
+                      <input
+                        id="firstName"
+                        type="text"
+                        placeholder="e.g. John"
+                        value={formData.firstName || ''}
+                        onChange={(e) => handleInputChange('firstName', e.target.value)}
+                        className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="lastName" className="block text-sm font-medium text-card-foreground">Last Name</label>
+                      <input
+                        id="lastName"
+                        type="text"
+                        placeholder="e.g. Smith"
+                        value={formData.lastName || ''}
+                        onChange={(e) => handleInputChange('lastName', e.target.value)}
+                        className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label htmlFor="bizName" className="block text-sm font-medium text-card-foreground">Business Name</label>
+                    <input
+                      id="bizName"
+                      type="text"
+                      placeholder="e.g. Glow & Go Hair Studio"
+                      value={formData.businessName}
+                      onChange={(e) => handleInputChange('businessName', e.target.value)}
+                      className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label htmlFor="bizCategory" className="block text-sm font-medium text-card-foreground">Service Category</label>
+                  <select
+                    id="bizCategory"
+                    value={formData.businessCategory}
+                    onChange={(e) => handleInputChange('businessCategory', e.target.value)}
+                    className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    Next.js Boilerplate SaaS
-                  </a>
-                ),
-              })}
+                    <option value="">Select Category</option>
+                    <option value="Healthcare">Healthcare</option>
+                    <option value="Beauty & Wellness">Beauty & Wellness</option>
+                    <option value="Professional Services">Professional Services</option>
+                    <option value="Education & Training">Education & Training</option>
+                    <option value="Consulting">Consulting</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="bizPhone" className="block text-sm font-medium text-card-foreground">
+                    {formData.businessType === 'individual' ? 'Phone Number' : 'Business Phone'}
+                  </label>
+                  <input
+                    id="bizPhone"
+                    type="text"
+                    placeholder="+44 7123 456 789"
+                    value={formData.businessPhone}
+                    onChange={(e) => handleInputChange('businessPhone', e.target.value)}
+                    className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="bizAbout" className="block text-sm font-medium text-card-foreground">Tell us about your business</label>
+                  <textarea
+                    id="bizAbout"
+                    rows={4}
+                    placeholder="e.g. ABC Clinic is a primary healthcare provider focused on general medicine, pediatrics, and preventive care. We serve families in the local community with comprehensive medical services."
+                    value={formData.businessAbout}
+                    onChange={(e) => handleInputChange('businessAbout', e.target.value)}
+                    className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Describe your business in 2-3 sentences. Include what services you offer and who you serve.
+                  </p>
+                </div>
+              </div>
             </div>
 
-            <div className="mt-7">
-              <SponsorLogos />
+            {/* Save & Continue Button for Profile Step */}
+            <div className="mt-6">
+              <button 
+                onClick={saveOrganization}
+                disabled={isLoading}
+                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+              >
+                {isLoading ? 'Saving...' : 'Save & Continue'}
+              </button>
+              {saveStatus === 'saved' && (
+                <div className="mt-2 text-sm text-green-600">✅ Profile saved successfully</div>
+              )}
+              {saveStatus === 'error' && (
+                <div className="mt-2 text-sm text-red-600">❌ Error saving profile</div>
+              )}
             </div>
-          </>
+          </section>
         )}
-      />
-    </>
+
+        {/* Services Section */}
+        {currentStep === 'services' && (
+          <section className="content max-w-5xl">
+            <header className="mb-6">
+              <h1 className="text-xl font-semibold text-foreground">Step 2: Add Your Services</h1>
+              <p className="text-muted-foreground mt-1">List services you offer with pricing and estimated duration.</p>
+            </header>
+
+            <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+              {/* Services Table with Inline Editing */}
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted">
+                    <tr className="border-b border-border">
+                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Service</th>
+                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Role</th>
+                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Price (£)</th>
+                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Duration (mins)</th>
+                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Payment</th>
+                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Details</th>
+                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {services.map((service, index) => (
+                      <tr key={index}>
+                        <td className="px-3 py-2 text-card-foreground">
+                          {service.name || 'Service name'}
+                        </td>
+                        <td className="px-3 py-2 text-card-foreground">
+                          {service.role || 'Role'}
+                        </td>
+                        <td className="px-3 py-2 text-card-foreground">
+                          {service.price ? `£${service.price}` : 'Price'}
+                        </td>
+                        <td className="px-3 py-2 text-card-foreground">
+                          {service.duration ? `${service.duration} mins` : 'Duration'}
+                        </td>
+                        <td className="px-3 py-2 text-card-foreground">
+                          <div className="flex flex-col gap-1">
+                            <div className="text-sm font-medium">
+                              Total: £{service.price}
+                            </div>
+                            <div className="text-xs text-muted-foreground">
+                              Reserve: £{service.reservationFee || '0'}
+                            </div>
+                            {parseFloat(service.reservationFee || '0') < parseFloat(service.price || '0') && (
+                              <div className="text-xs text-muted-foreground">
+                                Balance: £{((parseFloat(service.price) || 0) - (parseFloat(service.reservationFee) || 0)).toFixed(2)}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-card-foreground">
+                          {service.details || 'Details'}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex gap-2">
+                            <button
+                              onClick={() => editService(index)}
+                              className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              onClick={() => deleteService(index)}
+                              className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Add Service Form Modal */}
+              {showServiceForm && (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+                  <div className="bg-background rounded-lg border border-border p-6 w-full max-w-md mx-4">
+                    <h3 className="text-lg font-semibold mb-4">
+                      {editingServiceIndex !== null ? 'Edit Service' : 'Add New Service'}
+                    </h3>
+                    
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Service Name</label>
+                        <input
+                          type="text"
+                          value={serviceForm.name}
+                          onChange={(e) => handleServiceFormChange('name', e.target.value)}
+                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          placeholder="Enter service name"
+                        />
+                      </div>
+                      
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Role</label>
+                        <input
+                          type="text"
+                          value={serviceForm.role}
+                          onChange={(e) => handleServiceFormChange('role', e.target.value)}
+                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          placeholder="Enter role"
+                        />
+                      </div>
+                      
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Price (£)</label>
+                        <input
+                          type="number"
+                          value={serviceForm.price}
+                          onChange={(e) => handleServiceFormChange('price', e.target.value)}
+                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          placeholder="Enter price"
+                        />
+                      </div>
+                      
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Duration (minutes)</label>
+                        <input
+                          type="number"
+                          value={serviceForm.duration}
+                          onChange={(e) => handleServiceFormChange('duration', e.target.value)}
+                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          placeholder="Enter duration"
+                        />
+                      </div>
+                      
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Details</label>
+                        <textarea
+                          value={serviceForm.details}
+                          onChange={(e) => handleServiceFormChange('details', e.target.value)}
+                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          placeholder="Enter details"
+                          rows={3}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Payment Configuration Section */}
+                    <div className="border-t pt-4">
+                      <h4 className="text-sm font-medium mb-3 text-card-foreground">Payment Configuration</h4>
+                      
+                      <div className="space-y-4">
+                        <div>
+                          <label className="block text-sm font-medium mb-1 text-card-foreground">Reservation Fee</label>
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm text-muted-foreground">£</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={serviceForm.reservationFee || ''}
+                              onChange={(e) => handleServiceFormChange('reservationFee', e.target.value)}
+                              className="w-32 px-3 py-2 border border-input rounded-md bg-background"
+                              placeholder="0.00"
+                            />
+                            <span className="text-sm text-muted-foreground">to secure booking</span>
+                          </div>
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Customer pays £{serviceForm.reservationFee || '0.00'} reservation fee, remaining £{((parseFloat(serviceForm.price) || 0) - (parseFloat(serviceForm.reservationFee) || 0)).toFixed(2)} due on service day
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    
+                    <div className="flex gap-3 mt-6">
+                      <button
+                        onClick={saveService}
+                        disabled={isLoading}
+                        className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {isLoading ? 'Saving...' : (editingServiceIndex !== null ? 'Update Service' : 'Add Service')}
+                      </button>
+                      <button
+                        onClick={() => setShowServiceForm(false)}
+                        disabled={isLoading}
+                        className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-6 flex gap-3">
+                <button
+                  onClick={openServiceForm}
+                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                >
+                  Add Service
+                </button>
+              </div>
+            </div>
+
+            {/* Save & Continue Button for Services Step */}
+            <div className="mt-6">
+              <button
+                onClick={saveServices}
+                disabled={isLoading}
+                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+              >
+                {isLoading ? 'Saving...' : 'Save & Continue'}
+              </button>
+              {saveStatus === 'saved' && (
+                <div className="mt-2 text-sm text-green-600">✅ Services saved successfully</div>
+              )}
+              {saveStatus === 'error' && (
+                <div className="mt-2 text-sm text-red-600">❌ Error saving services</div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Availability Section */}
+        {currentStep === 'availability' && (
+          <section className="content max-w-6xl">
+            <header className="mb-6">
+              <h1 className="text-xl font-semibold">Step 3: Configure Availability & Booking Rules</h1>
+              <p className="text-muted-foreground mt-1">Set business hours, booking limits, holidays, staff schedules, and leaves.</p>
+            </header>
+
+            {/* Business Hours */}
+            <div className="bg-card rounded-lg border border-border p-6 md:p-8 mb-6">
+              <h3 className="text-base font-semibold mb-4 text-card-foreground">Business Hours</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted text-muted-foreground">
+                    <tr className="border-b border-border">
+                      <th className="text-left font-medium px-3 py-2">Day</th>
+                      <th className="text-left font-medium px-3 py-2">Open</th>
+                      <th className="text-left font-medium px-3 py-2">Start</th>
+                      <th className="text-left font-medium px-3 py-2">End</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {(() => {
+                      console.log('Rendering business hours:', { isLoadingData, businessHoursLength: businessHours.length, businessHours });
+                      return null;
+                    })()}
+                    {isLoadingData ? (
+                      <tr>
+                        <td colSpan={4} className="px-3 py-2 text-center text-muted-foreground">
+                          Loading business hours...
+                        </td>
+                      </tr>
+                    ) : businessHours.length > 0 ? (
+                      businessHours.map((hours, index) => (
+                        <tr key={hours.dayOfWeek}>
+                          <td className="px-3 py-2">{['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][hours.dayOfWeek]}</td>
+                          <td className="px-3 py-2">
+                            <input 
+                              type="checkbox" 
+                              checked={hours.isOpen} 
+                              onChange={(e) => {
+                                const updatedHours = [...businessHours];
+                                if (updatedHours[index]) {
+                                  updatedHours[index].isOpen = e.target.checked;
+                                  setBusinessHours(updatedHours);
+                                }
+                              }}
+                              className="h-4 w-4" 
+                            />
+                          </td>
+                          <td className="px-3 py-2">
+                            <input 
+                              type="time" 
+                              value={hours.startTime || ''} 
+                              onChange={(e) => {
+                                const updatedHours = [...businessHours];
+                                if (updatedHours[index]) {
+                                  updatedHours[index].startTime = e.target.value;
+                                  setBusinessHours(updatedHours);
+                                }
+                              }}
+                              className="rounded-lg border border-slate-300 px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500" 
+                            />
+                          </td>
+                          <td className="px-3 py-2">
+                            <input 
+                              type="time" 
+                              value={hours.endTime || ''} 
+                              onChange={(e) => {
+                                const updatedHours = [...businessHours];
+                                if (updatedHours[index]) {
+                                  updatedHours[index].endTime = e.target.value;
+                                  setBusinessHours(updatedHours);
+                                }
+                              }}
+                              className="rounded-lg border border-slate-300 px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500" 
+                            />
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={4} className="px-3 py-2 text-center text-muted-foreground">
+                          No business hours configured
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+            </div>
+            </div>
+
+            {/* Booking Limits */}
+            <div className="bg-card rounded-lg border border-border p-6 md:p-8 mb-6">
+              <h3 className="text-base font-semibold mb-4 text-card-foreground">Booking Limits</h3>
+              <div className="grid md:grid-cols-2 gap-5">
+                <div>
+                  <label className="block text-sm font-medium text-card-foreground">Earliest booking allowed</label>
+                  <div className="mt-2 flex items-center gap-2">
+                    <input 
+                      type="number" 
+                      value={bookingRules?.earliestBookingValue || 2} 
+                      min={0} 
+                      onChange={(e) => setBookingRules((prev: any) => ({ ...prev, earliestBookingValue: parseInt(e.target.value) || 0 }))}
+                      className="w-24 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" 
+                    />
+                    <select 
+                      value={bookingRules?.earliestBookingUnit || 'hours'}
+                      onChange={(e) => setBookingRules((prev: any) => ({ ...prev, earliestBookingUnit: e.target.value }))}
+                      className="rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    >
+                      <option value="hours">hours</option>
+                      <option value="days">days</option>
+                    </select>
+                    <span className="text-sm text-muted-foreground">before appointment</span>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-card-foreground">Latest booking allowed</label>
+                  <div className="mt-2 flex items-center gap-2">
+                    <input 
+                      type="number" 
+                      value={bookingRules?.latestBookingValue || 30} 
+                      min={1} 
+                      onChange={(e) => setBookingRules((prev: any) => ({ ...prev, latestBookingValue: parseInt(e.target.value) || 0 }))}
+                      className="w-24 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" 
+                    />
+                    <select 
+                      value={bookingRules?.latestBookingUnit || 'days'}
+                      onChange={(e) => setBookingRules((prev: any) => ({ ...prev, latestBookingUnit: e.target.value }))}
+                      className="rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    >
+                      <option value="days">days</option>
+                      <option value="weeks">weeks</option>
+                      <option value="months">months</option>
+                    </select>
+                    <span className="text-sm text-muted-foreground">in advance</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Special Closures & Holidays */}
+            <div className="bg-card rounded-lg border border-border p-6 md:p-8 mb-6">
+              <h3 className="text-base font-semibold mb-4 text-card-foreground">Special Closures & Holidays</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted text-muted-foreground">
+                    <tr className="border-b border-border">
+                      <th className="text-left font-medium px-3 py-2">Date</th>
+                      <th className="text-left font-medium px-3 py-2">Notes</th>
+                      <th className="text-left font-medium px-3 py-2">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {isLoadingData ? (
+                      <tr>
+                        <td colSpan={3} className="px-3 py-2 text-center text-muted-foreground">
+                          Loading holidays...
+                        </td>
+                      </tr>
+                    ) : holidays.length > 0 ? (
+                      holidays.map((holiday, index) => (
+                        <tr key={index}>
+                          <td className="px-3 py-2 text-card-foreground">{holiday.date}</td>
+                          <td className="px-3 py-2 text-card-foreground">{holiday.notes}</td>
+                          <td className="px-3 py-2">
+                            <div className="flex gap-2">
+                              <button
+                                onClick={() => editHoliday(index)}
+                                className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                onClick={() => deleteHoliday(index)}
+                                className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={3} className="px-3 py-2 text-center text-muted-foreground">
+                          No holidays configured
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              
+              <div className="mt-6">
+                <button
+                  onClick={openHolidayForm}
+                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                >
+                  + Add Holiday
+                </button>
+              </div>
+
+              {/* Holiday Form Modal */}
+              {showHolidayForm && (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+                  <div className="bg-background rounded-lg border border-border p-6 w-full max-w-md mx-4">
+                    <h3 className="text-lg font-semibold mb-4">
+                      {editingHolidayIndex !== null ? 'Edit Holiday' : 'Add New Holiday'}
+                    </h3>
+                    
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Date</label>
+                        <input
+                          type="date"
+                          value={holidayForm.date}
+                          onChange={(e) => handleHolidayFormChange('date', e.target.value)}
+                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                        />
+                      </div>
+                      
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Notes</label>
+                        <textarea
+                          value={holidayForm.notes}
+                          onChange={(e) => handleHolidayFormChange('notes', e.target.value)}
+                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          placeholder="Enter holiday description"
+                          rows={3}
+                        />
+                      </div>
+                    </div>
+                    
+                    <div className="flex gap-3 mt-6">
+                      <button
+                        onClick={saveHoliday}
+                        className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium"
+                      >
+                        {editingHolidayIndex !== null ? 'Update Holiday' : 'Add Holiday'}
+                      </button>
+                      <button
+                        onClick={() => setShowHolidayForm(false)}
+                        className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Staff Availability */}
+            <div className="bg-card rounded-lg border border-border p-6 md:p-8 mb-6">
+              <h3 className="text-base font-semibold mb-4 text-card-foreground">Staff Availability</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted text-muted-foreground">
+                    <tr className="border-b border-border">
+                      <th className="text-left font-medium px-3 py-2">Name</th>
+                      <th className="text-left font-medium px-3 py-2">Role</th>
+                      <th className="text-left font-medium px-3 py-2">Working Hours</th>
+                      <th className="text-left font-medium px-3 py-2">Breaks</th>
+                      <th className="text-left font-medium px-3 py-2">Available</th>
+                      <th className="text-left font-medium px-3 py-2">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {staff.map((member, index) => (
+                      <tr key={index}>
+                        <td className="px-3 py-2 text-card-foreground">{member.name}</td>
+                        <td className="px-3 py-2 text-card-foreground">{member.role}</td>
+                        <td className="px-3 py-2 text-card-foreground">{member.workStart}–{member.workEnd}</td>
+                        <td className="px-3 py-2 text-card-foreground">{member.breakStart && member.breakEnd ? `${member.breakStart}–${member.breakEnd}` : ''}</td>
+                        <td className="px-3 py-2">
+                          <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${
+                            member.available 
+                              ? 'bg-green-100 text-green-800' 
+                              : 'bg-red-100 text-red-800'
+                          }`}>
+                            {member.available ? 'Available' : 'Unavailable'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex gap-2">
+                            <button
+                              onClick={() => editStaff(index)}
+                              className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              onClick={() => deleteStaff(index)}
+                              className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="mt-6">
+                <button
+                  onClick={openStaffForm}
+                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                >
+                  + Add Staff
+                </button>
+              </div>
+
+              {/* Staff Form Modal */}
+              {showStaffForm && (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+                  <div className="bg-background rounded-lg border border-border p-6 w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
+                    <h3 className="text-lg font-semibold mb-4">
+                      {editingStaffIndex !== null ? 'Edit Staff Member' : 'Add New Staff Member'}
+                    </h3>
+                    
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium mb-1">Name</label>
+                          <input
+                            type="text"
+                            value={staffForm.name}
+                            onChange={(e) => handleStaffFormChange('name', e.target.value)}
+                            className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                            placeholder="Enter staff name"
+                          />
+                        </div>
+                        
+                        <div>
+                          <label className="block text-sm font-medium mb-1">Role</label>
+                          <select
+                            value={staffForm.role}
+                            onChange={(e) => handleStaffFormChange('role', e.target.value)}
+                            className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          >
+                            <option value="">Select Role</option>
+                            <option value="Hairdresser">Hairdresser</option>
+                            <option value="Barber">Barber</option>
+                            <option value="Optician">Optician</option>
+                            <option value="Receptionist">Receptionist</option>
+                            <option value="Manager">Manager</option>
+                          </select>
+                        </div>
+                      </div>
+                      
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Working Hours</label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="time"
+                            value={staffForm.workStart}
+                            onChange={(e) => handleStaffFormChange('workStart', e.target.value)}
+                            className="flex-1 px-3 py-2 border border-input rounded-md bg-background"
+                          />
+                          <span className="text-muted-foreground">to</span>
+                          <input
+                            type="time"
+                            value={staffForm.workEnd}
+                            onChange={(e) => handleStaffFormChange('workEnd', e.target.value)}
+                            className="flex-1 px-3 py-2 border border-input rounded-md bg-background"
+                          />
+                        </div>
+                      </div>
+                      
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Break Hours</label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="time"
+                            value={staffForm.breakStart}
+                            onChange={(e) => handleStaffFormChange('breakStart', e.target.value)}
+                            className="flex-1 px-3 py-2 border border-input rounded-md bg-background"
+                          />
+                          <span className="text-muted-foreground">to</span>
+                          <input
+                            type="time"
+                            value={staffForm.breakEnd}
+                            onChange={(e) => handleStaffFormChange('breakEnd', e.target.value)}
+                            className="flex-1 px-3 py-2 border border-input rounded-md bg-background"
+                          />
+                        </div>
+                      </div>
+                      
+                      <div>
+                        <label className="flex items-center gap-2 text-sm font-medium">
+                          <input
+                            type="checkbox"
+                            checked={staffForm.available}
+                            onChange={(e) => handleStaffFormChange('available', e.target.checked)}
+                            className="h-4 w-4 rounded border-input"
+                          />
+                          Available for bookings
+                        </label>
+                      </div>
+                    </div>
+                    
+                    <div className="flex gap-3 mt-6">
+                      <button
+                        onClick={saveStaffForm}
+                        className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium"
+                      >
+                        {editingStaffIndex !== null ? 'Update Staff' : 'Add Staff'}
+                      </button>
+                      <button
+                        onClick={() => setShowStaffForm(false)}
+                        className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Staff Leave & Time Off */}
+            <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+              <h3 className="text-base font-semibold mb-4 text-card-foreground">Staff Leave & Time Off</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted text-muted-foreground">
+                    <tr className="border-b border-border">
+                      <th className="text-left font-medium px-3 py-2">Staff</th>
+                      <th className="text-left font-medium px-3 py-2">Start Date</th>
+                      <th className="text-left font-medium px-3 py-2">End Date</th>
+                      <th className="text-left font-medium px-3 py-2">Notes</th>
+                      <th className="text-left font-medium px-3 py-2">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {leaves.map((leave, index) => (
+                      <tr key={index}>
+                        <td className="px-3 py-2 text-card-foreground">{leave.staff}</td>
+                        <td className="px-3 py-2 text-card-foreground">{leave.startDate}</td>
+                        <td className="px-3 py-2 text-card-foreground">{leave.endDate}</td>
+                        <td className="px-3 py-2 text-card-foreground">{leave.notes}</td>
+                        <td className="px-3 py-2">
+                          <div className="flex gap-2">
+                            <button
+                              onClick={() => editLeave(index)}
+                              className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              onClick={() => deleteLeave(index)}
+                              className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="mt-6">
+                <button
+                  onClick={openLeaveForm}
+                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                >
+                  + Add Leave
+                </button>
+              </div>
+
+              {/* Leave Form Modal */}
+              {showLeaveForm && (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+                  <div className="bg-background rounded-lg border border-border p-6 w-full max-w-md mx-4">
+                    <h3 className="text-lg font-semibold mb-4">
+                      {editingLeaveIndex !== null ? 'Edit Leave' : 'Add New Leave'}
+                    </h3>
+                    
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Staff Member</label>
+                        <select
+                          value={leaveForm.staff}
+                          onChange={(e) => handleLeaveFormChange('staff', e.target.value)}
+                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                        >
+                          <option value="">Select Staff Member</option>
+                          {staff.map((member, index) => (
+                            <option key={index} value={member.name}>
+                              {member.name} ({member.role})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium mb-1">Start Date</label>
+                          <input
+                            type="date"
+                            value={leaveForm.startDate}
+                            onChange={(e) => handleLeaveFormChange('startDate', e.target.value)}
+                            className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          />
+                        </div>
+                        
+                        <div>
+                          <label className="block text-sm font-medium mb-1">End Date</label>
+                          <input
+                            type="date"
+                            value={leaveForm.endDate}
+                            onChange={(e) => handleLeaveFormChange('endDate', e.target.value)}
+                            className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          />
+                        </div>
+                      </div>
+                      
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Notes</label>
+                        <textarea
+                          value={leaveForm.notes}
+                          onChange={(e) => handleLeaveFormChange('notes', e.target.value)}
+                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          placeholder="Enter leave reason or notes"
+                          rows={3}
+                        />
+                      </div>
+                    </div>
+                    
+                    <div className="flex gap-3 mt-6">
+                      <button
+                        onClick={saveLeaveForm}
+                        className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium"
+                      >
+                        {editingLeaveIndex !== null ? 'Update Leave' : 'Add Leave'}
+                      </button>
+                      <button
+                        onClick={() => setShowLeaveForm(false)}
+                        className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Cancellation Rules */}
+            <div className="bg-card rounded-lg border border-border p-6 md:p-8 mb-6">
+              <h3 className="text-base font-semibold mb-2 text-card-foreground">📅 Cancellation Rules</h3>
+              <p className="text-sm text-muted-foreground mb-4">Define how and when customers can cancel appointments.</p>
+              <div className="space-y-6">
+                {/* Policy Type */}
+                <div>
+                  <label className="block text-sm font-medium text-card-foreground mb-3">Default Policy</label>
+                  <div className="space-y-3">
+                    <label className="flex items-center space-x-3 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="cancellationPolicy"
+                        value="free"
+                        checked={cancellationRules?.policy === 'free'}
+                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, policy: e.target.value }))}
+                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                      />
+                      <span className="text-sm text-card-foreground">Free cancellation</span>
+                    </label>
+                    <label className="flex items-center space-x-3 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="cancellationPolicy"
+                        value="partial"
+                        checked={cancellationRules?.policy === 'partial'}
+                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, policy: e.target.value }))}
+                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                      />
+                      <span className="text-sm text-card-foreground">Partial refund</span>
+                    </label>
+                    <label className="flex items-center space-x-3 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="cancellationPolicy"
+                        value="none"
+                        checked={cancellationRules?.policy === 'none'}
+                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, policy: e.target.value }))}
+                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                      />
+                      <span className="text-sm text-card-foreground">No refund</span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Time Limit */}
+                <div>
+                  <label className="block text-sm font-medium text-card-foreground mb-2">🕒 Time Limits</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      value={cancellationRules?.timeLimit || 24}
+                      min={0}
+                      max={168}
+                      onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, timeLimit: parseInt(e.target.value) || 0 }))}
+                      className="w-20 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    />
+                    <span className="text-sm text-muted-foreground">hours before appointment</span>
+                  </div>
+                </div>
+
+                {/* Refund Percentage - Only show if partial refund is selected */}
+                {cancellationRules?.policy === 'partial' && (
+                  <div>
+                    <label className="block text-sm font-medium text-card-foreground mb-2">💸 Refund Amount</label>
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="range"
+                        min="0"
+                        max="100"
+                        value={cancellationRules?.refundPercentage || 50}
+                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, refundPercentage: parseInt(e.target.value) }))}
+                        className="flex-1 h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
+                      />
+                      <span className="text-sm font-medium text-card-foreground min-w-[3rem]">
+                        {cancellationRules?.refundPercentage || 50}%
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      of reservation fee will be refunded
+                    </p>
+                  </div>
+                )}
+
+                {/* Rescheduling Rules */}
+                <div>
+                  <label className="block text-sm font-medium text-card-foreground mb-2">🔁 Rescheduling Policy</label>
+                  <p className="text-sm text-muted-foreground mb-3">Set how close to the appointment customers can change their time.</p>
+                  <div className="space-y-3">
+                    <label className="flex items-center space-x-3 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="reschedulingPolicy"
+                        value="allowed"
+                        checked={cancellationRules?.reschedulingPolicy === 'allowed'}
+                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, reschedulingPolicy: e.target.value }))}
+                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                      />
+                      <span className="text-sm text-card-foreground">Always allowed</span>
+                    </label>
+                    <label className="flex items-center space-x-3 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="reschedulingPolicy"
+                        value="timeLimit"
+                        checked={cancellationRules?.reschedulingPolicy === 'timeLimit'}
+                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, reschedulingPolicy: e.target.value }))}
+                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                      />
+                      <span className="text-sm text-card-foreground">Allowed until X hours before appointment</span>
+                    </label>
+                    <label className="flex items-center space-x-3 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="reschedulingPolicy"
+                        value="notAllowed"
+                        checked={cancellationRules?.reschedulingPolicy === 'notAllowed'}
+                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, reschedulingPolicy: e.target.value }))}
+                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                      />
+                      <span className="text-sm text-card-foreground">Disallowed within X hours of appointment</span>
+                    </label>
+                  </div>
+
+                  {/* Rescheduling Time Limit - Only show if timeLimit or notAllowed is selected */}
+                  {(cancellationRules?.reschedulingPolicy === 'timeLimit' || cancellationRules?.reschedulingPolicy === 'notAllowed') && (
+                    <div className="mt-4">
+                      <label className="block text-sm font-medium text-card-foreground mb-2">🕒 Time Limits</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          value={cancellationRules?.reschedulingTimeLimit || 4}
+                          min={1}
+                          max={168}
+                          onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, reschedulingTimeLimit: parseInt(e.target.value) || 1 }))}
+                          className="w-20 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                        />
+                        <span className="text-sm text-muted-foreground">hours before appointment</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Policy Summary */}
+                <div className="bg-muted/50 rounded-lg p-4">
+                  <h4 className="text-sm font-medium text-card-foreground mb-2">Policy Summary</h4>
+                  <div className="space-y-2">
+                    <p className="text-sm text-muted-foreground">
+                      <strong>Cancellation:</strong> {
+                        cancellationRules?.policy === 'free' && `Customers can cancel for free up to ${cancellationRules?.timeLimit || 24} hours before the appointment.`
+                      }
+                      {cancellationRules?.policy === 'partial' && `Customers will receive ${cancellationRules?.refundPercentage || 50}% refund of their reservation fee if they cancel within ${cancellationRules?.timeLimit || 24} hours of the appointment.`}
+                      {cancellationRules?.policy === 'none' && `No refunds will be given for cancellations within ${cancellationRules?.timeLimit || 24} hours of the appointment.`}
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      <strong>Rescheduling:</strong> {
+                        cancellationRules?.reschedulingPolicy === 'allowed' && 'Customers can change their appointment time anytime.'
+                      }
+                      {cancellationRules?.reschedulingPolicy === 'timeLimit' && `Customers can change their appointment time up to ${cancellationRules?.reschedulingTimeLimit || 4} hours before it starts.`}
+                      {cancellationRules?.reschedulingPolicy === 'notAllowed' && `Customers cannot change their appointment time within ${cancellationRules?.reschedulingTimeLimit || 4} hours of it starting.`}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Save & Continue Button for Availability Step */}
+            <div className="mt-6">
+              <button
+                onClick={saveAvailability}
+                disabled={isLoading}
+                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+              >
+                {isLoading ? 'Saving...' : 'Save & Continue'}
+              </button>
+              {saveStatus === 'saved' && (
+                <div className="mt-2 text-sm text-green-600">✅ Availability saved successfully</div>
+              )}
+              {saveStatus === 'error' && (
+                <div className="mt-2 text-sm text-red-600">❌ Error saving availability</div>
+              )}
+            </div>
+          </section>
+        )}
+
+
+        {/* Payments Section */}
+        {currentStep === 'payments' && (
+          <section className="content max-w-4xl">
+            <header className="mb-6">
+              <h1 className="text-xl font-semibold text-foreground">Step 4: Choose Your Plan</h1>
+              <p className="text-muted-foreground mt-1">Select a plan that best fits your business needs.</p>
+              
+            </header>
+
+            {/* Plan Selection Section */}
+            <div className="mb-8">
+              <h3 className="text-lg font-semibold text-foreground mb-4">Choose Your Plan</h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                {/* Basic Plan */}
+                <div 
+                  onClick={() => setSelectedPlan('basic')}
+                  className={`relative border-2 rounded-lg p-6 cursor-pointer transition-all ${
+                    selectedPlan === 'basic' 
+                      ? 'border-primary bg-primary/5' 
+                      : 'border-border hover:border-primary/50'
+                  }`}
+                >
+                  <div className="text-center">
+                    <h4 className="text-xl font-semibold text-foreground">Basic</h4>
+                    <div className="mt-2">
+                      <span className="text-3xl font-bold text-foreground">£19</span>
+                      <span className="text-muted-foreground">/month</span>
+                </div>
+                    <ul className="mt-4 space-y-2 text-sm text-muted-foreground">
+                      <li>• Up to 50 bookings/month</li>
+                      <li>• Basic support</li>
+                      <li>• Standard features</li>
+                      <li>• Email notifications</li>
+                    </ul>
+                    <div
+                      className={`mt-6 w-full py-2 px-4 rounded-md text-sm font-medium transition-colors ${
+                        selectedPlan === 'basic'
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-muted text-muted-foreground'
+                      }`}
+                    >
+                      {selectedPlan === 'basic' ? 'Selected' : 'Select Plan'}
+                </div>
+              </div>
+            </div>
+
+                {/* Professional Plan */}
+                <div 
+                  onClick={() => setSelectedPlan('professional')}
+                  className={`relative border-2 rounded-lg p-6 cursor-pointer transition-all ${
+                    selectedPlan === 'professional' 
+                      ? 'border-primary bg-primary/5' 
+                      : 'border-border hover:border-primary/50'
+                  }`}
+                >
+                  <div className="text-center">
+                    <h4 className="text-xl font-semibold text-foreground">Professional</h4>
+                    <div className="mt-2">
+                      <span className="text-3xl font-bold text-foreground">£49</span>
+                      <span className="text-muted-foreground">/month</span>
+                    </div>
+                    <ul className="mt-4 space-y-2 text-sm text-muted-foreground">
+                      <li>• Up to 200 bookings/month</li>
+                      <li>• Priority support</li>
+                      <li>• Advanced features</li>
+                      <li>• SMS + Email notifications</li>
+                    </ul>
+                    <div
+                      className={`mt-6 w-full py-2 px-4 rounded-md text-sm font-medium transition-colors ${
+                        selectedPlan === 'professional'
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-muted text-muted-foreground'
+                      }`}
+                    >
+                      {selectedPlan === 'professional' ? 'Selected' : 'Select Plan'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Premium Plan */}
+                <div 
+                  onClick={() => setSelectedPlan('premium')}
+                  className={`relative border-2 rounded-lg p-6 cursor-pointer transition-all ${
+                    selectedPlan === 'premium' 
+                      ? 'border-primary bg-primary/5' 
+                      : 'border-border hover:border-primary/50'
+                  }`}
+                >
+                  <div className="text-center">
+                    <h4 className="text-xl font-semibold text-foreground">Premium</h4>
+                    <div className="mt-2">
+                      <span className="text-3xl font-bold text-foreground">£99</span>
+                      <span className="text-muted-foreground">/month</span>
+                    </div>
+                    <ul className="mt-4 space-y-2 text-sm text-muted-foreground">
+                      <li>• Unlimited bookings</li>
+                      <li>• White-label solution</li>
+                      <li>• Custom features</li>
+                      <li>• Dedicated support</li>
+                    </ul>
+                    <div
+                      className={`mt-6 w-full py-2 px-4 rounded-md text-sm font-medium transition-colors ${
+                        selectedPlan === 'premium'
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-muted text-muted-foreground'
+                      }`}
+                    >
+                      {selectedPlan === 'premium' ? 'Selected' : 'Select Plan'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+
+
+
+            {/* Save & Continue Button for Payments Step */}
+            <div className="mt-6">
+              <button 
+                onClick={handlePaymentSubmit}
+                disabled={isLoading || !selectedPlan}
+                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+              >
+                {isLoading ? 'Processing...' : 'Select Plan & Continue'}
+              </button>
+              {saveStatus === 'saved' && (
+                <div className="mt-2 text-sm text-green-600">✅ Payment settings saved successfully</div>
+              )}
+              {saveStatus === 'error' && (
+                <div className="mt-2 text-sm text-red-600">❌ Error saving payment settings</div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Onboard Section */}
+        {currentStep === 'onboard' && (
+          <section className="content max-w-4xl">
+            <header className="mb-6">
+              <h1 className="text-xl font-semibold text-foreground">Step 5: Complete Account Setup</h1>
+              <p className="text-muted-foreground mt-1">Finish setting up your payment processing to start accepting payments from customers.</p>
+            </header>
+
+            {showEmbeddedOnboarding && stripeAccountId ? (
+              <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+                <div className="mb-4">
+                  <h2 className="text-xl font-semibold text-foreground mb-2">Complete Your Account Setup</h2>
+                  <p className="text-muted-foreground">Please fill in your business details to start accepting payments.</p>
+                </div>
+                
+                {accountStatus && (
+                  <div className="mb-4 p-4 bg-blue-50 border border-blue-200 rounded-lg">
+                    <h3 className="font-semibold text-blue-900 mb-2">Account Status</h3>
+                    <p className="text-blue-800 mb-2">{accountStatus.message}</p>
+                    <div className="text-sm text-blue-700">
+                      <p>Details Submitted: {accountStatus.details.details_submitted ? '✅' : '❌'}</p>
+                      <p>Charges Enabled: {accountStatus.details.charges_enabled ? '✅' : '❌'}</p>
+                      <p>Payouts Enabled: {accountStatus.details.payouts_enabled ? '✅' : '❌'}</p>
+                    </div>
+                  </div>
+                )}
+                
+                <StripeEmbeddedOnboarding
+                  clientSecret={stripeClientSecret}
+                  accountId={stripeAccountId}
+                  onComplete={handleOnboardingComplete}
+                  onError={handleOnboardingError}
+                />
+                
+                {stripeAccountId && (
+                  <div className="mt-4">
+                    <button
+                      onClick={() => checkAccountStatus(stripeAccountId)}
+                      disabled={checkingStatus}
+                      className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      {checkingStatus ? 'Checking...' : 'Check Account Status'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+                <div className="text-center">
+                  <div className="mb-6">
+                    <div className="inline-flex items-center justify-center w-16 h-16 bg-green-100 rounded-full mb-4">
+                      <svg className="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                      </svg>
+                    </div>
+                    <h2 className="text-2xl font-bold text-foreground mb-2">Payment Successful 🎉</h2>
+                    <p className="text-muted-foreground">Your subscription has been activated. Now let's complete your account setup to start accepting payments.</p>
+                  </div>
+
+                  <div className="bg-muted/50 rounded-lg p-4 mb-6">
+                    <h3 className="font-semibold text-foreground mb-2">Next Steps:</h3>
+                    <ul className="text-sm text-muted-foreground space-y-1">
+                      <li>• Complete Stripe Connect onboarding</li>
+                      <li>• Verify your business information</li>
+                      <li>• Set up your payout schedule</li>
+                      <li>• Start accepting payments from customers</li>
+                    </ul>
+                  </div>
+
+                  <button 
+                    onClick={handleStripeConnect}
+                    disabled={isLoading}
+                    className="w-full md:w-auto px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  >
+                    {isLoading ? (
+                      <div className="flex items-center justify-center space-x-2">
+                        <div className="w-4 h-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin"></div>
+                        <span>Starting Setup...</span>
+                      </div>
+                    ) : (
+                      'Finish Account Setup'
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Success Section */}
+        {currentStep === 'success' && (
+          <section className="content max-w-4xl">
+            <header className="mb-6">
+              <h1 className="text-xl font-semibold text-foreground">Step 6: Account Setup Complete! 🎉</h1>
+              <p className="text-muted-foreground mt-1">Congratulations! Your account is fully set up and ready to start accepting payments.</p>
+            </header>
+
+            {/* Check for successful payment */}
+            {typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('session_id') && (
+              <div className="bg-green-50 border border-green-200 rounded-lg p-4 mb-6">
+                <div className="flex items-center">
+                  <svg className="w-5 h-5 text-green-600 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                  </svg>
+                  <h3 className="font-semibold text-green-800">Payment Successful!</h3>
+                </div>
+                <p className="text-green-700 mt-1">Your subscription has been activated. You can now start using all premium features.</p>
+              </div>
+            )}
+
+            <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+              <div className="text-center">
+                <div className="mb-6">
+                  <div className="inline-flex items-center justify-center w-20 h-20 bg-green-100 rounded-full mb-4">
+                    <svg className="w-10 h-10 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                  </div>
+                  <h2 className="text-3xl font-bold text-foreground mb-2">All Set! 🚀</h2>
+                  <p className="text-muted-foreground text-lg">Your payment processing is now active and ready to accept customer payments.</p>
+                </div>
+
+                <div className="bg-muted/50 rounded-lg p-6 mb-6">
+                  <h3 className="font-semibold text-foreground mb-4">What's Next?</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-muted-foreground">
+                    <div className="flex items-center space-x-2">
+                      <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                      <span>Payment processing enabled</span>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                      <span>Stripe Connect activated</span>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                      <span>Bank account verified</span>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                      <span>Ready to accept payments</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-4">
+                    <div className="flex items-start space-x-3">
+                      <div className="flex-shrink-0">
+                        <svg className="w-5 h-5 text-blue-600 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
+                          <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd" />
+                        </svg>
+                </div>
+                <div>
+                        <h4 className="text-sm font-medium text-blue-800">One Final Step</h4>
+                        <p className="text-sm text-blue-700 mt-1">
+                          Complete your business profile by setting up your FAQ responses. This helps customers understand your services and policies.
+                        </p>
+                </div>
+              </div>
+            </div>
+
+              <button 
+                    onClick={() => setCurrentStep('faq')}
+                    className="w-full md:w-auto px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors"
+              >
+                    Complete FAQ Setup →
+              </button>
+                  
+                  <div className="text-sm text-muted-foreground">
+                    <p>You can now start accepting payments from your customers!</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* FAQs Section */}
+        {currentStep === 'faq' && (
+          <section className="content max-w-5xl">
+            <header className="mb-6">
+              <h1 className="text-xl font-semibold text-foreground">Step 7: FAQ Setup</h1>
+              <p className="text-muted-foreground mt-1">Answer common customer questions below. We've grouped them into categories. You can also add your own at the bottom.</p>
+            </header>
+
+            {isLoadingData ? (
+              <div className="bg-card rounded-lg border border-border p-8 text-center">
+                <p className="text-muted-foreground">Loading FAQ templates...</p>
+              </div>
+            ) : (
+              <>
+                <div className="bg-card rounded-lg border border-border p-2 md:p-4">
+                  {/* Dynamically render FAQ categories */}
+                  {['general', 'payments', 'services', 'policies'].map((category) => {
+                    const categoryTemplates = faqTemplates.filter((t: any) => t.category === category);
+                    if (categoryTemplates.length === 0) return null;
+
+                    return (
+                      <div key={category} className="accordion rounded-xl ring-1 ring-border overflow-hidden mb-3 last:mb-0">
+                        <button 
+                          type="button" 
+                          className="accordion-trigger w-full flex items-center justify-between bg-muted px-4 py-3 text-left font-semibold hover:bg-accent hover:text-accent-foreground capitalize" 
+                          aria-expanded={expandedFAQs[category] || false}
+                          onClick={() => toggleFAQ(category)}
+                        >
+                          {category} <span className="ml-3 select-none">{expandedFAQs[category] ? '−' : '+'}</span>
+                        </button>
+                        <div className={`accordion-panel border-t border-border ${expandedFAQs[category] ? 'block' : 'hidden'}`}>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-sm">
+                              <tbody className="divide-y divide-border">
+                                {categoryTemplates.map((template: any) => (
+                                  <tr key={template.id}>
+                                    <td className="w-[45%] px-3 py-2">{template.question}</td>
+                                    <td className="px-3 py-2">
+                                      <textarea 
+                                        rows={2} 
+                                        placeholder={template.placeholderHint || 'Enter your answer...'}
+                                        value={faqAnswers[template.id] || ''}
+                                        onChange={(e) => {
+                                          setFaqAnswers(prev => ({
+                                            ...prev,
+                                            [template.id]: e.target.value
+                                          }));
+                                        }}
+                                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                                      ></textarea>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Custom FAQs */}
+                <div className="bg-card rounded-lg border border-border p-6 md:p-8 mt-6">
+                  <h3 className="text-base font-semibold mb-4 text-card-foreground">Your Own FAQs</h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-muted text-muted-foreground">
+                        <tr className="border-b border-border">
+                          <th className="text-left font-medium px-3 py-2">Question</th>
+                          <th className="text-left font-medium px-3 py-2">Answer</th>
+                          <th className="text-left font-medium px-3 py-2">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {customFAQs.map((faq, index) => (
+                          <tr key={index}>
+                            <td className="px-3 py-2">
+                              <input 
+                                type="text" 
+                                placeholder="Enter your question..." 
+                                value={faq.question}
+                                onChange={(e) => {
+                                  const updated = [...customFAQs];
+                                  if (updated[index]) {
+                                    updated[index].question = e.target.value;
+                                    setCustomFAQs(updated);
+                                  }
+                                }}
+                                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" 
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <textarea 
+                                rows={2} 
+                                placeholder="Enter your answer..." 
+                                value={faq.answer}
+                                onChange={(e) => {
+                                  const updated = [...customFAQs];
+                                  if (updated[index]) {
+                                    updated[index].answer = e.target.value;
+                                    setCustomFAQs(updated);
+                                  }
+                                }}
+                                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                              ></textarea>
+                            </td>
+                            <td className="px-3 py-2">
+                              <button
+                                onClick={() => deleteRow(index, 'faqs')}
+                                className="text-xs rounded-md bg-destructive text-destructive-foreground px-2 py-1 hover:bg-destructive/90"
+                              >
+                                Delete
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="mt-4 flex flex-wrap gap-3">
+                    <button
+                      onClick={addFAQ}
+                      className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                    >
+                      + Add Question
+                    </button>
+                    <button 
+                      onClick={saveFAQs}
+                      disabled={isLoading}
+                      className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2"
+                    >
+                      {isLoading ? 'Saving...' : 'Save FAQs'}
+                    </button>
+                  </div>
+                  {saveStatus === 'saved' && (
+                    <div className="mt-2 text-sm text-green-600">✅ FAQs saved successfully</div>
+                  )}
+                  {saveStatus === 'error' && (
+                    <div className="mt-2 text-sm text-red-600">❌ Error saving FAQs</div>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+      </main>
+    </div>
   );
 };
 

@@ -1,0 +1,152 @@
+-- Migration for MySQL database initialization
+-- This creates all the necessary tables for the onboarding system
+
+-- Create organizations table
+CREATE TABLE IF NOT EXISTS `organizations` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `user_id` varchar(255) NOT NULL,
+  `business_type` varchar(20),
+  `business_name` varchar(255) NOT NULL,
+  `first_name` varchar(100),
+  `last_name` varchar(100),
+  `business_category` varchar(100),
+  `business_address` text,
+  `business_phone` varchar(50),
+  `business_about` text,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `user_id` (`user_id`)
+);
+
+-- Create services table
+CREATE TABLE IF NOT EXISTS `services` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `role` varchar(100) NOT NULL,
+  `price` decimal(10,2) NOT NULL,
+  `duration_minutes` int NOT NULL,
+  `details` text,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `organization_id` (`organization_id`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);
+
+-- Create business_hours table
+CREATE TABLE IF NOT EXISTS `business_hours` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `day_of_week` int NOT NULL,
+  `is_open` boolean DEFAULT true NOT NULL,
+  `start_time` time,
+  `end_time` time,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `organization_day_unique` (`organization_id`, `day_of_week`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);
+
+-- Create booking_rules table
+CREATE TABLE IF NOT EXISTS `booking_rules` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `earliest_booking_value` int NOT NULL,
+  `earliest_booking_unit` varchar(20) NOT NULL,
+  `latest_booking_value` int NOT NULL,
+  `latest_booking_unit` varchar(20) NOT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `organization_booking_rules_unique` (`organization_id`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);
+
+-- Create holidays table
+CREATE TABLE IF NOT EXISTS `holidays` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `date` varchar(50) NOT NULL,
+  `notes` text,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);
+
+-- Create staff table
+CREATE TABLE IF NOT EXISTS `staff` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `role` varchar(100) NOT NULL,
+  `work_start_time` time,
+  `work_end_time` time,
+  `break_start_time` time,
+  `break_end_time` time,
+  `is_available` boolean DEFAULT true NOT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);
+
+-- Create staff_leave table
+CREATE TABLE IF NOT EXISTS `staff_leave` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `staff_id` int NOT NULL,
+  `start_date` varchar(50) NOT NULL,
+  `end_date` varchar(50) NOT NULL,
+  `notes` text,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  FOREIGN KEY (`staff_id`) REFERENCES `staff`(`id`) ON DELETE CASCADE
+);
+
+-- Create whatsapp_integrations table
+CREATE TABLE IF NOT EXISTS `whatsapp_integrations` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `phone_number` varchar(50),
+  `integration_type` varchar(50) NOT NULL,
+  `is_active` boolean DEFAULT false NOT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `organization_whatsapp_unique` (`organization_id`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);
+
+-- Create payment_settings table
+CREATE TABLE IF NOT EXISTS `payment_settings` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `provider` varchar(50) NOT NULL,
+  `bank_account` varchar(255),
+  `is_active` boolean DEFAULT false NOT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `organization_payment_unique` (`organization_id`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);
+
+-- Create cancellation_rules table
+CREATE TABLE IF NOT EXISTS `cancellation_rules` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `policy` varchar(20) NOT NULL,
+  `time_limit` int NOT NULL,
+  `refund_percentage` int NOT NULL,
+  `rescheduling_policy` varchar(20) NOT NULL,
+  `rescheduling_time_limit` int NOT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `organization_cancellation_rules_unique` (`organization_id`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);

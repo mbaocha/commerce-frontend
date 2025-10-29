@@ -1,0 +1,234 @@
+'use server';
+
+import { auth } from '@clerk/nextjs/server';
+import { eq } from 'drizzle-orm';
+
+import { db } from '@/libs/DB';
+import { organizationsSchema, businessHoursSchema, bookingRulesSchema, holidaysSchema } from '@/models/Schema';
+import { defaultConfig } from '@/config/defaults';
+
+// Function to initialize default data for a new organization
+async function initializeDefaultData(organizationId: number, businessCategory: string) {
+  try {
+    // Create default business hours
+    await db.insert(businessHoursSchema).values(
+      defaultConfig.businessHours.map(hours => ({
+        organizationId,
+        dayOfWeek: hours.dayOfWeek,
+        isOpen: hours.isOpen,
+        startTime: hours.startTime,
+        endTime: hours.endTime,
+      }))
+    );
+
+    // Create default booking rules
+    await db.insert(bookingRulesSchema).values({
+      organizationId,
+      earliestBookingValue: defaultConfig.bookingRules.earliestBookingValue,
+      earliestBookingUnit: defaultConfig.bookingRules.earliestBookingUnit,
+      latestBookingValue: defaultConfig.bookingRules.latestBookingValue,
+      latestBookingUnit: defaultConfig.bookingRules.latestBookingUnit,
+    });
+
+    // Create default holidays
+    await db.insert(holidaysSchema).values(
+      defaultConfig.holidays.map(holiday => ({
+        organizationId,
+        date: holiday.date,
+        notes: holiday.notes,
+      }))
+    );
+
+    console.log(`Initialized default data for organization ${organizationId} with business type: ${businessCategory}`);
+  } catch (error) {
+    console.error('Error initializing default data:', error);
+    // Don't throw error here as organization creation should still succeed
+  }
+}
+
+// Helper function to check if user already has default data
+async function checkIfUserHasDefaultData(organizationId: number) {
+  try {
+    // Check if business hours exist for this organization
+    const businessHours = await db
+      .select()
+      .from(businessHoursSchema)
+      .where(eq(businessHoursSchema.organizationId, organizationId))
+      .limit(1);
+    
+    // Check if holidays exist for this organization
+    const holidays = await db
+      .select()
+      .from(holidaysSchema)
+      .where(eq(holidaysSchema.organizationId, organizationId))
+      .limit(1);
+    
+    // Return true only if both business hours and holidays exist
+    return businessHours.length > 0 && holidays.length > 0;
+  } catch (error) {
+    console.error('Error checking default data:', error);
+    return false; // If error, assume no default data exists
+  }
+}
+
+export async function saveOrganization(formData: FormData) {
+  console.log('saveOrganization server action called');
+  try {
+    const { userId } = await auth();
+    if (!userId) {
+      throw new Error('Unauthorized');
+    }
+
+    const businessType = formData.get('businessType') as string;
+    const businessName = formData.get('businessName') as string;
+    const firstName = formData.get('firstName') as string;
+    const lastName = formData.get('lastName') as string;
+    const businessCategory = formData.get('businessCategory') as string;
+    const businessAddress = formData.get('businessAddress') as string;
+    const businessPhone = formData.get('businessPhone') as string;
+    const businessAbout = formData.get('businessAbout') as string;
+
+    console.log('Received organization data:', {
+      businessType,
+      businessName,
+      firstName,
+      lastName,
+      businessCategory,
+      businessAddress,
+      businessPhone,
+      businessAbout,
+    });
+
+    // Clear fields based on business type selection
+    // If individual/sole trader: clear company/business name
+    // If company/business: clear first name and last name
+    let clearedBusinessName = businessName;
+    let clearedFirstName = firstName;
+    let clearedLastName = lastName;
+    
+    if (businessType === 'individual') {
+      // Clear business name when switching to individual
+      clearedBusinessName = '';
+      console.log('Clearing business name (switched to individual)');
+    } else if (businessType === 'company') {
+      // Clear first and last name when switching to company
+      clearedFirstName = '';
+      clearedLastName = '';
+      console.log('Clearing first and last name (switched to company)');
+    }
+
+    // Check if organization already exists
+    const existingOrg = await db
+      .select()
+      .from(organizationsSchema)
+      .where(eq(organizationsSchema.userId, userId))
+      .limit(1);
+
+    if (existingOrg.length > 0) {
+      // Update existing organization
+      await db
+        .update(organizationsSchema)
+        .set({
+          businessType,
+          businessName: clearedBusinessName,
+          firstName: clearedFirstName,
+          lastName: clearedLastName,
+          businessCategory,
+          businessAddress,
+          businessPhone,
+          businessAbout,
+          updatedAt: new Date(),
+        })
+        .where(eq(organizationsSchema.userId, userId));
+
+      console.log('Updated organization successfully');
+
+      // Check if this existing user needs default data initialization
+      if (existingOrg.length > 0 && existingOrg[0]) {
+        const hasDefaultData = await checkIfUserHasDefaultData(existingOrg[0].id);
+        if (!hasDefaultData) {
+          console.log('Initializing default data for existing user');
+          await initializeDefaultData(existingOrg[0].id, businessCategory);
+        }
+      }
+    } else {
+      // Create new organization
+      await db
+        .insert(organizationsSchema)
+        .values({
+          userId,
+          businessType,
+          businessName: clearedBusinessName,
+          firstName: clearedFirstName,
+          lastName: clearedLastName,
+          businessCategory,
+          businessAddress,
+          businessPhone,
+          businessAbout,
+        });
+
+      console.log('Created organization successfully');
+
+      // Get the created organization to initialize default data
+      const [newOrg] = await db
+        .select()
+        .from(organizationsSchema)
+        .where(eq(organizationsSchema.userId, userId))
+        .limit(1);
+
+      // Initialize default data for new organization
+      if (newOrg) {
+        await initializeDefaultData(newOrg.id, businessCategory);
+      }
+    }
+
+    return {
+      success: true,
+      message: 'Organization data saved successfully',
+      data: {
+        businessType,
+        businessName: clearedBusinessName,
+        firstName: clearedFirstName,
+        lastName: clearedLastName,
+        businessCategory,
+        businessAddress,
+        businessPhone,
+        businessAbout,
+      }
+    };
+  } catch (error) {
+    console.error('Error saving organization:', error);
+    return {
+      success: false,
+      error: 'Failed to save organization data'
+    };
+  }
+}
+
+export async function loadOrganization() {
+  console.log('loadOrganization server action called');
+  try {
+    const { userId } = await auth();
+    if (!userId) {
+      throw new Error('Unauthorized');
+    }
+
+    const [organization] = await db
+      .select()
+      .from(organizationsSchema)
+      .where(eq(organizationsSchema.userId, userId))
+      .limit(1);
+
+    console.log('loadOrganization result:', { success: true, data: organization || null });
+    return {
+      success: true,
+      data: organization || null
+    };
+  } catch (error) {
+    console.error('Error loading organization:', error);
+    return {
+      success: false,
+      error: 'Failed to load organization data'
+    };
+  }
+}

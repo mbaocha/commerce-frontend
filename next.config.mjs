@@ -26,6 +26,32 @@ export default withSentryConfig(
       reactStrictMode: true,
       experimental: {
         serverComponentsExternalPackages: ['@electric-sql/pglite'],
+        // Optimize compilation
+        optimizePackageImports: ['lucide-react', '@radix-ui/react-icons'],
+      },
+      // Improve hot reload on Windows
+      webpack: (config, { dev }) => {
+        if (dev) {
+          config.watchOptions = {
+            poll: 1000,
+            aggregateTimeout: 300,
+          };
+          // Optimize for large files
+          config.optimization = {
+            ...config.optimization,
+            splitChunks: {
+              chunks: 'all',
+              cacheGroups: {
+                vendor: {
+                  test: /[\\/]node_modules[\\/]/,
+                  name: 'vendors',
+                  chunks: 'all',
+                },
+              },
+            },
+          };
+        }
+        return config;
       },
     }),
   ),

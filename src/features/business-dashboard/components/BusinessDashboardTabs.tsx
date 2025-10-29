@@ -1,0 +1,393 @@
+'use client';
+
+import React from 'react';
+import type {
+  Appointment,
+  ReportsFilter,
+  ReportsPeriod,
+  Period,
+  SettingsTab,
+  WalkInForm,
+} from '../business-dashboard.types';
+import { WalkInModal } from './WalkInModal';
+
+export function BusinessDashboardTabs(props: {
+  activeSection: 'dashboard' | 'payments' | 'reports' | 'settings';
+  setActiveSection: (s: 'dashboard' | 'payments' | 'reports' | 'settings') => void;
+  activeSettingsTab: SettingsTab;
+  setActiveSettingsTab: (t: SettingsTab) => void;
+  completedAppointments: Appointment[];
+  upcomingAppointments: Appointment[];
+  cancelledAppointments: Appointment[];
+  transactions: Array<{ id: number; title: string; customer: string; amount: number; status: 'Completed' | 'Pending' | 'Failed'; method: string; type: 'payment' | 'refund'; reason?: string; }>;
+  revenuePeriod: Period;
+  setRevenuePeriod: (p: Period) => void;
+  reportsPeriod: ReportsPeriod;
+  setReportsPeriod: (p: ReportsPeriod) => void;
+  reportsFilter: ReportsFilter;
+  setReportsFilter: (f: ReportsFilter) => void;
+  customDateRange: { startDate: string; endDate: string };
+  handleCustomDateChange: (field: 'startDate' | 'endDate', value: string) => void;
+  handleCustomSearch: () => void;
+  appointmentsWithBalance: Appointment[];
+  totalOutstandingBalances: number;
+  showWalkInModal: boolean;
+  walkInForm: WalkInForm;
+  onOpenWalkInModal: () => void;
+  onCloseWalkInModal: () => void;
+  onSaveWalkIn: () => void;
+  onSetWalkIn: (field: keyof WalkInForm, value: string) => void;
+  getFilteredTransactions: () => Array<{ date: string; service: string; method: string; amount: number; type: string }>;
+  getFilteredSummary: () => { totalRevenue: number; appointments: number; refunds: number };
+  exportToCSV: (period: ReportsPeriod, filter: ReportsFilter, custom: { startDate: string; endDate: string }) => void;
+}) {
+  const {
+    activeSection,
+    setActiveSection,
+    activeSettingsTab,
+    setActiveSettingsTab,
+    completedAppointments,
+    upcomingAppointments,
+    cancelledAppointments,
+    transactions,
+    revenuePeriod,
+    setRevenuePeriod,
+    reportsPeriod,
+    setReportsPeriod,
+    reportsFilter,
+    setReportsFilter,
+    customDateRange,
+    handleCustomDateChange,
+    handleCustomSearch,
+    appointmentsWithBalance,
+    totalOutstandingBalances,
+    showWalkInModal,
+    walkInForm,
+    onOpenWalkInModal,
+    onCloseWalkInModal,
+    onSaveWalkIn,
+    onSetWalkIn,
+    getFilteredTransactions,
+    getFilteredSummary,
+    exportToCSV,
+  } = props;
+
+  const LineChart = ({ data, height = 240 }: { data: number[]; height?: number }) => {
+    const width = 800;
+    const paddingX = 24;
+    const paddingY = 24;
+    const minVal = Math.min(...data);
+    const maxVal = Math.max(...data);
+    const range = Math.max(1, maxVal - minVal);
+    const stepX = (width - paddingX * 2) / (data.length - 1);
+    const points = data.map((v, i) => {
+      const x = paddingX + i * stepX;
+      const y = paddingY + (1 - (v - minVal) / range) * (height - paddingY * 2);
+      return `${x},${y}`;
+    });
+    const path = `M ${points.join(' L ')}`;
+    const area = `${path} L ${width - paddingX},${height - paddingY} L ${paddingX},${height - paddingY} Z`;
+    return (
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-60">
+        <defs>
+          <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity="0.25" />
+            <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity="0.05" />
+          </linearGradient>
+        </defs>
+        <line x1={paddingX} y1={height - paddingY} x2={width - paddingX} y2={height - paddingY} stroke="hsl(var(--muted-foreground))" strokeOpacity="0.25" />
+        <line x1={paddingX} y1={paddingY} x2={paddingX} y2={height - paddingY} stroke="hsl(var(--muted-foreground))" strokeOpacity="0.25" />
+        <path d={area} fill="url(#revGrad)" />
+        <path d={path} fill="none" stroke="hsl(var(--primary))" strokeWidth={2} />
+      </svg>
+    );
+  };
+
+  const revenueSeries: Record<Period, number[]> = {
+    daily: [420, 510, 380, 560, 600, 470, 520, 490, 610, 580, 530, 560, 590, 620],
+    weekly: [3150, 2980, 3420, 3300, 3600, 3720, 3550, 3900, 4010, 3880, 4200, 4350],
+    monthly: [12000, 13250, 12800, 13950, 14500, 15100, 14900, 15750, 16300, 15900, 17100, 17650],
+  };
+
+  return (
+    <>
+      {activeSection === 'dashboard' && (
+        <div className="space-y-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl">
+          <h2 className="text-xl font-semibold text-foreground">Dashboard Overview</h2>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6">
+            <div className="bg-gradient-to-br from-green-50 to-green-100 border border-green-200 rounded-lg p-6">
+              <h3 className="text-sm font-medium text-green-700 mb-2">Today's Revenue</h3>
+              <p className="text-3xl font-bold text-green-800">${completedAppointments.reduce((sum, apt) => sum + parseInt(apt.totalAmount.replace('$', '')), 0)}</p>
+              <p className="text-sm text-green-600 mt-1">+15% from yesterday</p>
+            </div>
+
+            <div className="bg-gradient-to-br from-blue-50 to-blue-100 border border-blue-200 rounded-lg p-6">
+              <h3 className="text-sm font-medium text-blue-700 mb-2">Active Staff</h3>
+              <p className="text-3xl font-bold text-blue-800">4</p>
+              <p className="text-sm text-blue-600 mt-1">All available</p>
+            </div>
+
+            <div className="bg-gradient-to-br from-purple-50 to-purple-100 border border-purple-200 rounded-lg p-6">
+              <h3 className="text-sm font-medium text-purple-700 mb-2">Today's Appointments</h3>
+              <p className="text-3xl font-bold text-purple-800">{completedAppointments.length + upcomingAppointments.length + cancelledAppointments.length}</p>
+              <p className="text-sm text-purple-600 mt-1">{completedAppointments.length} completed, {upcomingAppointments.length} upcoming</p>
+            </div>
+
+            <div className="bg-gradient-to-br from-orange-50 to-orange-100 border border-orange-200 rounded-lg p-6">
+              <h3 className="text-sm font-medium text-orange-700 mb-2">Outstanding Balances</h3>
+              <p className="text-3xl font-bold text-orange-800">${totalOutstandingBalances}</p>
+              <p className="text-sm text-orange-600 mt-1">{appointmentsWithBalance.length} appointments with balance due</p>
+            </div>
+
+            <div className="bg-gradient-to-br from-red-50 to-red-100 border border-red-200 rounded-lg p-6">
+              <h3 className="text-sm font-medium text-red-700 mb-2">Cancellations</h3>
+              <p className="text-3xl font-bold text-red-800">{cancelledAppointments.length}</p>
+              <p className="text-sm text-red-600 mt-1">{cancelledAppointments.filter(apt => apt.status === 'no-show').length} no-show, {cancelledAppointments.filter(apt => apt.status === 'cancelled').length} cancelled</p>
+            </div>
+          </div>
+
+          {appointmentsWithBalance.length > 0 && (
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-lg font-semibold text-foreground mb-4">Outstanding Balances</h3>
+              <div className="space-y-3">
+                {appointmentsWithBalance.map(appointment => (
+                  <div key={appointment.id} className="flex items-center justify-between p-3 bg-orange-50 rounded-lg">
+                    <div>
+                      <div className="font-medium">{appointment.customer}</div>
+                      <div className="text-sm text-muted-foreground">{appointment.service} - {appointment.time} - {appointment.staff}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-semibold text-orange-700">{appointment.balance} due</div>
+                      <div className="text-xs text-muted-foreground">Paid {appointment.reservationFee} of {appointment.totalAmount}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <WalkInModal isOpen={showWalkInModal} form={walkInForm} onClose={onCloseWalkInModal} onSave={onSaveWalkIn} onChange={onSetWalkIn} />
+        </div>
+      )}
+
+      {activeSection === 'payments' && (
+        <div className="space-y-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-semibold text-foreground">Payments</h2>
+            <button onClick={onOpenWalkInModal} className="px-3 py-2 text-sm rounded-md bg-primary text-primary-foreground hover:bg-primary/90">+ Walk‑in Booking/Payment</button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-6">
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-sm font-medium text-muted-foreground mb-2">Total Revenue (Today)</h3>
+              <p className="text-3xl font-bold text-foreground">$420</p>
+              <p className="text-sm text-green-600 mt-1">+15% from yesterday</p>
+            </div>
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-sm font-medium text-muted-foreground mb-2">Past 7 Days</h3>
+              <p className="text-3xl font-bold text-foreground">$2,850</p>
+              <p className="text-sm text-green-600 mt-1">+8% from last week</p>
+            </div>
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-sm font-medium text-muted-foreground mb-2">Total Revenue (This Month)</h3>
+              <p className="text-3xl font-bold text-foreground">$8,450</p>
+              <p className="text-sm text-green-600 mt-1">+12% from last month</p>
+            </div>
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-sm font-medium text-muted-foreground mb-2">Pending Payments</h3>
+              <p className="text-3xl font-bold text-foreground">$320</p>
+              <p className="text-sm text-muted-foreground mt-1">3 pending transactions</p>
+            </div>
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-sm font-medium text-muted-foreground mb-2">Refunds (Today)</h3>
+              <p className="text-3xl font-bold text-foreground text-amber-600">$45</p>
+              <p className="text-sm text-amber-600 mt-1">1 refund processed</p>
+            </div>
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-sm font-medium text-muted-foreground mb-2">Pending Refunds</h3>
+              <p className="text-3xl font-bold text-foreground text-amber-600">$90</p>
+              <p className="text-sm text-muted-foreground mt-1">2 refunds in progress</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-lg font-semibold text-foreground mb-4">Revenue by Service Type</h3>
+              <div className="space-y-3">
+                {[
+                  { label: 'Haircut', color: 'bg-blue-500', amount: 2250, pct: 45 },
+                  { label: 'Styling', color: 'bg-green-500', amount: 1950, pct: 39 },
+                  { label: 'Beard Trim', color: 'bg-orange-500', amount: 800, pct: 16 },
+                ].map((row) => (
+                  <div key={row.label} className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className={`inline-block w-2 h-2 rounded-full ${row.color}`}></span>
+                        <span className="text-sm font-medium">{row.label}</span>
+                      </div>
+                      <div className="text-sm tabular-nums">${row.amount.toLocaleString()} • {row.pct}%</div>
+                    </div>
+                    <div className="h-2 w-full rounded bg-muted overflow-hidden">
+                      <div className={`h-full ${row.color}`} style={{ width: `${row.pct}%` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-lg font-semibold text-foreground mb-4">Revenue by Payment Method</h3>
+              {(() => {
+                const totals = transactions.reduce((acc: Record<string, number>, t) => {
+                  acc[t.method] = (acc[t.method] || 0) + t.amount;
+                  return acc;
+                }, {});
+                const rows = [
+                  { key: 'dialogcart', label: 'DialogCart', color: 'bg-indigo-500' },
+                  { key: 'cash', label: 'Cash', color: 'bg-emerald-500' },
+                  { key: 'transfer/pos', label: 'Transfer/POS', color: 'bg-amber-500' },
+                ];
+                const total = rows.reduce((s, r) => s + (totals[r.key] || 0), 0);
+                return (
+                  <div className="space-y-3">
+                    {rows.map(r => {
+                      const val = totals[r.key] || 0;
+                      const pct = total > 0 ? Math.round((val / total) * 100) : 0;
+                      return (
+                        <div key={r.key} className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <span className={`inline-block w-2 h-2 rounded-full ${r.color}`}></span>
+                              <span className="text-sm font-medium">{r.label}</span>
+                            </div>
+                            <div className="text-sm tabular-nums">${val.toFixed(2)} • {pct}%</div>
+                          </div>
+                          <div className="h-2 w-full rounded bg-muted overflow-hidden">
+                            <div className={`h-full ${r.color}`} style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeSection === 'reports' && (
+        <div className="space-y-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-semibold text-foreground">Reports</h2>
+            <div className="flex items-center gap-3">
+              <select value={reportsFilter} onChange={(e) => setReportsFilter(e.target.value as ReportsFilter)} className="px-3 py-2 text-sm border border-input rounded-md bg-background text-foreground">
+                <option value="all">All Transactions</option>
+                <option value="payments">Payments Only</option>
+                <option value="refunds">Refunds Only</option>
+                <option value="dialogcart">DialogCart Only</option>
+                <option value="cash">Cash Only</option>
+                <option value="transfer-pos">Transfer/POS Only</option>
+              </select>
+              <button onClick={() => exportToCSV(reportsPeriod, reportsFilter, customDateRange)} className="px-4 py-2 text-sm rounded-md bg-primary text-primary-foreground hover:bg-primary/90">Export CSV</button>
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <div className="flex space-x-2">
+              {(['today','last7days','last30days','custom'] as ReportsPeriod[]).map(p => (
+                <button key={p} onClick={() => setReportsPeriod(p)} className={`px-3 py-1 text-sm rounded-md ${reportsPeriod === p ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>{p === 'last7days' ? 'Last 7 Days' : p === 'last30days' ? 'Last 30 Days' : p === 'today' ? 'Today' : 'Custom Range'}</button>
+              ))}
+            </div>
+
+            {reportsPeriod === 'custom' && (
+              <div className="bg-muted/50 border border-border rounded-lg p-4">
+                <h4 className="text-sm font-medium text-foreground mb-3">Select Date Range</h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-muted-foreground mb-1">Start Date</label>
+                    <input type="date" value={customDateRange.startDate} onChange={(e) => handleCustomDateChange('startDate', e.target.value)} className="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground" max={new Date().toISOString().split('T')[0]} />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-muted-foreground mb-1">End Date</label>
+                    <input type="date" value={customDateRange.endDate} onChange={(e) => handleCustomDateChange('endDate', e.target.value)} className="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground" max={new Date().toISOString().split('T')[0]} min={customDateRange.startDate} />
+                  </div>
+                </div>
+                {customDateRange.startDate && customDateRange.endDate && (
+                  <div className="mt-3 p-2 bg-primary/10 border border-primary/20 rounded-md text-sm text-primary">Showing data from {customDateRange.startDate} to {customDateRange.endDate}</div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div className="bg-gradient-to-br from-green-50 to-green-100 border border-green-200 rounded-lg p-6">
+              <h3 className="text-sm font-medium text-green-700 mb-2">Total Revenue</h3>
+              <p className="text-3xl font-bold text-green-800">${getFilteredSummary().totalRevenue.toLocaleString()}</p>
+            </div>
+            <div className="bg-gradient-to-br from-blue-50 to-blue-100 border border-blue-200 rounded-lg p-6">
+              <h3 className="text-sm font-medium text-blue-700 mb-2">Appointments</h3>
+              <p className="text-3xl font-bold text-blue-800">{getFilteredSummary().appointments}</p>
+            </div>
+            <div className="bg-gradient-to-br from-orange-50 to-orange-100 border border-orange-200 rounded-lg p-6">
+              <h3 className="text-sm font-medium text-orange-700 mb-2">Refunds</h3>
+              <p className="text-3xl font-bold text-orange-800">{getFilteredSummary().refunds}</p>
+            </div>
+          </div>
+
+          <div className="bg-card border border-border rounded-lg p-6">
+            <h3 className="text-lg font-semibold text-foreground mb-4">Recent Transactions</h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-border">
+                    <th className="text-left py-3 px-2">Date</th>
+                    <th className="text-left py-3 px-2">Service</th>
+                    <th className="text-left py-3 px-2">Method</th>
+                    <th className="text-left py-3 px-2">Amount</th>
+                    <th className="text-left py-3 px-2">Type</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {getFilteredTransactions().map((tx, index) => (
+                    <tr key={index} className={index % 2 === 0 ? 'bg-blue-50' : 'bg-white'}>
+                      <td className="py-3 px-2">{tx.date}</td>
+                      <td className="py-3 px-2 font-medium">{tx.service}</td>
+                      <td className="py-3 px-2">{tx.method}</td>
+                      <td className={`py-3 px-2 font-semibold ${tx.type === 'Payment' ? 'text-green-700' : 'text-orange-700'}`}>{tx.type === 'Payment' ? '+' : '-'}${tx.amount}</td>
+                      <td className="py-3 px-2">
+                        <span className={`px-2 py-1 text-xs rounded-full ${tx.type === 'Payment' ? 'bg-green-100 text-green-800' : 'bg-orange-100 text-orange-800'}`}>{tx.type}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeSection === 'settings' && (
+        <div className="flex space-x-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl">
+          <div className="w-64 bg-card border border-border rounded-lg p-4">
+            <h3 className="text-lg font-semibold text-foreground mb-4">Settings</h3>
+            <nav className="space-y-2">
+              {(['profile','services','staff','business-hours','holidays','payment-methods','faqs'] as SettingsTab[]).map(tab => (
+                <button key={tab} onClick={() => setActiveSettingsTab(tab)} className={`w-full text-left px-3 py-2 rounded-md text-sm ${activeSettingsTab === tab ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
+                  {tab.replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())}
+                </button>
+              ))}
+            </nav>
+          </div>
+          <div className="flex-1 bg-card border border-border rounded-lg p-6">
+            <h3 className="text-lg font-semibold text-foreground mb-4">Settings</h3>
+            <p className="text-muted-foreground">This would contain the same form sections as onboarding.</p>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+

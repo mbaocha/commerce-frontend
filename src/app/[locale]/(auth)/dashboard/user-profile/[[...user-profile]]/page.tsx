@@ -1,7 +1,7 @@
 import { UserProfile } from '@clerk/nextjs';
 import { useTranslations } from 'next-intl';
 
-import { TitleBar } from '@/features/dashboard/TitleBar';
+import { TitleBar } from '@/features/onboarding/TitleBar';
 import { getI18nPath } from '@/utils/Helpers';
 
 const UserProfilePage = (props: { params: { locale: string } }) => {

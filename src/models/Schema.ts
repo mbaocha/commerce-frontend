@@ -1,11 +1,16 @@
 import {
   bigint,
-  pgTable,
-  serial,
+  boolean,
+  decimal,
+  index,
+  int,
+  mysqlTable,
   text,
+  time,
   timestamp,
   uniqueIndex,
-} from 'drizzle-orm/pg-core';
+  varchar,
+} from 'drizzle-orm/mysql-core';
 
 // This file defines the structure of your database tables using the Drizzle ORM.
 
@@ -19,14 +24,14 @@ import {
 
 // Need a database for production? Check out https://www.prisma.io/?via=saasboilerplatesrc
 // Tested and compatible with Next.js Boilerplate
-export const organizationSchema = pgTable(
+export const organizationSchema = mysqlTable(
   'organization',
   {
-    id: text('id').primaryKey(),
-    stripeCustomerId: text('stripe_customer_id'),
-    stripeSubscriptionId: text('stripe_subscription_id'),
-    stripeSubscriptionPriceId: text('stripe_subscription_price_id'),
-    stripeSubscriptionStatus: text('stripe_subscription_status'),
+    id: int('id').primaryKey().autoincrement(),
+    stripeCustomerId: varchar('stripe_customer_id', { length: 255 }),
+    stripeSubscriptionId: varchar('stripe_subscription_id', { length: 255 }),
+    stripeSubscriptionPriceId: varchar('stripe_subscription_price_id', { length: 255 }),
+    stripeSubscriptionStatus: varchar('stripe_subscription_status', { length: 255 }),
     stripeSubscriptionCurrentPeriodEnd: bigint(
       'stripe_subscription_current_period_end',
       { mode: 'number' },
@@ -46,14 +51,237 @@ export const organizationSchema = pgTable(
   },
 );
 
-export const todoSchema = pgTable('todo', {
-  id: serial('id').primaryKey(),
-  ownerId: text('owner_id').notNull(),
-  title: text('title').notNull(),
+export const todoSchema = mysqlTable('todo', {
+  id: int('id').primaryKey().autoincrement(),
+  ownerId: varchar('owner_id', { length: 255 }).notNull(),
+  title: varchar('title', { length: 255 }).notNull(),
   message: text('message').notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' })
     .defaultNow()
     .$onUpdate(() => new Date())
     .notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+});
+
+// Onboarding Tables
+export const organizationsSchema = mysqlTable('organizations', {
+  id: int('id').primaryKey().autoincrement(),
+  userId: varchar('user_id', { length: 255 }).notNull(), // Clerk user ID
+  businessType: varchar('business_type', { length: 20 }), // 'individual' or 'company'
+  businessName: varchar('business_name', { length: 255 }).notNull(),
+  firstName: varchar('first_name', { length: 100 }), // For individuals
+  lastName: varchar('last_name', { length: 100 }), // For individuals
+  businessCategory: varchar('business_category', { length: 100 }),
+  businessAddress: text('business_address'),
+  businessPhone: varchar('business_phone', { length: 50 }),
+  businessAbout: text('business_about'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+export const servicesSchema = mysqlTable('services', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  name: varchar('name', { length: 255 }).notNull(),
+  role: varchar('role', { length: 100 }).notNull(),
+  price: decimal('price', { precision: 10, scale: 2 }).notNull(),
+  durationMinutes: int('duration_minutes').notNull(),
+  details: text('details'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+export const businessHoursSchema = mysqlTable('business_hours', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  dayOfWeek: int('day_of_week').notNull(), // 0=Sunday, 1=Monday, etc.
+  isOpen: boolean('is_open').default(true).notNull(),
+  startTime: time('start_time'),
+  endTime: time('end_time'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    organizationDayUnique: uniqueIndex('organization_day_unique').on(
+      table.organizationId,
+      table.dayOfWeek,
+    ),
+  };
+});
+
+export const bookingRulesSchema = mysqlTable('booking_rules', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  earliestBookingValue: int('earliest_booking_value').notNull(),
+  earliestBookingUnit: varchar('earliest_booking_unit', { length: 20 }).notNull(), // 'hours' or 'days'
+  latestBookingValue: int('latest_booking_value').notNull(),
+  latestBookingUnit: varchar('latest_booking_unit', { length: 20 }).notNull(), // 'days', 'weeks', 'months'
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    organizationUnique: uniqueIndex('organization_booking_rules_unique').on(
+      table.organizationId,
+    ),
+  };
+});
+
+export const holidaysSchema = mysqlTable('holidays', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  date: varchar('date', { length: 50 }).notNull(), // Using varchar for date to match form input
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+export const staffSchema = mysqlTable('staff', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  name: varchar('name', { length: 255 }).notNull(),
+  role: varchar('role', { length: 100 }).notNull(),
+  workStartTime: time('work_start_time'),
+  workEndTime: time('work_end_time'),
+  breakStartTime: time('break_start_time'),
+  breakEndTime: time('break_end_time'),
+  isAvailable: boolean('is_available').default(true).notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+export const staffLeaveSchema = mysqlTable('staff_leave', {
+  id: int('id').primaryKey().autoincrement(),
+  staffId: int('staff_id').references(() => staffSchema.id, { onDelete: 'cascade' }).notNull(),
+  startDate: varchar('start_date', { length: 50 }).notNull(), // Using varchar for date to match form input
+  endDate: varchar('end_date', { length: 50 }).notNull(),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+export const whatsappIntegrationsSchema = mysqlTable('whatsapp_integrations', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  phoneNumber: varchar('phone_number', { length: 50 }),
+  integrationType: varchar('integration_type', { length: 50 }).notNull(), // 'demo' or 'twilio'
+  isActive: boolean('is_active').default(false).notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    organizationUnique: uniqueIndex('organization_whatsapp_unique').on(
+      table.organizationId,
+    ),
+  };
+});
+
+export const paymentSettingsSchema = mysqlTable('payment_settings', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  provider: varchar('provider', { length: 50 }).notNull(), // 'stripe', 'paystack', 'flutterwave'
+  bankAccount: varchar('bank_account', { length: 255 }),
+  isActive: boolean('is_active').default(false).notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    organizationUnique: uniqueIndex('organization_payment_unique').on(
+      table.organizationId,
+    ),
+  };
+});
+
+export const cancellationRulesSchema = mysqlTable('cancellation_rules', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  policy: varchar('policy', { length: 20 }).notNull(), // 'free', 'partial', 'none'
+  timeLimit: int('time_limit').notNull(), // hours before appointment
+  refundPercentage: int('refund_percentage').notNull(), // percentage for partial refund (0-100)
+  reschedulingPolicy: varchar('rescheduling_policy', { length: 20 }).notNull(), // 'allowed', 'timeLimit', 'notAllowed'
+  reschedulingTimeLimit: int('rescheduling_time_limit').notNull(), // hours before appointment
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    organizationUnique: uniqueIndex('organization_cancellation_rules_unique').on(
+      table.organizationId,
+    ),
+  };
+});
+
+// FAQ Templates - Standard questions that businesses answer
+export const faqTemplatesSchema = mysqlTable('faq_templates', {
+  id: int('id').primaryKey().autoincrement(),
+  question: text('question').notNull(),
+  scope: varchar('scope', { length: 20 }).notNull(), // 'global', 'category'
+  category: varchar('category', { length: 100 }), // 'general', 'payments', 'services', 'policies'
+  businessCategory: varchar('business_category', { length: 100 }), // 'salon', 'restaurant', 'clinic'
+  displayOrder: int('display_order').default(0),
+  isActive: boolean('is_active').default(true).notNull(),
+  placeholderHint: text('placeholder_hint'), // Help text for businesses
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    scopeIdx: index('scope_idx').on(table.scope),
+    businessCategoryIdx: index('business_category_idx').on(table.businessCategory),
+  };
+});
+
+// FAQ Answers - Each business's responses to templates + custom FAQs
+export const faqAnswersSchema = mysqlTable('faq_answers', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  faqTemplateId: int('faq_template_id').references(() => faqTemplatesSchema.id, { onDelete: 'set null' }),
+  question: text('question').notNull(), // Used for custom FAQs
+  answer: text('answer').notNull(),
+  category: varchar('category', { length: 100 }),
+  displayOrder: int('display_order').default(0),
+  isVisible: boolean('is_visible').default(true).notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    organizationTemplateUnique: uniqueIndex('organization_template_unique').on(
+      table.organizationId,
+      table.faqTemplateId
+    ),
+    organizationIdx: index('organization_idx').on(table.organizationId),
+  };
 });
