@@ -20,6 +20,9 @@ export function BusinessDashboardTabs(props: {
   upcomingAppointments: Appointment[];
   cancelledAppointments: Appointment[];
   transactions: Array<{ id: number; title: string; customer: string; amount: number; status: 'Completed' | 'Pending' | 'Failed'; method: string; type: 'payment' | 'refund'; reason?: string; }>;
+  onMarkAsNoShow: (id: number) => void;
+  onRevertNoShow: (id: number) => void;
+  onCollectBalance: (id: number) => void;
   revenuePeriod: Period;
   setRevenuePeriod: (p: Period) => void;
   reportsPeriod: ReportsPeriod;
@@ -50,6 +53,9 @@ export function BusinessDashboardTabs(props: {
     upcomingAppointments,
     cancelledAppointments,
     transactions,
+    onMarkAsNoShow,
+    onRevertNoShow,
+    onCollectBalance,
     revenuePeriod,
     setRevenuePeriod,
     reportsPeriod,
@@ -168,6 +174,175 @@ export function BusinessDashboardTabs(props: {
           )}
 
           <WalkInModal isOpen={showWalkInModal} form={walkInForm} onClose={onCloseWalkInModal} onSave={onSaveWalkIn} onChange={onSetWalkIn} />
+
+          {/* Today's Appointments - Split Tables */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Completed Appointments */}
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-lg font-semibold text-foreground mb-4">Completed Today</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm min-w-[900px] table-fixed">
+                  <thead>
+                    <tr className="border-b border-border">
+                      <th className="text-left py-3 px-2">Time</th>
+                      <th className="text-left py-3 px-2">Customer</th>
+                      <th className="text-left py-3 px-2">Service</th>
+                      <th className="text-left py-3 px-2">Staff</th>
+                      <th className="text-left py-3 px-2">Payment</th>
+                      <th className="text-left py-3 px-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {completedAppointments.map((appointment, index) => (
+                      <tr key={appointment.id} className={index % 2 === 0 ? 'bg-green-50/30' : 'bg-white'}>
+                        <td className="py-3 px-2">{appointment.time}</td>
+                        <td className="py-3 px-2 font-medium">{appointment.customer}</td>
+                        <td className="py-3 px-2">{appointment.service}</td>
+                        <td className="py-3 px-2">{appointment.staff}</td>
+                        <td className="py-3 px-2">
+                          <div className="flex flex-col gap-1">
+                            <div className="text-sm font-medium">Total: {appointment.totalAmount}</div>
+                            <div className="text-xs text-muted-foreground">Paid: {appointment.reservationFee}</div>
+                            {appointment.balance !== '$0' && (
+                              <div className="text-xs text-orange-600 font-medium">Balance: {appointment.balance}</div>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-2">
+                          {appointment.paymentStatus === 'paid-in-full' && (
+                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">✓ Paid</span>
+                          )}
+                          {appointment.paymentStatus === 'partial-payment' && (
+                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-orange-100 text-orange-800">⚠ Balance Due</span>
+                          )}
+                          {appointment.paymentStatus === 'no-payment' && (
+                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800">❌ No Payment</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mt-4 p-3 bg-green-50 rounded-md">
+                <p className="text-sm font-medium text-green-800">
+                  Total Completed: ${'{'}completedAppointments.reduce((sum, apt) => sum + parseInt(apt.totalAmount.replace('$', '')), 0){'}'}
+                </p>
+              </div>
+            </div>
+
+            {/* Upcoming Appointments */}
+            <div className="bg-card border border-border rounded-lg p-6">
+              <h3 className="text-lg font-semibold text-foreground mb-4">Upcoming Today</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm min-w-[900px] table-fixed">
+                  <thead>
+                    <tr className="border-b border-border">
+                      <th className="text-left py-3 px-2">Time</th>
+                      <th className="text-left py-3 px-2">Customer</th>
+                      <th className="text-left py-3 px-2">Service</th>
+                      <th className="text-left py-3 px-2">Staff</th>
+                      <th className="text-left py-3 px-2">Payment</th>
+                      <th className="text-left py-3 px-2">Status</th>
+                      <th className="text-left py-3 px-2">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {upcomingAppointments.map((appointment, index) => (
+                      <tr key={appointment.id} className={index % 2 === 0 ? 'bg-blue-50/30' : 'bg-white'}>
+                        <td className="py-3 px-2">{appointment.time}</td>
+                        <td className="py-3 px-2 font-medium">{appointment.customer}</td>
+                        <td className="py-3 px-2">{appointment.service}</td>
+                        <td className="py-3 px-2">{appointment.staff}</td>
+                        <td className="py-3 px-2">
+                          <div className="flex flex-col gap-1">
+                            <div className="text-sm font-medium">Total: {appointment.totalAmount}</div>
+                            <div className="text-xs text-muted-foreground">Paid: {appointment.reservationFee}</div>
+                            {appointment.balance !== '$0' && (
+                              <div className="text-xs text-orange-600 font-medium">Balance: {appointment.balance}</div>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-2">
+                          {appointment.paymentStatus === 'paid-in-full' && (
+                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">✓ Paid</span>
+                          )}
+                          {appointment.paymentStatus === 'partial-payment' && (
+                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-orange-100 text-orange-800">⚠ Balance Due</span>
+                          )}
+                          {appointment.paymentStatus === 'no-payment' && (
+                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800">❌ No Payment</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-2">
+                          <div className="flex gap-2">
+                            <button onClick={() => onMarkAsNoShow(appointment.id)} className="px-3 py-1 text-xs bg-red-100 text-red-800 rounded-full hover:bg-red-200 transition-colors">No Show</button>
+                            {appointment.balance !== '$0' && (
+                              <button onClick={() => onCollectBalance(appointment.id)} className="px-3 py-1 text-xs bg-green-100 text-green-800 rounded-full hover:bg-green-200 transition-colors">Collect</button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mt-4 p-3 bg-blue-50 rounded-md">
+                <p className="text-sm font-medium text-blue-800">
+                  Total Upcoming: ${'{'}upcomingAppointments.reduce((sum, apt) => sum + parseInt(apt.totalAmount.replace('$', '')), 0){'}'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Cancellations & Issues */}
+          <div className="bg-card border border-border rounded-lg p-6">
+            <h3 className="text-lg font-semibold text-foreground mb-4">Cancellations & Issues</h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm min-w-[900px] table-fixed">
+                <thead>
+                  <tr className="border-b border-border">
+                    <th className="text-left py-3 px-2">Time</th>
+                    <th className="text-left py-3 px-2">Customer</th>
+                    <th className="text-left py-3 px-2">Service</th>
+                    <th className="text-left py-3 px-2">Staff</th>
+                    <th className="text-left py-3 px-2">Payment</th>
+                    <th className="text-left py-3 px-2">Issue</th>
+                    <th className="text-left py-3 px-2">Reason</th>
+                    <th className="text-left py-3 px-2">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {cancelledAppointments.map((appointment, index) => (
+                    <tr key={appointment.id} className={index % 2 === 0 ? 'bg-orange-50/30' : 'bg-white'}>
+                      <td className="py-3 px-2">{appointment.time}</td>
+                      <td className="py-3 px-2 font-medium">{appointment.customer}</td>
+                      <td className="py-3 px-2">{appointment.service}</td>
+                      <td className="py-3 px-2">{appointment.staff}</td>
+                      <td className="py-3 px-2">
+                        <div className="flex flex-col gap-1">
+                          <div className="text-sm font-medium">Total: {appointment.totalAmount}</div>
+                          <div className="text-xs text-muted-foreground">Paid: {appointment.reservationFee}</div>
+                          {appointment.balance !== '$0' && (
+                            <div className="text-xs text-orange-600 font-medium">Balance: {appointment.balance}</div>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3 px-2">
+                        <span className={`px-2 py-1 text-xs rounded-full ${appointment.status === 'no-show' ? 'bg-red-100 text-red-800' : 'bg-orange-100 text-orange-800'}`}>{appointment.issue}</span>
+                      </td>
+                      <td className="py-3 px-2 text-muted-foreground">{appointment.reason}</td>
+                      <td className="py-3 px-2">
+                        {appointment.status === 'no-show' && (
+                          <button onClick={() => onRevertNoShow(appointment.id)} className="px-3 py-1 text-xs bg-green-100 text-green-800 rounded-full hover:bg-green-200 transition-colors">Revert</button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
@@ -272,6 +447,35 @@ export function BusinessDashboardTabs(props: {
                   </div>
                 );
               })()}
+            </div>
+          </div>
+
+          {/* Revenue Trends */}
+          <div className="bg-card border border-border rounded-lg p-6">
+            <h3 className="text-lg font-semibold text-foreground mb-4">Revenue Trends</h3>
+            <div className="space-y-6">
+              <div className="flex space-x-2">
+                {(['daily','weekly','monthly'] as Period[]).map(p => (
+                  <button key={p} onClick={() => setRevenuePeriod(p)} className={`px-3 py-1 text-sm rounded-md ${revenuePeriod === p ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>{p[0].toUpperCase()+p.slice(1)}</button>
+                ))}
+              </div>
+              <div className="bg-muted rounded-lg p-2">
+                <LineChart data={revenueSeries[revenuePeriod]} />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-md bg-muted p-3">
+                  <div className="text-xs text-muted-foreground">Min</div>
+                  <div className="text-lg font-semibold">${'{'}Math.min(...revenueSeries[revenuePeriod]).toLocaleString(){'}'}</div>
+                </div>
+                <div className="rounded-md bg-muted p-3">
+                  <div className="text-xs text-muted-foreground">Max</div>
+                  <div className="text-lg font-semibold">${'{'}Math.max(...revenueSeries[revenuePeriod]).toLocaleString(){'}'}</div>
+                </div>
+                <div className="rounded-md bg-muted p-3">
+                  <div className="text-xs text-muted-foreground">Average</div>
+                  <div className="text-lg font-semibold">${'{'}Math.round(revenueSeries[revenuePeriod].reduce((a,b)=>a+b,0)/revenueSeries[revenuePeriod].length).toLocaleString(){'}'}</div>
+                </div>
+              </div>
             </div>
           </div>
         </div>

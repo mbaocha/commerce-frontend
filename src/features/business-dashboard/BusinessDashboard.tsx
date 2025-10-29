@@ -237,6 +237,9 @@ export function BusinessDashboard() {
           upcomingAppointments={upcomingAppointments}
           cancelledAppointments={cancelledAppointments}
           transactions={transactions}
+          onMarkAsNoShow={markAsNoShow}
+          onRevertNoShow={revertNoShow}
+          onCollectBalance={collectBalance}
           revenuePeriod={revenuePeriod}
           setRevenuePeriod={setRevenuePeriod}
           reportsPeriod={reportsPeriod}
