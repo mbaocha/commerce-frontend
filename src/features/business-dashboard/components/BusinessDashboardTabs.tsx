@@ -10,6 +10,11 @@ import type {
   WalkInForm,
 } from '../business-dashboard.types';
 import { WalkInModal } from './WalkInModal';
+import ServicesForm from '@/features/onboarding/ServicesForm';
+import ProfileForm from '@/features/onboarding/ProfileForm';
+import AvailabilitySettingsForm from '@/features/onboarding/AvailabilitySettingsForm';
+import PaymentMethodsForm from '@/features/onboarding/PaymentMethodsForm';
+import FAQsForm from '@/features/onboarding/FAQsForm';
 
 export function BusinessDashboardTabs(props: {
   activeSection: 'dashboard' | 'payments' | 'reports' | 'settings';
@@ -577,16 +582,30 @@ export function BusinessDashboardTabs(props: {
           <div className="w-64 bg-card border border-border rounded-lg p-4">
             <h3 className="text-lg font-semibold text-foreground mb-4">Settings</h3>
             <nav className="space-y-2">
-              {(['profile','services','staff','business-hours','holidays','payment-methods','faqs'] as SettingsTab[]).map(tab => (
+              {(['profile','services','availability','payment-methods','faqs'] as SettingsTab[]).map(tab => (
                 <button key={tab} onClick={() => setActiveSettingsTab(tab)} className={`w-full text-left px-3 py-2 rounded-md text-sm ${activeSettingsTab === tab ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
-                  {tab.replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())}
+                  {tab.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
                 </button>
               ))}
             </nav>
           </div>
           <div className="flex-1 bg-card border border-border rounded-lg p-6">
-            <h3 className="text-lg font-semibold text-foreground mb-4">Settings</h3>
-            <p className="text-muted-foreground">This would contain the same form sections as onboarding.</p>
+            {activeSettingsTab === 'profile' ? (
+              <ProfileForm mode="settings" />
+            ) : activeSettingsTab === 'services' ? (
+              <ServicesForm mode="settings" />
+            ) : activeSettingsTab === 'availability' ? (
+              <AvailabilitySettingsForm mode="settings" />
+            ) : activeSettingsTab === 'payment-methods' ? (
+              <PaymentMethodsForm mode="settings" />
+            ) : activeSettingsTab === 'faqs' ? (
+              <FAQsForm mode="settings" />
+            ) : (
+              <>
+                <h3 className="text-lg font-semibold text-foreground mb-4">Settings</h3>
+                <p className="text-muted-foreground">This would contain the same form sections as onboarding.</p>
+              </>
+            )}
           </div>
         </div>
       )}

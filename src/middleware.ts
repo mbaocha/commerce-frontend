@@ -19,6 +19,8 @@ const isProtectedRoute = createRouteMatcher([
   '/:locale/dashboard(.*)',
   '/dashboard-demo(.*)',
   '/:locale/dashboard-demo(.*)',
+  '/business-dashboard(.*)',
+  '/:locale/business-dashboard(.*)',
   '/onboarding(.*)',
   '/:locale/onboarding(.*)',
   '/api/onboarding(.*)',
@@ -29,9 +31,9 @@ export default function middleware(
   request: NextRequest,
   event: NextFetchEvent,
 ) {
-  // Locale-aware redirect: /.../dashboard → /.../onboarding (but keep /dashboard-demo)
+  // Locale-aware redirect: /.../dashboard → /.../onboarding (but keep /dashboard-demo and /business-dashboard)
   const { pathname, search } = request.nextUrl;
-  if (pathname.includes('/dashboard') && !pathname.includes('/dashboard-demo')) {
+  if (pathname.includes('/dashboard') && !pathname.includes('/dashboard-demo') && !pathname.includes('/business-dashboard')) {
     const redirected = pathname.replace('/dashboard', '/onboarding');
     if (redirected !== pathname) {
       const url = new URL(request.url);
@@ -64,6 +66,8 @@ export default function middleware(
         authObj.userId
         && !authObj.orgId
         && req.nextUrl.pathname.includes('/dashboard')
+        && !req.nextUrl.pathname.includes('/business-dashboard')
+        && !req.nextUrl.pathname.includes('/dashboard-demo')
         && !req.nextUrl.pathname.endsWith('/organization-selection')
       ) {
         const orgSelection = new URL(

@@ -6,7 +6,7 @@ export type ReportsFilter = 'all' | 'payments' | 'refunds' | 'dialogcart' | 'cas
 export type PaymentMethod = 'dialogcart' | 'cash' | 'transfer/pos';
 export type TransactionStatus = 'Completed' | 'Pending' | 'Failed';
 export type TransactionType = 'payment' | 'refund';
-export type SettingsTab = 'profile' | 'services' | 'staff' | 'business-hours' | 'holidays' | 'payment-methods' | 'faqs';
+export type SettingsTab = 'profile' | 'services' | 'availability' | 'payment-methods' | 'faqs';
 
 export interface Appointment {
   id: number;

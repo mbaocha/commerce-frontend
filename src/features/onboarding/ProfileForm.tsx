@@ -1,0 +1,322 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+
+type Mode = 'onboarding' | 'settings';
+
+export interface ProfileFormData {
+  businessType: 'individual' | 'company';
+  businessName: string;
+  firstName?: string;
+  lastName?: string;
+  businessCategory: string;
+  businessAddress: string;
+  businessPhone: string;
+  businessAbout: string;
+}
+
+interface ProfileFormProps {
+  initialData?: ProfileFormData;
+  mode?: Mode;
+  onChange?: (data: ProfileFormData) => void;
+  onSubmit?: (data: ProfileFormData) => Promise<void> | void;
+}
+
+export default function ProfileForm(props: ProfileFormProps) {
+  const { initialData, mode = 'settings', onChange, onSubmit } = props;
+
+  const [formData, setFormData] = useState<ProfileFormData>(initialData || {
+    businessType: 'company',
+    businessName: '',
+    firstName: '',
+    lastName: '',
+    businessCategory: '',
+    businessAddress: '',
+    businessPhone: '',
+    businessAbout: '',
+  });
+
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      if (initialData !== undefined) {
+        setFormData(initialData);
+        return;
+      }
+      setIsLoading(true);
+      setError(null);
+      try {
+        const mod = await import('@/app/actions/organization');
+        const res = await mod.loadOrganization();
+        console.log('ProfileForm loadOrganization result:', res);
+        if (!cancelled) {
+          if (res?.success && res.data) {
+            setFormData({
+              businessType: (res.data.businessType as 'individual' | 'company') || 'company',
+              businessName: res.data.businessName || '',
+              firstName: res.data.firstName || '',
+              lastName: res.data.lastName || '',
+              businessCategory: res.data.businessCategory || '',
+              businessAddress: res.data.businessAddress || '',
+              businessPhone: res.data.businessPhone || '',
+              businessAbout: res.data.businessAbout || '',
+            });
+          } else if (res?.success && !res.data) {
+            // Organization doesn't exist yet - keep default values
+            console.log('ProfileForm: No organization found, keeping default values');
+          }
+        }
+      } catch (e: any) {
+        console.error('ProfileForm load error:', e);
+        if (!cancelled) setError(e?.message || 'Failed to load profile data');
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    }
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialData]);
+
+  const title = useMemo(() => (
+    mode === 'onboarding' ? 'Step 1: Tell Us About Your Business' : 'Profile'
+  ), [mode]);
+
+  const subtitle = useMemo(() => (
+    mode === 'onboarding' ? 'Help us understand your business so we can set up the right features for you.' : undefined
+  ), [mode]);
+
+  const handleInputChange = (field: keyof ProfileFormData, value: string) => {
+    const updated = { ...formData, [field]: value };
+    setFormData(updated);
+    onChange?.(updated);
+  };
+
+  const save = async () => {
+    setIsLoading(true);
+    setError(null);
+    setSaveStatus('saving');
+    try {
+      if (onSubmit) {
+        await onSubmit(formData);
+        setSaveStatus('saved');
+        setTimeout(() => setSaveStatus('idle'), 2000);
+      } else {
+        const formDataToSend = new FormData();
+        formDataToSend.append('businessType', formData.businessType);
+        formDataToSend.append('businessName', formData.businessName);
+        formDataToSend.append('firstName', formData.firstName || '');
+        formDataToSend.append('lastName', formData.lastName || '');
+        formDataToSend.append('businessCategory', formData.businessCategory);
+        formDataToSend.append('businessAddress', formData.businessAddress);
+        formDataToSend.append('businessPhone', formData.businessPhone);
+        formDataToSend.append('businessAbout', formData.businessAbout);
+
+        const mod = await import('@/app/actions/organization');
+        const result = await mod.saveOrganization(formDataToSend);
+        
+        if (result.success) {
+          setSaveStatus('saved');
+          setTimeout(() => setSaveStatus('idle'), 2000);
+        } else {
+          throw new Error(result.error || 'Failed to save profile');
+        }
+      }
+    } catch (e: any) {
+      setError(e?.message || 'Failed to save profile');
+      setSaveStatus('error');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  return (
+    <div className="bg-card border border-border rounded-lg p-6">
+      {mode === 'onboarding' && subtitle && (
+        <header className="mb-6">
+          <h1 className="text-xl font-semibold text-foreground">{title}</h1>
+          <p className="text-muted-foreground mt-1">{subtitle}</p>
+          {saveStatus === 'saving' && (
+            <div className="mt-2 text-sm text-blue-600">💾 Saving...</div>
+          )}
+          {saveStatus === 'saved' && (
+            <div className="mt-2 text-sm text-green-600">✅ Saved successfully</div>
+          )}
+          {saveStatus === 'error' && (
+            <div className="mt-2 text-sm text-red-600">❌ Error saving data</div>
+          )}
+        </header>
+      )}
+      {mode === 'settings' && <h3 className="text-lg font-semibold text-foreground mb-4">{title}</h3>}
+
+      <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+        <div className="grid gap-5">
+          {/* Business Type Selection */}
+          <div>
+            <label className="block text-sm font-medium text-card-foreground mb-3">What best describes you?</label>
+            <div className="space-y-3">
+              <label className="flex items-center space-x-3 cursor-pointer">
+                <input
+                  type="radio"
+                  name="businessType"
+                  value="individual"
+                  checked={formData.businessType === 'individual'}
+                  onChange={(e) => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
+                  className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                />
+                <span className="text-sm text-card-foreground">Individual/Sole Trader</span>
+              </label>
+              <label className="flex items-center space-x-3 cursor-pointer">
+                <input
+                  type="radio"
+                  name="businessType"
+                  value="company"
+                  checked={formData.businessType === 'company'}
+                  onChange={(e) => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
+                  className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                />
+                <span className="text-sm text-card-foreground">Company/Business</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Business/Individual Name */}
+          {formData.businessType === 'individual' ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="firstName" className="block text-sm font-medium text-card-foreground">First Name</label>
+                <input
+                  id="firstName"
+                  type="text"
+                  placeholder="e.g. John"
+                  value={formData.firstName || ''}
+                  onChange={(e) => handleInputChange('firstName', e.target.value)}
+                  className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </div>
+              <div>
+                <label htmlFor="lastName" className="block text-sm font-medium text-card-foreground">Last Name</label>
+                <input
+                  id="lastName"
+                  type="text"
+                  placeholder="e.g. Smith"
+                  value={formData.lastName || ''}
+                  onChange={(e) => handleInputChange('lastName', e.target.value)}
+                  className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </div>
+            </div>
+          ) : (
+            <div>
+              <label htmlFor="bizName" className="block text-sm font-medium text-card-foreground">Business Name</label>
+              <input
+                id="bizName"
+                type="text"
+                placeholder="e.g. Glow & Go Hair Studio"
+                value={formData.businessName}
+                onChange={(e) => handleInputChange('businessName', e.target.value)}
+                className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              />
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="bizCategory" className="block text-sm font-medium text-card-foreground">Service Category</label>
+            <select
+              id="bizCategory"
+              value={formData.businessCategory}
+              onChange={(e) => handleInputChange('businessCategory', e.target.value)}
+              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <option value="">Select Category</option>
+              <option value="Healthcare">Healthcare</option>
+              <option value="Beauty & Wellness">Beauty & Wellness</option>
+              <option value="Professional Services">Professional Services</option>
+              <option value="Education & Training">Education & Training</option>
+              <option value="Consulting">Consulting</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="bizAddress" className="block text-sm font-medium text-card-foreground">
+              {formData.businessType === 'individual' ? 'Address' : 'Business Address'}
+            </label>
+            <input
+              id="bizAddress"
+              type="text"
+              placeholder="Enter address"
+              value={formData.businessAddress}
+              onChange={(e) => handleInputChange('businessAddress', e.target.value)}
+              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="bizPhone" className="block text-sm font-medium text-card-foreground">
+              {formData.businessType === 'individual' ? 'Phone Number' : 'Business Phone'}
+            </label>
+            <input
+              id="bizPhone"
+              type="text"
+              placeholder="+44 7123 456 789"
+              value={formData.businessPhone}
+              onChange={(e) => handleInputChange('businessPhone', e.target.value)}
+              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="bizAbout" className="block text-sm font-medium text-card-foreground">Tell us about your business</label>
+            <textarea
+              id="bizAbout"
+              rows={4}
+              placeholder="e.g. ABC Clinic is a primary healthcare provider focused on general medicine, pediatrics, and preventive care. We serve families in the local community with comprehensive medical services."
+              value={formData.businessAbout}
+              onChange={(e) => handleInputChange('businessAbout', e.target.value)}
+              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            />
+            <p className="mt-1 text-xs text-muted-foreground">
+              Describe your business in 2-3 sentences. Include what services you offer and who you serve.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className={`mt-6 ${mode === 'onboarding' ? '' : 'flex gap-3'}`}>
+        {mode === 'onboarding' && (
+          <button
+            onClick={save}
+            disabled={isLoading}
+            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+          >
+            {isLoading ? 'Saving...' : 'Save & Continue'}
+          </button>
+        )}
+        {mode === 'settings' && (
+          <button
+            onClick={save}
+            disabled={isLoading}
+            className="px-4 py-2 text-sm rounded-md bg-secondary text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50"
+          >
+            {isLoading ? 'Saving…' : 'Save Profile'}
+          </button>
+        )}
+        {saveStatus === 'saved' && mode === 'settings' && (
+          <div className="mt-2 text-sm text-green-600">✅ Profile saved successfully</div>
+        )}
+        {saveStatus === 'error' && mode === 'settings' && (
+          <div className="mt-2 text-sm text-red-600">❌ Error saving profile</div>
+        )}
+      </div>
+
+      {error && <div className="mt-3 text-sm text-red-600">{error}</div>}
+    </div>
+  );
+}
+
