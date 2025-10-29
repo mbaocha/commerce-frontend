@@ -25,16 +25,16 @@ export default function DashboardLayout(props: { children: React.ReactNode }) {
           <DashboardHeader
             menu={[
               {
-                href: '/dashboard',
+                href: '/onboarding',
                 label: t('home'),
               },
               // PRO: Link to the /dashboard/todos page
               {
-                href: '/dashboard/organization-profile/organization-members',
+                href: '/onboarding/organization-profile/organization-members',
                 label: t('members'),
               },
               {
-                href: '/dashboard/organization-profile',
+                href: '/onboarding/organization-profile',
                 label: t('settings'),
               },
               // PRO: Link to the /dashboard/billing page

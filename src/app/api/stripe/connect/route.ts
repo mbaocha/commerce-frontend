@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
-  apiVersion: '2024-11-20.acacia',
+  apiVersion: '2024-06-20',
 });
 
 export async function POST(request: NextRequest) {
@@ -31,8 +31,8 @@ export async function POST(request: NextRequest) {
     const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://yourapp.com';
     const accountLink = await stripe.accountLinks.create({
       account: account.id,
-      refresh_url: `${baseUrl}/onboard?refresh=true`,
-      return_url: `${baseUrl}/dashboard?onboarded=true`,
+      refresh_url: `${baseUrl}/dashboard?step=onboard&refresh=true`,
+      return_url: `${baseUrl}/onboarding?onboarded=true`,
       type: 'account_onboarding',
     });
 

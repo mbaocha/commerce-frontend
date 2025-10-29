@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
 
-export default function OnboardPage() {
+export default function OnboardFlow() {
   const [isLoading, setIsLoading] = useState(true);
   const [paymentVerified, setPaymentVerified] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,21 +21,10 @@ export default function OnboardPage() {
 
   const verifyPayment = async () => {
     try {
-      const response = await fetch(`/api/stripe/verify-session?session_id=${sessionId}`, {
-        method: 'GET',
-      });
-
-      if (!response.ok) {
-        throw new Error('Payment verification failed');
-      }
-
+      const response = await fetch(`/api/stripe/verify-session?session_id=${sessionId}`, { method: 'GET' });
+      if (!response.ok) throw new Error('Payment verification failed');
       const data = await response.json();
-      
-      if (data.verified) {
-        setPaymentVerified(true);
-      } else {
-        setError('Payment verification failed');
-      }
+      if (data.verified) setPaymentVerified(true); else setError('Payment verification failed');
     } catch (error) {
       console.error('Payment verification error:', error);
       setError('Failed to verify payment. Please try again.');
@@ -47,25 +36,10 @@ export default function OnboardPage() {
   const handleStripeConnect = async () => {
     try {
       setIsLoading(true);
-      
-      const response = await fetch('/api/stripe/connect', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to start Stripe Connect onboarding');
-      }
-
+      const response = await fetch('/api/stripe/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+      if (!response.ok) throw new Error('Failed to start Stripe Connect onboarding');
       const data = await response.json();
-      
-      if (data.onboardingUrl) {
-        window.location.href = data.onboardingUrl;
-      } else {
-        throw new Error('No onboarding URL received');
-      }
+      if (data.onboardingUrl) window.location.href = data.onboardingUrl; else throw new Error('No onboarding URL received');
     } catch (error) {
       console.error('Stripe Connect error:', error);
       setError('Failed to start account setup. Please try again.');
@@ -96,12 +70,7 @@ export default function OnboardPage() {
           </div>
           <h1 className="text-2xl font-bold text-foreground mb-2">Payment Verification Failed</h1>
           <p className="text-muted-foreground mb-6">{error}</p>
-          <button 
-            onClick={() => window.location.href = '/dashboard'}
-            className="px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors"
-          >
-            Return to Dashboard
-          </button>
+          <button onClick={() => (window.location.href = '/dashboard')} className="px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors">Return to Dashboard</button>
         </div>
       </div>
     );
@@ -118,12 +87,7 @@ export default function OnboardPage() {
           </div>
           <h1 className="text-2xl font-bold text-foreground mb-2">Payment Not Verified</h1>
           <p className="text-muted-foreground mb-6">We couldn't verify your payment. Please contact support if this issue persists.</p>
-          <button 
-            onClick={() => window.location.href = '/dashboard'}
-            className="px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors"
-          >
-            Return to Dashboard
-          </button>
+          <button onClick={() => (window.location.href = '/dashboard')} className="px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors">Return to Dashboard</button>
         </div>
       </div>
     );
@@ -141,7 +105,6 @@ export default function OnboardPage() {
           <h1 className="text-2xl font-bold text-foreground mb-2">Payment Successful 🎉</h1>
           <p className="text-muted-foreground">Your subscription has been activated. Now let's complete your account setup to start accepting payments.</p>
         </div>
-
         <div className="bg-muted/50 rounded-lg p-4 mb-6">
           <h3 className="font-semibold text-foreground mb-2">Next Steps:</h3>
           <ul className="text-sm text-muted-foreground space-y-1">
@@ -151,12 +114,7 @@ export default function OnboardPage() {
             <li>• Start accepting payments from customers</li>
           </ul>
         </div>
-
-        <button 
-          onClick={handleStripeConnect}
-          disabled={isLoading}
-          className="w-full px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-        >
+        <button onClick={handleStripeConnect} disabled={isLoading} className="w-full px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
           {isLoading ? (
             <div className="flex items-center justify-center space-x-2">
               <div className="w-4 h-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin"></div>

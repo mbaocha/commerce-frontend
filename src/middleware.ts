@@ -29,6 +29,17 @@ export default function middleware(
   request: NextRequest,
   event: NextFetchEvent,
 ) {
+  // Locale-aware redirect: /.../dashboard → /.../onboarding (but keep /dashboard-demo)
+  const { pathname, search } = request.nextUrl;
+  if (pathname.includes('/dashboard') && !pathname.includes('/dashboard-demo')) {
+    const redirected = pathname.replace('/dashboard', '/onboarding');
+    if (redirected !== pathname) {
+      const url = new URL(request.url);
+      url.pathname = redirected;
+      url.search = search;
+      return NextResponse.redirect(url, 308);
+    }
+  }
   if (
     request.nextUrl.pathname.includes('/sign-in')
     || request.nextUrl.pathname.includes('/sign-up')

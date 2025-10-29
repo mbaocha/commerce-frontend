@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'next/navigation';
+import OnboardFlow from '@/features/onboarding/OnboardFlow';
 import { defaultConfig } from '@/config/defaults';
 import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
 
@@ -50,6 +52,11 @@ interface Leave {
 
 const DashboardIndexPage = () => {
   console.log('DashboardIndexPage component function called');
+  const params = useSearchParams();
+  const step = params.get('step');
+  if (step === 'onboard') {
+    return <OnboardFlow />;
+  }
   
   // Test if useEffect works at all
   useEffect(() => {

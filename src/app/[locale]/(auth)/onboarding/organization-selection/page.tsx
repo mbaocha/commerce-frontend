@@ -16,8 +16,8 @@ export async function generateMetadata(props: { params: { locale: string } }) {
 const OrganizationSelectionPage = () => (
   <div className="flex min-h-screen items-center justify-center">
     <OrganizationList
-      afterSelectOrganizationUrl="/dashboard"
-      afterCreateOrganizationUrl="/dashboard"
+      afterSelectOrganizationUrl="/onboarding"
+      afterCreateOrganizationUrl="/onboarding"
       hidePersonal
       skipInvitationScreen
     />
