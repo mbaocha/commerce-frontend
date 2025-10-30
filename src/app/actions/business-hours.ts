@@ -7,7 +7,6 @@ import { db } from '@/libs/DB';
 import { organizationsSchema, businessHoursSchema } from '@/models/Schema';
 
 export async function saveBusinessHours(businessHours: any[]) {
-  console.log('saveBusinessHours server action called');
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -41,7 +40,6 @@ export async function saveBusinessHours(businessHours: any[]) {
       }));
 
       await db.insert(businessHoursSchema).values(hoursToInsert);
-      console.log(`Inserted ${hoursToInsert.length} business hours`);
     }
 
     return {
@@ -58,7 +56,6 @@ export async function saveBusinessHours(businessHours: any[]) {
 }
 
 export async function loadBusinessHours() {
-  console.log('loadBusinessHours server action called');
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -84,7 +81,6 @@ export async function loadBusinessHours() {
       .from(businessHoursSchema)
       .where(eq(businessHoursSchema.organizationId, organization.id));
 
-    console.log('loadBusinessHours result:', { success: true, data: businessHours });
     return {
       success: true,
       data: businessHours

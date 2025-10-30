@@ -1,5 +1,9 @@
 import Stripe from 'stripe';
 import { NextResponse } from 'next/server';
+import { auth } from '@clerk/nextjs/server';
+import { db } from '@/libs/DB';
+import { organizationsSchema } from '@/models/Schema';
+import { eq } from 'drizzle-orm';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
@@ -15,6 +19,23 @@ export async function POST(req: Request) {
     console.log('Received request body:', body);
     
     const { plan, priceId } = body;
+
+    // Try to reuse Stripe customer if available
+    let stripeCustomerId: string | null = null;
+    let userIdForMetadata: string | null = null;
+    try {
+      const { userId } = await auth();
+      if (userId) {
+        userIdForMetadata = userId;
+        const [org] = await db
+          .select()
+          .from(organizationsSchema)
+          .where(eq(organizationsSchema.userId, userId))
+          .limit(1);
+        // @ts-ignore optional column depending on migration
+        stripeCustomerId = (org as any)?.stripeCustomerId || null;
+      }
+    } catch {}
 
     console.log('Extracted plan:', plan, 'priceId:', priceId);
 
@@ -39,7 +60,7 @@ export async function POST(req: Request) {
     console.log('Creating Stripe session with:', {
       priceId: finalPriceId,
       mode: 'subscription',
-      success_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=onboard&session_id={CHECKOUT_SESSION_ID}`,
+      success_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=onboard&session_id={CHECKOUT_SESSION_ID}&plan=${encodeURIComponent(plan)}`,
       cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=payments`,
     });
 
@@ -52,10 +73,12 @@ export async function POST(req: Request) {
         },
       ],
       mode: 'subscription',
-      success_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=onboard&session_id={CHECKOUT_SESSION_ID}`,
+      ...(stripeCustomerId ? { customer: stripeCustomerId } as any : {}),
+      success_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=onboard&session_id={CHECKOUT_SESSION_ID}&plan=${encodeURIComponent(plan)}`,
       cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=payments`,
       metadata: {
         plan: plan,
+        ...(userIdForMetadata ? { userId: userIdForMetadata } : {}),
       },
     });
 

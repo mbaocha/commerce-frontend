@@ -75,6 +75,12 @@ export const organizationsSchema = mysqlTable('organizations', {
   businessAddress: text('business_address'),
   businessPhone: varchar('business_phone', { length: 50 }),
   businessAbout: text('business_about'),
+  // Stripe linkage (nullable until first checkout completes)
+  stripeCustomerId: varchar('stripe_customer_id', { length: 255 }),
+  stripeSubscriptionId: varchar('stripe_subscription_id', { length: 255 }),
+  stripeSubscriptionPriceId: varchar('stripe_subscription_price_id', { length: 255 }),
+  stripeSubscriptionStatus: varchar('stripe_subscription_status', { length: 255 }),
+  stripeSubscriptionCurrentPeriodEnd: bigint('stripe_subscription_current_period_end', { mode: 'number' }),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' })
     .defaultNow()
@@ -204,6 +210,8 @@ export const paymentSettingsSchema = mysqlTable('payment_settings', {
   organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   provider: varchar('provider', { length: 50 }).notNull(), // 'stripe', 'paystack', 'flutterwave'
   bankAccount: varchar('bank_account', { length: 255 }),
+  sortCode: varchar('sort_code', { length: 50 }),
+  plan: varchar('plan', { length: 50 }), // 'basic' | 'professional' | 'premium'
   isActive: boolean('is_active').default(false).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' })
@@ -216,6 +224,16 @@ export const paymentSettingsSchema = mysqlTable('payment_settings', {
       table.organizationId,
     ),
   };
+});
+
+// Subscription cancellations history (reason/comment logging)
+export const subscriptionCancellationsSchema = mysqlTable('subscription_cancellations', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').notNull(),
+  stripeSubscriptionId: varchar('stripe_subscription_id', { length: 255 }),
+  reason: varchar('reason', { length: 50 }),
+  comment: text('comment'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
 });
 
 export const cancellationRulesSchema = mysqlTable('cancellation_rules', {

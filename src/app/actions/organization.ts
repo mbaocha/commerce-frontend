@@ -72,7 +72,7 @@ async function checkIfUserHasDefaultData(organizationId: number) {
 }
 
 export async function saveOrganization(formData: FormData) {
-  console.log('saveOrganization server action called');
+  // saveOrganization
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -88,6 +88,8 @@ export async function saveOrganization(formData: FormData) {
     const businessPhone = formData.get('businessPhone') as string;
     const businessAbout = formData.get('businessAbout') as string;
 
+    /* debug: received org data */
+    /*
     console.log('Received organization data:', {
       businessType,
       businessName,
@@ -98,6 +100,7 @@ export async function saveOrganization(formData: FormData) {
       businessPhone,
       businessAbout,
     });
+    */
 
     // Clear fields based on business type selection
     // If individual/sole trader: clear company/business name
@@ -109,12 +112,12 @@ export async function saveOrganization(formData: FormData) {
     if (businessType === 'individual') {
       // Clear business name when switching to individual
       clearedBusinessName = '';
-      console.log('Clearing business name (switched to individual)');
+      // clearing name for individual
     } else if (businessType === 'company') {
       // Clear first and last name when switching to company
       clearedFirstName = '';
       clearedLastName = '';
-      console.log('Clearing first and last name (switched to company)');
+      // clearing names for company
     }
 
     // Check if organization already exists
@@ -141,13 +144,13 @@ export async function saveOrganization(formData: FormData) {
         })
         .where(eq(organizationsSchema.userId, userId));
 
-      console.log('Updated organization successfully');
+      // updated org
 
       // Check if this existing user needs default data initialization
       if (existingOrg.length > 0 && existingOrg[0]) {
         const hasDefaultData = await checkIfUserHasDefaultData(existingOrg[0].id);
         if (!hasDefaultData) {
-          console.log('Initializing default data for existing user');
+          // init default data for existing user
           await initializeDefaultData(existingOrg[0].id, businessCategory);
         }
       }
@@ -167,7 +170,7 @@ export async function saveOrganization(formData: FormData) {
           businessAbout,
         });
 
-      console.log('Created organization successfully');
+      // created org
 
       // Get the created organization to initialize default data
       const [newOrg] = await db
@@ -206,7 +209,6 @@ export async function saveOrganization(formData: FormData) {
 }
 
 export async function loadOrganization() {
-  console.log('loadOrganization server action called');
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -219,7 +221,6 @@ export async function loadOrganization() {
       .where(eq(organizationsSchema.userId, userId))
       .limit(1);
 
-    console.log('loadOrganization result:', { success: true, data: organization || null });
     return {
       success: true,
       data: organization || null

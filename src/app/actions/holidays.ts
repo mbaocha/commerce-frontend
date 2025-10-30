@@ -55,7 +55,6 @@ export async function saveHolidays(holidays: any[]) {
 }
 
 export async function loadHolidays() {
-  console.log('loadHolidays server action called');
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -81,7 +80,6 @@ export async function loadHolidays() {
       .from(holidaysSchema)
       .where(eq(holidaysSchema.organizationId, organization.id));
 
-    console.log('loadHolidays result:', { success: true, data: holidays });
     return {
       success: true,
       data: holidays

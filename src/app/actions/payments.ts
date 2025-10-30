@@ -44,7 +44,7 @@ export async function savePayments(plan: string, bankAccount: string, sortCode: 
         })
         .where(eq(paymentSettingsSchema.organizationId, organization.id));
 
-      console.log('Updated payment settings successfully');
+      // updated payment settings
     } else {
       // Create new settings
       await db
@@ -54,9 +54,10 @@ export async function savePayments(plan: string, bankAccount: string, sortCode: 
           plan,
           bankAccount,
           sortCode,
+          provider: 'stripe',
         });
 
-      console.log('Created payment settings successfully');
+      // created payment settings
     }
 
     return {
@@ -109,5 +110,46 @@ export async function loadPayments() {
       success: false,
       error: 'Failed to load payment settings'
     };
+  }
+}
+
+export async function savePlan(plan: string) {
+  try {
+    const { userId } = await auth();
+    if (!userId) {
+      throw new Error('Unauthorized');
+    }
+
+    const [organization] = await db
+      .select()
+      .from(organizationsSchema)
+      .where(eq(organizationsSchema.userId, userId))
+      .limit(1);
+
+    if (!organization) {
+      throw new Error('Organization not found');
+    }
+
+    const [existingSettings] = await db
+      .select()
+      .from(paymentSettingsSchema)
+      .where(eq(paymentSettingsSchema.organizationId, organization.id))
+      .limit(1);
+
+    if (existingSettings) {
+      await db
+        .update(paymentSettingsSchema)
+        .set({ plan, updatedAt: new Date() })
+        .where(eq(paymentSettingsSchema.organizationId, organization.id));
+    } else {
+      await db
+        .insert(paymentSettingsSchema)
+        .values({ organizationId: organization.id, plan, provider: 'stripe' });
+    }
+
+    return { success: true };
+  } catch (error) {
+    console.error('Error saving plan:', error);
+    return { success: false, error: 'Failed to save plan' };
   }
 }

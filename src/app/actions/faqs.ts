@@ -9,7 +9,6 @@ import { defaultConfig } from '@/config/defaults';
 
 // Initialize FAQ templates in database (run this once during setup)
 export async function initializeFAQTemplates() {
-  console.log('initializeFAQTemplates server action called');
   try {
     // Check if templates already exist
     const existingTemplates = await db
@@ -18,7 +17,6 @@ export async function initializeFAQTemplates() {
       .limit(1);
 
     if (existingTemplates.length > 0) {
-      console.log('FAQ templates already initialized');
       return {
         success: true,
         message: 'FAQ templates already exist'
@@ -37,7 +35,6 @@ export async function initializeFAQTemplates() {
     }));
 
     await db.insert(faqTemplatesSchema).values(templatesToInsert);
-    console.log(`Initialized ${templatesToInsert.length} FAQ templates`);
 
     return {
       success: true,
@@ -54,7 +51,6 @@ export async function initializeFAQTemplates() {
 
 // Load FAQ templates for a specific business (global + category-specific)
 export async function loadFAQTemplates(businessCategory: string) {
-  console.log('loadFAQTemplates server action called', { businessCategory });
   try {
     const templates = await db
       .select()
@@ -73,7 +69,6 @@ export async function loadFAQTemplates(businessCategory: string) {
       )
       .orderBy(faqTemplatesSchema.category, faqTemplatesSchema.displayOrder);
 
-    console.log(`Loaded ${templates.length} FAQ templates`);
     return {
       success: true,
       data: templates
@@ -90,7 +85,6 @@ export async function loadFAQTemplates(businessCategory: string) {
 
 // Load FAQ answers for an organization
 export async function loadFAQAnswers() {
-  console.log('loadFAQAnswers server action called');
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -116,7 +110,6 @@ export async function loadFAQAnswers() {
       .from(faqAnswersSchema)
       .where(eq(faqAnswersSchema.organizationId, organization.id));
 
-    console.log(`Loaded ${answers.length} FAQ answers`);
     return {
       success: true,
       data: answers
@@ -133,7 +126,6 @@ export async function loadFAQAnswers() {
 
 // Save FAQ answers (both template-based and custom)
 export async function saveFAQAnswers(answers: any[]) {
-  console.log('saveFAQAnswers server action called', { answersCount: answers.length });
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -171,7 +163,6 @@ export async function saveFAQAnswers(answers: any[]) {
 
     if (answersToInsert.length > 0) {
       await db.insert(faqAnswersSchema).values(answersToInsert);
-      console.log(`Inserted ${answersToInsert.length} FAQ answers`);
     }
 
     return {
@@ -189,7 +180,6 @@ export async function saveFAQAnswers(answers: any[]) {
 
 // Delete a single FAQ answer
 export async function deleteFAQAnswer(answerId: number) {
-  console.log('deleteFAQAnswer server action called', { answerId });
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -232,7 +222,6 @@ export async function deleteFAQAnswer(answerId: number) {
 
 // Get merged FAQs for display (templates + answers)
 export async function getMergedFAQs(businessCategory: string) {
-  console.log('getMergedFAQs server action called', { businessCategory });
   try {
     const { userId } = await auth();
     if (!userId) {

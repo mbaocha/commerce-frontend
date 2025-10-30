@@ -25,6 +25,10 @@ const isProtectedRoute = createRouteMatcher([
   '/:locale/onboarding(.*)',
   '/api/onboarding(.*)',
   '/:locale/api/onboarding(.*)',
+  '/api/payments/save-plan',
+  '/:locale/api/payments/save-plan',
+  '/api/stripe(.*)',
+  '/:locale/api/stripe(.*)',
 ]);
 
 export default function middleware(
@@ -78,6 +82,11 @@ export default function middleware(
         return NextResponse.redirect(orgSelection);
       }
 
+      // Avoid locale rewriting for API routes; just proceed after auth
+      if (req.nextUrl.pathname.startsWith('/api/')) {
+        return NextResponse.next();
+      }
+
       return intlMiddleware(req);
     })(request, event);
   }
@@ -86,5 +95,18 @@ export default function middleware(
 }
 
 export const config = {
-  matcher: ['/((?!.+\\.[\\w]+$|_next|monitoring|api).*)', '/'], // Exclude API routes from middleware processing
+  matcher: [
+    '/((?!.+\\.[\\w]+$|_next|monitoring|api).*)',
+    '/',
+    // Ensure Clerk wraps checkout session creation so auth() works
+    '/api/stripe/create-checkout-session',
+    '/:locale/api/stripe/create-checkout-session',
+    // Explicitly include this API route so Clerk middleware runs
+    '/api/payments/save-plan',
+    '/:locale/api/payments/save-plan',
+    '/api/onboarding/load',
+    '/:locale/api/onboarding/load',
+    '/api/stripe/cancel-subscription',
+    '/:locale/api/stripe/cancel-subscription',
+  ],
 };

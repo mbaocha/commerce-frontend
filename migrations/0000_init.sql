@@ -19,6 +19,42 @@ CREATE TABLE IF NOT EXISTS `organizations` (
   UNIQUE KEY `user_id` (`user_id`)
 );
 
+-- Create FAQ Templates table
+CREATE TABLE IF NOT EXISTS `faq_templates` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `question` text NOT NULL,
+  `scope` varchar(20) NOT NULL,
+  `category` varchar(100),
+  `business_category` varchar(100),
+  `display_order` int DEFAULT 0,
+  `is_active` boolean DEFAULT true NOT NULL,
+  `placeholder_hint` text,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP NOT NULL,
+  PRIMARY KEY (`id`),
+  INDEX `scope_idx` (`scope`),
+  INDEX `business_category_idx` (`business_category`)
+);
+
+-- Create FAQ Answers table
+CREATE TABLE IF NOT EXISTS `faq_answers` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `faq_template_id` int,
+  `question` text NOT NULL,
+  `answer` text NOT NULL,
+  `category` varchar(100),
+  `display_order` int DEFAULT 0,
+  `is_visible` boolean DEFAULT true NOT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP NOT NULL,
+  PRIMARY KEY (`id`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE,
+  FOREIGN KEY (`faq_template_id`) REFERENCES `faq_templates`(`id`) ON DELETE SET NULL,
+  UNIQUE KEY `organization_template_unique` (`organization_id`, `faq_template_id`),
+  INDEX `organization_idx` (`organization_id`)
+);
+
 -- Create services table
 CREATE TABLE IF NOT EXISTS `services` (
   `id` int NOT NULL AUTO_INCREMENT,
@@ -127,6 +163,8 @@ CREATE TABLE IF NOT EXISTS `payment_settings` (
   `organization_id` int NOT NULL,
   `provider` varchar(50) NOT NULL,
   `bank_account` varchar(255),
+  `sort_code` varchar(50),
+  `plan` varchar(50),
   `is_active` boolean DEFAULT false NOT NULL,
   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -149,4 +187,17 @@ CREATE TABLE IF NOT EXISTS `cancellation_rules` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `organization_cancellation_rules_unique` (`organization_id`),
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);
+
+
+-- Add table to record subscription cancellation reasons per organization
+CREATE TABLE IF NOT EXISTS `subscription_cancellations` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `stripe_subscription_id` varchar(255),
+  `reason` varchar(50),
+  `comment` text,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  PRIMARY KEY (`id`),
+  INDEX `org_idx` (`organization_id`)
 );

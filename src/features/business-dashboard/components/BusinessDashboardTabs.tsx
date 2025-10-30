@@ -584,28 +584,28 @@ export function BusinessDashboardTabs(props: {
             <nav className="space-y-2">
               {(['profile','services','availability','payment-methods','faqs'] as SettingsTab[]).map(tab => (
                 <button key={tab} onClick={() => setActiveSettingsTab(tab)} className={`w-full text-left px-3 py-2 rounded-md text-sm ${activeSettingsTab === tab ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
-                  {tab.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
+                  {tab === 'faqs' ? 'FAQ Setup' : tab.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
                 </button>
               ))}
             </nav>
           </div>
           <div className="flex-1 bg-card border border-border rounded-lg p-6">
-            {activeSettingsTab === 'profile' ? (
+            {/* Keep all forms mounted to avoid reloading on tab switch */}
+            <div className={activeSettingsTab === 'profile' ? '' : 'hidden'}>
               <ProfileForm mode="settings" />
-            ) : activeSettingsTab === 'services' ? (
+            </div>
+            <div className={activeSettingsTab === 'services' ? '' : 'hidden'}>
               <ServicesForm mode="settings" />
-            ) : activeSettingsTab === 'availability' ? (
+            </div>
+            <div className={activeSettingsTab === 'availability' ? '' : 'hidden'}>
               <AvailabilitySettingsForm mode="settings" />
-            ) : activeSettingsTab === 'payment-methods' ? (
+            </div>
+            <div className={activeSettingsTab === 'payment-methods' ? '' : 'hidden'}>
               <PaymentMethodsForm mode="settings" />
-            ) : activeSettingsTab === 'faqs' ? (
+            </div>
+            <div className={activeSettingsTab === 'faqs' ? '' : 'hidden'}>
               <FAQsForm mode="settings" />
-            ) : (
-              <>
-                <h3 className="text-lg font-semibold text-foreground mb-4">Settings</h3>
-                <p className="text-muted-foreground">This would contain the same form sections as onboarding.</p>
-              </>
-            )}
+            </div>
           </div>
         </div>
       )}

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import Stripe from 'stripe';
+import { db } from '@/libs/DB';
+import { organizationsSchema, paymentSettingsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
+import { eq } from 'drizzle-orm';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
   apiVersion: '2024-06-20',
@@ -16,32 +19,65 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // In a real implementation, you would:
-    // 1. Find the customer's subscription from your database
-    // 2. Cancel it at period end
-    // 3. Update your database
-    
-    // For now, we'll return a success message
-    // You'll need to implement the actual cancellation logic based on how you store subscriptions
-    
-    // Example implementation:
-    // const subscriptionId = await getSubscriptionId(userId);
-    // if (!subscriptionId) {
-    //   return NextResponse.json(
-    //     { error: 'No active subscription found' },
-    //     { status: 404 }
-    //   );
-    // 
-    // await stripe.subscriptions.update(subscriptionId, {
-    //   cancel_at_period_end: true,
-    // });
-    
-    // Update your database to mark subscription as canceling
+    const body = await request.json().catch(() => ({}));
+    const reason = body?.reason as string | undefined;
+    const comment = body?.comment as string | undefined;
 
-    return NextResponse.json({
-      success: true,
-      message: 'Subscription will be canceled at the end of the billing period'
-    });
+    // Look up organization and customer
+    const [org] = await db
+      .select()
+      .from(organizationsSchema)
+      .where(eq(organizationsSchema.userId, userId))
+      .limit(1);
+
+    if (!org) {
+      return NextResponse.json({ error: 'Organization not found' }, { status: 404 });
+    }
+
+    // Attempt cancel of all active subscriptions for the customer (if stored)
+    const cancelledIds: string[] = [];
+    try {
+      // @ts-ignore optional dynamic column
+      const customerId = (org as any).stripeCustomerId as string | undefined;
+      if (customerId) {
+        const subs = await stripe.subscriptions.list({ customer: customerId, status: 'active', limit: 20 });
+        for (const sub of subs.data) {
+          const cancelled = await stripe.subscriptions.cancel(sub.id, {
+            cancellation_details: {
+              feedback: (reason as any) ?? undefined,
+              comment: comment ?? undefined,
+            },
+          });
+          cancelledIds.push(cancelled.id);
+          // Record cancellation reason
+          try {
+            await db
+              .insert(subscriptionCancellationsSchema)
+              .values({
+                organizationId: org.id,
+                stripeSubscriptionId: cancelled.id,
+                reason: (reason as any) ?? null,
+                comment: comment ?? null,
+              })
+              .onDuplicateKeyUpdate({
+                set: { reason: (reason as any) ?? null, comment: comment ?? null },
+              });
+          } catch (e) {
+            console.error('Failed to record cancellation reason:', e);
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Stripe cancel error:', err);
+    }
+
+    // Mark plan inactive
+    await db
+      .update(paymentSettingsSchema)
+      .set({ isActive: false, updatedAt: new Date() })
+      .where(eq(paymentSettingsSchema.organizationId, org.id));
+
+    return NextResponse.json({ success: true, cancelledSubscriptions: cancelledIds });
 
   } catch (error: any) {
     console.error('Error canceling subscription:', error);

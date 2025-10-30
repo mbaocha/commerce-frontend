@@ -50,13 +50,12 @@ interface Leave {
   notes: string;
 }
 
+const USE_BATCH_LOAD = true;
+
 const DashboardIndexPage = () => {
   console.log('DashboardIndexPage component function called');
   const params = useSearchParams();
   const step = params.get('step');
-  if (step === 'onboard') {
-    return <OnboardFlow />;
-  }
   
   // Test if useEffect works at all
   useEffect(() => {
@@ -72,9 +71,12 @@ const DashboardIndexPage = () => {
   // Refs to prevent multiple concurrent operations
   const isSavingRef = useRef(false);
   const isLoadingDataRef = useRef(false);
+  // Prevent duplicate payment return handling in dev/StrictMode
+  const handledPaymentReturnRef = useRef(false);
   
   // State management
-  const [currentStep, setCurrentStep] = useState<string>('profile');
+  const initialStep = step || (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('step') : null) || 'profile';
+  const [currentStep, setCurrentStep] = useState<string>(initialStep);
   const [formData, setFormData] = useState<FormData>({
     businessType: 'company', // 'individual' or 'company'
     businessName: '',
@@ -107,6 +109,13 @@ const DashboardIndexPage = () => {
   useEffect(() => {
     console.log('Test useEffect running');
   }, []);
+
+  // Reusable onboarding forms (shared with settings)
+  const ProfileForm = require('@/features/onboarding/ProfileForm').default;
+  const ServicesForm = require('@/features/onboarding/ServicesForm').default;
+  const AvailabilitySettingsForm = require('@/features/onboarding/AvailabilitySettingsForm').default;
+  const FAQsForm = require('@/features/onboarding/FAQsForm').default;
+  const PaymentMethodsForm = require('@/features/onboarding/PaymentMethodsForm').default;
 
   const [services, setServices] = useState<Service[]>([
     { name: 'Haircut', role: 'Barber', price: '25', duration: '30', details: '', reservationFee: '25' },
@@ -202,23 +211,50 @@ const DashboardIndexPage = () => {
 
   // Handle successful payment return from Stripe
   useEffect(() => {
-    const handlePaymentSuccess = () => {
+    const handlePaymentSuccess = async () => {
+      if (handledPaymentReturnRef.current) return;
       const urlParams = new URLSearchParams(window.location.search);
       const sessionId = urlParams.get('session_id');
       const step = urlParams.get('step');
+      const selectedPlan = urlParams.get('plan');
       
       if (sessionId && step === 'onboard') {
-        console.log('Payment successful, redirecting to onboard step, session ID:', sessionId);
+        handledPaymentReturnRef.current = true;
+        console.log('[onboarding] payment return detected', { sessionId, step, selectedPlan });
+        // Persist selected plan if provided
+        if (selectedPlan) {
+          try {
+            void fetch('/api/payments/save-plan', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ plan: selectedPlan })
+            }).then(async (res) => {
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                console.error('[onboarding] save-plan API error', { status: res.status, data });
+              } else {
+                console.log('[onboarding] save-plan API ok', data);
+              }
+            }).catch((e) => {
+              console.error('[onboarding] save-plan API fetch failed', e);
+            });
+          } catch (e) {
+            console.error('[onboarding] save-plan API outer try/catch', e);
+          }
+        } else {
+          console.warn('[onboarding] selectedPlan missing in URL; not saving');
+        }
+
         // Clear the URL parameters to avoid showing the success message on refresh
         const newUrl = window.location.pathname + '?step=onboard';
         window.history.replaceState({}, '', newUrl);
         
         // Set the current step to onboard (not success)
-        setCurrentStep('onboard');
+        if (currentStep !== 'onboard') setCurrentStep('onboard');
       }
     };
 
-    handlePaymentSuccess();
+    void handlePaymentSuccess();
   }, []);
 
   // FAQ state - template-based system
@@ -269,6 +305,50 @@ const DashboardIndexPage = () => {
       isLoadingDataRef.current = true;
       try {
         setIsLoadingData(true);
+
+        // Batch load short-circuit
+        if (USE_BATCH_LOAD) {
+          try {
+            const res = await fetch('/api/onboarding/load', { method: 'GET' });
+            const json = await res.json();
+            if (json?.success) {
+              const d = json.data || {};
+              if (d.organization) {
+                setFormData({
+                  businessType: (d.organization.businessType as 'individual' | 'company') || 'company',
+                  businessName: d.organization.businessName || '',
+                  firstName: d.organization.firstName || '',
+                  lastName: d.organization.lastName || '',
+                  businessCategory: d.organization.businessCategory || '',
+                  businessAddress: d.organization.businessAddress || '',
+                  businessPhone: d.organization.businessPhone || '',
+                  businessAbout: d.organization.businessAbout || '',
+                });
+              }
+              if (Array.isArray(d.businessHours)) setBusinessHours(d.businessHours);
+              if (d.bookingRules) setBookingRules(d.bookingRules);
+              if (Array.isArray(d.holidays)) setHolidays(d.holidays);
+              if (Array.isArray(d.staff)) setStaff(d.staff);
+              if (Array.isArray(d.services)) {
+                const loadedServices = d.services.map((service: any) => ({
+                  id: service.id,
+                  name: service.name,
+                  role: service.role,
+                  price: Number(service.price),
+                  durationMinutes: service.durationMinutes,
+                  details: service.details || '',
+                }));
+                setServices(loadedServices);
+              }
+              if (d.cancellationRules) setCancellationRules(d.cancellationRules);
+              // FAQ data kept as is in forms
+            }
+          } finally {
+            setIsLoadingData(false);
+            isLoadingDataRef.current = false;
+          }
+          return; // Skip legacy per-action loads
+        }
         
         // Load organization data
         const orgResult = await cachedRequest('loadOrganization', async () => {
@@ -1343,8 +1423,39 @@ const DashboardIndexPage = () => {
 
       {/* Main Content */}
       <main className="p-6 md:p-10 overflow-y-auto">
-        {/* Profile Section */}
-        {currentStep === 'profile' && (
+        {/* Profile Section (kept mounted) */}
+        <section className={`content max-w-4xl ${currentStep === 'profile' ? '' : 'hidden'}`}>
+          <ProfileForm
+            mode="onboarding"
+            onSubmit={async (data: any) => {
+              try {
+                setIsLoading(true);
+                setSaveStatus('saving');
+                const fd = new FormData();
+                fd.append('businessType', data.businessType);
+                fd.append('businessName', data.businessName || '');
+                fd.append('firstName', data.firstName || '');
+                fd.append('lastName', data.lastName || '');
+                fd.append('businessCategory', data.businessCategory || '');
+                fd.append('businessAddress', data.businessAddress || '');
+                fd.append('businessPhone', data.businessPhone || '');
+                fd.append('businessAbout', data.businessAbout || '');
+                const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+                const result = await saveOrgAction(fd);
+                if (!result.success) throw new Error(result.error);
+                setSaveStatus('saved');
+                setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
+              } catch (e) {
+                console.error('Onboarding profile save error:', e);
+                setSaveStatus('error');
+              } finally {
+                setIsLoading(false);
+              }
+            }}
+          />
+        </section>
+
+        {false && currentStep === 'profile' && (
           <section className="content max-w-4xl">
             {(() => {
               console.log('Rendering profile section with form data:', formData);
@@ -1500,8 +1611,42 @@ const DashboardIndexPage = () => {
           </section>
         )}
 
-        {/* Services Section */}
-        {currentStep === 'services' && (
+        {/* Services Section (kept mounted) */}
+        <section className={`content max-w-5xl ${currentStep === 'services' ? '' : 'hidden'}`}>
+          <ServicesForm
+            mode="onboarding"
+            onSubmit={async (services: any[]) => {
+              try {
+                setIsLoading(true);
+                setSaveStatus('saving');
+                const fd = new FormData();
+                fd.append('businessType', formData.businessType);
+                fd.append('businessName', formData.businessName);
+                fd.append('firstName', formData.firstName || '');
+                fd.append('lastName', formData.lastName || '');
+                fd.append('businessCategory', formData.businessCategory || '');
+                fd.append('businessAddress', formData.businessAddress || '');
+                fd.append('businessPhone', formData.businessPhone || '');
+                fd.append('businessAbout', formData.businessAbout || '');
+                const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+                const orgResult = await saveOrgAction(fd);
+                if (!orgResult.success) throw new Error(orgResult.error);
+                const { saveServices: saveServicesAction } = await import('@/app/actions/services');
+                const result = await saveServicesAction(services);
+                if (!result.success) throw new Error(result.error);
+                setSaveStatus('saved');
+                setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
+              } catch (e) {
+                console.error('Onboarding services save error:', e);
+                setSaveStatus('error');
+              } finally {
+                setIsLoading(false);
+              }
+            }}
+          />
+        </section>
+
+        {false && currentStep === 'services' && (
           <section className="content max-w-5xl">
             <header className="mb-6">
               <h1 className="text-xl font-semibold text-foreground">Step 2: Add Your Services</h1>
@@ -1719,8 +1864,12 @@ const DashboardIndexPage = () => {
           </section>
         )}
 
-        {/* Availability Section */}
-        {currentStep === 'availability' && (
+        {/* Availability Section (kept mounted) */}
+        <section className={`content max-w-6xl ${currentStep === 'availability' ? '' : 'hidden'}`}>
+          <AvailabilitySettingsForm mode="onboarding" />
+        </section>
+
+        {false && currentStep === 'availability' && (
           <section className="content max-w-6xl">
             <header className="mb-6">
               <h1 className="text-xl font-semibold">Step 3: Configure Availability & Booking Rules</h1>
@@ -2459,141 +2608,15 @@ const DashboardIndexPage = () => {
         )}
 
 
-        {/* Payments Section */}
-        {currentStep === 'payments' && (
-          <section className="content max-w-4xl">
-            <header className="mb-6">
-              <h1 className="text-xl font-semibold text-foreground">Step 4: Choose Your Plan</h1>
-              <p className="text-muted-foreground mt-1">Select a plan that best fits your business needs.</p>
-              
-            </header>
-
-            {/* Plan Selection Section */}
-            <div className="mb-8">
-              <h3 className="text-lg font-semibold text-foreground mb-4">Choose Your Plan</h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {/* Basic Plan */}
-                <div 
-                  onClick={() => setSelectedPlan('basic')}
-                  className={`relative border-2 rounded-lg p-6 cursor-pointer transition-all ${
-                    selectedPlan === 'basic' 
-                      ? 'border-primary bg-primary/5' 
-                      : 'border-border hover:border-primary/50'
-                  }`}
-                >
-                  <div className="text-center">
-                    <h4 className="text-xl font-semibold text-foreground">Basic</h4>
-                    <div className="mt-2">
-                      <span className="text-3xl font-bold text-foreground">£19</span>
-                      <span className="text-muted-foreground">/month</span>
-                </div>
-                    <ul className="mt-4 space-y-2 text-sm text-muted-foreground">
-                      <li>• Up to 50 bookings/month</li>
-                      <li>• Basic support</li>
-                      <li>• Standard features</li>
-                      <li>• Email notifications</li>
-                    </ul>
-                    <div
-                      className={`mt-6 w-full py-2 px-4 rounded-md text-sm font-medium transition-colors ${
-                        selectedPlan === 'basic'
-                          ? 'bg-primary text-primary-foreground'
-                          : 'bg-muted text-muted-foreground'
-                      }`}
-                    >
-                      {selectedPlan === 'basic' ? 'Selected' : 'Select Plan'}
-                </div>
-              </div>
-            </div>
-
-                {/* Professional Plan */}
-                <div 
-                  onClick={() => setSelectedPlan('professional')}
-                  className={`relative border-2 rounded-lg p-6 cursor-pointer transition-all ${
-                    selectedPlan === 'professional' 
-                      ? 'border-primary bg-primary/5' 
-                      : 'border-border hover:border-primary/50'
-                  }`}
-                >
-                  <div className="text-center">
-                    <h4 className="text-xl font-semibold text-foreground">Professional</h4>
-                    <div className="mt-2">
-                      <span className="text-3xl font-bold text-foreground">£49</span>
-                      <span className="text-muted-foreground">/month</span>
-                    </div>
-                    <ul className="mt-4 space-y-2 text-sm text-muted-foreground">
-                      <li>• Up to 200 bookings/month</li>
-                      <li>• Priority support</li>
-                      <li>• Advanced features</li>
-                      <li>• SMS + Email notifications</li>
-                    </ul>
-                    <div
-                      className={`mt-6 w-full py-2 px-4 rounded-md text-sm font-medium transition-colors ${
-                        selectedPlan === 'professional'
-                          ? 'bg-primary text-primary-foreground'
-                          : 'bg-muted text-muted-foreground'
-                      }`}
-                    >
-                      {selectedPlan === 'professional' ? 'Selected' : 'Select Plan'}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Premium Plan */}
-                <div 
-                  onClick={() => setSelectedPlan('premium')}
-                  className={`relative border-2 rounded-lg p-6 cursor-pointer transition-all ${
-                    selectedPlan === 'premium' 
-                      ? 'border-primary bg-primary/5' 
-                      : 'border-border hover:border-primary/50'
-                  }`}
-                >
-                  <div className="text-center">
-                    <h4 className="text-xl font-semibold text-foreground">Premium</h4>
-                    <div className="mt-2">
-                      <span className="text-3xl font-bold text-foreground">£99</span>
-                      <span className="text-muted-foreground">/month</span>
-                    </div>
-                    <ul className="mt-4 space-y-2 text-sm text-muted-foreground">
-                      <li>• Unlimited bookings</li>
-                      <li>• White-label solution</li>
-                      <li>• Custom features</li>
-                      <li>• Dedicated support</li>
-                    </ul>
-                    <div
-                      className={`mt-6 w-full py-2 px-4 rounded-md text-sm font-medium transition-colors ${
-                        selectedPlan === 'premium'
-                          ? 'bg-primary text-primary-foreground'
-                          : 'bg-muted text-muted-foreground'
-                      }`}
-                    >
-                      {selectedPlan === 'premium' ? 'Selected' : 'Select Plan'}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-
-
-
-            {/* Save & Continue Button for Payments Step */}
-            <div className="mt-6">
-              <button 
-                onClick={handlePaymentSubmit}
-                disabled={isLoading || !selectedPlan}
-                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
-              >
-                {isLoading ? 'Processing...' : 'Select Plan & Continue'}
-              </button>
-              {saveStatus === 'saved' && (
-                <div className="mt-2 text-sm text-green-600">✅ Payment settings saved successfully</div>
-              )}
-              {saveStatus === 'error' && (
-                <div className="mt-2 text-sm text-red-600">❌ Error saving payment settings</div>
-              )}
-            </div>
-          </section>
-        )}
+        {/* Payments Section (kept mounted) */}
+        <section className={`content max-w-4xl ${currentStep === 'payments' ? '' : 'hidden'}`}>
+          <PaymentMethodsForm 
+            mode="onboarding"
+            onPlanChanged={() => {
+              // Called after successful checkout session creation (before redirect)
+            }}
+          />
+        </section>
 
         {/* Onboard Section */}
         {currentStep === 'onboard' && (
@@ -2775,147 +2798,7 @@ const DashboardIndexPage = () => {
         {/* FAQs Section */}
         {currentStep === 'faq' && (
           <section className="content max-w-5xl">
-            <header className="mb-6">
-              <h1 className="text-xl font-semibold text-foreground">Step 7: FAQ Setup</h1>
-              <p className="text-muted-foreground mt-1">Answer common customer questions below. We've grouped them into categories. You can also add your own at the bottom.</p>
-            </header>
-
-            {isLoadingData ? (
-              <div className="bg-card rounded-lg border border-border p-8 text-center">
-                <p className="text-muted-foreground">Loading FAQ templates...</p>
-              </div>
-            ) : (
-              <>
-                <div className="bg-card rounded-lg border border-border p-2 md:p-4">
-                  {/* Dynamically render FAQ categories */}
-                  {['general', 'payments', 'services', 'policies'].map((category) => {
-                    const categoryTemplates = faqTemplates.filter((t: any) => t.category === category);
-                    if (categoryTemplates.length === 0) return null;
-
-                    return (
-                      <div key={category} className="accordion rounded-xl ring-1 ring-border overflow-hidden mb-3 last:mb-0">
-                        <button 
-                          type="button" 
-                          className="accordion-trigger w-full flex items-center justify-between bg-muted px-4 py-3 text-left font-semibold hover:bg-accent hover:text-accent-foreground capitalize" 
-                          aria-expanded={expandedFAQs[category] || false}
-                          onClick={() => toggleFAQ(category)}
-                        >
-                          {category} <span className="ml-3 select-none">{expandedFAQs[category] ? '−' : '+'}</span>
-                        </button>
-                        <div className={`accordion-panel border-t border-border ${expandedFAQs[category] ? 'block' : 'hidden'}`}>
-                          <div className="overflow-x-auto">
-                            <table className="w-full text-sm">
-                              <tbody className="divide-y divide-border">
-                                {categoryTemplates.map((template: any) => (
-                                  <tr key={template.id}>
-                                    <td className="w-[45%] px-3 py-2">{template.question}</td>
-                                    <td className="px-3 py-2">
-                                      <textarea 
-                                        rows={2} 
-                                        placeholder={template.placeholderHint || 'Enter your answer...'}
-                                        value={faqAnswers[template.id] || ''}
-                                        onChange={(e) => {
-                                          setFaqAnswers(prev => ({
-                                            ...prev,
-                                            [template.id]: e.target.value
-                                          }));
-                                        }}
-                                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                                      ></textarea>
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Custom FAQs */}
-                <div className="bg-card rounded-lg border border-border p-6 md:p-8 mt-6">
-                  <h3 className="text-base font-semibold mb-4 text-card-foreground">Your Own FAQs</h3>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="bg-muted text-muted-foreground">
-                        <tr className="border-b border-border">
-                          <th className="text-left font-medium px-3 py-2">Question</th>
-                          <th className="text-left font-medium px-3 py-2">Answer</th>
-                          <th className="text-left font-medium px-3 py-2">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {customFAQs.map((faq, index) => (
-                          <tr key={index}>
-                            <td className="px-3 py-2">
-                              <input 
-                                type="text" 
-                                placeholder="Enter your question..." 
-                                value={faq.question}
-                                onChange={(e) => {
-                                  const updated = [...customFAQs];
-                                  if (updated[index]) {
-                                    updated[index].question = e.target.value;
-                                    setCustomFAQs(updated);
-                                  }
-                                }}
-                                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" 
-                              />
-                            </td>
-                            <td className="px-3 py-2">
-                              <textarea 
-                                rows={2} 
-                                placeholder="Enter your answer..." 
-                                value={faq.answer}
-                                onChange={(e) => {
-                                  const updated = [...customFAQs];
-                                  if (updated[index]) {
-                                    updated[index].answer = e.target.value;
-                                    setCustomFAQs(updated);
-                                  }
-                                }}
-                                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                              ></textarea>
-                            </td>
-                            <td className="px-3 py-2">
-                              <button
-                                onClick={() => deleteRow(index, 'faqs')}
-                                className="text-xs rounded-md bg-destructive text-destructive-foreground px-2 py-1 hover:bg-destructive/90"
-                              >
-                                Delete
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  <div className="mt-4 flex flex-wrap gap-3">
-                    <button
-                      onClick={addFAQ}
-                      className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
-                    >
-                      + Add Question
-                    </button>
-                    <button 
-                      onClick={saveFAQs}
-                      disabled={isLoading}
-                      className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2"
-                    >
-                      {isLoading ? 'Saving...' : 'Save FAQs'}
-                    </button>
-                  </div>
-                  {saveStatus === 'saved' && (
-                    <div className="mt-2 text-sm text-green-600">✅ FAQs saved successfully</div>
-                  )}
-                  {saveStatus === 'error' && (
-                    <div className="mt-2 text-sm text-red-600">❌ Error saving FAQs</div>
-                  )}
-                </div>
-              </>
-            )}
+            <FAQsForm mode="onboarding" />
           </section>
         )}
       </main>
