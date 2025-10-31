@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import type {
   Appointment,
   WalkInForm,
@@ -15,6 +16,18 @@ import { BusinessDashboardTabs } from './components/BusinessDashboardTabs';
 export function BusinessDashboard() {
   const [activeSection, setActiveSection] = useState<'dashboard' | 'payments' | 'reports' | 'settings'>('dashboard');
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTab>('profile');
+  const searchParams = useSearchParams();
+
+  // Initialize from query once
+  useEffect(() => {
+    const section = searchParams.get('section');
+    const tab = searchParams.get('tab');
+    if (section === 'settings') setActiveSection('settings');
+    if (tab && ['profile','services','availability','payment-methods','faqs'].includes(tab)) {
+      setActiveSettingsTab(tab as SettingsTab);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const [reportsPeriod, setReportsPeriod] = useState<ReportsPeriod>('last7days');
   const [customDateRange, setCustomDateRange] = useState({ startDate: '', endDate: '' });

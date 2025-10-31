@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import OnboardFlow from '@/features/onboarding/OnboardFlow';
 import { defaultConfig } from '@/config/defaults';
 import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
+import { saveOnboardingStep } from '@/app/actions/organization';
 
 // TypeScript interfaces
 interface FormData {
@@ -52,7 +53,9 @@ interface Leave {
 
 const USE_BATCH_LOAD = true;
 
-const DashboardIndexPage = () => {
+interface DashboardIndexPageProps { initialStep?: string | null }
+
+const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPageProps) => {
   console.log('DashboardIndexPage component function called');
   const params = useSearchParams();
   const step = params.get('step');
@@ -65,8 +68,11 @@ const DashboardIndexPage = () => {
   // Unique component instance ID for debugging
   const componentId = useRef(Math.random().toString(36).substr(2, 9));
   
-  // Request cache to prevent duplicate calls
-  const requestCache = new Map<string, Promise<any>>();
+  // Request cache to prevent duplicate calls (persist across dev StrictMode remounts)
+  const requestCache: Map<string, Promise<any>> =
+    typeof window !== 'undefined'
+      ? ((window as any).__onboardingRequestCache ||= new Map<string, Promise<any>>())
+      : new Map<string, Promise<any>>();
   
   // Refs to prevent multiple concurrent operations
   const isSavingRef = useRef(false);
@@ -75,7 +81,10 @@ const DashboardIndexPage = () => {
   const handledPaymentReturnRef = useRef(false);
   
   // State management
-  const initialStep = step || (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('step') : null) || 'profile';
+  // Prefer URL param, then any cached local value to prevent initial flicker, else fallback
+  const initialStep = initialStepProp
+    || (typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('step') || window.localStorage.getItem('currentOnboardingStep')) : null)
+    || 'profile';
   const [currentStep, setCurrentStep] = useState<string>(initialStep);
   const [formData, setFormData] = useState<FormData>({
     businessType: 'company', // 'individual' or 'company'
@@ -245,8 +254,8 @@ const DashboardIndexPage = () => {
           console.warn('[onboarding] selectedPlan missing in URL; not saving');
         }
 
-        // Clear the URL parameters to avoid showing the success message on refresh
-        const newUrl = window.location.pathname + '?step=onboard';
+        // Clear the URL parameters to avoid sticky onboarding step on refresh
+        const newUrl = window.location.pathname;
         window.history.replaceState({}, '', newUrl);
         
         // Set the current step to onboard (not success)
@@ -291,6 +300,11 @@ const DashboardIndexPage = () => {
   useEffect(() => {
     console.log(`Dashboard component mounted [${componentId.current}]`);
     let isMounted = true; // Flag to prevent state updates after unmount
+    // Skip duplicate initial load on dev StrictMode remounts
+    if (typeof window !== 'undefined' && (window as any).__onboardingInitialLoadDone) {
+      console.log('[onboarding] Skipping duplicate initial load due to StrictMode remount');
+      return;
+    }
     
     const loadData = async () => {
       console.log(`loadData: Starting data loading [${componentId.current}]`);
@@ -324,12 +338,23 @@ const DashboardIndexPage = () => {
                   businessPhone: d.organization.businessPhone || '',
                   businessAbout: d.organization.businessAbout || '',
                 });
+                // If no explicit step is in the URL, adopt server-sourced onboarding step
+                try {
+                  const urlStepParam = (typeof window !== 'undefined') ? new URLSearchParams(window.location.search).get('step') : null;
+                  if (!urlStepParam && d.organization.currentOnboardingStep) {
+                    setCurrentStep(d.organization.currentOnboardingStep);
+                    if (typeof window !== 'undefined') {
+                      window.localStorage.setItem('currentOnboardingStep', d.organization.currentOnboardingStep);
+                    }
+                  }
+                } catch {}
               }
               if (Array.isArray(d.businessHours)) setBusinessHours(d.businessHours);
               if (d.bookingRules) setBookingRules(d.bookingRules);
               if (Array.isArray(d.holidays)) setHolidays(d.holidays);
               if (Array.isArray(d.staff)) setStaff(d.staff);
               if (Array.isArray(d.services)) {
+                console.log('[onboarding.load] services from API len=', d.services.length);
                 const loadedServices = d.services.map((service: any) => ({
                   id: service.id,
                   name: service.name,
@@ -338,7 +363,9 @@ const DashboardIndexPage = () => {
                   durationMinutes: service.durationMinutes,
                   details: service.details || '',
                 }));
+                console.log('[onboarding.load] mapped services len=', loadedServices.length, 'sample=', loadedServices[0]);
                 setServices(loadedServices);
+                console.log('[onboarding.load] state services set');
               }
               if (d.cancellationRules) setCancellationRules(d.cancellationRules);
               // FAQ data kept as is in forms
@@ -346,6 +373,9 @@ const DashboardIndexPage = () => {
           } finally {
             setIsLoadingData(false);
             isLoadingDataRef.current = false;
+            if (typeof window !== 'undefined') {
+              (window as any).__onboardingInitialLoadDone = true;
+            }
           }
           return; // Skip legacy per-action loads
         }
@@ -829,16 +859,22 @@ const DashboardIndexPage = () => {
     }
   };
 
-  const handleOnboardingComplete = () => {
+  const handleOnboardingComplete = async () => {
     console.log('Onboarding completed! Redirecting to success step...');
     setShowEmbeddedOnboarding(false);
     setStripeAccountId(null);
     setStripeClientSecret('');
-    // Navigate to success step
+    // Navigate to success step (success step will show the completion message)
+    try {
+      await saveOnboardingStep('success');
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('currentOnboardingStep', 'success');
+      }
+    } catch (e) {
+      console.error('[onboarding] failed to persist success step', e);
+    }
     setCurrentStep('success');
-    
-    // Show appropriate success message
-    alert('Account setup completed! Your information has been submitted to Stripe for review. You\'ll be notified when your account is approved and ready to receive payments.');
+    setMinAllowedIndex(prev => Math.max(prev, successIndex));
   };
 
   // Check if onboarding was already completed
@@ -912,7 +948,7 @@ const DashboardIndexPage = () => {
     }
   };
 
-  // Step navigation
+  // Step navigation with forward-only constraint
   const steps = [
     { id: 'profile', label: '1. Profile' },
     { id: 'services', label: '2. Services' },
@@ -920,10 +956,33 @@ const DashboardIndexPage = () => {
     { id: 'payments', label: '4. Billing' },
     { id: 'onboard', label: '5. Onboard' },
     { id: 'success', label: '6. Success' },
-    { id: 'faq', label: '7. FAQ Setup' },
   ];
 
+  const paymentsIndex = steps.findIndex(s => s.id === 'payments');
+  const onboardIndex = steps.findIndex(s => s.id === 'onboard');
+  const successIndex = steps.findIndex(s => s.id === 'success');
+  const [minAllowedIndex, setMinAllowedIndex] = useState<number>(() => {
+    const local = (typeof window !== 'undefined') ? window.localStorage.getItem('onboardingMinAllowedIndex') : null;
+    const parsed = local ? parseInt(local, 10) : 0;
+    // If loaded current step is already beyond/on onboard, lock back navigation
+    const initialIndex = steps.findIndex(s => s.id === initialStep);
+    if (initialIndex !== -1 && initialIndex >= successIndex) {
+      return Math.max(parsed, successIndex);
+    }
+    return isNaN(parsed) ? 0 : parsed;
+  });
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('onboardingMinAllowedIndex', String(minAllowedIndex));
+    }
+  }, [minAllowedIndex]);
+
   const handleStepClick = (stepId: string) => {
+    const targetIndex = steps.findIndex(s => s.id === stepId);
+    if (targetIndex === -1) return;
+    // Allow navigation freely until success; after success, disallow going below success index
+    if (targetIndex < minAllowedIndex) return;
     setCurrentStep(stepId);
   };
 
@@ -933,6 +992,7 @@ const DashboardIndexPage = () => {
     if (urlParams.get('onboarded') === 'true') {
       // User completed Stripe onboarding, redirect to success step
       setCurrentStep('success');
+      setMinAllowedIndex(prev => Math.max(prev, successIndex));
       // Clean up the URL parameter
       const newUrl = window.location.pathname;
       window.history.replaceState({}, '', newUrl);
@@ -940,11 +1000,67 @@ const DashboardIndexPage = () => {
   }, []);
 
   // Navigation helper function
-  const goToNextStep = () => {
+  const goToNextStep = async () => {
     const currentIndex = steps.findIndex(step => step.id === currentStep);
     const nextStep = steps[currentIndex + 1];
     if (currentIndex < steps.length - 1 && nextStep) {
+      try {
+        await saveOnboardingStep(nextStep.id);
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem('currentOnboardingStep', nextStep.id);
+        }
+      } catch (e) {
+        console.error('[onboarding] failed to persist next step', { next: nextStep.id, error: e });
+      }
+      // If moving to success, lock back navigation to success
+      if (nextStep.id === 'success') {
+        setMinAllowedIndex(prev => Math.max(prev, successIndex));
+      }
       setCurrentStep(nextStep.id);
+    }
+  };
+
+  // Navigation helper (back)
+  const goToPrevStep = () => {
+    const currentIndex = steps.findIndex(step => step.id === currentStep);
+    const prev = steps[currentIndex - 1];
+    if (!prev) return;
+    // Block going back past minAllowedIndex (locked to 'success' after payment)
+    if (currentIndex - 1 < minAllowedIndex) return;
+    setCurrentStep(prev.id);
+  };
+
+  // Save Services using current state and advance
+  const saveServicesAndContinue = async () => {
+    try {
+      setIsLoading(true);
+      setSaveStatus('saving');
+
+      const fd = new FormData();
+      fd.append('businessType', formData.businessType);
+      fd.append('businessName', formData.businessName);
+      fd.append('firstName', formData.firstName || '');
+      fd.append('lastName', formData.lastName || '');
+      fd.append('businessCategory', formData.businessCategory || '');
+      fd.append('businessAddress', formData.businessAddress || '');
+      fd.append('businessPhone', formData.businessPhone || '');
+      fd.append('businessAbout', formData.businessAbout || '');
+
+      const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+      const orgResult = await saveOrgAction(fd);
+      if (!orgResult.success) throw new Error(orgResult.error);
+
+      const { saveServices: saveServicesAction } = await import('@/app/actions/services');
+      const result = await saveServicesAction(services);
+      if (!result.success) throw new Error(result.error);
+
+      setSaveStatus('saved');
+      setTimeout(() => { setSaveStatus('idle'); void goToNextStep(); }, 600);
+    } catch (e) {
+      console.error('Onboarding services save error:', e);
+      setSaveStatus('error');
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -1453,6 +1569,22 @@ const DashboardIndexPage = () => {
               }
             }}
           />
+          {/* Bottom controls for Profile Step (outside white card) */}
+          <div className="mt-6 flex items-center gap-3">
+            <button 
+              onClick={saveOrganization}
+              disabled={isLoading}
+              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+            >
+              {isLoading ? 'Saving...' : 'Save & Continue'}
+            </button>
+            {saveStatus === 'saved' && (
+              <div className="text-sm text-green-600">✅ Profile saved successfully</div>
+            )}
+            {saveStatus === 'error' && (
+              <div className="text-sm text-red-600">❌ Error saving profile</div>
+            )}
+          </div>
         </section>
 
         {false && currentStep === 'profile' && (
@@ -1592,8 +1724,15 @@ const DashboardIndexPage = () => {
               </div>
             </div>
 
-            {/* Save & Continue Button for Profile Step */}
-            <div className="mt-6">
+            {/* Save/Prev Controls for Profile Step */}
+            <div className="mt-6 flex items-center gap-3">
+              <button
+                onClick={goToPrevStep}
+                disabled={steps.findIndex(s => s.id === currentStep) === 0 || (steps.findIndex(s => s.id === currentStep) - 1) < minAllowedIndex}
+                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Previous
+              </button>
               <button 
                 onClick={saveOrganization}
                 disabled={isLoading}
@@ -1602,10 +1741,10 @@ const DashboardIndexPage = () => {
                 {isLoading ? 'Saving...' : 'Save & Continue'}
               </button>
               {saveStatus === 'saved' && (
-                <div className="mt-2 text-sm text-green-600">✅ Profile saved successfully</div>
+                <div className="text-sm text-green-600">✅ Profile saved successfully</div>
               )}
               {saveStatus === 'error' && (
-                <div className="mt-2 text-sm text-red-600">❌ Error saving profile</div>
+                <div className="text-sm text-red-600">❌ Error saving profile</div>
               )}
             </div>
           </section>
@@ -1644,6 +1783,29 @@ const DashboardIndexPage = () => {
               }
             }}
           />
+          {/* Bottom controls for Services Step (mirror Availability) */}
+          <div className="mt-6 flex items-center gap-3">
+            <button
+              onClick={goToPrevStep}
+              disabled={steps.findIndex(s => s.id === currentStep) === 0 || (steps.findIndex(s => s.id === currentStep) - 1) < minAllowedIndex}
+              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Previous
+            </button>
+            <button
+              onClick={saveServicesAndContinue}
+              disabled={isLoading}
+              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+            >
+              {isLoading ? 'Saving...' : 'Save & Continue'}
+            </button>
+            {saveStatus === 'saved' && (
+              <div className="text-sm text-green-600">✅ Services saved successfully</div>
+            )}
+            {saveStatus === 'error' && (
+              <div className="text-sm text-red-600">❌ Error saving services</div>
+            )}
+          </div>
         </section>
 
         {false && currentStep === 'services' && (
@@ -1845,28 +2007,36 @@ const DashboardIndexPage = () => {
               </div>
             </div>
 
-            {/* Save & Continue Button for Services Step */}
-            <div className="mt-6">
-              <button
-                onClick={saveServices}
-                disabled={isLoading}
-                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
-              >
-                {isLoading ? 'Saving...' : 'Save & Continue'}
-              </button>
-              {saveStatus === 'saved' && (
-                <div className="mt-2 text-sm text-green-600">✅ Services saved successfully</div>
-              )}
-              {saveStatus === 'error' && (
-                <div className="mt-2 text-sm text-red-600">❌ Error saving services</div>
-              )}
-            </div>
+            {/* Bottom Previous control in debug preview removed; main section handles it */}
           </section>
         )}
 
         {/* Availability Section (kept mounted) */}
         <section className={`content max-w-6xl ${currentStep === 'availability' ? '' : 'hidden'}`}>
           <AvailabilitySettingsForm mode="onboarding" />
+          {/* Save/Prev Controls for Availability Step */}
+          <div className="mt-6 flex items-center gap-3">
+            <button
+              onClick={goToPrevStep}
+              disabled={steps.findIndex(s => s.id === currentStep) === 0 || (steps.findIndex(s => s.id === currentStep) - 1) < minAllowedIndex}
+              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Previous
+            </button>
+            <button
+              onClick={saveAvailability}
+              disabled={isLoading || saveStatus === 'saving'}
+              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+            >
+              {saveStatus === 'saving' ? 'Saving...' : 'Save & Continue'}
+            </button>
+            {saveStatus === 'saved' && (
+              <div className="text-sm text-green-600">✅ Availability saved successfully</div>
+            )}
+            {saveStatus === 'error' && (
+              <div className="text-sm text-red-600">❌ Error saving availability</div>
+            )}
+          </div>
         </section>
 
         {false && currentStep === 'availability' && (
@@ -2779,12 +2949,12 @@ const DashboardIndexPage = () => {
               </div>
             </div>
 
-              <button 
-                    onClick={() => setCurrentStep('faq')}
-                    className="w-full md:w-auto px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors"
+              <a 
+                href="/business-dashboard?section=settings&tab=faqs"
+                className="inline-block w-full md:w-auto px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors"
               >
-                    Complete FAQ Setup →
-              </button>
+                Complete FAQ Setup →
+              </a>
                   
                   <div className="text-sm text-muted-foreground">
                     <p>You can now start accepting payments from your customers!</p>
@@ -2795,12 +2965,7 @@ const DashboardIndexPage = () => {
           </section>
         )}
 
-        {/* FAQs Section */}
-        {currentStep === 'faq' && (
-          <section className="content max-w-5xl">
-            <FAQsForm mode="onboarding" />
-          </section>
-        )}
+        {/* FAQs removed from onboarding; available in Business Dashboard → Settings → FAQ Setup */}
       </main>
     </div>
   );

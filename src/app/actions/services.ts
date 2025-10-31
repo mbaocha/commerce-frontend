@@ -88,17 +88,19 @@ export async function loadServices() {
       .limit(1);
 
     if (!organization) {
+      console.warn('[services.load] No organization for userId=', userId);
       return {
         success: true,
         data: []
       };
     }
 
+    console.log('[services.load] orgId=', organization.id);
     const services = await db
       .select()
       .from(servicesSchema)
       .where(eq(servicesSchema.organizationId, organization.id));
-
+    console.log('[services.load] rows=', services.length);
     return {
       success: true,
       data: services

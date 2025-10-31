@@ -35,8 +35,8 @@ export default function middleware(
   request: NextRequest,
   event: NextFetchEvent,
 ) {
-  // Locale-aware redirect: /.../dashboard → /.../onboarding (but keep /dashboard-demo and /business-dashboard)
   const { pathname, search } = request.nextUrl;
+	// Locale-aware redirect: /.../dashboard → /.../onboarding (but keep /dashboard-demo and /business-dashboard)
   if (pathname.includes('/dashboard') && !pathname.includes('/dashboard-demo') && !pathname.includes('/business-dashboard')) {
     const redirected = pathname.replace('/dashboard', '/onboarding');
     if (redirected !== pathname) {
@@ -108,5 +108,8 @@ export const config = {
     '/:locale/api/onboarding/load',
     '/api/stripe/cancel-subscription',
     '/:locale/api/stripe/cancel-subscription',
+    // Stripe embedded onboarding - must be wrapped by Clerk
+    '/api/stripe/embedded-onboarding',
+    '/:locale/api/stripe/embedded-onboarding',
   ],
 };

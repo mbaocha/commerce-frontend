@@ -233,3 +233,32 @@ export async function loadOrganization() {
     };
   }
 }
+
+// Save current onboarding step; if success, also stamp completion time
+export async function saveOnboardingStep(step: string) {
+  'use server';
+  try {
+    const { userId } = await auth();
+    if (!userId) throw new Error('Unauthorized');
+
+    const update: Partial<typeof organizationsSchema.$inferInsert> = {
+      // cast to any to satisfy partial mapping without importing Infer
+      currentOnboardingStep: step as any,
+      updatedAt: new Date(),
+    } as any;
+
+    if (step === 'success') {
+      (update as any).onboardingCompletedAt = new Date();
+    }
+
+    await db
+      .update(organizationsSchema)
+      .set(update as any)
+      .where(eq(organizationsSchema.userId, userId));
+
+    return { success: true };
+  } catch (error) {
+    console.error('Error saving onboarding step:', error);
+    return { success: false, error: 'Failed to save onboarding step' };
+  }
+}

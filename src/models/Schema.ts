@@ -75,6 +75,9 @@ export const organizationsSchema = mysqlTable('organizations', {
   businessAddress: text('business_address'),
   businessPhone: varchar('business_phone', { length: 50 }),
   businessAbout: text('business_about'),
+  // Onboarding progress tracking
+  currentOnboardingStep: varchar('current_onboarding_step', { length: 50 }),
+  onboardingCompletedAt: timestamp('onboarding_completed_at', { mode: 'date' }),
   // Stripe linkage (nullable until first checkout completes)
   stripeCustomerId: varchar('stripe_customer_id', { length: 255 }),
   stripeSubscriptionId: varchar('stripe_subscription_id', { length: 255 }),

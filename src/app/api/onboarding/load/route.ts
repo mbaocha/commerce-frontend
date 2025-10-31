@@ -8,6 +8,7 @@ export async function GET() {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
+    console.log('[batch-load] start userId=', userId);
     const [
       orgResult,
       businessHoursResult,
@@ -31,7 +32,8 @@ export async function GET() {
       import('@/app/actions/faqs').then((m) => m.loadFAQTemplates('general')),
       import('@/app/actions/faqs').then((m) => m.loadFAQAnswers()),
     ]);
-
+    const orgId = (orgResult?.data as any)?.id;
+    console.log('[batch-load] orgId=', orgId, 'services.len=', Array.isArray(servicesResult?.data) ? servicesResult?.data.length : 'NA');
     return NextResponse.json({
       success: true,
       data: {

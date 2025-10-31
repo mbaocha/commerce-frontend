@@ -1,3 +1,17 @@
+/**
+ * Stripe Embedded Onboarding Component
+ * 
+ * ⚠️ CRITICAL CODE WARNING:
+ * This component uses server-side status polling (pollServerStatus function) as the PRIMARY
+ * method to detect completion. This is necessary because:
+ * - Stripe's completion message is in shadow DOM/iframe (not accessible via DOM queries)
+ * - Stripe's 'complete' event may not fire consistently
+ * 
+ * The server-side polling MUST NOT be removed or disabled - it's the only reliable way to
+ * detect completion and auto-redirect to the success step.
+ * 
+ * Last verified working: 2025-10-31
+ */
 'use client';
 import { useEffect, useRef } from 'react';
 import { loadConnectAndInitialize } from '@stripe/connect-js';
@@ -16,6 +30,7 @@ export default function StripeEmbeddedOnboarding({
   onError 
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_ENV !== 'production';
 
   useEffect(() => {
     if (!clientSecret) {
@@ -30,19 +45,21 @@ export default function StripeEmbeddedOnboarding({
       try {
         // Check if publishable key is available
         const publishableKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
-        console.log('Publishable key available:', !!publishableKey);
-        console.log('Publishable key starts with:', publishableKey?.substring(0, 10) + '...');
+        if (DEBUG) {
+          console.log('Publishable key available:', !!publishableKey);
+          console.log('Publishable key starts with:', publishableKey?.substring(0, 10) + '...');
+        }
         
         if (!publishableKey) {
           throw new Error('Stripe publishable key not found. Please check your environment variables.');
         }
 
-        console.log('Initializing Stripe Connect with client secret:', clientSecret.substring(0, 20) + '...');
+        if (DEBUG) console.log('Initializing Stripe Connect with client secret:', clientSecret.substring(0, 20) + '...');
 
         const stripeConnect = await loadConnectAndInitialize({
           publishableKey: publishableKey,
           fetchClientSecret: async () => {
-            console.log('Creating fresh account session...');
+            if (DEBUG) console.log('Creating fresh account session...');
             // Create a new account session each time to avoid reuse issues
             try {
               const response = await fetch('/api/stripe/embedded-onboarding', {
@@ -62,12 +79,12 @@ export default function StripeEmbeddedOnboarding({
               }
               
               const data = await response.json();
-              console.log('Created fresh account session:', data.clientSecret.substring(0, 20) + '...');
+              if (DEBUG) console.log('Created fresh account session:', data.clientSecret.substring(0, 20) + '...');
               return data.clientSecret;
             } catch (error) {
               console.error('Failed to create fresh account session:', error);
               // Fallback to the original client secret as last resort
-              console.log('Falling back to original client secret');
+              if (DEBUG) console.log('Falling back to original client secret');
               return clientSecret;
             }
           },
@@ -83,52 +100,166 @@ export default function StripeEmbeddedOnboarding({
 
         if (!isMounted) return;
 
-        console.log('Stripe Connect initialized successfully');
+        if (DEBUG) console.log('Stripe Connect initialized successfully');
 
         const onboardingComponent = stripeConnect.create('account-onboarding');
-        console.log('Onboarding component created:', onboardingComponent);
-        console.log('Component is a web component:', onboardingComponent instanceof HTMLElement);
+        if (DEBUG) {
+          console.log('Onboarding component created:', onboardingComponent);
+          console.log('Component is a web component:', onboardingComponent instanceof HTMLElement);
+        }
         
-                // Add event listeners for completion and errors
-                onboardingComponent.addEventListener('complete', () => {
-                  console.log('Onboarding completed successfully via event listener!');
-                  // Clear the container to hide any completion message
-                  if (containerRef.current) {
-                    containerRef.current.innerHTML = '';
-                  }
-                  onComplete?.();
-                });
-                
-                onboardingComponent.addEventListener('error', (event: any) => {
-                  console.error('Onboarding error:', event);
-                  onError?.(event.detail?.message || 'Onboarding failed');
-                });
-                
-                // Also listen for other completion events
-                onboardingComponent.addEventListener('ready', () => {
-                  console.log('Onboarding component is ready');
-                });
-                
-                onboardingComponent.addEventListener('load', () => {
-                  console.log('Onboarding component loaded');
-                });
+        /**
+         * Event listener for Stripe's 'complete' event.
+         * NOTE: This may not fire consistently. Server-side status polling (below) is the primary detection method.
+         */
+        onboardingComponent.addEventListener('complete', () => {
+          if (DEBUG) {
+            console.log('🎉✅ Onboarding completed successfully via event listener!');
+            console.log('Calling onComplete callback...');
+          }
+          // Clear the container to hide any completion message
+          if (containerRef.current) {
+            containerRef.current.innerHTML = '';
+          }
+          onComplete?.();
+        });
+        
+        onboardingComponent.addEventListener('error', (event: any) => {
+          console.error('❌ Onboarding error:', event);
+          onError?.(event.detail?.message || 'Onboarding failed');
+        });
+        
+        // Also listen for other completion events
+        onboardingComponent.addEventListener('ready', () => {
+          if (DEBUG) console.log('✅ Onboarding component is ready');
+        });
+        
+        onboardingComponent.addEventListener('load', () => {
+          if (DEBUG) console.log('✅ Onboarding component loaded');
+        });
+        
+        // Listen for all events to see what Stripe is emitting
+        if (DEBUG) {
+          const eventTypes = ['complete', 'error', 'ready', 'load', 'change', 'focus', 'blur'];
+          eventTypes.forEach(eventType => {
+            onboardingComponent.addEventListener(eventType, (e: any) => {
+              console.log(`📢 Stripe event fired: ${eventType}`, e);
+            });
+          });
+        }
         
         if (containerRef.current && isMounted) {
-          console.log('Container element found, attempting to mount...');
+          if (DEBUG) console.log('Container element found, attempting to mount...');
           
           // Clear any existing content
           containerRef.current.innerHTML = '';
           
           try {
             // Since it's a web component, we need to append it directly to the container
-            console.log('Appending web component to container...');
+            if (DEBUG) console.log('Appending web component to container...');
             containerRef.current.appendChild(onboardingComponent);
-            console.log('Onboarding component mounted successfully');
+            if (DEBUG) console.log('Onboarding component mounted successfully');
             
             // Add a loading indicator
             const loadingDiv = document.createElement('div');
             loadingDiv.innerHTML = '<div style="padding: 20px; text-align: center; color: #666;">Loading Stripe onboarding form...</div>';
             containerRef.current.appendChild(loadingDiv);
+            
+            /**
+             * Client-side text monitoring (FALLBACK ONLY)
+             * NOTE: This is unreliable because Stripe's completion message is in shadow DOM/iframe.
+             * Server-side status polling (pollServerStatus) is the PRIMARY method that actually works.
+             * This is kept as a secondary fallback but should not be relied upon.
+             */
+            const startCompletionMonitoring = () => {
+              if (DEBUG) console.log('🔍 Starting client-side completion monitoring (fallback method)...');
+              let checkCount = 0;
+              const maxChecks = 300; // Check for 2.5 minutes (300 * 500ms)
+              
+              const checkForCompletion = () => {
+                if (!isMounted) {
+                  if (DEBUG) console.log('⚠️ Component unmounted, stopping monitoring');
+                  return;
+                }
+                
+                checkCount++;
+                const container = containerRef.current;
+                if (!container) {
+                  if (DEBUG) console.log('⚠️ Container not found, stopping monitoring');
+                  return;
+                }
+                
+                const containerText = container.innerText || container.textContent || '';
+                const containerHTML = container.innerHTML || '';
+                
+                // Log what we're seeing
+                if (DEBUG && checkCount === 1) {
+                  console.log('📋 First check - Container text length:', containerText.length);
+                  console.log('📋 First check - Container HTML length:', containerHTML.length);
+                  console.log('📋 First check - Container text preview:', containerText.substring(0, 200));
+                }
+                
+                // Check for completion messages (case-insensitive)
+                const lowerText = containerText.toLowerCase();
+                const lowerHTML = containerHTML.toLowerCase();
+                
+                const completionIndicators = [
+                  'information submitted',
+                  'thanks for adding information',
+                  'we will review the information',
+                  'review the information you submitted',
+                  'account is under review'
+                ];
+                
+                // Check each indicator
+                for (const indicator of completionIndicators) {
+                  if (lowerText.includes(indicator) || lowerHTML.includes(indicator)) {
+                    if (DEBUG) {
+                      console.log('✅✅✅ COMPLETION DETECTED! Indicator found:', indicator);
+                      console.log('📋 Full container text:', containerText);
+                      console.log('📋 Full container HTML:', containerHTML.substring(0, 500));
+                      console.log('🚀 Calling onComplete callback...');
+                    }
+                    
+                    // Clear the container to hide the message
+                    if (containerRef.current) {
+                      containerRef.current.innerHTML = '';
+                    }
+                    
+                    // Trigger completion immediately
+                    onComplete?.();
+                    if (DEBUG) console.log('✅ onComplete callback called');
+                    return;
+                  }
+                }
+                
+                // Log progress every 10 checks (5 seconds)
+                if (DEBUG && checkCount % 10 === 0) {
+                  console.log(`🔍 Checking for completion (${checkCount}/${maxChecks})`);
+                  console.log(`📋 Container text preview (${containerText.length} chars):`, containerText.substring(0, 150));
+                  console.log(`📋 Container has children:`, container.children.length);
+                  
+                  // Check if there's a Stripe element
+                  const stripeElement = container.querySelector('stripe-connect-account-onboarding');
+                  if (stripeElement) {
+                    console.log(`📋 Stripe element found, children:`, stripeElement.children.length);
+                  }
+                }
+                
+                // Continue checking every 500ms
+                if (checkCount < maxChecks) {
+                  setTimeout(checkForCompletion, 500);
+                } else {
+                  console.log('⚠️ Completion monitoring timeout after', maxChecks, 'checks');
+                  console.log('📋 Final container text:', containerText);
+                  console.log('📋 Final container HTML:', containerHTML.substring(0, 500));
+                }
+              };
+              
+              // Start monitoring after a short delay
+              console.log('⏰ Will start monitoring in 1 second...');
+              setTimeout(checkForCompletion, 1000);
+            };
             
             // Check if content is visible after a delay
             setTimeout(() => {
@@ -143,7 +274,6 @@ export default function StripeEmbeddedOnboarding({
               
               console.log('Stripe element found:', !!stripeElement);
               console.log('Stripe element children:', stripeElement?.children.length);
-              console.log('Stripe element innerHTML:', stripeElement?.innerHTML);
               
               if (hasStripeContent) {
                 loadingDiv.remove();
@@ -155,8 +285,9 @@ export default function StripeEmbeddedOnboarding({
                 console.log('Stripe content not visible, checking if account is already completed...');
                 
                 // Check if the message indicates the account is already set up
-                const containerText = containerRef.current?.innerText || '';
-                if (containerText.includes('Information submitted') || containerText.includes('Thanks for adding information')) {
+                const containerText = containerRef.current?.innerText || containerRef.current?.textContent || '';
+                const lowerText = containerText.toLowerCase();
+                if (lowerText.includes('information submitted') || lowerText.includes('thanks for adding information')) {
                   console.log('Account onboarding completed (under review), redirecting immediately');
                   // Clear the container to hide the message
                   if (containerRef.current) {
@@ -166,6 +297,9 @@ export default function StripeEmbeddedOnboarding({
                   onComplete?.();
                   return;
                 }
+                
+                // Still start monitoring in case content appears later
+                startCompletionMonitoring();
                 
                 loadingDiv.innerHTML = `
                   <div style="padding: 20px; text-align: center; color: #666;">
@@ -177,44 +311,78 @@ export default function StripeEmbeddedOnboarding({
                 `;
               }
             }, 3000);
-            
-            // Function to monitor for completion message
-            const startCompletionMonitoring = () => {
-              let checkCount = 0;
-              const maxChecks = 60; // Check for 30 seconds (60 * 500ms)
-              
-              const checkForCompletion = () => {
-                if (!isMounted) return;
-                
-                checkCount++;
-                const containerText = containerRef.current?.innerText || '';
-                console.log(`Checking for completion message (${checkCount}/${maxChecks}):`, containerText);
-                
-                if (containerText.includes('Information submitted') || 
-                    containerText.includes('Thanks for adding information') ||
-                    containerText.includes('We will review the information') ||
-                    containerText.includes('account is under review')) {
-                  console.log('Account onboarding completed (under review), redirecting immediately');
-                  // Clear the container to hide the message
-                  if (containerRef.current) {
-                    containerRef.current.innerHTML = '';
-                  }
-                  // Trigger completion immediately without showing the message
-                  onComplete?.();
-                  return;
-                }
-                
-                // Continue checking every 500ms, but stop after maxChecks
-                if (checkCount < maxChecks) {
-                  setTimeout(checkForCompletion, 500);
-                } else {
-                  console.log('Completion monitoring timeout - user may need to complete manually');
-                }
-              };
-              
-              // Start monitoring after a short delay
-              setTimeout(checkForCompletion, 1000);
+
+            /**
+             * ⚠️ CRITICAL: Server-Side Status Polling - DO NOT REMOVE OR ALTER WITHOUT TESTING
+             * 
+             * This is the PRIMARY and RELIABLE method for detecting completion.
+             * 
+             * Why this approach works:
+             * 1. Stripe's embedded component completion message appears in shadow DOM or iframe
+             *    which is not accessible via standard DOM queries (innerText, textContent fail)
+             * 2. Stripe's 'complete' event listener may not fire consistently
+             * 3. Server-side status check directly queries Stripe API for account.details_submitted
+             *    which is the source of truth
+             * 
+             * How it works:
+             * - Polls /api/stripe/embedded-onboarding every 2 seconds
+             * - Checks accountStatus.details_submitted or charges_enabled from Stripe
+             * - When true, automatically redirects to success step
+             * 
+             * IMPORTANT: If you modify this code:
+             * - Test that completion detection still works after changes
+             * - Keep the server-side polling as the primary method
+             * - Do not remove this polling logic - it's the only reliable way to detect completion
+             * 
+             * Last verified working: 2025-10-31
+             */
+            let statusPollCount = 0;
+            const maxStatusPolls = 120; // ~4 minutes at 2s interval
+            let statusPollingStopped = false;
+
+            const stopStatusPolling = () => {
+              statusPollingStopped = true;
             };
+
+            const pollServerStatus = async () => {
+              if (!isMounted || statusPollingStopped) return;
+              statusPollCount++;
+              try {
+                if (!accountId) return; // Need an account to check
+                const res = await fetch('/api/stripe/embedded-onboarding', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ accountId, country: 'GB' }),
+                });
+                if (res.ok) {
+                  const data = await res.json();
+                  const detailsSubmitted = !!data?.accountStatus?.details_submitted;
+                  const chargesEnabled = !!data?.accountStatus?.charges_enabled;
+                  if (detailsSubmitted || chargesEnabled) {
+                    console.log('✅ Server-side status indicates completion. details_submitted:', detailsSubmitted, 'charges_enabled:', chargesEnabled);
+                    if (containerRef.current) containerRef.current.innerHTML = '';
+                    stopStatusPolling();
+                    onComplete?.();
+                    return;
+                  }
+                } else {
+                  const err = await res.text();
+                  console.log('Status poll response not OK:', res.status, err);
+                }
+              } catch (e) {
+                console.log('Status poll error:', e);
+              } finally {
+                if (!statusPollingStopped && statusPollCount < maxStatusPolls) {
+                  setTimeout(pollServerStatus, 2000);
+                } else if (statusPollCount >= maxStatusPolls) {
+                  if (DEBUG) console.log('⚠️ Server-side status polling timeout');
+                }
+              }
+            };
+
+            // Start server-side status polling immediately - this is the PRIMARY completion detection method
+            if (DEBUG) console.log('🔄 Starting server-side status polling for account:', accountId);
+            pollServerStatus();
             
           } catch (mountError) {
             console.error('Mount error:', mountError);

@@ -23,7 +23,9 @@ export default withSentryConfig(
         dirs: ['.'],
       },
       poweredByHeader: false,
-      reactStrictMode: true,
+      // Avoid double-invocation of effects and mounts in development
+      // See: https://react.dev/reference/react/StrictMode#fixing-bugs-found-by-double-rendering-in-development
+      reactStrictMode: process.env.NODE_ENV === 'production',
       experimental: {
         serverComponentsExternalPackages: ['@electric-sql/pglite'],
         // Optimize compilation

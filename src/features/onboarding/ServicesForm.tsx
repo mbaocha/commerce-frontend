@@ -39,6 +39,8 @@ export default function ServicesForm(props: ServicesFormProps) {
   });
 
   useEffect(() => {
+    // Debug: incoming initial services
+    console.log('[ServicesForm] mount initialServices len=', Array.isArray(initialServices) ? initialServices.length : 'undefined', 'mode=', mode);
     let cancelled = false;
     async function load() {
       if (initialServices) return;
@@ -47,17 +49,19 @@ export default function ServicesForm(props: ServicesFormProps) {
       try {
         const mod = await import('@/app/actions/services');
         const res = await mod.loadServices();
+        console.log('[ServicesForm] loadServices result success=', res?.success, 'rows=', Array.isArray(res?.data) ? res.data.length : 'NA');
         if (!cancelled && res?.success) {
           setServices(
             (res.data || []).map((s: any) => ({
               name: s.name ?? '',
               role: s.role ?? '',
               price: String(s.price ?? ''),
-              duration: String(s.duration ?? ''),
+              duration: String((s.durationMinutes ?? s.duration) ?? ''),
               details: s.details ?? '',
               reservationFee: String(s.reservationFee ?? ''),
             })),
           );
+          console.log('[ServicesForm] state set; services len=', (res.data || []).length);
         }
       } catch (e: any) {
         if (!cancelled) setError('Failed to load services');
@@ -91,7 +95,7 @@ export default function ServicesForm(props: ServicesFormProps) {
 
   const editService = (index: number) => {
     setEditingIndex(index);
-    setForm(services[index]);
+    setForm(services[index] ?? { name: '', role: '', price: '', duration: '', details: '', reservationFee: '' });
     setShowForm(true);
   };
 
@@ -100,17 +104,50 @@ export default function ServicesForm(props: ServicesFormProps) {
       ? services.map((s, i) => (i === editingIndex ? form : s))
       : [...services, form];
 
-    setServices(updated);
-    setForm({ name: '', role: '', price: '', duration: '', details: '', reservationFee: '' });
-    setEditingIndex(null);
-    setShowForm(false);
-    onChange?.(updated);
+    setIsLoading(true);
+    setError(null);
+    try {
+      setServices(updated);
+      onChange?.(updated);
+      // Persist immediately when user clicks Add/Update in the modal
+      const mod = await import('@/app/actions/services');
+      const res = await mod.saveServices(updated);
+      if (!(res as any)?.success) {
+        throw new Error((res as any)?.error || 'Failed to save services');
+      }
+      setSuccess(editingIndex !== null ? 'Service updated' : 'Service added');
+      // Reset form and close modal
+      setForm({ name: '', role: '', price: '', duration: '', details: '', reservationFee: '' });
+      setEditingIndex(null);
+      setShowForm(false);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to save services');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const deleteService = (index: number) => {
-    const updated = services.filter((_, i) => i !== index);
-    setServices(updated);
-    onChange?.(updated);
+    const doDelete = async () => {
+      const updated = services.filter((_, i) => i !== index);
+      setIsLoading(true);
+      setError(null);
+      try {
+        setServices(updated);
+        onChange?.(updated);
+        const mod = await import('@/app/actions/services');
+        const res = await mod.saveServices(updated);
+        if (!(res as any)?.success) {
+          throw new Error((res as any)?.error || 'Failed to save services');
+        }
+        setSuccess('Service deleted');
+      } catch (e: any) {
+        setError(e?.message || 'Failed to delete service');
+      } finally {
+        setIsLoading(false);
+      }
+    };
+    void doDelete();
   };
 
   const save = async () => {
@@ -262,11 +299,6 @@ export default function ServicesForm(props: ServicesFormProps) {
       )}
 
       <div className={`mt-6 ${mode === 'onboarding' ? '' : 'flex gap-3'}`}>
-        {mode === 'onboarding' && (
-          <button onClick={save} disabled={isLoading} className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2">
-            {isLoading ? 'Saving...' : 'Save & Continue'}
-          </button>
-        )}
         {mode === 'settings' && (
           <button onClick={save} disabled={isLoading} className="px-4 py-2 text-sm rounded-md bg-secondary text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50">
             {isLoading ? 'Saving…' : 'Save Services'}
