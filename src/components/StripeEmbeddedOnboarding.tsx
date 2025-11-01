@@ -117,10 +117,12 @@ export default function StripeEmbeddedOnboarding({
             console.log('🎉✅ Onboarding completed successfully via event listener!');
             console.log('Calling onComplete callback...');
           }
-          // Clear the container to hide any completion message
+          // Immediately hide the container to prevent showing submission notification
           if (containerRef.current) {
             containerRef.current.innerHTML = '';
+            containerRef.current.style.display = 'none';
           }
+          // Call onComplete immediately to trigger redirect
           onComplete?.();
         });
         
@@ -221,12 +223,13 @@ export default function StripeEmbeddedOnboarding({
                       console.log('🚀 Calling onComplete callback...');
                     }
                     
-                    // Clear the container to hide the message
+                    // Immediately hide the container to prevent showing submission notification
                     if (containerRef.current) {
                       containerRef.current.innerHTML = '';
+                      containerRef.current.style.display = 'none';
                     }
                     
-                    // Trigger completion immediately
+                    // Call onComplete immediately to trigger redirect
                     onComplete?.();
                     if (DEBUG) console.log('✅ onComplete callback called');
                     return;
@@ -289,11 +292,12 @@ export default function StripeEmbeddedOnboarding({
                 const lowerText = containerText.toLowerCase();
                 if (lowerText.includes('information submitted') || lowerText.includes('thanks for adding information')) {
                   console.log('Account onboarding completed (under review), redirecting immediately');
-                  // Clear the container to hide the message
+                  // Immediately hide the container to prevent showing submission notification
                   if (containerRef.current) {
                     containerRef.current.innerHTML = '';
+                    containerRef.current.style.display = 'none';
                   }
-                  // Trigger completion immediately without showing the message
+                  // Call onComplete immediately to trigger redirect
                   onComplete?.();
                   return;
                 }
@@ -360,8 +364,13 @@ export default function StripeEmbeddedOnboarding({
                   const chargesEnabled = !!data?.accountStatus?.charges_enabled;
                   if (detailsSubmitted || chargesEnabled) {
                     console.log('✅ Server-side status indicates completion. details_submitted:', detailsSubmitted, 'charges_enabled:', chargesEnabled);
-                    if (containerRef.current) containerRef.current.innerHTML = '';
                     stopStatusPolling();
+                    // Immediately hide the container to prevent showing submission notification
+                    if (containerRef.current) {
+                      containerRef.current.innerHTML = '';
+                      containerRef.current.style.display = 'none';
+                    }
+                    // Call onComplete immediately to trigger redirect
                     onComplete?.();
                     return;
                   }
@@ -373,7 +382,8 @@ export default function StripeEmbeddedOnboarding({
                 console.log('Status poll error:', e);
               } finally {
                 if (!statusPollingStopped && statusPollCount < maxStatusPolls) {
-                  setTimeout(pollServerStatus, 2000);
+                  // Poll more frequently (500ms instead of 2000ms) for faster completion detection
+                  setTimeout(pollServerStatus, 500);
                 } else if (statusPollCount >= maxStatusPolls) {
                   if (DEBUG) console.log('⚠️ Server-side status polling timeout');
                 }
@@ -426,12 +436,6 @@ export default function StripeEmbeddedOnboarding({
   return (
     <div className="w-full">
       <div ref={containerRef} className="min-h-[600px] w-full border border-gray-200 rounded-lg p-4" />
-      {/* Debug info */}
-      <div className="mt-4 p-2 bg-gray-100 rounded text-sm text-gray-600">
-        <p>Container mounted: {containerRef.current ? 'Yes' : 'No'}</p>
-        <p>Client secret: {clientSecret ? 'Present' : 'Missing'}</p>
-        <p>Account ID: {accountId || 'Not provided'}</p>
-      </div>
     </div>
   );
 }

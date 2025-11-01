@@ -16,6 +16,7 @@ type Plan = 'basic' | 'professional' | 'premium';
 export const planConfig = {
   basic: {
     price: '£19',
+    tagline: 'Getting started',
     features: [
       'Up to 50 bookings/month',
       'Basic support',
@@ -25,15 +26,19 @@ export const planConfig = {
   },
   professional: {
     price: '£49',
+    tagline: 'Best for growing businesses',
     features: [
       'Up to 200 bookings/month',
       'Priority support',
       'Advanced features',
-      'SMS + Email notifications'
+      'SMS + Email notifications',
+      'No platform fee',
+      'Automations & integrations'
     ]
   },
   premium: {
     price: '£99',
+    tagline: 'Scale without limits',
     features: [
       'Unlimited bookings',
       'White-label solution',
@@ -58,21 +63,42 @@ function PlanSelector({ selectedPlan, onSelectPlan }: PlanSelectorProps) {
           onClick={() => onSelectPlan(plan)}
           className={`relative border-2 rounded-lg p-6 cursor-pointer transition-all ${
             selectedPlan === plan
-              ? 'border-primary bg-primary/5'
+              ? 'border-primary bg-primary/5 shadow-[0_0_0_3px_rgba(59,130,246,0.15)]'
+              : plan === 'basic'
+              ? 'border-border hover:border-primary/40 opacity-95'
               : 'border-border hover:border-primary/50'
-          }`}
+          } ${plan === 'professional' ? 'md:scale-[1.03]' : ''}`}
         >
           <div className="text-center">
+            {plan === 'professional' && (
+              <span className="absolute -top-3 left-1/2 -translate-x-1/2 text-xs font-semibold bg-amber-100 text-amber-800 px-2 py-1 rounded-full border border-amber-200">Recommended</span>
+            )}
             <h4 className="text-xl font-semibold text-foreground capitalize">{plan}</h4>
+            <p className="text-xs text-muted-foreground mt-1">{planConfig[plan as Plan].tagline}</p>
             <div className="mt-2">
               <span className="text-3xl font-bold text-foreground">{planConfig[plan].price}</span>
               <span className="text-muted-foreground">/month</span>
             </div>
-            <ul className="mt-4 space-y-2 text-sm text-muted-foreground">
+            <ul className="mt-4 space-y-2 text-sm text-muted-foreground text-left inline-block">
               {planConfig[plan].features.map((feature, idx) => (
-                <li key={idx}>• {feature}</li>
+                <li key={idx} className="flex items-center gap-2">
+                  <svg className={`w-4 h-4 ${plan === 'basic' ? 'text-muted-foreground' : 'text-green-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                  </svg>
+                  <span>{feature}</span>
+                </li>
               ))}
             </ul>
+            {plan === 'professional' && (
+              <div className="mt-3 text-xs text-muted-foreground">
+                <div>
+                  <span className="line-through mr-1">~£10/mo</span> SMS add-on included
+                </div>
+                <div>
+                  <span className="line-through mr-1">~£15/mo</span> Automations included
+                </div>
+              </div>
+            )}
             <div
               className={`mt-6 w-full py-2 px-4 rounded-md text-sm font-medium transition-colors ${
                 selectedPlan === plan
@@ -216,7 +242,7 @@ interface CancelSubscriptionCardProps {
 
 export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
   const { mode = 'settings', onSubmit, onPlanChanged, onCanceled } = props;
-  const [selectedPlan, setSelectedPlan] = useState<Plan | ''>('');
+  const [selectedPlan, setSelectedPlan] = useState<Plan | ''>(mode === 'onboarding' ? 'professional' : '');
   const [currentPlan, setCurrentPlan] = useState<Plan | ''>('');
   const [isLoading, setIsLoading] = useState(false);
   const [isCanceling, setIsCanceling] = useState(false);
@@ -345,7 +371,16 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
 
   const handleSelectPlan = (plan: Plan) => {
     setSelectedPlan(plan);
+    onPlanChanged?.(plan);
   };
+
+  // In onboarding, emit the default preselected plan so parent buttons enable
+  useEffect(() => {
+    if (mode === 'onboarding' && selectedPlan) {
+      onPlanChanged?.(selectedPlan as Plan);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
 
   const title = mode === 'onboarding' ? 'Step 4: Choose Your Plan' : 'Billing & Subscription';
 
@@ -375,15 +410,6 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
       {mode === 'onboarding' ? (
         <div className="space-y-4">
           <PlanSelector selectedPlan={selectedPlan} onSelectPlan={handleSelectPlan} />
-          {selectedPlan && (
-            <button
-              onClick={handlePlanChange}
-              disabled={isLoading}
-              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
-            >
-              {isLoading ? 'Processing...' : 'Select Plan & Continue'}
-            </button>
-          )}
         </div>
       ) : (
         <div className="space-y-6">

@@ -31,22 +31,33 @@ export async function saveServices(services: any[]) {
       .delete(servicesSchema)
       .where(eq(servicesSchema.organizationId, organization.id));
 
-    // Insert new services - filter out empty services
+    // Insert new services - normalize inputs and filter out empty services
     if (services && services.length > 0) {
       const servicesToInsert = services
-        .filter((service: any) => 
-          service.name && service.name.trim() !== '' && 
-          service.role && service.role.trim() !== '' &&
-          service.price && service.price.trim() !== '' &&
-          service.duration && service.duration.trim() !== ''
-        )
-        .map((service: any) => ({
+        .map((service: any) => {
+          const name = String(service?.name ?? '').trim();
+          const role = String(service?.role ?? '').trim();
+          const priceStr = String(service?.price ?? '').trim();
+          const durationStr = String(service?.duration ?? service?.durationMinutes ?? '').trim();
+          const details = String(service?.details ?? '').trim();
+
+          return {
+            name,
+            role,
+            priceStr,
+            durationStr,
+            details,
+          };
+        })
+        .filter((s) => s.name !== '' && s.role !== '' && s.priceStr !== '' && s.durationStr !== '')
+        .map((s) => ({
           organizationId: organization.id,
-          name: service.name.trim(),
-          role: service.role.trim(),
-          price: service.price.trim(),
-          durationMinutes: parseInt(service.duration) || 0,
-          details: service.details?.trim() || '',
+          name: s.name,
+          role: s.role,
+          // Drizzle decimal accepts string; ensure valid numeric format
+          price: s.priceStr,
+          durationMinutes: parseInt(s.durationStr) || 0,
+          details: s.details,
         }));
 
 

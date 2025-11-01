@@ -37,6 +37,7 @@ export default function middleware(
 ) {
   const { pathname, search } = request.nextUrl;
 	// Locale-aware redirect: /.../dashboard → /.../onboarding (but keep /dashboard-demo and /business-dashboard)
+  // Note: Database check for onboarding completion is handled in dashboard page server component
   if (pathname.includes('/dashboard') && !pathname.includes('/dashboard-demo') && !pathname.includes('/business-dashboard')) {
     const redirected = pathname.replace('/dashboard', '/onboarding');
     if (redirected !== pathname) {

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useSearchParams, useRouter } from 'next/navigation';
 import OnboardFlow from '@/features/onboarding/OnboardFlow';
 import { defaultConfig } from '@/config/defaults';
 import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
@@ -58,6 +58,7 @@ interface DashboardIndexPageProps { initialStep?: string | null }
 const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPageProps) => {
   console.log('DashboardIndexPage component function called');
   const params = useSearchParams();
+  const router = useRouter();
   const step = params.get('step');
   
   // Test if useEffect works at all
@@ -81,11 +82,56 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const handledPaymentReturnRef = useRef(false);
   
   // State management
-  // Prefer URL param, then any cached local value to prevent initial flicker, else fallback
-  const initialStep = initialStepProp
-    || (typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('step') || window.localStorage.getItem('currentOnboardingStep')) : null)
-    || 'profile';
-  const [currentStep, setCurrentStep] = useState<string>(initialStep);
+  // Use only server-provided initialStepProp to avoid hydration mismatch
+  // Client-side URL/localStorage checks will happen in useEffect
+  const [currentStep, setCurrentStep] = useState<string>(initialStepProp || 'profile');
+  
+  // Auto-redirect state for success tab
+  const [redirectCountdown, setRedirectCountdown] = useState<number | null>(null);
+  const [redirecting, setRedirecting] = useState(false);
+  
+  // Sync currentStep with URL params and localStorage after hydration
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const urlStep = new URLSearchParams(window.location.search).get('step');
+      const storedStep = window.localStorage.getItem('currentOnboardingStep');
+      if (urlStep && urlStep !== currentStep) {
+        setCurrentStep(urlStep);
+      } else if (!urlStep && storedStep && storedStep !== currentStep && !initialStepProp) {
+        // Only use stored step if server didn't provide initialStep
+        setCurrentStep(storedStep);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []); // Run only once after mount to avoid hydration issues
+  
+  // Auto-redirect from success tab to FAQ setup
+  useEffect(() => {
+    if (currentStep === 'success' && !redirecting && redirectCountdown === null) {
+      setRedirectCountdown(7); // Start with 7 seconds
+    }
+  }, [currentStep, redirecting, redirectCountdown]);
+  
+  // Countdown timer for auto-redirect
+  useEffect(() => {
+    if (redirectCountdown !== null && redirectCountdown > 0 && !redirecting) {
+      const timer = setTimeout(() => {
+        setRedirectCountdown(prev => {
+          if (prev !== null && prev <= 1) {
+            setRedirecting(true);
+            router.push('/business-dashboard?section=settings&tab=faqs');
+            return 0;
+          }
+          return prev !== null ? prev - 1 : null;
+        });
+      }, 1000);
+      
+      return () => clearTimeout(timer);
+    }
+  }, [redirectCountdown, redirecting, router]);
+  
+  // Authoritative step from server; used to enforce back-navigation rule
+  const [serverOnboardingStep, setServerOnboardingStep] = useState<string>('');
   const [formData, setFormData] = useState<FormData>({
     businessType: 'company', // 'individual' or 'company'
     businessName: '',
@@ -258,8 +304,19 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         const newUrl = window.location.pathname;
         window.history.replaceState({}, '', newUrl);
         
-        // Set the current step to onboard (not success)
+        // Persist and set the current step to onboard (not success)
+        try {
+          await saveOnboardingStep('onboard');
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem('currentOnboardingStep', 'onboard');
+          }
+        } catch (e) {
+          console.error('[onboarding] failed to persist onboard step after payment return', e);
+        }
         if (currentStep !== 'onboard') setCurrentStep('onboard');
+        setServerOnboardingStep('onboard');
+        // Lock back navigation at least to onboard once payment completed
+        setMinAllowedIndex((prev) => Math.max(prev, onboardIndex));
       }
     };
 
@@ -278,6 +335,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   
   // Plan selection and payment state
   const [selectedPlan, setSelectedPlan] = useState<string>('');
+  const [planError, setPlanError] = useState<string>('');
 
   // Helper function to cache requests
   const cachedRequest = async (key: string, requestFn: () => Promise<any>): Promise<any> => {
@@ -343,8 +401,22 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   const urlStepParam = (typeof window !== 'undefined') ? new URLSearchParams(window.location.search).get('step') : null;
                   if (!urlStepParam && d.organization.currentOnboardingStep) {
                     setCurrentStep(d.organization.currentOnboardingStep);
+                    setServerOnboardingStep(d.organization.currentOnboardingStep);
                     if (typeof window !== 'undefined') {
                       window.localStorage.setItem('currentOnboardingStep', d.organization.currentOnboardingStep);
+                    }
+                  } else if (d.organization.currentOnboardingStep) {
+                    setServerOnboardingStep(d.organization.currentOnboardingStep);
+                  }
+                  // Auto-reset back-lock if onboarding not completed and user hasn't reached onboard
+                  const orgStep = (d.organization.currentOnboardingStep as string) || '';
+                  const completedAt = d.organization.onboardingCompletedAt as Date | null | undefined;
+                  const hasCompleted = !!completedAt;
+                  const beforeOnboard = orgStep !== 'onboard' && orgStep !== 'success';
+                  if (!hasCompleted && beforeOnboard) {
+                    setMinAllowedIndex(0);
+                    if (typeof window !== 'undefined') {
+                      window.localStorage.removeItem('onboardingMinAllowedIndex');
                     }
                   }
                 } catch {}
@@ -680,6 +752,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     }
     
     try {
+      if (!selectedPlan) {
+        setPlanError('Select a plan to continue');
+        return;
+      } else {
+        setPlanError('');
+      }
       setIsLoading(true);
       setSaveStatus('saving');
       
@@ -773,8 +851,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const [showEmbeddedOnboarding, setShowEmbeddedOnboarding] = useState(false);
   const [stripeAccountId, setStripeAccountId] = useState<string | null>(null);
   const [stripeClientSecret, setStripeClientSecret] = useState<string>('');
-  const [accountStatus, setAccountStatus] = useState<any>(null);
-  const [checkingStatus, setCheckingStatus] = useState(false);
 
   const handleStripeConnect = async () => {
     try {
@@ -861,10 +937,15 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
   const handleOnboardingComplete = async () => {
     console.log('Onboarding completed! Redirecting to success step...');
+    // Immediately hide the embedded onboarding to prevent showing submission notification
     setShowEmbeddedOnboarding(false);
     setStripeAccountId(null);
     setStripeClientSecret('');
-    // Navigate to success step (success step will show the completion message)
+    // Navigate to success step immediately (don't wait for async operations)
+    setCurrentStep('success');
+    setServerOnboardingStep('success');
+    setMinAllowedIndex(prev => Math.max(prev, successIndex));
+    // Persist step in background (non-blocking)
     try {
       await saveOnboardingStep('success');
       if (typeof window !== 'undefined') {
@@ -873,8 +954,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     } catch (e) {
       console.error('[onboarding] failed to persist success step', e);
     }
-    setCurrentStep('success');
-    setMinAllowedIndex(prev => Math.max(prev, successIndex));
   };
 
   // Check if onboarding was already completed
@@ -917,36 +996,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     setStripeAccountId(null);
   };
 
-  const checkAccountStatus = async (accountId: string) => {
-    try {
-      setCheckingStatus(true);
-      const response = await fetch('/api/stripe/account-status', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ accountId }),
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        setAccountStatus(data);
-        console.log('Account status:', data);
-        
-        if (data.canReceivePayments) {
-          alert('🎉 Your account is fully set up and ready to receive payments!');
-        } else if (data.status === 'under_review') {
-          alert('⏳ Your account is under review by Stripe. You\'ll be notified when it\'s approved.');
-        } else {
-          alert('❌ Account setup is incomplete. Please complete the onboarding process.');
-        }
-      }
-    } catch (error) {
-      console.error('Error checking account status:', error);
-    } finally {
-      setCheckingStatus(false);
-    }
-  };
 
   // Step navigation with forward-only constraint
   const steps = [
@@ -965,7 +1014,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     const local = (typeof window !== 'undefined') ? window.localStorage.getItem('onboardingMinAllowedIndex') : null;
     const parsed = local ? parseInt(local, 10) : 0;
     // If loaded current step is already beyond/on onboard, lock back navigation
-    const initialIndex = steps.findIndex(s => s.id === initialStep);
+    const initialIndex = steps.findIndex(s => s.id === (initialStepProp || 'profile'));
     if (initialIndex !== -1 && initialIndex >= successIndex) {
       return Math.max(parsed, successIndex);
     }
@@ -991,8 +1040,19 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('onboarded') === 'true') {
       // User completed Stripe onboarding, redirect to success step
-      setCurrentStep('success');
-      setMinAllowedIndex(prev => Math.max(prev, successIndex));
+      (async () => {
+        try {
+          await saveOnboardingStep('success');
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem('currentOnboardingStep', 'success');
+          }
+        } catch (e) {
+          console.error('[onboarding] failed to persist success step from URL param', e);
+        }
+        setCurrentStep('success');
+        setServerOnboardingStep('success');
+        setMinAllowedIndex(prev => Math.max(prev, successIndex));
+      })();
       // Clean up the URL parameter
       const newUrl = window.location.pathname;
       window.history.replaceState({}, '', newUrl);
@@ -1523,17 +1583,27 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       <aside className="bg-card border-b lg:border-b-0 lg:border-r border-border p-6 lg:sticky lg:top-0 lg:h-screen">
         <h2 className="text-base font-semibold mb-4 text-card-foreground">Organization Setup</h2>
         <nav className="flex flex-col gap-1" aria-label="Onboarding steps">
-          {steps.map((step) => (
-            <button
-              key={step.id}
-              className={`step-item flex items-center gap-2 rounded-md px-3 py-2 text-left hover:bg-accent hover:text-accent-foreground transition-colors ${
-                currentStep === step.id ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'
-              }`}
-              onClick={() => handleStepClick(step.id)}
-            >
-              {step.label}
-            </button>
-          ))}
+          {steps.map((step, idx) => {
+            const currentIndex = steps.findIndex(s => s.id === currentStep);
+            // Disable if before minAllowedIndex (locked) or ahead of current step (no forward tabbing)
+            const isDisabled = idx < minAllowedIndex || idx > currentIndex;
+            const isActive = currentStep === step.id;
+            return (
+              <button
+                key={step.id}
+                disabled={isDisabled}
+                aria-disabled={isDisabled}
+                className={`step-item flex items-center gap-2 rounded-md px-3 py-2 text-left transition-colors ${
+                  isActive ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                } ${isDisabled ? 'opacity-50 cursor-not-allowed hover:bg-transparent hover:text-muted-foreground' : ''}`}
+                onClick={() => {
+                  if (!isDisabled) handleStepClick(step.id);
+                }}
+              >
+                {step.label}
+              </button>
+            );
+          })}
         </nav>
       </aside>
 
@@ -1728,7 +1798,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             <div className="mt-6 flex items-center gap-3">
               <button
                 onClick={goToPrevStep}
-                disabled={steps.findIndex(s => s.id === currentStep) === 0 || (steps.findIndex(s => s.id === currentStep) - 1) < minAllowedIndex}
+                disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || (serverOnboardingStep === 'onboard' || serverOnboardingStep === 'success')}
                 className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Previous
@@ -1785,9 +1855,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           />
           {/* Bottom controls for Services Step (mirror Availability) */}
           <div className="mt-6 flex items-center gap-3">
-            <button
-              onClick={goToPrevStep}
-              disabled={steps.findIndex(s => s.id === currentStep) === 0 || (steps.findIndex(s => s.id === currentStep) - 1) < minAllowedIndex}
+              <button
+                onClick={goToPrevStep}
+                disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || (serverOnboardingStep === 'onboard' || serverOnboardingStep === 'success')}
               className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Previous
@@ -2018,7 +2088,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           <div className="mt-6 flex items-center gap-3">
             <button
               onClick={goToPrevStep}
-              disabled={steps.findIndex(s => s.id === currentStep) === 0 || (steps.findIndex(s => s.id === currentStep) - 1) < minAllowedIndex}
+              disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || (serverOnboardingStep === 'onboard' || serverOnboardingStep === 'success')}
               className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Previous
@@ -2782,10 +2852,34 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         <section className={`content max-w-4xl ${currentStep === 'payments' ? '' : 'hidden'}`}>
           <PaymentMethodsForm 
             mode="onboarding"
-            onPlanChanged={() => {
-              // Called after successful checkout session creation (before redirect)
+            onPlanChanged={(plan: string) => {
+              setSelectedPlan(plan);
+              if (plan) setPlanError('');
             }}
           />
+          {/* Bottom controls for Billing (payments): Previous + Proceed, outside white card */}
+          <div className="mt-6 flex items-center gap-3">
+            <button
+              onClick={goToPrevStep}
+              disabled={steps.findIndex(s => s.id === currentStep) === 0 || (steps.findIndex(s => s.id === currentStep) - 1) < minAllowedIndex}
+              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Previous
+            </button>
+            <button
+              onClick={handlePaymentSubmit}
+              disabled={isLoading || !selectedPlan}
+              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+              aria-disabled={!selectedPlan}
+            >
+              {isLoading ? 'Processing…' : 'Proceed to Checkout'}
+            </button>
+            {planError && (
+              <div role="status" aria-live="polite" className="text-sm text-red-600">
+                {planError}
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Onboard Section */}
@@ -2803,36 +2897,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   <p className="text-muted-foreground">Please fill in your business details to start accepting payments.</p>
                 </div>
                 
-                {accountStatus && (
-                  <div className="mb-4 p-4 bg-blue-50 border border-blue-200 rounded-lg">
-                    <h3 className="font-semibold text-blue-900 mb-2">Account Status</h3>
-                    <p className="text-blue-800 mb-2">{accountStatus.message}</p>
-                    <div className="text-sm text-blue-700">
-                      <p>Details Submitted: {accountStatus.details.details_submitted ? '✅' : '❌'}</p>
-                      <p>Charges Enabled: {accountStatus.details.charges_enabled ? '✅' : '❌'}</p>
-                      <p>Payouts Enabled: {accountStatus.details.payouts_enabled ? '✅' : '❌'}</p>
-                    </div>
-                  </div>
-                )}
-                
                 <StripeEmbeddedOnboarding
                   clientSecret={stripeClientSecret}
                   accountId={stripeAccountId}
                   onComplete={handleOnboardingComplete}
                   onError={handleOnboardingError}
                 />
-                
-                {stripeAccountId && (
-                  <div className="mt-4">
-                    <button
-                      onClick={() => checkAccountStatus(stripeAccountId)}
-                      disabled={checkingStatus}
-                      className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
-                    >
-                      {checkingStatus ? 'Checking...' : 'Check Account Status'}
-                    </button>
-                  </div>
-                )}
               </div>
             ) : (
               <div className="bg-card rounded-lg border border-border p-6 md:p-8">
@@ -2901,63 +2971,105 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             <div className="bg-card rounded-lg border border-border p-6 md:p-8">
               <div className="text-center">
                 <div className="mb-6">
-                  <div className="inline-flex items-center justify-center w-20 h-20 bg-green-100 rounded-full mb-4">
-                    <svg className="w-10 h-10 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                  <div className="inline-flex items-center justify-center w-20 h-20 bg-green-100 rounded-full mb-4 relative">
+                    <div className="absolute inset-0 rounded-full bg-green-400 opacity-10 animate-pulse"></div>
+                    <svg className="w-10 h-10 text-green-600 relative z-10" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
                     </svg>
                   </div>
                   <h2 className="text-3xl font-bold text-foreground mb-2">All Set! 🚀</h2>
                   <p className="text-muted-foreground text-lg">Your payment processing is now active and ready to accept customer payments.</p>
                 </div>
 
-                <div className="bg-muted/50 rounded-lg p-6 mb-6">
+                <div className="bg-muted/50 rounded-lg p-6 mb-6 border border-border/50">
                   <h3 className="font-semibold text-foreground mb-4">What's Next?</h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-muted-foreground">
-                    <div className="flex items-center space-x-2">
-                      <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm text-muted-foreground">
+                    <div className="flex items-center space-x-2 p-2 rounded hover:bg-background/50 transition-colors">
+                      <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
                       <span>Payment processing enabled</span>
                     </div>
-                    <div className="flex items-center space-x-2">
-                      <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                    <div className="flex items-center space-x-2 p-2 rounded hover:bg-background/50 transition-colors">
+                      <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
                       <span>Stripe Connect activated</span>
                     </div>
-                    <div className="flex items-center space-x-2">
-                      <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                    <div className="flex items-center space-x-2 p-2 rounded hover:bg-background/50 transition-colors">
+                      <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
                       <span>Bank account verified</span>
                     </div>
-                    <div className="flex items-center space-x-2">
-                      <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                    <div className="flex items-center space-x-2 p-2 rounded hover:bg-background/50 transition-colors">
+                      <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
                       <span>Ready to accept payments</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="space-y-4">
-                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-4">
+                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-4 shadow-sm">
                     <div className="flex items-start space-x-3">
                       <div className="flex-shrink-0">
-                        <svg className="w-5 h-5 text-blue-600 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-                          <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd" />
-                        </svg>
-                </div>
-                <div>
-                        <h4 className="text-sm font-medium text-blue-800">One Final Step</h4>
-                        <p className="text-sm text-blue-700 mt-1">
+                        <div className="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center">
+                          <svg className="w-5 h-5 text-blue-600" fill="currentColor" viewBox="0 0 20 20">
+                            <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd" />
+                          </svg>
+                        </div>
+                      </div>
+                      <div className="flex-1">
+                        <h4 className="text-sm font-semibold text-blue-900 mb-1">One Final Step</h4>
+                        <p className="text-sm text-blue-800 leading-relaxed">
                           Complete your business profile by setting up your FAQ responses. This helps customers understand your services and policies.
                         </p>
-                </div>
-              </div>
-            </div>
+                        {redirectCountdown !== null && redirectCountdown > 0 && !redirecting && (
+                          <div className="mt-3 flex items-center space-x-2 p-2 bg-white/70 rounded-md border border-blue-200">
+                            <div className="relative flex items-center justify-center">
+                              <svg className="w-6 h-6 transform -rotate-90" viewBox="0 0 24 24">
+                                <circle
+                                  cx="12"
+                                  cy="12"
+                                  r="10"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2"
+                                  strokeDasharray={`${(redirectCountdown / 7) * 62.83} 62.83`}
+                                  className="text-blue-300"
+                                />
+                              </svg>
+                              <span className="absolute text-xs font-bold text-blue-700">{redirectCountdown}</span>
+                            </div>
+                            <p className="text-sm font-medium text-blue-700">
+                              Redirecting to FAQ Setup in {redirectCountdown} second{redirectCountdown !== 1 ? 's' : ''}...
+                            </p>
+                          </div>
+                        )}
+                        {redirecting && (
+                          <div className="mt-3 flex items-center space-x-2 text-blue-700">
+                            <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+                            <p className="text-sm font-medium">Redirecting...</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
 
-              <a 
-                href="/business-dashboard?section=settings&tab=faqs"
-                className="inline-block w-full md:w-auto px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors"
-              >
-                Complete FAQ Setup →
-              </a>
-                  
-                  <div className="text-sm text-muted-foreground">
-                    <p>You can now start accepting payments from your customers!</p>
+                  <a 
+                    href="/business-dashboard?section=settings&tab=faqs"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setRedirecting(true);
+                      router.push('/business-dashboard?section=settings&tab=faqs');
+                    }}
+                    className="group inline-flex items-center justify-center w-full md:w-auto px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-all duration-200 shadow-md hover:shadow-lg font-medium"
+                  >
+                    <span>Complete FAQ Setup</span>
+                    <svg className="w-4 h-4 ml-2 group-hover:translate-x-1 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                    </svg>
+                  </a>
+                    
+                  <div className="text-sm text-muted-foreground text-center">
+                    <p className="flex items-center justify-center space-x-1">
+                      <span>✨</span>
+                      <span>You can now start accepting payments from your customers!</span>
+                    </p>
                   </div>
                 </div>
               </div>

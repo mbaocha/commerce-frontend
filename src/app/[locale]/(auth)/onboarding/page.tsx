@@ -11,11 +11,16 @@ export default async function OnboardingIndexPage() {
     const { userId } = await auth();
     if (userId) {
       const [org] = await db
-        .select({ currentOnboardingStep: organizationsSchema.currentOnboardingStep })
+        .select({ 
+          currentOnboardingStep: organizationsSchema.currentOnboardingStep,
+          onboardingCompletedAt: organizationsSchema.onboardingCompletedAt,
+        })
         .from(organizationsSchema)
         .where(eq(organizationsSchema.userId, userId))
         .limit(1);
-      initialStep = (org as any)?.currentOnboardingStep ?? null;
+      
+      const step = (org as any)?.currentOnboardingStep;
+      initialStep = step ?? null;
     }
   } catch {}
   return <DashboardIndexPage initialStep={initialStep} />;
