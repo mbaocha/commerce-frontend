@@ -10,7 +10,6 @@ export interface ProfileFormData {
   firstName?: string;
   lastName?: string;
   businessCategory: string;
-  businessAddress: string;
   businessPhone: string;
   businessAbout: string;
   country: string;
@@ -32,7 +31,6 @@ export default function ProfileForm(props: ProfileFormProps) {
     firstName: '',
     lastName: '',
     businessCategory: '',
-    businessAddress: '',
     businessPhone: '',
     businessAbout: '',
     country: 'GB',
@@ -46,7 +44,20 @@ export default function ProfileForm(props: ProfileFormProps) {
     let cancelled = false;
     async function load() {
       if (initialData !== undefined) {
-        setFormData(initialData);
+        // Only update if the data actually changed to avoid unnecessary resets
+        setFormData(prev => {
+          // Compare key fields to see if update is needed
+          const hasChanged = 
+            prev.businessType !== initialData.businessType ||
+            prev.businessName !== initialData.businessName ||
+            prev.country !== initialData.country;
+          
+          if (hasChanged) {
+            console.log('[ProfileForm] Updating formData from initialData, country:', initialData.country);
+            return initialData;
+          }
+          return prev;
+        });
         return;
       }
       setIsLoading(true);
@@ -63,7 +74,6 @@ export default function ProfileForm(props: ProfileFormProps) {
               firstName: res.data.firstName || '',
               lastName: res.data.lastName || '',
               businessCategory: res.data.businessCategory || '',
-              businessAddress: res.data.businessAddress || '',
               businessPhone: res.data.businessPhone || '',
               businessAbout: res.data.businessAbout || '',
               country: res.data.country || 'GB',
@@ -96,8 +106,12 @@ export default function ProfileForm(props: ProfileFormProps) {
 
   const handleInputChange = (field: keyof ProfileFormData, value: string) => {
     const updated = { ...formData, [field]: value };
+    console.log(`[ProfileForm] handleInputChange: ${field} = ${value}`);
     setFormData(updated);
-    onChange?.(updated);
+    if (onChange) {
+      console.log('[ProfileForm] Calling onChange with updated data, country:', updated.country);
+      onChange(updated);
+    }
   };
 
   const save = async () => {
@@ -272,20 +286,6 @@ export default function ProfileForm(props: ProfileFormProps) {
           </div>
 
           <div>
-            <label htmlFor="bizAddress" className="block text-sm font-medium text-card-foreground">
-              {formData.businessType === 'individual' ? 'Address' : 'Business Address'}
-            </label>
-            <input
-              id="bizAddress"
-              type="text"
-              placeholder="Enter address"
-              value={formData.businessAddress}
-              onChange={(e) => handleInputChange('businessAddress', e.target.value)}
-              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-            />
-          </div>
-
-          <div>
             <label htmlFor="bizPhone" className="block text-sm font-medium text-card-foreground">
               {formData.businessType === 'individual' ? 'Phone Number' : 'Business Phone'}
             </label>
@@ -310,7 +310,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             />
             <p className="mt-1 text-xs text-muted-foreground">
-              Describe your business in 2-3 sentences. Include what services you offer and who you serve.
+              This will be the first message customers see when they reach out to you on WhatsApp. Describe your business in 2-3 sentences.
             </p>
           </div>
         </div>

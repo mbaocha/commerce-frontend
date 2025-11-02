@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { getCurrencyFromCountry, formatPrice, getCurrencySymbol } from '@/utils/currency';
 
 type Mode = 'onboarding' | 'settings';
 
@@ -18,10 +19,11 @@ interface ServicesFormProps {
   mode?: Mode;
   onChange?: (services: Service[]) => void;
   onSubmit?: (services: Service[]) => Promise<void> | void;
+  country?: string; // Country from parent component (e.g., dashboard formData.country)
 }
 
 export default function ServicesForm(props: ServicesFormProps) {
-  const { initialServices, mode = 'settings', onChange, onSubmit } = props;
+  const { initialServices, mode = 'settings', onChange, onSubmit, country: countryProp } = props;
 
   const [services, setServices] = useState<Service[]>(initialServices || []);
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -29,6 +31,7 @@ export default function ServicesForm(props: ServicesFormProps) {
   const [success, setSuccess] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [userCountry, setUserCountry] = useState<string>('GB');
   const [form, setForm] = useState<Service>({
     name: '',
     role: '',
@@ -38,11 +41,31 @@ export default function ServicesForm(props: ServicesFormProps) {
     reservationFee: '',
   });
 
+  // Update country when prop changes
+  useEffect(() => {
+    if (countryProp) {
+      setUserCountry(countryProp);
+    }
+  }, [countryProp]);
+
   useEffect(() => {
     // Debug: incoming initial services
     console.log('[ServicesForm] mount initialServices len=', Array.isArray(initialServices) ? initialServices.length : 'undefined', 'mode=', mode);
     let cancelled = false;
     async function load() {
+      // Load user's country only if not provided as prop
+      if (!countryProp) {
+        try {
+          const orgMod = await import('@/app/actions/organization');
+          const orgResult = await orgMod.loadOrganization();
+          if (!cancelled && orgResult?.success && orgResult.data?.country) {
+            setUserCountry(orgResult.data.country);
+          }
+        } catch (e) {
+          console.error('Error loading organization country:', e);
+        }
+      }
+      
       if (initialServices) return;
       setIsLoading(true);
       setError(null);
@@ -73,7 +96,7 @@ export default function ServicesForm(props: ServicesFormProps) {
     return () => {
       cancelled = true;
     };
-  }, [initialServices]);
+  }, [initialServices, mode]);
 
   const title = useMemo(() => (
     mode === 'onboarding' ? 'Step 2: Add Your Services' : 'Services'
@@ -172,6 +195,7 @@ export default function ServicesForm(props: ServicesFormProps) {
   const price = parseFloat(form.price || '0');
   const reserve = parseFloat(form.reservationFee || '0');
   const balance = price - reserve;
+  const userCurrency = getCurrencyFromCountry(userCountry);
 
   return (
     <div className="bg-card border border-border rounded-lg p-6">
@@ -189,7 +213,7 @@ export default function ServicesForm(props: ServicesFormProps) {
             <tr className="border-b border-border">
               <th className="text-left font-medium px-3 py-2 text-muted-foreground">Service</th>
               <th className="text-left font-medium px-3 py-2 text-muted-foreground">Role</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Price (£)</th>
+              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Price</th>
               <th className="text-left font-medium px-3 py-2 text-muted-foreground">Duration (mins)</th>
               <th className="text-left font-medium px-3 py-2 text-muted-foreground">Payment</th>
               <th className="text-left font-medium px-3 py-2 text-muted-foreground">Details</th>
@@ -205,14 +229,14 @@ export default function ServicesForm(props: ServicesFormProps) {
                 <tr key={`${s.name}-${i}`}>
                   <td className="px-3 py-2 text-card-foreground">{s.name || 'Service name'}</td>
                   <td className="px-3 py-2 text-card-foreground">{s.role || 'Role'}</td>
-                  <td className="px-3 py-2 text-card-foreground">{s.price ? `£${s.price}` : 'Price'}</td>
+                  <td className="px-3 py-2 text-card-foreground">{s.price ? formatPrice(parseFloat(s.price) * 100, userCurrency) : 'Price'}</td>
                   <td className="px-3 py-2 text-card-foreground">{s.duration ? `${s.duration} mins` : 'Duration'}</td>
                   <td className="px-3 py-2 text-card-foreground">
                     <div className="flex flex-col gap-1">
-                      <div className="text-sm font-medium">Total: £{s.price || '0'}</div>
-                      <div className="text-xs text-muted-foreground">Reserve: £{s.reservationFee || '0'}</div>
+                      <div className="text-sm font-medium">Total: {formatPrice(sPrice * 100, userCurrency)}</div>
+                      <div className="text-xs text-muted-foreground">Reserve: {formatPrice(sReserve * 100, userCurrency)}</div>
                       {sBalance > 0 && (
-                        <div className="text-xs text-muted-foreground">Balance: £{sBalance.toFixed(2)}</div>
+                        <div className="text-xs text-muted-foreground">Balance: {formatPrice(sBalance * 100, userCurrency)}</div>
                       )}
                     </div>
                   </td>
@@ -253,7 +277,7 @@ export default function ServicesForm(props: ServicesFormProps) {
               </div>
               
               <div>
-                <label className="block text-sm font-medium mb-1">Price (£)</label>
+                <label className="block text-sm font-medium mb-1">Price</label>
                 <input type="number" value={form.price} onChange={(e) => setField('price', e.target.value)} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="Enter price" />
               </div>
               
@@ -275,12 +299,12 @@ export default function ServicesForm(props: ServicesFormProps) {
                 <div>
                   <label className="block text-sm font-medium mb-1 text-card-foreground">Reservation Fee</label>
                   <div className="flex items-center gap-2">
-                    <span className="text-sm text-muted-foreground">£</span>
+                    <span className="text-sm text-muted-foreground">{getCurrencySymbol(userCurrency)}</span>
                     <input type="number" min="0" step="0.01" value={form.reservationFee || ''} onChange={(e) => setField('reservationFee', e.target.value)} className="w-32 px-3 py-2 border border-input rounded-md bg-background" placeholder="0.00" />
                     <span className="text-sm text-muted-foreground">to secure booking</span>
                   </div>
                   <p className="text-xs text-muted-foreground mt-1">
-                    Customer pays £{form.reservationFee || '0.00'} reservation fee, remaining £{balance.toFixed(2)} due on service day
+                    Customer pays {formatPrice(reserve * 100, userCurrency)} reservation fee, remaining {formatPrice(balance * 100, userCurrency)} due on service day
                   </p>
                 </div>
               </div>

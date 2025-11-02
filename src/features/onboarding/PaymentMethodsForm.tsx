@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { getCurrencyFromCountry, getPlanPriceConfig, formatPrice } from '@/utils/currency';
 
 type Mode = 'onboarding' | 'settings';
 
@@ -52,9 +53,34 @@ export const planConfig = {
 interface PlanSelectorProps {
   selectedPlan: Plan | '';
   onSelectPlan: (plan: Plan) => void;
+  currency?: string;
 }
 
-function PlanSelector({ selectedPlan, onSelectPlan }: PlanSelectorProps) {
+function PlanSelector({ selectedPlan, onSelectPlan, currency = 'gbp' }: PlanSelectorProps) {
+  // Get currency-specific prices
+  const basicPrice = getPlanPriceConfig('basic', currency);
+  const professionalPrice = getPlanPriceConfig('professional', currency);
+  const premiumPrice = getPlanPriceConfig('premium', currency);
+  
+  const prices = {
+    basic: basicPrice.displayPrice,
+    professional: professionalPrice.displayPrice,
+    premium: premiumPrice.displayPrice,
+  };
+  
+  // Convert hardcoded savings amounts to user's currency (rough estimate)
+  const currencyRates: Record<string, number> = {
+    gbp: 1.0,
+    usd: 1.26,
+    eur: 1.16,
+    aud: 1.93,
+    cad: 1.72,
+    nzd: 2.10,
+    sgd: 1.68,
+  };
+  const rate = currencyRates[currency.toLowerCase()] || 1.0;
+  const smsSavings = formatPrice(Math.round(1000 * rate), currency); // ~£10 converted
+  const autoSavings = formatPrice(Math.round(1500 * rate), currency); // ~£15 converted
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
       {(['basic', 'professional', 'premium'] as Plan[]).map(plan => (
@@ -76,7 +102,7 @@ function PlanSelector({ selectedPlan, onSelectPlan }: PlanSelectorProps) {
             <h4 className="text-xl font-semibold text-foreground capitalize">{plan}</h4>
             <p className="text-xs text-muted-foreground mt-1">{planConfig[plan as Plan].tagline}</p>
             <div className="mt-2">
-              <span className="text-3xl font-bold text-foreground">{planConfig[plan].price}</span>
+              <span className="text-3xl font-bold text-foreground">{prices[plan]}</span>
               <span className="text-muted-foreground">/month</span>
             </div>
             <ul className="mt-4 space-y-2 text-sm text-muted-foreground text-left inline-block">
@@ -92,10 +118,10 @@ function PlanSelector({ selectedPlan, onSelectPlan }: PlanSelectorProps) {
             {plan === 'professional' && (
               <div className="mt-3 text-xs text-muted-foreground">
                 <div>
-                  <span className="line-through mr-1">~£10/mo</span> SMS add-on included
+                  <span className="line-through mr-1">~{smsSavings}/mo</span> SMS add-on included
                 </div>
                 <div>
-                  <span className="line-through mr-1">~£15/mo</span> Automations included
+                  <span className="line-through mr-1">~{autoSavings}/mo</span> Automations included
                 </div>
               </div>
             )}
@@ -118,15 +144,17 @@ function PlanSelector({ selectedPlan, onSelectPlan }: PlanSelectorProps) {
 // Sub-component: CurrentPlanCard (for settings - show current plan)
 interface CurrentPlanCardProps {
   plan: Plan;
+  currency?: string;
 }
 
-function CurrentPlanCard({ plan }: CurrentPlanCardProps) {
+function CurrentPlanCard({ plan, currency = 'gbp' }: CurrentPlanCardProps) {
+  const priceConfig = getPlanPriceConfig(plan, currency);
   return (
     <div className="bg-card border border-border rounded-lg p-6">
       <div className="flex items-center justify-between mb-4">
         <div>
           <h4 className="text-lg font-semibold text-foreground capitalize">Current Plan: {plan}</h4>
-          <p className="text-muted-foreground mt-1">{planConfig[plan].price}/month</p>
+          <p className="text-muted-foreground mt-1">{priceConfig.displayPrice}/month</p>
         </div>
         <div className="text-right">
           <span className="inline-flex items-center px-3 py-1 rounded-full text-sm bg-green-100 text-green-800">Active</span>
@@ -151,9 +179,20 @@ interface ChangePlanGridProps {
   currentPlan: Plan | '';
   selectedPlan: Plan | '';
   onSelectPlan: (plan: Plan) => void;
+  currency?: string;
 }
 
-function ChangePlanGrid({ currentPlan, selectedPlan, onSelectPlan }: ChangePlanGridProps) {
+function ChangePlanGrid({ currentPlan, selectedPlan, onSelectPlan, currency = 'gbp' }: ChangePlanGridProps) {
+  // Get currency-specific prices
+  const basicPrice = getPlanPriceConfig('basic', currency);
+  const professionalPrice = getPlanPriceConfig('professional', currency);
+  const premiumPrice = getPlanPriceConfig('premium', currency);
+  
+  const prices = {
+    basic: basicPrice.displayPrice,
+    professional: professionalPrice.displayPrice,
+    premium: premiumPrice.displayPrice,
+  };
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
       {(['basic', 'professional', 'premium'] as Plan[]).map(plan => (
@@ -171,7 +210,7 @@ function ChangePlanGrid({ currentPlan, selectedPlan, onSelectPlan }: ChangePlanG
           <div className="text-center">
             <h5 className="text-xl font-semibold text-foreground capitalize mb-1">{plan}</h5>
             <div className="mb-2">
-              <span className="text-3xl font-bold text-foreground">{planConfig[plan].price}</span>
+              <span className="text-3xl font-bold text-foreground">{prices[plan]}</span>
               <span className="text-muted-foreground">/month</span>
             </div>
             {plan === currentPlan && (
@@ -247,47 +286,59 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
   const [isLoading, setIsLoading] = useState(false);
   const [isCanceling, setIsCanceling] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [userCountry, setUserCountry] = useState<string>('GB');
+  const userCurrency = getCurrencyFromCountry(userCountry);
 
   useEffect(() => {
     async function loadCurrentPlan() {
-      if (mode === 'onboarding') return; // Don't load in onboarding mode
+      if (mode === 'onboarding') {
+        // Load country for onboarding mode
+        try {
+          const { loadOrganization } = await import('@/app/actions/organization');
+          const result = await loadOrganization();
+          if (result?.success && result.data?.country) {
+            setUserCountry(result.data.country);
+          }
+        } catch (error) {
+          console.error('Error loading organization country:', error);
+        }
+        return;
+      }
+      
+      // Settings mode: load current plan and country
       try {
-        const { loadPayments } = await import('@/app/actions/payments');
-        const result = await loadPayments();
-        if (result.success && result.data) {
-          const plan = result.data.plan as Plan | undefined;
+        const [paymentsResult, orgResult] = await Promise.all([
+          import('@/app/actions/payments').then(m => m.loadPayments()),
+          import('@/app/actions/organization').then(m => m.loadOrganization())
+        ]);
+        
+        if (paymentsResult.success && paymentsResult.data) {
+          const plan = paymentsResult.data.plan as Plan | undefined;
           if (plan && ['basic', 'professional', 'premium'].includes(plan)) {
             setCurrentPlan(plan);
             setSelectedPlan(plan);
           }
         }
+        
+        if (orgResult?.success && orgResult.data?.country) {
+          setUserCountry(orgResult.data.country);
+        }
       } catch (error) {
-        console.error('Error loading current plan:', error);
+        console.error('Error loading current plan or country:', error);
       }
     }
     loadCurrentPlan();
   }, [mode]);
 
   const createCheckoutSession = async (plan: Plan) => {
-    const planConfigs: Record<string, { priceId?: string; amount?: string }> = {
-      basic: {
-        priceId: process.env.NEXT_PUBLIC_STRIPE_BASIC_MONTHLY_PRICE_ID,
-        amount: process.env.NEXT_PUBLIC_STRIPE_BASIC_MONTHLY_PRICE_AMOUNT
-      },
-      professional: {
-        priceId: process.env.NEXT_PUBLIC_STRIPE_PROFESSIONAL_MONTHLY_PRICE_ID,
-        amount: process.env.NEXT_PUBLIC_STRIPE_PROFESSIONAL_MONTHLY_PRICE_AMOUNT
-      },
-      premium: {
-        priceId: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_ID,
-        amount: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_AMOUNT
-      }
-    };
-
-    const config = planConfigs[plan];
-    if (!config?.priceId) {
-      throw new Error(`Price ID not configured for ${plan} plan.`);
+    const userCurrency = getCurrencyFromCountry(userCountry);
+    const config = getPlanPriceConfig(plan, userCurrency);
+    
+    if (!config.priceId) {
+      throw new Error(`Price ID not configured for ${plan} plan in ${userCurrency.toUpperCase()} currency.`);
     }
+
+    console.log(`Creating checkout for ${plan} plan using ${userCurrency.toUpperCase()} price: ${config.priceId}`);
 
     const response = await fetch('/api/stripe/create-checkout-session', {
       method: 'POST',
@@ -409,13 +460,13 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
 
       {mode === 'onboarding' ? (
         <div className="space-y-4">
-          <PlanSelector selectedPlan={selectedPlan} onSelectPlan={handleSelectPlan} />
+          <PlanSelector selectedPlan={selectedPlan} onSelectPlan={handleSelectPlan} currency={userCurrency} />
         </div>
       ) : (
         <div className="space-y-6">
           {/* Current Plan Display */}
           {currentPlan && (
-            <CurrentPlanCard plan={currentPlan} />
+            <CurrentPlanCard plan={currentPlan} currency={userCurrency} />
           )}
 
           {/* Change Plan */}
@@ -425,7 +476,8 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
             <ChangePlanGrid 
               currentPlan={currentPlan} 
               selectedPlan={selectedPlan} 
-              onSelectPlan={setSelectedPlan} 
+              onSelectPlan={setSelectedPlan}
+              currency={userCurrency}
             />
             {selectedPlan && selectedPlan !== currentPlan && (
               <button

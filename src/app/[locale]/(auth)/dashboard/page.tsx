@@ -6,6 +6,7 @@ import OnboardFlow from '@/features/onboarding/OnboardFlow';
 import { defaultConfig } from '@/config/defaults';
 import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
 import { saveOnboardingStep } from '@/app/actions/organization';
+import { getCurrencyFromCountry, getPlanPriceConfig, formatPrice, getCurrencySymbol } from '@/utils/currency';
 
 // TypeScript interfaces
 interface FormData {
@@ -661,20 +662,26 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     }
     
     console.log(`saveOrganization: Starting save operation [${componentId.current}]`);
+    console.log('saveOrganization: Current formData.country:', formData.country);
     isSavingRef.current = true;
     try {
       setIsLoading(true);
       setSaveStatus('saving');
       
+      // Use a ref to get the latest formData value to avoid stale closure issues
+      const currentFormData = formData;
+      console.log('saveOrganization: Saving with country:', currentFormData.country || 'GB');
+      
       const formDataToSend = new FormData();
-      formDataToSend.append('businessType', formData.businessType);
-      formDataToSend.append('businessName', formData.businessName);
-      formDataToSend.append('firstName', formData.firstName || '');
-      formDataToSend.append('lastName', formData.lastName || '');
-      formDataToSend.append('businessCategory', formData.businessCategory);
-      formDataToSend.append('businessAddress', formData.businessAddress);
-      formDataToSend.append('businessPhone', formData.businessPhone);
-      formDataToSend.append('businessAbout', formData.businessAbout);
+      formDataToSend.append('businessType', currentFormData.businessType);
+      formDataToSend.append('businessName', currentFormData.businessName);
+      formDataToSend.append('firstName', currentFormData.firstName || '');
+      formDataToSend.append('lastName', currentFormData.lastName || '');
+      formDataToSend.append('businessCategory', currentFormData.businessCategory);
+      formDataToSend.append('businessAddress', currentFormData.businessAddress);
+      formDataToSend.append('businessPhone', currentFormData.businessPhone);
+      formDataToSend.append('businessAbout', currentFormData.businessAbout);
+      formDataToSend.append('country', currentFormData.country || 'GB');
 
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       const result = await saveOrgAction(formDataToSend);
@@ -689,6 +696,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             businessName: result.data.businessName || '',
             firstName: result.data.firstName || '',
             lastName: result.data.lastName || '',
+            country: result.data.country || prev.country || 'GB',
           }));
         }
         
@@ -734,6 +742,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       formDataToSend.append('businessAddress', formData.businessAddress);
       formDataToSend.append('businessPhone', formData.businessPhone);
       formDataToSend.append('businessAbout', formData.businessAbout);
+      formDataToSend.append('country', formData.country || 'GB');
 
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       const orgResult = await saveOrgAction(formDataToSend);
@@ -788,23 +797,15 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       
       console.log('Creating Stripe checkout session for plan:', selectedPlan);
 
-      // Get price ID and amount from environment variables
+      // Get user's country from profile data
+      const userCountry = formData.country || 'GB';
+      const userCurrency = getCurrencyFromCountry(userCountry);
+
+      // Get price ID and amount based on user's currency
       const planConfig = {
-        basic: {
-          priceId: process.env.NEXT_PUBLIC_STRIPE_BASIC_MONTHLY_PRICE_ID,
-          amount: process.env.NEXT_PUBLIC_STRIPE_BASIC_MONTHLY_PRICE_AMOUNT,
-          displayPrice: '£19.00'
-        },
-        professional: {
-          priceId: process.env.NEXT_PUBLIC_STRIPE_PROFESSIONAL_MONTHLY_PRICE_ID,
-          amount: process.env.NEXT_PUBLIC_STRIPE_PROFESSIONAL_MONTHLY_PRICE_AMOUNT,
-          displayPrice: '£49.00'
-        },
-        premium: {
-          priceId: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_ID,
-          amount: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_AMOUNT,
-          displayPrice: '£99.00'
-        }
+        basic: getPlanPriceConfig('basic', userCurrency),
+        professional: getPlanPriceConfig('professional', userCurrency),
+        premium: getPlanPriceConfig('premium', userCurrency),
       };
 
       const selectedPlanConfig = planConfig[selectedPlan as keyof typeof planConfig];
@@ -814,24 +815,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       }
 
       if (!selectedPlanConfig.priceId) {
-        throw new Error(`Price ID not configured for ${selectedPlan} plan. Please set NEXT_PUBLIC_STRIPE_${selectedPlan.toUpperCase()}_MONTHLY_PRICE_ID in your environment variables.`);
+        throw new Error(`Price ID not configured for ${selectedPlan} plan in ${userCurrency.toUpperCase()} currency. Please set NEXT_PUBLIC_STRIPE_${selectedPlan.toUpperCase()}_MONTHLY_PRICE_ID_${userCurrency.toUpperCase()} in your environment variables.`);
       }
 
-      console.log('Environment variables check:', {
-        basic: {
-          priceId: process.env.NEXT_PUBLIC_STRIPE_BASIC_MONTHLY_PRICE_ID,
-          amount: process.env.NEXT_PUBLIC_STRIPE_BASIC_MONTHLY_PRICE_AMOUNT
-        },
-        professional: {
-          priceId: process.env.NEXT_PUBLIC_STRIPE_PROFESSIONAL_MONTHLY_PRICE_ID,
-          amount: process.env.NEXT_PUBLIC_STRIPE_PROFESSIONAL_MONTHLY_PRICE_AMOUNT
-        },
-        premium: {
-          priceId: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_ID,
-          amount: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_AMOUNT
-        }
-      });
-
+      console.log(`Using ${userCurrency.toUpperCase()} prices for country: ${userCountry}`);
       console.log(`Plan config for ${selectedPlan}:`, selectedPlanConfig);
       console.log('Sending to API:', { plan: selectedPlan, priceId: selectedPlanConfig.priceId });
 
@@ -1181,6 +1168,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       formDataToSend.append('businessAddress', formData.businessAddress);
       formDataToSend.append('businessPhone', formData.businessPhone);
       formDataToSend.append('businessAbout', formData.businessAbout);
+      formDataToSend.append('country', formData.country || 'GB');
 
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       await saveOrgAction(formDataToSend);
@@ -1613,6 +1601,32 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         <section className={`content max-w-4xl ${currentStep === 'profile' ? '' : 'hidden'}`}>
           <ProfileForm
             mode="onboarding"
+            initialData={{
+              businessType: formData.businessType,
+              businessName: formData.businessName,
+              firstName: formData.firstName || '',
+              lastName: formData.lastName || '',
+              businessCategory: formData.businessCategory,
+              businessAddress: formData.businessAddress,
+              businessPhone: formData.businessPhone,
+              businessAbout: formData.businessAbout,
+              country: formData.country,
+            }}
+            onChange={(data) => {
+              // Update dashboard formData when ProfileForm changes
+              console.log('[Dashboard] ProfileForm onChange called, country:', data.country);
+              setFormData({
+                businessType: data.businessType,
+                businessName: data.businessName,
+                firstName: data.firstName,
+                lastName: data.lastName,
+                businessCategory: data.businessCategory,
+                businessAddress: data.businessAddress,
+                businessPhone: data.businessPhone,
+                businessAbout: data.businessAbout,
+                country: data.country,
+              });
+            }}
             onSubmit={async (data: any) => {
               try {
                 setIsLoading(true);
@@ -1626,6 +1640,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 fd.append('businessAddress', data.businessAddress || '');
                 fd.append('businessPhone', data.businessPhone || '');
                 fd.append('businessAbout', data.businessAbout || '');
+                fd.append('country', data.country || 'GB');
                 const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                 const result = await saveOrgAction(fd);
                 if (!result.success) throw new Error(result.error);
@@ -1788,7 +1803,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                   />
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Describe your business in 2-3 sentences. Include what services you offer and who you serve.
+                    This will be the first message customers see when they reach out to you on WhatsApp. Describe your business in 2-3 sentences.
                   </p>
                 </div>
               </div>
@@ -1824,6 +1839,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         <section className={`content max-w-5xl ${currentStep === 'services' ? '' : 'hidden'}`}>
           <ServicesForm
             mode="onboarding"
+            country={formData.country}
             onSubmit={async (services: any[]) => {
               try {
                 setIsLoading(true);
@@ -1837,6 +1853,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 fd.append('businessAddress', formData.businessAddress || '');
                 fd.append('businessPhone', formData.businessPhone || '');
                 fd.append('businessAbout', formData.businessAbout || '');
+                fd.append('country', formData.country || 'GB');
                 const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                 const orgResult = await saveOrgAction(fd);
                 if (!orgResult.success) throw new Error(orgResult.error);
@@ -1893,7 +1910,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     <tr className="border-b border-border">
                       <th className="text-left font-medium px-3 py-2 text-muted-foreground">Service</th>
                       <th className="text-left font-medium px-3 py-2 text-muted-foreground">Role</th>
-                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Price (£)</th>
+                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Price</th>
                       <th className="text-left font-medium px-3 py-2 text-muted-foreground">Duration (mins)</th>
                       <th className="text-left font-medium px-3 py-2 text-muted-foreground">Payment</th>
                       <th className="text-left font-medium px-3 py-2 text-muted-foreground">Details</th>
@@ -1910,24 +1927,34 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                           {service.role || 'Role'}
                         </td>
                         <td className="px-3 py-2 text-card-foreground">
-                          {service.price ? `£${service.price}` : 'Price'}
+                          {service.price ? formatPrice(parseFloat(service.price) * 100, getCurrencyFromCountry(formData.country)) : 'Price'}
                         </td>
                         <td className="px-3 py-2 text-card-foreground">
                           {service.duration ? `${service.duration} mins` : 'Duration'}
                         </td>
                         <td className="px-3 py-2 text-card-foreground">
                           <div className="flex flex-col gap-1">
-                            <div className="text-sm font-medium">
-                              Total: £{service.price}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              Reserve: £{service.reservationFee || '0'}
-                            </div>
-                            {parseFloat(service.reservationFee || '0') < parseFloat(service.price || '0') && (
-                              <div className="text-xs text-muted-foreground">
-                                Balance: £{((parseFloat(service.price) || 0) - (parseFloat(service.reservationFee) || 0)).toFixed(2)}
-                              </div>
-                            )}
+                            {(() => {
+                              const currency = getCurrencyFromCountry(formData.country);
+                              const price = parseFloat(service.price || '0');
+                              const reserve = parseFloat(service.reservationFee || '0');
+                              const balance = price - reserve;
+                              return (
+                                <>
+                                  <div className="text-sm font-medium">
+                                    Total: {formatPrice(price * 100, currency)}
+                                  </div>
+                                  <div className="text-xs text-muted-foreground">
+                                    Reserve: {formatPrice(reserve * 100, currency)}
+                                  </div>
+                                  {reserve < price && (
+                                    <div className="text-xs text-muted-foreground">
+                                      Balance: {formatPrice(balance * 100, currency)}
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </div>
                         </td>
                         <td className="px-3 py-2 text-card-foreground">
@@ -1987,7 +2014,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       </div>
                       
                       <div>
-                        <label className="block text-sm font-medium mb-1">Price (£)</label>
+                        <label className="block text-sm font-medium mb-1">Price</label>
                         <input
                           type="number"
                           value={serviceForm.price}
@@ -2028,7 +2055,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                         <div>
                           <label className="block text-sm font-medium mb-1 text-card-foreground">Reservation Fee</label>
                           <div className="flex items-center gap-2">
-                            <span className="text-sm text-muted-foreground">£</span>
+                            <span className="text-sm text-muted-foreground">{getCurrencySymbol(getCurrencyFromCountry(formData.country))}</span>
                             <input
                               type="number"
                               min="0"
@@ -2041,7 +2068,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                             <span className="text-sm text-muted-foreground">to secure booking</span>
                           </div>
                           <p className="text-xs text-muted-foreground mt-1">
-                            Customer pays £{serviceForm.reservationFee || '0.00'} reservation fee, remaining £{((parseFloat(serviceForm.price) || 0) - (parseFloat(serviceForm.reservationFee) || 0)).toFixed(2)} due on service day
+                            {(() => {
+                              const currency = getCurrencyFromCountry(formData.country);
+                              const price = parseFloat(serviceForm.price || '0');
+                              const reserve = parseFloat(serviceForm.reservationFee || '0');
+                              const balance = price - reserve;
+                              return `Customer pays ${formatPrice(reserve * 100, currency)} reservation fee, remaining ${formatPrice(balance * 100, currency)} due on service day`;
+                            })()}
                           </p>
                         </div>
                       </div>

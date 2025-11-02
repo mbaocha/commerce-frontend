@@ -87,7 +87,14 @@ export async function saveOrganization(formData: FormData) {
     const businessAddress = formData.get('businessAddress') as string;
     const businessPhone = formData.get('businessPhone') as string;
     const businessAbout = formData.get('businessAbout') as string;
-    const country = formData.get('country') as string;
+    const country = formData.get('country') as string | null;
+
+    // Debug logging for country field
+    console.log('[saveOrganization] Country from formData:', country);
+    console.log('[saveOrganization] Country type:', typeof country, 'is null?', country === null, 'is empty?', country === '');
+    
+    // Normalize country: treat empty string as null, so we can preserve existing value
+    const normalizedCountry = (country && country.trim() !== '') ? country : null;
 
     /* debug: received org data */
     /*
@@ -128,7 +135,15 @@ export async function saveOrganization(formData: FormData) {
       .where(eq(organizationsSchema.userId, userId))
       .limit(1);
 
-    if (existingOrg.length > 0) {
+    if (existingOrg.length > 0 && existingOrg[0]) {
+      // Preserve existing country if not provided in form data
+      const existingCountry = existingOrg[0].country;
+      const finalCountry = normalizedCountry || existingCountry || 'GB';
+      
+      console.log('[saveOrganization] Existing country:', existingCountry);
+      console.log('[saveOrganization] Normalized country from form:', normalizedCountry);
+      console.log('[saveOrganization] Final country to save:', finalCountry);
+      
       // Update existing organization
       await db
         .update(organizationsSchema)
@@ -141,7 +156,7 @@ export async function saveOrganization(formData: FormData) {
           businessAddress,
           businessPhone,
           businessAbout,
-          country,
+          country: finalCountry,
           updatedAt: new Date(),
         })
         .where(eq(organizationsSchema.userId, userId));
@@ -157,7 +172,9 @@ export async function saveOrganization(formData: FormData) {
         }
       }
     } else {
-      // Create new organization
+      // Create new organization - use provided country or default to GB
+      const finalCountry = normalizedCountry || 'GB';
+      
       await db
         .insert(organizationsSchema)
         .values({
@@ -170,7 +187,7 @@ export async function saveOrganization(formData: FormData) {
           businessAddress,
           businessPhone,
           businessAbout,
-          country,
+          country: finalCountry,
         });
 
       // created org
@@ -188,6 +205,11 @@ export async function saveOrganization(formData: FormData) {
       }
     }
 
+    // Get the final country value (preserved from existing or newly set)
+    const finalCountry = (existingOrg.length > 0 && existingOrg[0])
+      ? (normalizedCountry || existingOrg[0].country || 'GB')
+      : (normalizedCountry || 'GB');
+    
     return {
       success: true,
       message: 'Organization data saved successfully',
@@ -200,7 +222,7 @@ export async function saveOrganization(formData: FormData) {
         businessAddress,
         businessPhone,
         businessAbout,
-        country,
+        country: finalCountry,
       }
     };
   } catch (error) {
