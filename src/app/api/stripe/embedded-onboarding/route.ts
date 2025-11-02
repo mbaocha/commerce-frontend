@@ -4,6 +4,7 @@ import { auth, currentUser } from '@clerk/nextjs/server';
 import { db } from '@/libs/DB';
 import { organizationsSchema } from '@/models/Schema';
 import { eq } from 'drizzle-orm';
+import { getPhoneCodeFromCountry } from '@/config/countries';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_ENV !== 'production';
@@ -13,48 +14,66 @@ const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_E
 function formatPhoneForStripe(phone: string | null | undefined, country: string = 'GB'): string | undefined {
   if (!phone) return undefined;
   
-  // Remove all non-digit characters
-  const digitsOnly = phone.replace(/\D/g, '');
+  const cleanPhone = phone.trim();
   
-  // If already starts with +, return as-is (assume it's already E.164)
-  if (phone.startsWith('+')) {
-    return phone;
+  // If already starts with +, validate it's a proper E.164 format
+  if (cleanPhone.startsWith('+')) {
+    // Remove + to get digits
+    const digitsWithPlus = cleanPhone.replace(/[^\d+]/g, '');
+    const digitsOnly = digitsWithPlus.replace('+', '');
+    
+    // Basic E.164 validation: should be 7-15 digits after +
+    if (digitsOnly.length >= 7 && digitsOnly.length <= 15) {
+      // Check if it starts with a valid country code (1-9)
+      const firstDigit = digitsOnly[0] ? parseInt(digitsOnly[0]) : 0;
+      if (firstDigit >= 1 && firstDigit <= 9) {
+        return `+${digitsOnly}`;
+      }
+    }
+    
+    // If invalid format starting with +, log warning and try to reformat
+    console.warn('⚠️ Invalid E.164 format, attempting to reformat:', cleanPhone);
+    // Fall through to reformat logic below
   }
   
-  // If empty after removing non-digits, return undefined
+  // Remove all non-digit characters
+  let digitsOnly = cleanPhone.replace(/\D/g, '');
+  
+  // Strip leading zeros (common in UK/local formats like 07440066887)
+  digitsOnly = digitsOnly.replace(/^0+/, '');
+  
+  // If empty after cleaning, return undefined
   if (!digitsOnly || digitsOnly.length < 7) {
-    console.warn('⚠️ Phone number too short or invalid:', phone);
+    console.warn('⚠️ Phone number too short or invalid after cleaning:', phone);
     return undefined;
   }
   
-  // Map country codes
-  const countryCodes: Record<string, string> = {
-    'AU': '61',    // Australia
-    'CA': '1',     // Canada
-    'CY': '357',   // Cyprus
-    'GI': '350',   // Gibraltar
-    'IE': '353',   // Ireland
-    'MT': '356',   // Malta
-    'NZ': '64',    // New Zealand
-    'SG': '65',    // Singapore
-    'GB': '44',    // United Kingdom
-    'US': '1',     // United States
-  };
+  // Get phone country code from centralized config
+  const countryCode = getPhoneCodeFromCountry(country);
   
-  const countryCode = countryCodes[country] || '';
+  if (!countryCode) {
+    console.warn('⚠️ No country code mapping for:', country, '- skipping phone number');
+    return undefined;
+  }
   
   // If phone already starts with country code, don't add it again
-  if (countryCode && digitsOnly.startsWith(countryCode)) {
-    return `+${digitsOnly}`;
+  if (digitsOnly.startsWith(countryCode)) {
+    const formatted = `+${digitsOnly}`;
+    // Final validation: E.164 should be 7-15 digits after +
+    if (digitsOnly.length >= 7 && digitsOnly.length <= 15) {
+      return formatted;
+    }
+    console.warn('⚠️ Formatted phone number invalid length:', formatted);
+    return undefined;
   }
   
-  // Add country code if we have one
-  if (countryCode) {
-    return `+${countryCode}${digitsOnly}`;
+  // Add country code
+  const formatted = `+${countryCode}${digitsOnly}`;
+  // Final validation: E.164 should be 7-15 digits after +
+  if (digitsOnly.length >= 7 && digitsOnly.length <= 15) {
+    return formatted;
   }
-  
-  // If no country code mapping, return undefined (don't send invalid phone)
-  console.warn('⚠️ No country code mapping for:', country, '- skipping phone number');
+  console.warn('⚠️ Formatted phone number invalid length:', formatted);
   return undefined;
 }
 

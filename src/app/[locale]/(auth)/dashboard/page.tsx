@@ -15,7 +15,6 @@ interface FormData {
   firstName?: string; // For individuals
   lastName?: string; // For individuals
   businessCategory: string;
-  businessAddress: string;
   businessPhone: string;
   businessAbout: string;
   country: string;
@@ -134,7 +133,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     firstName: '',
     lastName: '',
     businessCategory: '',
-    businessAddress: '',
     businessPhone: '',
     businessAbout: '',
     country: 'GB',
@@ -146,7 +144,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     console.log('Form data values:', {
       businessName: formData.businessName,
       businessCategory: formData.businessCategory,
-      businessAddress: formData.businessAddress,
       businessPhone: formData.businessPhone,
       businessAbout: formData.businessAbout
     });
@@ -415,7 +412,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   firstName: d.organization.firstName || '',
                   lastName: d.organization.lastName || '',
                   businessCategory: d.organization.businessCategory || '',
-                  businessAddress: d.organization.businessAddress || '',
                   businessPhone: d.organization.businessPhone || '',
                   businessAbout: d.organization.businessAbout || '',
                   country: d.organization.country || 'GB',
@@ -496,7 +492,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             firstName: orgResult.data.firstName || '',
             lastName: orgResult.data.lastName || '',
             businessCategory: orgResult.data.businessCategory || '',
-            businessAddress: orgResult.data.businessAddress || '',
             businessPhone: orgResult.data.businessPhone || '',
             businessAbout: orgResult.data.businessAbout || '',
             country: orgResult.data.country || 'GB',
@@ -678,7 +673,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       formDataToSend.append('firstName', currentFormData.firstName || '');
       formDataToSend.append('lastName', currentFormData.lastName || '');
       formDataToSend.append('businessCategory', currentFormData.businessCategory);
-      formDataToSend.append('businessAddress', currentFormData.businessAddress);
       formDataToSend.append('businessPhone', currentFormData.businessPhone);
       formDataToSend.append('businessAbout', currentFormData.businessAbout);
       formDataToSend.append('country', currentFormData.country || 'GB');
@@ -739,7 +733,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       formDataToSend.append('firstName', formData.firstName || '');
       formDataToSend.append('lastName', formData.lastName || '');
       formDataToSend.append('businessCategory', formData.businessCategory);
-      formDataToSend.append('businessAddress', formData.businessAddress);
       formDataToSend.append('businessPhone', formData.businessPhone);
       formDataToSend.append('businessAbout', formData.businessAbout);
       formDataToSend.append('country', formData.country || 'GB');
@@ -1089,7 +1082,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       fd.append('firstName', formData.firstName || '');
       fd.append('lastName', formData.lastName || '');
       fd.append('businessCategory', formData.businessCategory || '');
-      fd.append('businessAddress', formData.businessAddress || '');
       fd.append('businessPhone', formData.businessPhone || '');
       fd.append('businessAbout', formData.businessAbout || '');
 
@@ -1165,7 +1157,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       formDataToSend.append('firstName', formData.firstName || '');
       formDataToSend.append('lastName', formData.lastName || '');
       formDataToSend.append('businessCategory', formData.businessCategory);
-      formDataToSend.append('businessAddress', formData.businessAddress);
       formDataToSend.append('businessPhone', formData.businessPhone);
       formDataToSend.append('businessAbout', formData.businessAbout);
       formDataToSend.append('country', formData.country || 'GB');
@@ -1607,7 +1598,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               firstName: formData.firstName || '',
               lastName: formData.lastName || '',
               businessCategory: formData.businessCategory,
-              businessAddress: formData.businessAddress,
               businessPhone: formData.businessPhone,
               businessAbout: formData.businessAbout,
               country: formData.country,
@@ -1621,7 +1611,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 firstName: data.firstName,
                 lastName: data.lastName,
                 businessCategory: data.businessCategory,
-                businessAddress: data.businessAddress,
                 businessPhone: data.businessPhone,
                 businessAbout: data.businessAbout,
                 country: data.country,
@@ -1637,7 +1626,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 fd.append('firstName', data.firstName || '');
                 fd.append('lastName', data.lastName || '');
                 fd.append('businessCategory', data.businessCategory || '');
-                fd.append('businessAddress', data.businessAddress || '');
                 fd.append('businessPhone', data.businessPhone || '');
                 fd.append('businessAbout', data.businessAbout || '');
                 fd.append('country', data.country || 'GB');
@@ -1850,7 +1838,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 fd.append('firstName', formData.firstName || '');
                 fd.append('lastName', formData.lastName || '');
                 fd.append('businessCategory', formData.businessCategory || '');
-                fd.append('businessAddress', formData.businessAddress || '');
                 fd.append('businessPhone', formData.businessPhone || '');
                 fd.append('businessAbout', formData.businessAbout || '');
                 fd.append('country', formData.country || 'GB');

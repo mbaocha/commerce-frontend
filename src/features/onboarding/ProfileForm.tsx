@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { getEnabledCountriesForSelect } from '@/config/countries';
 
 type Mode = 'onboarding' | 'settings';
 
@@ -130,7 +131,6 @@ export default function ProfileForm(props: ProfileFormProps) {
         formDataToSend.append('firstName', formData.firstName || '');
         formDataToSend.append('lastName', formData.lastName || '');
         formDataToSend.append('businessCategory', formData.businessCategory);
-        formDataToSend.append('businessAddress', formData.businessAddress);
         formDataToSend.append('businessPhone', formData.businessPhone);
         formDataToSend.append('businessAbout', formData.businessAbout);
         formDataToSend.append('country', formData.country);
@@ -269,16 +269,11 @@ export default function ProfileForm(props: ProfileFormProps) {
               onChange={(e) => handleInputChange('country', e.target.value)}
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <option value="AU">🇦🇺 Australia</option>
-              <option value="CA">🇨🇦 Canada</option>
-              <option value="CY">🇨🇾 Cyprus</option>
-              <option value="GI">🇬🇮 Gibraltar</option>
-              <option value="IE">🇮🇪 Ireland</option>
-              <option value="MT">🇲🇹 Malta</option>
-              <option value="NZ">🇳🇿 New Zealand</option>
-              <option value="SG">🇸🇬 Singapore</option>
-              <option value="GB">🇬🇧 United Kingdom</option>
-              <option value="US">🇺🇸 United States</option>
+              {getEnabledCountriesForSelect().map((country) => (
+                <option key={country.value} value={country.value}>
+                  {country.label}
+                </option>
+              ))}
             </select>
             <p className="mt-1 text-xs text-muted-foreground">
               We currently support businesses in these countries only. We're gradually expanding and more countries will be added soon.

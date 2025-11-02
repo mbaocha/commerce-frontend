@@ -1,31 +1,22 @@
 import { STRIPE_PRICE_IDS, STRIPE_PRICE_AMOUNTS } from './stripe-prices';
+import { getCurrencyFromCountry as getCurrencyFromCountryConfig, countryToCurrency as countryToCurrencyConfig, getCurrencySymbol as getCurrencySymbolConfig, type Currency } from '@/config/countries';
+import { type PlanId } from '@/config/plans';
 
 // Map country codes (ISO 3166-1 alpha-2) to currency codes
-// Based on countries supported in ProfileForm.tsx
-export const countryToCurrency: Record<string, string> = {
-  'AU': 'aud', // 🇦🇺 Australia
-  'CA': 'cad', // 🇨🇦 Canada
-  'CY': 'eur', // 🇨🇾 Cyprus
-  'GI': 'gbp', // 🇬🇮 Gibraltar
-  'IE': 'eur', // 🇮🇪 Ireland
-  'MT': 'eur', // 🇲🇹 Malta
-  'NZ': 'nzd', // 🇳🇿 New Zealand
-  'SG': 'sgd', // 🇸🇬 Singapore
-  'GB': 'gbp', // 🇬🇧 United Kingdom
-  'US': 'usd', // 🇺🇸 United States
-};
+// Using centralized country configuration
+export const countryToCurrency: Record<string, string> = countryToCurrencyConfig();
 
 export function getCurrencyFromCountry(countryCode: string | null | undefined): string {
-  if (!countryCode) return 'gbp'; // Default to GBP
-  return countryToCurrency[countryCode.toUpperCase()] || 'gbp';
+  return getCurrencyFromCountryConfig(countryCode);
 }
 
 export function getPriceId(plan: string, currency: string): string | null {
-  const planLower = plan.toLowerCase() as 'basic' | 'professional' | 'premium';
-  const currencyLower = currency.toLowerCase() as 'aud' | 'cad' | 'eur' | 'gbp' | 'nzd' | 'sgd' | 'usd';
+  const planLower = plan.toLowerCase() as PlanId;
+  const currencyLower = currency.toLowerCase() as Currency;
   
   // Try static config first (works for client-side and when bundled)
-  const fromConfig = STRIPE_PRICE_IDS[planLower]?.[currencyLower];
+  // Use type assertion since we know currency is valid from config
+  const fromConfig = (STRIPE_PRICE_IDS[planLower] as Record<string, string | null> | undefined)?.[currencyLower];
   if (fromConfig) return fromConfig;
   
   // Fallback to dynamic access for server-side (works at runtime)
@@ -40,11 +31,12 @@ export function getPriceId(plan: string, currency: string): string | null {
 }
 
 export function getPriceAmount(plan: string, currency: string): string | null {
-  const planLower = plan.toLowerCase() as 'basic' | 'professional' | 'premium';
-  const currencyLower = currency.toLowerCase() as 'aud' | 'cad' | 'eur' | 'gbp' | 'nzd' | 'sgd' | 'usd';
+  const planLower = plan.toLowerCase() as PlanId;
+  const currencyLower = currency.toLowerCase() as Currency;
   
   // Try static config first (works for client-side and when bundled)
-  const fromConfig = STRIPE_PRICE_AMOUNTS[planLower]?.[currencyLower];
+  // Use type assertion since we know currency is valid from config
+  const fromConfig = (STRIPE_PRICE_AMOUNTS[planLower] as Record<string, string | null> | undefined)?.[currencyLower];
   if (fromConfig) return fromConfig;
   
   // Fallback to dynamic access for server-side (works at runtime)
@@ -59,17 +51,8 @@ export function getPriceAmount(plan: string, currency: string): string | null {
 }
 
 export function getCurrencySymbol(currency: string): string {
-  const symbolMap: Record<string, string> = {
-    gbp: '£',
-    usd: '$',
-    eur: '€',
-    aud: 'A$',
-    cad: 'C$',
-    nzd: 'NZ$',
-    sgd: 'S$',
-  };
-  
-  return symbolMap[currency.toLowerCase()] || currency.toUpperCase();
+  // Use centralized currency symbol from countries config
+  return getCurrencySymbolConfig(currency);
 }
 
 export function formatPrice(amount: number, currency: string): string {

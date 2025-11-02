@@ -10,7 +10,9 @@ const BASE_PRICES = {
   premium: 9900,     // £99.00
 };
 
-// Countries supported in your profile form (from ProfileForm.tsx)
+// Countries supported - NOTE: The source of truth is now in src/config/countries.ts
+// When adding/removing countries, update both this script AND the centralized config file
+// This script uses a copy here for Node.js compatibility, but should match countries.ts
 const SUPPORTED_COUNTRIES = {
   'AU': 'aud', // 🇦🇺 Australia
   'CA': 'cad', // 🇨🇦 Canada

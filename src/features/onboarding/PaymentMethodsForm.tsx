@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { getCurrencyFromCountry, getPlanPriceConfig, formatPrice } from '@/utils/currency';
+import { type PlanId, getPlanConfig, getEnabledPlanIds } from '@/config/plans';
 
 type Mode = 'onboarding' | 'settings';
 
@@ -12,42 +13,8 @@ interface PaymentMethodsFormProps {
   onCanceled?: () => void;
 }
 
-type Plan = 'basic' | 'professional' | 'premium';
-
-export const planConfig = {
-  basic: {
-    price: '£19',
-    tagline: 'Getting started',
-    features: [
-      'Up to 50 bookings/month',
-      'Basic support',
-      'Standard features',
-      'Email notifications'
-    ]
-  },
-  professional: {
-    price: '£49',
-    tagline: 'Best for growing businesses',
-    features: [
-      'Up to 200 bookings/month',
-      'Priority support',
-      'Advanced features',
-      'SMS + Email notifications',
-      'No platform fee',
-      'Automations & integrations'
-    ]
-  },
-  premium: {
-    price: '£99',
-    tagline: 'Scale without limits',
-    features: [
-      'Unlimited bookings',
-      'White-label solution',
-      'Custom features',
-      'Dedicated support'
-    ]
-  }
-};
+// Use PlanId type from centralized config
+type Plan = PlanId;
 
 // Sub-component: PlanSelector (for onboarding - choose plan)
 interface PlanSelectorProps {
@@ -83,7 +50,7 @@ function PlanSelector({ selectedPlan, onSelectPlan, currency = 'gbp' }: PlanSele
   const autoSavings = formatPrice(Math.round(1500 * rate), currency); // ~£15 converted
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-      {(['basic', 'professional', 'premium'] as Plan[]).map(plan => (
+      {(getEnabledPlanIds() as Plan[]).map(plan => (
         <div
           key={plan}
           onClick={() => onSelectPlan(plan)}
@@ -96,17 +63,17 @@ function PlanSelector({ selectedPlan, onSelectPlan, currency = 'gbp' }: PlanSele
           } ${plan === 'professional' ? 'md:scale-[1.03]' : ''}`}
         >
           <div className="text-center">
-            {plan === 'professional' && (
-              <span className="absolute -top-3 left-1/2 -translate-x-1/2 text-xs font-semibold bg-amber-100 text-amber-800 px-2 py-1 rounded-full border border-amber-200">Recommended</span>
-            )}
-            <h4 className="text-xl font-semibold text-foreground capitalize">{plan}</h4>
-            <p className="text-xs text-muted-foreground mt-1">{planConfig[plan as Plan].tagline}</p>
+          {getPlanConfig(plan)?.recommended && (
+            <span className="absolute -top-3 left-1/2 -translate-x-1/2 text-xs font-semibold bg-amber-100 text-amber-800 px-2 py-1 rounded-full border border-amber-200">Recommended</span>
+          )}
+            <h4 className="text-xl font-semibold text-foreground capitalize">{getPlanConfig(plan)?.name || plan}</h4>
+            <p className="text-xs text-muted-foreground mt-1">{getPlanConfig(plan)?.tagline || ''}</p>
             <div className="mt-2">
               <span className="text-3xl font-bold text-foreground">{prices[plan]}</span>
               <span className="text-muted-foreground">/month</span>
             </div>
             <ul className="mt-4 space-y-2 text-sm text-muted-foreground text-left inline-block">
-              {planConfig[plan].features.map((feature, idx) => (
+              {(getPlanConfig(plan)?.features || []).map((feature, idx) => (
                 <li key={idx} className="flex items-center gap-2">
                   <svg className={`w-4 h-4 ${plan === 'basic' ? 'text-muted-foreground' : 'text-green-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
@@ -161,7 +128,7 @@ function CurrentPlanCard({ plan, currency = 'gbp' }: CurrentPlanCardProps) {
         </div>
       </div>
       <ul className="space-y-2 text-sm text-muted-foreground">
-        {planConfig[plan].features.map((feature, idx) => (
+        {(getPlanConfig(plan)?.features || []).map((feature, idx) => (
           <li key={idx} className="flex items-center">
             <svg className="w-4 h-4 mr-2 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
@@ -195,7 +162,7 @@ function ChangePlanGrid({ currentPlan, selectedPlan, onSelectPlan, currency = 'g
   };
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-      {(['basic', 'professional', 'premium'] as Plan[]).map(plan => (
+      {(getEnabledPlanIds() as Plan[]).map(plan => (
         <div
           key={plan}
           onClick={() => onSelectPlan(plan)}
@@ -220,7 +187,7 @@ function ChangePlanGrid({ currentPlan, selectedPlan, onSelectPlan, currency = 'g
               <span className="inline-block mb-3 text-xs text-blue-700 font-medium bg-blue-100 px-2 py-1 rounded-full">Selected</span>
             )}
             <ul className="mt-4 space-y-2 text-sm text-muted-foreground text-left">
-              {planConfig[plan].features.map((feature, idx) => (
+              {(getPlanConfig(plan)?.features || []).map((feature, idx) => (
                 <li key={idx}>• {feature}</li>
               ))}
             </ul>
@@ -314,7 +281,7 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
         
         if (paymentsResult.success && paymentsResult.data) {
           const plan = paymentsResult.data.plan as Plan | undefined;
-          if (plan && ['basic', 'professional', 'premium'].includes(plan)) {
+          if (plan && getEnabledPlanIds().includes(plan as PlanId)) {
             setCurrentPlan(plan);
             setSelectedPlan(plan);
           }
