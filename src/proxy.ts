@@ -29,14 +29,16 @@ const isProtectedRoute = createRouteMatcher([
   '/:locale/api/payments/save-plan',
   '/api/stripe(.*)',
   '/:locale/api/stripe(.*)',
+  '/api/test-data(.*)',
+  '/:locale/api/test-data(.*)',
 ]);
 
-export default function middleware(
+export default function proxy(
   request: NextRequest,
   event: NextFetchEvent,
 ) {
   const { pathname, search } = request.nextUrl;
-	// Locale-aware redirect: /.../dashboard → /.../onboarding (but keep /dashboard-demo and /business-dashboard)
+  // Locale-aware redirect: /.../dashboard → /.../onboarding (but keep /dashboard-demo and /business-dashboard)
   // Note: Database check for onboarding completion is handled in dashboard page server component
   if (pathname.includes('/dashboard') && !pathname.includes('/dashboard-demo') && !pathname.includes('/business-dashboard')) {
     const redirected = pathname.replace('/dashboard', '/onboarding');
@@ -97,7 +99,7 @@ export default function middleware(
 
 export const config = {
   matcher: [
-    '/((?!.+\\.[\\w]+$|_next|monitoring|api).*)',
+    '/((?!.+[\\.][\\w]+$|_next|monitoring|api).*)',
     '/',
     // Ensure Clerk wraps checkout session creation so auth() works
     '/api/stripe/create-checkout-session',
@@ -112,5 +114,9 @@ export const config = {
     // Stripe embedded onboarding - must be wrapped by Clerk
     '/api/stripe/embedded-onboarding',
     '/:locale/api/stripe/embedded-onboarding',
+    // Test data seeding - must be wrapped by Clerk for auth
+    '/api/test-data/seed',
+    '/:locale/api/test-data/seed',
   ],
 };
+

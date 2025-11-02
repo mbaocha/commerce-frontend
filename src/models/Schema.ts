@@ -1,6 +1,8 @@
 import {
   bigint,
   boolean,
+  date,
+  datetime,
   decimal,
   index,
   int,
@@ -79,12 +81,15 @@ export const organizationsSchema = mysqlTable('organizations', {
   // Onboarding progress tracking
   currentOnboardingStep: varchar('current_onboarding_step', { length: 50 }),
   onboardingCompletedAt: timestamp('onboarding_completed_at', { mode: 'date' }),
-  // Stripe linkage (nullable until first checkout completes)
+  // Stripe: Subscription (paying YOU for platform subscription)
   stripeCustomerId: varchar('stripe_customer_id', { length: 255 }),
   stripeSubscriptionId: varchar('stripe_subscription_id', { length: 255 }),
   stripeSubscriptionPriceId: varchar('stripe_subscription_price_id', { length: 255 }),
   stripeSubscriptionStatus: varchar('stripe_subscription_status', { length: 255 }),
   stripeSubscriptionCurrentPeriodEnd: bigint('stripe_subscription_current_period_end', { mode: 'number' }),
+  // Stripe: Payment Acceptance (accepting payments FROM customers via Connect)
+  stripeConnectAccountId: varchar('stripe_connect_account_id', { length: 255 }),
+  stripeConnectAccountStatus: varchar('stripe_connect_account_status', { length: 50 }), // e.g., 'active', 'pending', 'restricted'
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' })
     .defaultNow()
@@ -305,5 +310,95 @@ export const faqAnswersSchema = mysqlTable('faq_answers', {
       table.faqTemplateId
     ),
     organizationIdx: index('organization_idx').on(table.organizationId),
+  };
+});
+
+// Customers - Store customer information for appointments
+export const customersSchema = mysqlTable('customers', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  name: varchar('name', { length: 255 }).notNull(),
+  email: varchar('email', { length: 255 }),
+  phone: varchar('phone', { length: 50 }),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    organizationIdx: index('customers_organization_idx').on(table.organizationId),
+  };
+});
+
+// Appointments - Main appointment booking table
+export const appointmentsSchema = mysqlTable('appointments', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  customerId: int('customer_id').references(() => customersSchema.id, { onDelete: 'restrict' }).notNull(),
+  serviceId: int('service_id').references(() => servicesSchema.id, { onDelete: 'restrict' }).notNull(),
+  staffId: int('staff_id').references(() => staffSchema.id, { onDelete: 'restrict' }).notNull(),
+  appointmentDate: date('appointment_date').notNull(), // Date only
+  appointmentTime: time('appointment_time').notNull(), // Time only
+  appointmentDatetime: datetime('appointment_datetime', { mode: 'date' }).notNull(), // Full datetime for querying
+  totalAmount: decimal('total_amount', { precision: 10, scale: 2 }).notNull(),
+  paidAmount: decimal('paid_amount', { precision: 10, scale: 2 }).default('0.00').notNull(),
+  balanceDue: decimal('balance_due', { precision: 10, scale: 2 }).default('0.00').notNull(),
+  status: varchar('status', { length: 20 }).notNull(), // 'scheduled', 'completed', 'cancelled', 'no_show'
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    organizationIdx: index('appointments_organization_idx').on(table.organizationId),
+    customerIdx: index('appointments_customer_idx').on(table.customerId),
+    serviceIdx: index('appointments_service_idx').on(table.serviceId),
+    staffIdx: index('appointments_staff_idx').on(table.staffId),
+    appointmentDatetimeIdx: index('appointments_datetime_idx').on(table.appointmentDatetime),
+    statusIdx: index('appointments_status_idx').on(table.status),
+  };
+});
+
+// Appointment Payments - Track individual payments for appointments (supports partial payments)
+export const appointmentPaymentsSchema = mysqlTable('appointment_payments', {
+  id: int('id').primaryKey().autoincrement(),
+  appointmentId: int('appointment_id').references(() => appointmentsSchema.id, { onDelete: 'cascade' }).notNull(),
+  amount: decimal('amount', { precision: 10, scale: 2 }).notNull(),
+  paymentMethod: varchar('payment_method', { length: 50 }), // 'cash', 'card', 'online', 'other'
+  paymentDate: datetime('payment_date', { mode: 'date' }).notNull(),
+  reference: varchar('reference', { length: 255 }), // Payment reference/transaction ID
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    appointmentIdx: index('appointment_payments_appointment_idx').on(table.appointmentId),
+    paymentDateIdx: index('appointment_payments_date_idx').on(table.paymentDate),
+  };
+});
+
+// Appointment Cancellations - Track cancellations with reasons
+export const appointmentCancellationsSchema = mysqlTable('appointment_cancellations', {
+  id: int('id').primaryKey().autoincrement(),
+  appointmentId: int('appointment_id').references(() => appointmentsSchema.id, { onDelete: 'cascade' }).notNull(),
+  cancellationType: varchar('cancellation_type', { length: 20 }).notNull(), // 'no_show', 'cancelled', 'rescheduled'
+  reason: text('reason'), // Detailed reason for cancellation
+  cancelledAt: datetime('cancelled_at', { mode: 'date' }).notNull(),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    appointmentIdx: index('appointment_cancellations_appointment_idx').on(table.appointmentId),
+    cancelledAtIdx: index('appointment_cancellations_date_idx').on(table.cancelledAt),
   };
 });

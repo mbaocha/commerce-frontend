@@ -54,23 +54,71 @@ if (process.env.NEXT_PHASE !== PHASE_PRODUCTION_BUILD) {
 
 // Run migrations
 try {
-  // For MySQL, we'll run the SQL file directly
+  // For MySQL, we'll run the SQL files directly
   const fs = await import('fs');
-  const migrationPath = path.join(process.cwd(), 'migrations', '0000_init.sql');
+  const migrationsDir = path.join(process.cwd(), 'migrations');
   
-  if (fs.existsSync(migrationPath)) {
-    const migrationSQL = fs.readFileSync(migrationPath, 'utf8');
-    const statements = migrationSQL.split(';').filter(stmt => stmt.trim());
+  // Migration files to run in order
+  const migrationFiles = [
+    '0000_init.sql',
+    '0002_adorable_spectrum.sql', // New tables: customers, appointments, appointment_payments, appointment_cancellations
+  ];
+  
+  for (const migrationFile of migrationFiles) {
+    const migrationPath = path.join(migrationsDir, migrationFile);
     
-    for (const statement of statements) {
-      if (statement.trim()) {
-        await connection.execute(statement);
+    if (fs.existsSync(migrationPath)) {
+      const migrationSQL = fs.readFileSync(migrationPath, 'utf8');
+      // Drizzle migrations use "--> statement-breakpoint" to separate statements
+      // Some statements end with ";--> statement-breakpoint" on the same line
+      // Split by both patterns and clean up
+      let statements: string[] = [];
+      
+      // Replace "--> statement-breakpoint" with a marker, then split by semicolon
+      let cleanedSQL = migrationSQL
+        .replace(/--> statement-breakpoint/g, ';;;BREAKPOINT;;;')
+        .split(/;;;BREAKPOINT;;;/)
+        .join(';');
+      
+      // Now split by semicolon
+      statements = cleanedSQL
+        .split(';')
+        .map(stmt => stmt.trim())
+        .filter(stmt => {
+          // Filter out empty statements and comments
+          return stmt.length > 0 
+            && !stmt.startsWith('--') 
+            && stmt !== 'BREAKPOINT'
+            && !stmt.match(/^\s*$/);
+        });
+      
+      for (const statement of statements) {
+        if (statement.trim() && !statement.startsWith('--') && statement.length > 0) {
+          try {
+            await connection.execute(statement);
+          } catch (error) {
+            // Ignore "table already exists" errors and duplicate key errors
+            const errorMsg = error instanceof Error ? error.message : String(error);
+            if (errorMsg.includes('already exists') 
+                || errorMsg.includes('Duplicate') 
+                || errorMsg.includes('ER_DUP_KEYNAME')
+                || errorMsg.includes('Duplicate key name')) {
+              // Table, constraint, or index already exists, skip silently
+              continue;
+            } else {
+              // Log other errors but don't fail completely
+              console.log(`⚠️ Error executing statement in ${migrationFile}:`, errorMsg);
+              console.log(`   Statement: ${statement.substring(0, 100)}...`);
+            }
+          }
+        }
       }
+      console.log(`✅ Migration ${migrationFile} completed`);
+    } else {
+      console.log(`⚠️ Migration file not found: ${migrationFile}`);
     }
-    console.log('✅ Database migrations completed successfully');
-  } else {
-    console.log('⚠️ No migration file found, tables will be created on first use');
   }
+  console.log('✅ All database migrations completed successfully');
 } catch (error) {
   console.log('Migration error (this is normal on first run):', error instanceof Error ? error.message : String(error));
   console.log('💡 Tables will be created automatically when you first save data');

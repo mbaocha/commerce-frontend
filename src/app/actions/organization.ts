@@ -260,6 +260,39 @@ export async function loadOrganization() {
   }
 }
 
+// Save Stripe Connect account ID and status after onboarding completion
+export async function saveStripeConnectAccount(accountId: string, status: string = 'pending') {
+  'use server';
+  try {
+    const { userId } = await auth();
+    if (!userId) {
+      throw new Error('Unauthorized');
+    }
+
+    await db
+      .update(organizationsSchema)
+      .set({
+        stripeConnectAccountId: accountId,
+        stripeConnectAccountStatus: status,
+        updatedAt: new Date(),
+      })
+      .where(eq(organizationsSchema.userId, userId));
+
+    console.log(`[saveStripeConnectAccount] Saved account ID: ${accountId} with status: ${status}`);
+    
+    return {
+      success: true,
+      message: 'Stripe Connect account saved successfully'
+    };
+  } catch (error) {
+    console.error('Error saving Stripe Connect account:', error);
+    return {
+      success: false,
+      error: 'Failed to save Stripe Connect account'
+    };
+  }
+}
+
 // Save current onboarding step; if success, also stamp completion time
 export async function saveOnboardingStep(step: string) {
   'use server';

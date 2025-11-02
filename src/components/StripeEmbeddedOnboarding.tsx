@@ -30,7 +30,36 @@ export default function StripeEmbeddedOnboarding({
   onError 
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  // Completion flag that survives remounts and prevents duplicate calls
+  const completionHandledRef = useRef(false);
   const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_ENV !== 'production';
+
+  // Centralized function to hide container and handle completion
+  const handleCompletion = () => {
+    // Prevent duplicate calls
+    if (completionHandledRef.current) {
+      if (DEBUG) console.log('⚠️ Completion already handled, skipping duplicate call');
+      return;
+    }
+    
+    completionHandledRef.current = true;
+    
+    // Aggressively hide container immediately (synchronous DOM manipulation)
+    if (containerRef.current) {
+      const container = containerRef.current;
+      container.innerHTML = '';
+      container.style.cssText = 'display: none !important; visibility: hidden !important; opacity: 0 !important; position: absolute !important; left: -9999px !important; pointer-events: none !important; height: 0 !important; width: 0 !important; overflow: hidden !important;';
+      
+      // Also hide parent if possible
+      if (container.parentElement) {
+        container.parentElement.style.cssText = 'display: none !important; visibility: hidden !important;';
+      }
+    }
+    
+    if (DEBUG) console.log('✅ Completion handled, calling onComplete callback');
+    // Call onComplete immediately (no delays, no async operations)
+    onComplete?.();
+  };
 
   useEffect(() => {
     if (!clientSecret) {
@@ -39,7 +68,17 @@ export default function StripeEmbeddedOnboarding({
       return;
     }
 
+    // Reset completion flag when component remounts with new clientSecret
+    // But don't reset if accountId is the same (prevents false resets during normal remounts)
+    const currentAccountId = accountId;
+    const previousAccountId = containerRef.current?.dataset.accountId;
+    if (currentAccountId && currentAccountId !== previousAccountId) {
+      if (DEBUG) console.log('🔄 New account ID detected, resetting completion flag');
+      completionHandledRef.current = false;
+    }
+
     let isMounted = true;
+    let statusPollingStopped = false;
 
     (async () => {
       try {
@@ -111,24 +150,14 @@ export default function StripeEmbeddedOnboarding({
         /**
          * Event listener for Stripe's 'complete' event.
          * NOTE: This may not fire consistently. Server-side status polling (below) is the primary detection method.
+         * This is kept as a fallback but should not be relied upon.
          */
         onboardingComponent.addEventListener('complete', () => {
           if (DEBUG) {
-            console.log('🎉✅ Onboarding completed successfully via event listener!');
-            console.log('Calling onComplete callback...');
+            console.log('🎉✅ Onboarding completed via Stripe event listener (fallback method)');
           }
-          // Immediately and aggressively hide the container to prevent showing submission notification
-          if (containerRef.current) {
-            containerRef.current.innerHTML = '';
-            containerRef.current.style.display = 'none';
-            containerRef.current.style.visibility = 'hidden';
-            containerRef.current.style.opacity = '0';
-            containerRef.current.style.position = 'absolute';
-            containerRef.current.style.left = '-9999px';
-            containerRef.current.remove(); // Remove from DOM entirely
-          }
-          // Call onComplete immediately to trigger redirect (no delay)
-          onComplete?.();
+          // Use centralized completion handler
+          handleCompletion();
         });
         
         onboardingComponent.addEventListener('error', (event: any) => {
@@ -158,8 +187,11 @@ export default function StripeEmbeddedOnboarding({
         if (containerRef.current && isMounted) {
           if (DEBUG) console.log('Container element found, attempting to mount...');
           
-          // Clear any existing content
+          // Clear any existing content and store accountId for tracking
           containerRef.current.innerHTML = '';
+          if (accountId) {
+            containerRef.current.dataset.accountId = accountId;
+          }
           
           try {
             // Since it's a web component, we need to append it directly to the container
@@ -222,21 +254,11 @@ export default function StripeEmbeddedOnboarding({
                 for (const indicator of completionIndicators) {
                   if (lowerText.includes(indicator) || lowerHTML.includes(indicator)) {
                     if (DEBUG) {
-                      console.log('✅✅✅ COMPLETION DETECTED! Indicator found:', indicator);
-                      console.log('📋 Full container text:', containerText);
-                      console.log('📋 Full container HTML:', containerHTML.substring(0, 500));
-                      console.log('🚀 Calling onComplete callback...');
+                      console.log('✅✅✅ COMPLETION DETECTED via text monitoring (fallback)! Indicator:', indicator);
                     }
                     
-                    // Immediately and aggressively hide the container to prevent showing submission notification
-                    if (containerRef.current) {
-                      containerRef.current.innerHTML = '';
-                      containerRef.current.style.cssText = 'display: none !important; visibility: hidden !important; opacity: 0 !important; position: absolute !important; left: -9999px !important; pointer-events: none !important;';
-                    }
-                    
-                    // Call onComplete immediately to trigger redirect (no delay)
-                    onComplete?.();
-                    if (DEBUG) console.log('✅ onComplete callback called');
+                    // Use centralized completion handler (prevents duplicate calls)
+                    handleCompletion();
                     return;
                   }
                 }
@@ -296,19 +318,9 @@ export default function StripeEmbeddedOnboarding({
                 const containerText = containerRef.current?.innerText || containerRef.current?.textContent || '';
                 const lowerText = containerText.toLowerCase();
                 if (lowerText.includes('information submitted') || lowerText.includes('thanks for adding information')) {
-                  console.log('Account onboarding completed (under review), redirecting immediately');
-                  // Immediately and aggressively hide the container to prevent showing submission notification
-                  if (containerRef.current) {
-                    containerRef.current.innerHTML = '';
-                    containerRef.current.style.display = 'none';
-                    containerRef.current.style.visibility = 'hidden';
-                    containerRef.current.style.opacity = '0';
-                    containerRef.current.style.position = 'absolute';
-                    containerRef.current.style.left = '-9999px';
-                    containerRef.current.remove(); // Remove from DOM entirely
-                  }
-                  // Call onComplete immediately to trigger redirect (no delay)
-                  onComplete?.();
+                  if (DEBUG) console.log('Account onboarding already completed (under review), redirecting immediately');
+                  // Use centralized completion handler
+                  handleCompletion();
                   return;
                 }
                 
@@ -327,81 +339,92 @@ export default function StripeEmbeddedOnboarding({
             }, 3000);
 
             /**
-             * ⚠️ CRITICAL: Server-Side Status Polling - DO NOT REMOVE OR ALTER WITHOUT TESTING
+             * ⚠️ CRITICAL: Server-Side Status Polling - PRIMARY COMPLETION DETECTION METHOD
              * 
-             * This is the PRIMARY and RELIABLE method for detecting completion.
+             * This is the SINGLE SOURCE OF TRUTH for completion detection.
              * 
              * Why this approach works:
              * 1. Stripe's embedded component completion message appears in shadow DOM or iframe
              *    which is not accessible via standard DOM queries (innerText, textContent fail)
              * 2. Stripe's 'complete' event listener may not fire consistently
              * 3. Server-side status check directly queries Stripe API for account.details_submitted
-             *    which is the source of truth
+             *    which is the authoritative source of truth
              * 
              * How it works:
-             * - Polls /api/stripe/embedded-onboarding every 2 seconds
+             * - Polls /api/stripe/embedded-onboarding every 500ms for fast detection
              * - Checks accountStatus.details_submitted or charges_enabled from Stripe
-             * - When true, automatically redirects to success step
+             * - When true, uses centralized handleCompletion() which prevents duplicate calls
              * 
-             * IMPORTANT: If you modify this code:
-             * - Test that completion detection still works after changes
-             * - Keep the server-side polling as the primary method
-             * - Do not remove this polling logic - it's the only reliable way to detect completion
+             * IMPORTANT: This is the PRIMARY method. All other detection methods are fallbacks only.
              * 
              * Last verified working: 2025-10-31
              */
             let statusPollCount = 0;
-            const maxStatusPolls = 120; // ~4 minutes at 2s interval
-            let statusPollingStopped = false;
+            const maxStatusPolls = 240; // ~2 minutes at 500ms interval
 
             const stopStatusPolling = () => {
               statusPollingStopped = true;
             };
 
             const pollServerStatus = async () => {
-              if (!isMounted || statusPollingStopped) return;
+              // Check completion flag first - prevents unnecessary polling after completion
+              if (!isMounted || statusPollingStopped || completionHandledRef.current) {
+                if (DEBUG && completionHandledRef.current) {
+                  console.log('🛑 Server polling stopped - completion already handled');
+                }
+                return;
+              }
+              
               statusPollCount++;
               try {
-                if (!accountId) return; // Need an account to check
+                if (!accountId) {
+                  // No account ID yet, continue polling (account might be created soon)
+                  if (statusPollCount < maxStatusPolls) {
+                    setTimeout(pollServerStatus, 500);
+                  }
+                  return;
+                }
+                
                 const res = await fetch('/api/stripe/embedded-onboarding', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ accountId, country: 'GB' }),
                 });
+                
                 if (res.ok) {
                   const data = await res.json();
                   const detailsSubmitted = !!data?.accountStatus?.details_submitted;
                   const chargesEnabled = !!data?.accountStatus?.charges_enabled;
+                  
                   if (detailsSubmitted || chargesEnabled) {
-                    console.log('✅ Server-side status indicates completion. details_submitted:', detailsSubmitted, 'charges_enabled:', chargesEnabled);
-                    stopStatusPolling();
-                    // Immediately and aggressively hide the container to prevent showing submission notification
-                    if (containerRef.current) {
-                      containerRef.current.innerHTML = '';
-                      containerRef.current.style.cssText = 'display: none !important; visibility: hidden !important; opacity: 0 !important; position: absolute !important; left: -9999px !important; pointer-events: none !important;';
+                    if (DEBUG) {
+                      console.log('✅✅✅ PRIMARY METHOD: Server-side status indicates completion.');
+                      console.log('   details_submitted:', detailsSubmitted, 'charges_enabled:', chargesEnabled);
                     }
-                    // Call onComplete immediately to trigger redirect (no delay)
-                    onComplete?.();
+                    
+                    stopStatusPolling();
+                    // Use centralized completion handler (prevents duplicates, handles hiding)
+                    handleCompletion();
                     return;
                   }
                 } else {
                   const err = await res.text();
-                  console.log('Status poll response not OK:', res.status, err);
+                  if (DEBUG) console.log('Status poll response not OK:', res.status, err);
                 }
               } catch (e) {
-                console.log('Status poll error:', e);
+                if (DEBUG) console.log('Status poll error:', e);
               } finally {
-                if (!statusPollingStopped && statusPollCount < maxStatusPolls) {
-                  // Poll more frequently (500ms instead of 2000ms) for faster completion detection
+                // Continue polling unless stopped or completion handled
+                if (!statusPollingStopped && !completionHandledRef.current && statusPollCount < maxStatusPolls) {
                   setTimeout(pollServerStatus, 500);
                 } else if (statusPollCount >= maxStatusPolls) {
-                  if (DEBUG) console.log('⚠️ Server-side status polling timeout');
+                  if (DEBUG) console.log('⚠️ Server-side status polling timeout after', maxStatusPolls, 'checks');
                 }
               }
             };
 
-            // Start server-side status polling immediately - this is the PRIMARY completion detection method
-            if (DEBUG) console.log('🔄 Starting server-side status polling for account:', accountId);
+            // Start server-side status polling immediately - PRIMARY completion detection method
+            if (DEBUG) console.log('🔄 PRIMARY: Starting server-side status polling for account:', accountId);
             pollServerStatus();
             
           } catch (mountError) {
@@ -440,8 +463,14 @@ export default function StripeEmbeddedOnboarding({
 
     return () => {
       isMounted = false;
+      // Don't reset completionHandledRef here - it should persist across remounts
+      // to prevent duplicate completion handling
     };
-  }, [clientSecret, onComplete, onError]);
+    // Note: We intentionally do NOT include onComplete and onError in dependencies
+    // to prevent unnecessary remounts. The functions are stable references.
+    // Only remount when clientSecret or accountId actually changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientSecret, accountId]);
 
   return (
     <div className="w-full">

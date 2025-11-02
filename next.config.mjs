@@ -9,7 +9,7 @@ const jiti = createJiti(fileURLToPath(import.meta.url));
 
 jiti('./src/libs/Env');
 
-const withNextIntlConfig = withNextIntl('./src/libs/i18n.ts');
+const withNextIntlConfig = withNextIntl('./src/i18n/request.ts');
 
 const bundleAnalyzer = withBundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
@@ -19,17 +19,15 @@ const bundleAnalyzer = withBundleAnalyzer({
 export default withSentryConfig(
   bundleAnalyzer(
     withNextIntlConfig({
-      eslint: {
-        dirs: ['.'],
-      },
       poweredByHeader: false,
       // Avoid double-invocation of effects and mounts in development
       // See: https://react.dev/reference/react/StrictMode#fixing-bugs-found-by-double-rendering-in-development
       reactStrictMode: process.env.NODE_ENV === 'production',
+      serverExternalPackages: ['@electric-sql/pglite'],
       experimental: {
-        serverComponentsExternalPackages: ['@electric-sql/pglite'],
         // Optimize compilation
         optimizePackageImports: ['lucide-react', '@radix-ui/react-icons'],
+        // Removed turbo key as it's invalid in Next.js 16
       },
       // Improve hot reload on Windows
       webpack: (config, { dev }) => {

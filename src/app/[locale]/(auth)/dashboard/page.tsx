@@ -499,6 +499,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           console.log('New form data:', newFormData);
           setFormData(newFormData);
           console.log('Form data set, triggering re-render');
+          
+          // Load saved Stripe Connect account ID if available
+          if (orgResult.data.stripeConnectAccountId) {
+            console.log('Found saved Stripe Connect account ID:', orgResult.data.stripeConnectAccountId);
+            setStripeAccountId(orgResult.data.stripeConnectAccountId);
+          }
         } else {
           console.log('No organization data found or failed to load');
         }
@@ -942,6 +948,20 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
   const handleOnboardingComplete = async () => {
     console.log('Onboarding completed! Redirecting to success step...');
+    
+    // Save Stripe Connect account ID before clearing state
+    const accountIdToSave = stripeAccountId;
+    if (accountIdToSave) {
+      // Save account ID in background (non-blocking, doesn't delay redirect)
+      import('@/app/actions/organization').then(({ saveStripeConnectAccount }) => {
+        saveStripeConnectAccount(accountIdToSave, 'active').catch(e => {
+          console.error('[onboarding] failed to save Stripe Connect account ID', e);
+        });
+      }).catch(e => {
+        console.error('[onboarding] failed to import saveStripeConnectAccount', e);
+      });
+    }
+    
     // IMMEDIATELY hide the embedded onboarding and navigate to success (synchronous, no delays)
     setShowEmbeddedOnboarding(false);
     setStripeAccountId(null);
@@ -981,6 +1001,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             const data = await response.json();
             if (data.accountStatus?.details_submitted && data.accountStatus?.charges_enabled) {
               console.log('Account already fully set up, redirecting to success');
+              // Ensure account ID is saved before redirecting
+              if (stripeAccountId) {
+                import('@/app/actions/organization').then(({ saveStripeConnectAccount }) => {
+                  saveStripeConnectAccount(stripeAccountId, 'active').catch(e => {
+                    console.error('[onboarding] failed to save Stripe Connect account ID during status check', e);
+                  });
+                });
+              }
               handleOnboardingComplete();
             }
           }

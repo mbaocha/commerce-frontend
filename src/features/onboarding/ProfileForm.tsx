@@ -178,25 +178,27 @@ export default function ProfileForm(props: ProfileFormProps) {
           <div>
             <label className="block text-sm font-medium text-card-foreground mb-3">What best describes you?</label>
             <div className="space-y-3">
-              <label className="flex items-center space-x-3 cursor-pointer">
+              <label className={`flex items-center space-x-3 ${mode === 'settings' ? 'cursor-default' : 'cursor-pointer'}`}>
                 <input
                   type="radio"
                   name="businessType"
                   value="individual"
                   checked={formData.businessType === 'individual'}
                   onChange={(e) => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
-                  className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                  disabled={mode === 'settings'}
+                  className="h-4 w-4 text-primary focus:ring-primary border-gray-300 disabled:opacity-50 disabled:cursor-not-allowed"
                 />
                 <span className="text-sm text-card-foreground">Individual/Sole Trader</span>
               </label>
-              <label className="flex items-center space-x-3 cursor-pointer">
+              <label className={`flex items-center space-x-3 ${mode === 'settings' ? 'cursor-default' : 'cursor-pointer'}`}>
                 <input
                   type="radio"
                   name="businessType"
                   value="company"
                   checked={formData.businessType === 'company'}
                   onChange={(e) => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
-                  className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                  disabled={mode === 'settings'}
+                  className="h-4 w-4 text-primary focus:ring-primary border-gray-300 disabled:opacity-50 disabled:cursor-not-allowed"
                 />
                 <span className="text-sm text-card-foreground">Company/Business</span>
               </label>
@@ -214,6 +216,8 @@ export default function ProfileForm(props: ProfileFormProps) {
                   placeholder="e.g. John"
                   value={formData.firstName || ''}
                   onChange={(e) => handleInputChange('firstName', e.target.value)}
+                  disabled={mode === 'settings'}
+                  readOnly={mode === 'settings'}
                   className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                 />
               </div>
@@ -225,6 +229,8 @@ export default function ProfileForm(props: ProfileFormProps) {
                   placeholder="e.g. Smith"
                   value={formData.lastName || ''}
                   onChange={(e) => handleInputChange('lastName', e.target.value)}
+                  disabled={mode === 'settings'}
+                  readOnly={mode === 'settings'}
                   className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                 />
               </div>
@@ -238,6 +244,8 @@ export default function ProfileForm(props: ProfileFormProps) {
                 placeholder="e.g. Glow & Go Hair Studio"
                 value={formData.businessName}
                 onChange={(e) => handleInputChange('businessName', e.target.value)}
+                disabled={mode === 'settings'}
+                readOnly={mode === 'settings'}
                 className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
               />
             </div>
@@ -249,6 +257,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               id="bizCategory"
               value={formData.businessCategory}
               onChange={(e) => handleInputChange('businessCategory', e.target.value)}
+              disabled={mode === 'settings'}
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <option value="">Select Category</option>
@@ -267,6 +276,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               id="country"
               value={formData.country}
               onChange={(e) => handleInputChange('country', e.target.value)}
+              disabled={mode === 'settings'}
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {getEnabledCountriesForSelect().map((country) => (
@@ -290,6 +300,8 @@ export default function ProfileForm(props: ProfileFormProps) {
               placeholder="+44 7123 456 789"
               value={formData.businessPhone}
               onChange={(e) => handleInputChange('businessPhone', e.target.value)}
+              disabled={mode === 'settings'}
+              readOnly={mode === 'settings'}
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             />
           </div>
@@ -302,6 +314,8 @@ export default function ProfileForm(props: ProfileFormProps) {
               placeholder="e.g. ABC Clinic is a primary healthcare provider focused on general medicine, pediatrics, and preventive care. We serve families in the local community with comprehensive medical services."
               value={formData.businessAbout}
               onChange={(e) => handleInputChange('businessAbout', e.target.value)}
+              disabled={mode === 'settings'}
+              readOnly={mode === 'settings'}
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             />
             <p className="mt-1 text-xs text-muted-foreground">
@@ -311,23 +325,12 @@ export default function ProfileForm(props: ProfileFormProps) {
         </div>
       </div>
 
-      <div className={`mt-6 ${mode === 'onboarding' ? '' : 'flex gap-3'}`}>
-        {mode === 'settings' && (
-          <button
-            onClick={save}
-            disabled={isLoading}
-            className="px-4 py-2 text-sm rounded-md bg-secondary text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50"
-          >
-            {isLoading ? 'Saving…' : 'Save Profile'}
-          </button>
-        )}
-        {saveStatus === 'saved' && mode === 'settings' && (
-          <div className="mt-2 text-sm text-green-600">✅ Profile saved successfully</div>
-        )}
-        {saveStatus === 'error' && mode === 'settings' && (
-          <div className="mt-2 text-sm text-red-600">❌ Error saving profile</div>
-        )}
-      </div>
+      {/* Hide save button in settings mode since fields are non-editable */}
+      {mode === 'onboarding' && (
+        <div className="mt-6">
+          {/* Onboarding mode content if needed */}
+        </div>
+      )}
 
       {error && <div className="mt-3 text-sm text-red-600">{error}</div>}
     </div>

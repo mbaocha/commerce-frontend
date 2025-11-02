@@ -1,5 +1,4 @@
 'use client';
-
 import React from 'react';
 import type {
   Appointment,
@@ -28,6 +27,41 @@ export function BusinessDashboardTabs(props: {
   onMarkAsNoShow: (id: number) => void;
   onRevertNoShow: (id: number) => void;
   onCollectBalance: (id: number) => void;
+  dashboardStats: {
+    todayRevenue: number;
+    revenueChange: number;
+    activeStaffCount: number;
+    todayAppointmentsCount: number;
+    completedCount: number;
+    upcomingCount: number;
+    outstandingBalancesAmount: number;
+    outstandingBalancesCount: number;
+    cancellationsCount: number;
+    noShowCount: number;
+    cancelledCount: number;
+  };
+  paymentStats: {
+    todayRevenue: number;
+    todayChange: number;
+    last7DaysRevenue: number;
+    last7DaysChange: number;
+    thisMonthRevenue: number;
+    thisMonthChange: number;
+    pendingPayments: number;
+    pendingPaymentsCount: number;
+    todayRefunds: number;
+    todayRefundsCount: number;
+    pendingRefunds: number;
+    pendingRefundsCount: number;
+    revenueByService: Array<{ service: string; amount: number; percentage: number }>;
+    revenueByMethod: Array<{ method: string; amount: number; percentage: number }>;
+    revenueTrends: {
+      daily: number[];
+      weekly: number[];
+      monthly: number[];
+    };
+  };
+  loading?: boolean;
   revenuePeriod: Period;
   setRevenuePeriod: (p: Period) => void;
   reportsPeriod: ReportsPeriod;
@@ -48,6 +82,8 @@ export function BusinessDashboardTabs(props: {
   getFilteredTransactions: () => Array<{ date: string; service: string; method: string; amount: number; type: string }>;
   getFilteredSummary: () => { totalRevenue: number; appointments: number; refunds: number };
   exportToCSV: (period: ReportsPeriod, filter: ReportsFilter, custom: { startDate: string; endDate: string }) => void;
+  reportsLoading?: boolean;
+  reportsSummary?: { totalRevenue: number; appointments: number; refunds: number };
 }) {
   const {
     activeSection,
@@ -61,6 +97,9 @@ export function BusinessDashboardTabs(props: {
     onMarkAsNoShow,
     onRevertNoShow,
     onCollectBalance,
+    dashboardStats,
+    paymentStats,
+    loading = false,
     revenuePeriod,
     setRevenuePeriod,
     reportsPeriod,
@@ -81,6 +120,8 @@ export function BusinessDashboardTabs(props: {
     getFilteredTransactions,
     getFilteredSummary,
     exportToCSV,
+    reportsLoading = false,
+    reportsSummary,
   } = props;
 
   const LineChart = ({ data, height = 240 }: { data: number[]; height?: number }) => {
@@ -114,195 +155,99 @@ export function BusinessDashboardTabs(props: {
     );
   };
 
+  // Use real revenue trends data or fallback to empty arrays
   const revenueSeries: Record<Period, number[]> = {
-    daily: [420, 510, 380, 560, 600, 470, 520, 490, 610, 580, 530, 560, 590, 620],
-    weekly: [3150, 2980, 3420, 3300, 3600, 3720, 3550, 3900, 4010, 3880, 4200, 4350],
-    monthly: [12000, 13250, 12800, 13950, 14500, 15100, 14900, 15750, 16300, 15900, 17100, 17650],
+    daily: paymentStats.revenueTrends.daily.length > 0 ? paymentStats.revenueTrends.daily : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weekly: paymentStats.revenueTrends.weekly.length > 0 ? paymentStats.revenueTrends.weekly : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    monthly: paymentStats.revenueTrends.monthly.length > 0 ? paymentStats.revenueTrends.monthly : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   };
+
+  // Base classes for sections
+  const getSectionClasses = (isActive: boolean, base: string) => {
+    return isActive ? base : base + ' hidden';
+  };
+  
+  const baseSectionClasses = 'space-y-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl';
+  const settingsBaseClasses = 'flex space-x-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl';
+  
+  const dashboardClasses = getSectionClasses(activeSection === 'dashboard', baseSectionClasses);
+  const paymentsClasses = getSectionClasses(activeSection === 'payments', baseSectionClasses);
+  const reportsClasses = getSectionClasses(activeSection === 'reports', baseSectionClasses);
+  const settingsClasses = getSectionClasses(activeSection === 'settings', settingsBaseClasses);
 
   return (
     <>
-      {activeSection === 'dashboard' && (
-        <div className="space-y-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl">
-          <h2 className="text-xl font-semibold text-foreground">Dashboard Overview</h2>
+      {/* Dashboard section - Keep mounted at all times */}
+      <div className={dashboardClasses}>
+        <h2 className="text-xl font-semibold text-foreground">Dashboard Overview</h2>
 
+        {loading ? (
+          <div className="text-center py-8">
+            <p className="text-muted-foreground">Loading dashboard data...</p>
+          </div>
+        ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6">
             <div className="bg-gradient-to-br from-green-50 to-green-100 border border-green-200 rounded-lg p-6">
               <h3 className="text-sm font-medium text-green-700 mb-2">Today's Revenue</h3>
-              <p className="text-3xl font-bold text-green-800">${completedAppointments.reduce((sum, apt) => sum + parseInt(apt.totalAmount.replace('$', '')), 0)}</p>
-              <p className="text-sm text-green-600 mt-1">+15% from yesterday</p>
+              <p className="text-3xl font-bold text-green-800">${dashboardStats.todayRevenue.toFixed(2)}</p>
+              <p className="text-sm text-green-600 mt-1">
+                {dashboardStats.revenueChange > 0 ? '+' : ''}{dashboardStats.revenueChange.toFixed(1)}% from yesterday
+              </p>
             </div>
 
             <div className="bg-gradient-to-br from-blue-50 to-blue-100 border border-blue-200 rounded-lg p-6">
               <h3 className="text-sm font-medium text-blue-700 mb-2">Active Staff</h3>
-              <p className="text-3xl font-bold text-blue-800">4</p>
+              <p className="text-3xl font-bold text-blue-800">{dashboardStats.activeStaffCount}</p>
               <p className="text-sm text-blue-600 mt-1">All available</p>
             </div>
 
             <div className="bg-gradient-to-br from-purple-50 to-purple-100 border border-purple-200 rounded-lg p-6">
               <h3 className="text-sm font-medium text-purple-700 mb-2">Today's Appointments</h3>
-              <p className="text-3xl font-bold text-purple-800">{completedAppointments.length + upcomingAppointments.length + cancelledAppointments.length}</p>
-              <p className="text-sm text-purple-600 mt-1">{completedAppointments.length} completed, {upcomingAppointments.length} upcoming</p>
+              <p className="text-3xl font-bold text-purple-800">{dashboardStats.todayAppointmentsCount}</p>
+              <p className="text-sm text-purple-600 mt-1">{dashboardStats.completedCount} completed, {dashboardStats.upcomingCount} upcoming</p>
             </div>
 
             <div className="bg-gradient-to-br from-orange-50 to-orange-100 border border-orange-200 rounded-lg p-6">
               <h3 className="text-sm font-medium text-orange-700 mb-2">Outstanding Balances</h3>
-              <p className="text-3xl font-bold text-orange-800">${totalOutstandingBalances}</p>
-              <p className="text-sm text-orange-600 mt-1">{appointmentsWithBalance.length} appointments with balance due</p>
+              <p className="text-3xl font-bold text-orange-800">${dashboardStats.outstandingBalancesAmount.toFixed(2)}</p>
+              <p className="text-sm text-orange-600 mt-1">{dashboardStats.outstandingBalancesCount} appointments with balance due</p>
             </div>
 
             <div className="bg-gradient-to-br from-red-50 to-red-100 border border-red-200 rounded-lg p-6">
               <h3 className="text-sm font-medium text-red-700 mb-2">Cancellations</h3>
-              <p className="text-3xl font-bold text-red-800">{cancelledAppointments.length}</p>
-              <p className="text-sm text-red-600 mt-1">{cancelledAppointments.filter(apt => apt.status === 'no-show').length} no-show, {cancelledAppointments.filter(apt => apt.status === 'cancelled').length} cancelled</p>
+              <p className="text-3xl font-bold text-red-800">{dashboardStats.cancellationsCount}</p>
+              <p className="text-sm text-red-600 mt-1">{dashboardStats.noShowCount} no-show, {dashboardStats.cancelledCount} cancelled</p>
             </div>
           </div>
+        )}
 
-          {appointmentsWithBalance.length > 0 && (
-            <div className="bg-card border border-border rounded-lg p-6">
-              <h3 className="text-lg font-semibold text-foreground mb-4">Outstanding Balances</h3>
-              <div className="space-y-3">
-                {appointmentsWithBalance.map(appointment => (
-                  <div key={appointment.id} className="flex items-center justify-between p-3 bg-orange-50 rounded-lg">
-                    <div>
-                      <div className="font-medium">{appointment.customer}</div>
-                      <div className="text-sm text-muted-foreground">{appointment.service} - {appointment.time} - {appointment.staff}</div>
-                    </div>
-                    <div className="text-right">
-                      <div className="font-semibold text-orange-700">{appointment.balance} due</div>
-                      <div className="text-xs text-muted-foreground">Paid {appointment.reservationFee} of {appointment.totalAmount}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <WalkInModal isOpen={showWalkInModal} form={walkInForm} onClose={onCloseWalkInModal} onSave={onSaveWalkIn} onChange={onSetWalkIn} />
-
-          {/* Today's Appointments - Split Tables */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Completed Appointments */}
-            <div className="bg-card border border-border rounded-lg p-6">
-              <h3 className="text-lg font-semibold text-foreground mb-4">Completed Today</h3>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm min-w-[900px] table-fixed">
-                  <thead>
-                    <tr className="border-b border-border">
-                      <th className="text-left py-3 px-2">Time</th>
-                      <th className="text-left py-3 px-2">Customer</th>
-                      <th className="text-left py-3 px-2">Service</th>
-                      <th className="text-left py-3 px-2">Staff</th>
-                      <th className="text-left py-3 px-2">Payment</th>
-                      <th className="text-left py-3 px-2">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {completedAppointments.map((appointment, index) => (
-                      <tr key={appointment.id} className={index % 2 === 0 ? 'bg-green-50/30' : 'bg-white'}>
-                        <td className="py-3 px-2">{appointment.time}</td>
-                        <td className="py-3 px-2 font-medium">{appointment.customer}</td>
-                        <td className="py-3 px-2">{appointment.service}</td>
-                        <td className="py-3 px-2">{appointment.staff}</td>
-                        <td className="py-3 px-2">
-                          <div className="flex flex-col gap-1">
-                            <div className="text-sm font-medium">Total: {appointment.totalAmount}</div>
-                            <div className="text-xs text-muted-foreground">Paid: {appointment.reservationFee}</div>
-                            {appointment.balance !== '$0' && (
-                              <div className="text-xs text-orange-600 font-medium">Balance: {appointment.balance}</div>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3 px-2">
-                          {appointment.paymentStatus === 'paid-in-full' && (
-                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">✓ Paid</span>
-                          )}
-                          {appointment.paymentStatus === 'partial-payment' && (
-                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-orange-100 text-orange-800">⚠ Balance Due</span>
-                          )}
-                          {appointment.paymentStatus === 'no-payment' && (
-                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800">❌ No Payment</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="mt-4 p-3 bg-green-50 rounded-md">
-                <p className="text-sm font-medium text-green-800">
-                  Total Completed: ${'{'}completedAppointments.reduce((sum, apt) => sum + parseInt(apt.totalAmount.replace('$', '')), 0){'}'}
-                </p>
-              </div>
-            </div>
-
-            {/* Upcoming Appointments */}
-            <div className="bg-card border border-border rounded-lg p-6">
-              <h3 className="text-lg font-semibold text-foreground mb-4">Upcoming Today</h3>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm min-w-[900px] table-fixed">
-                  <thead>
-                    <tr className="border-b border-border">
-                      <th className="text-left py-3 px-2">Time</th>
-                      <th className="text-left py-3 px-2">Customer</th>
-                      <th className="text-left py-3 px-2">Service</th>
-                      <th className="text-left py-3 px-2">Staff</th>
-                      <th className="text-left py-3 px-2">Payment</th>
-                      <th className="text-left py-3 px-2">Status</th>
-                      <th className="text-left py-3 px-2">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {upcomingAppointments.map((appointment, index) => (
-                      <tr key={appointment.id} className={index % 2 === 0 ? 'bg-blue-50/30' : 'bg-white'}>
-                        <td className="py-3 px-2">{appointment.time}</td>
-                        <td className="py-3 px-2 font-medium">{appointment.customer}</td>
-                        <td className="py-3 px-2">{appointment.service}</td>
-                        <td className="py-3 px-2">{appointment.staff}</td>
-                        <td className="py-3 px-2">
-                          <div className="flex flex-col gap-1">
-                            <div className="text-sm font-medium">Total: {appointment.totalAmount}</div>
-                            <div className="text-xs text-muted-foreground">Paid: {appointment.reservationFee}</div>
-                            {appointment.balance !== '$0' && (
-                              <div className="text-xs text-orange-600 font-medium">Balance: {appointment.balance}</div>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3 px-2">
-                          {appointment.paymentStatus === 'paid-in-full' && (
-                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">✓ Paid</span>
-                          )}
-                          {appointment.paymentStatus === 'partial-payment' && (
-                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-orange-100 text-orange-800">⚠ Balance Due</span>
-                          )}
-                          {appointment.paymentStatus === 'no-payment' && (
-                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800">❌ No Payment</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-2">
-                          <div className="flex gap-2">
-                            <button onClick={() => onMarkAsNoShow(appointment.id)} className="px-3 py-1 text-xs bg-red-100 text-red-800 rounded-full hover:bg-red-200 transition-colors">No Show</button>
-                            {appointment.balance !== '$0' && (
-                              <button onClick={() => onCollectBalance(appointment.id)} className="px-3 py-1 text-xs bg-green-100 text-green-800 rounded-full hover:bg-green-200 transition-colors">Collect</button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="mt-4 p-3 bg-blue-50 rounded-md">
-                <p className="text-sm font-medium text-blue-800">
-                  Total Upcoming: ${'{'}upcomingAppointments.reduce((sum, apt) => sum + parseInt(apt.totalAmount.replace('$', '')), 0){'}'}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Cancellations & Issues */}
+        {appointmentsWithBalance.length > 0 && (
           <div className="bg-card border border-border rounded-lg p-6">
-            <h3 className="text-lg font-semibold text-foreground mb-4">Cancellations & Issues</h3>
+            <h3 className="text-lg font-semibold text-foreground mb-4">Outstanding Balances</h3>
+            <div className="space-y-3">
+              {appointmentsWithBalance.map(appointment => (
+                <div key={appointment.id} className="flex items-center justify-between p-3 bg-orange-50 rounded-lg">
+                  <div>
+                    <div className="font-medium">{appointment.customer}</div>
+                    <div className="text-sm text-muted-foreground">{appointment.service} - {appointment.time} - {appointment.staff}</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-semibold text-orange-700">{appointment.balance} due</div>
+                    <div className="text-xs text-muted-foreground">Paid {appointment.reservationFee} of {appointment.totalAmount}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <WalkInModal isOpen={showWalkInModal} form={walkInForm} onClose={onCloseWalkInModal} onSave={onSaveWalkIn} onChange={onSetWalkIn} />
+
+        {/* Today's Appointments - Split Tables */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Completed Appointments */}
+          <div className="bg-card border border-border rounded-lg p-6">
+            <h3 className="text-lg font-semibold text-foreground mb-4">Completed Today</h3>
             <div className="overflow-x-auto">
               <table className="w-full text-sm min-w-[900px] table-fixed">
                 <thead>
@@ -312,14 +257,12 @@ export function BusinessDashboardTabs(props: {
                     <th className="text-left py-3 px-2">Service</th>
                     <th className="text-left py-3 px-2">Staff</th>
                     <th className="text-left py-3 px-2">Payment</th>
-                    <th className="text-left py-3 px-2">Issue</th>
-                    <th className="text-left py-3 px-2">Reason</th>
-                    <th className="text-left py-3 px-2">Actions</th>
+                    <th className="text-left py-3 px-2">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {cancelledAppointments.map((appointment, index) => (
-                    <tr key={appointment.id} className={index % 2 === 0 ? 'bg-orange-50/30' : 'bg-white'}>
+                  {completedAppointments.map((appointment, index) => (
+                    <tr key={appointment.id} className={index % 2 === 0 ? 'bg-green-50/30' : 'bg-white'}>
                       <td className="py-3 px-2">{appointment.time}</td>
                       <td className="py-3 px-2 font-medium">{appointment.customer}</td>
                       <td className="py-3 px-2">{appointment.service}</td>
@@ -334,12 +277,14 @@ export function BusinessDashboardTabs(props: {
                         </div>
                       </td>
                       <td className="py-3 px-2">
-                        <span className={`px-2 py-1 text-xs rounded-full ${appointment.status === 'no-show' ? 'bg-red-100 text-red-800' : 'bg-orange-100 text-orange-800'}`}>{appointment.issue}</span>
-                      </td>
-                      <td className="py-3 px-2 text-muted-foreground">{appointment.reason}</td>
-                      <td className="py-3 px-2">
-                        {appointment.status === 'no-show' && (
-                          <button onClick={() => onRevertNoShow(appointment.id)} className="px-3 py-1 text-xs bg-green-100 text-green-800 rounded-full hover:bg-green-200 transition-colors">Revert</button>
+                        {appointment.paymentStatus === 'paid-in-full' && (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">✓ Paid</span>
+                        )}
+                        {appointment.paymentStatus === 'partial-payment' && (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-orange-100 text-orange-800">⚠ Balance Due</span>
+                        )}
+                        {appointment.paymentStatus === 'no-payment' && (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800">❌ No Payment</span>
                         )}
                       </td>
                     </tr>
@@ -347,111 +292,253 @@ export function BusinessDashboardTabs(props: {
                 </tbody>
               </table>
             </div>
+            <div className="mt-4 p-3 bg-green-50 rounded-md">
+              <p className="text-sm font-medium text-green-800">
+                Total Completed: {'$'}{completedAppointments.reduce((sum, apt) => sum + parseFloat(apt.totalAmount.replace('$', '')), 0).toFixed(2)}
+              </p>
+            </div>
+          </div>
+
+          {/* Upcoming Appointments */}
+          <div className="bg-card border border-border rounded-lg p-6">
+            <h3 className="text-lg font-semibold text-foreground mb-4">Upcoming Today</h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm min-w-[900px] table-fixed">
+                <thead>
+                  <tr className="border-b border-border">
+                    <th className="text-left py-3 px-2">Time</th>
+                    <th className="text-left py-3 px-2">Customer</th>
+                    <th className="text-left py-3 px-2">Service</th>
+                    <th className="text-left py-3 px-2">Staff</th>
+                    <th className="text-left py-3 px-2">Payment</th>
+                    <th className="text-left py-3 px-2">Status</th>
+                    <th className="text-left py-3 px-2">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {upcomingAppointments.map((appointment, index) => (
+                    <tr key={appointment.id} className={index % 2 === 0 ? 'bg-blue-50/30' : 'bg-white'}>
+                      <td className="py-3 px-2">{appointment.time}</td>
+                      <td className="py-3 px-2 font-medium">{appointment.customer}</td>
+                      <td className="py-3 px-2">{appointment.service}</td>
+                      <td className="py-3 px-2">{appointment.staff}</td>
+                      <td className="py-3 px-2">
+                        <div className="flex flex-col gap-1">
+                          <div className="text-sm font-medium">Total: {appointment.totalAmount}</div>
+                          <div className="text-xs text-muted-foreground">Paid: {appointment.reservationFee}</div>
+                          {appointment.balance !== '$0' && (
+                            <div className="text-xs text-orange-600 font-medium">Balance: {appointment.balance}</div>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3 px-2">
+                        {appointment.paymentStatus === 'paid-in-full' && (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">✓ Paid</span>
+                        )}
+                        {appointment.paymentStatus === 'partial-payment' && (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-orange-100 text-orange-800">⚠ Balance Due</span>
+                        )}
+                        {appointment.paymentStatus === 'no-payment' && (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800">❌ No Payment</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-2">
+                        <div className="flex gap-2">
+                          <button onClick={() => onMarkAsNoShow(appointment.id)} className="px-3 py-1 text-xs bg-red-100 text-red-800 rounded-full hover:bg-red-200 transition-colors">No Show</button>
+                          {appointment.balance !== '$0' && (
+                            <button onClick={() => onCollectBalance(appointment.id)} className="px-3 py-1 text-xs bg-green-100 text-green-800 rounded-full hover:bg-green-200 transition-colors">Collect</button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="mt-4 p-3 bg-blue-50 rounded-md">
+              <p className="text-sm font-medium text-blue-800">
+                Total Upcoming: {'$'}{upcomingAppointments.reduce((sum, apt) => sum + parseFloat(apt.totalAmount.replace('$', '')), 0).toFixed(2)}
+              </p>
+            </div>
           </div>
         </div>
-      )}
 
-      {activeSection === 'payments' && (
-        <div className="space-y-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl">
-          <div className="flex items-center justify-between">
+        {/* Cancellations & Issues */}
+        <div className="bg-card border border-border rounded-lg p-6">
+          <h3 className="text-lg font-semibold text-foreground mb-4">Cancellations & Issues</h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm min-w-[900px] table-fixed">
+              <thead>
+                <tr className="border-b border-border">
+                  <th className="text-left py-3 px-2">Time</th>
+                  <th className="text-left py-3 px-2">Customer</th>
+                  <th className="text-left py-3 px-2">Service</th>
+                  <th className="text-left py-3 px-2">Staff</th>
+                  <th className="text-left py-3 px-2">Payment</th>
+                  <th className="text-left py-3 px-2">Issue</th>
+                  <th className="text-left py-3 px-2">Reason</th>
+                  <th className="text-left py-3 px-2">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {cancelledAppointments.map((appointment, index) => (
+                  <tr key={appointment.id} className={index % 2 === 0 ? 'bg-orange-50/30' : 'bg-white'}>
+                    <td className="py-3 px-2">{appointment.time}</td>
+                    <td className="py-3 px-2 font-medium">{appointment.customer}</td>
+                    <td className="py-3 px-2">{appointment.service}</td>
+                    <td className="py-3 px-2">{appointment.staff}</td>
+                    <td className="py-3 px-2">
+                      <div className="flex flex-col gap-1">
+                        <div className="text-sm font-medium">Total: {appointment.totalAmount}</div>
+                        <div className="text-xs text-muted-foreground">Paid: {appointment.reservationFee}</div>
+                        {appointment.balance !== '$0' && (
+                          <div className="text-xs text-orange-600 font-medium">Balance: {appointment.balance}</div>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-3 px-2">
+                      <span className={`px-2 py-1 text-xs rounded-full ${appointment.status === 'no-show' ? 'bg-red-100 text-red-800' : 'bg-orange-100 text-orange-800'}`}>{appointment.issue}</span>
+                    </td>
+                    <td className="py-3 px-2 text-muted-foreground">{appointment.reason}</td>
+                    <td className="py-3 px-2">
+                      {appointment.status === 'no-show' && (
+                        <button onClick={() => onRevertNoShow(appointment.id)} className="px-3 py-1 text-xs bg-green-100 text-green-800 rounded-full hover:bg-green-200 transition-colors">Revert</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Payments section - Keep mounted at all times */}
+      <div className={paymentsClasses}>
+        <div className="flex items-center justify-between">
             <h2 className="text-xl font-semibold text-foreground">Payments</h2>
             <button onClick={onOpenWalkInModal} className="px-3 py-2 text-sm rounded-md bg-primary text-primary-foreground hover:bg-primary/90">+ Walk‑in Booking/Payment</button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-6">
-            <div className="bg-card border border-border rounded-lg p-6">
-              <h3 className="text-sm font-medium text-muted-foreground mb-2">Total Revenue (Today)</h3>
-              <p className="text-3xl font-bold text-foreground">$420</p>
-              <p className="text-sm text-green-600 mt-1">+15% from yesterday</p>
+          {loading ? (
+            <div className="text-center py-8">
+              <p className="text-muted-foreground">Loading payment data...</p>
             </div>
-            <div className="bg-card border border-border rounded-lg p-6">
-              <h3 className="text-sm font-medium text-muted-foreground mb-2">Past 7 Days</h3>
-              <p className="text-3xl font-bold text-foreground">$2,850</p>
-              <p className="text-sm text-green-600 mt-1">+8% from last week</p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-6">
+              <div className="bg-card border border-border rounded-lg p-6">
+                <h3 className="text-sm font-medium text-muted-foreground mb-2">Total Revenue (Today)</h3>
+                <p className="text-3xl font-bold text-foreground">${paymentStats.todayRevenue.toFixed(2)}</p>
+                <p className={`text-sm mt-1 ${paymentStats.todayChange >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                  {paymentStats.todayChange >= 0 ? '+' : ''}{paymentStats.todayChange.toFixed(1)}% from yesterday
+                </p>
+              </div>
+              <div className="bg-card border border-border rounded-lg p-6">
+                <h3 className="text-sm font-medium text-muted-foreground mb-2">Past 7 Days</h3>
+                <p className="text-3xl font-bold text-foreground">${paymentStats.last7DaysRevenue.toFixed(2)}</p>
+                <p className={`text-sm mt-1 ${paymentStats.last7DaysChange >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                  {paymentStats.last7DaysChange >= 0 ? '+' : ''}{paymentStats.last7DaysChange.toFixed(1)}% from last week
+                </p>
+              </div>
+              <div className="bg-card border border-border rounded-lg p-6">
+                <h3 className="text-sm font-medium text-muted-foreground mb-2">Total Revenue (This Month)</h3>
+                <p className="text-3xl font-bold text-foreground">${paymentStats.thisMonthRevenue.toFixed(2)}</p>
+                <p className={`text-sm mt-1 ${paymentStats.thisMonthChange >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                  {paymentStats.thisMonthChange >= 0 ? '+' : ''}{paymentStats.thisMonthChange.toFixed(1)}% from last month
+                </p>
+              </div>
+              <div className="bg-card border border-border rounded-lg p-6">
+                <h3 className="text-sm font-medium text-muted-foreground mb-2">Pending Payments</h3>
+                <p className="text-3xl font-bold text-foreground">${paymentStats.pendingPayments.toFixed(2)}</p>
+                <p className="text-sm text-muted-foreground mt-1">{paymentStats.pendingPaymentsCount} pending transactions</p>
+              </div>
+              <div className="bg-card border border-border rounded-lg p-6">
+                <h3 className="text-sm font-medium text-muted-foreground mb-2">Refunds (Today)</h3>
+                <p className="text-3xl font-bold text-foreground text-amber-600">${paymentStats.todayRefunds.toFixed(2)}</p>
+                <p className="text-sm text-amber-600 mt-1">{paymentStats.todayRefundsCount} refund processed</p>
+              </div>
+              <div className="bg-card border border-border rounded-lg p-6">
+                <h3 className="text-sm font-medium text-muted-foreground mb-2">Pending Refunds</h3>
+                <p className="text-3xl font-bold text-foreground text-amber-600">${paymentStats.pendingRefunds.toFixed(2)}</p>
+                <p className="text-sm text-muted-foreground mt-1">{paymentStats.pendingRefundsCount} refunds in progress</p>
+              </div>
             </div>
-            <div className="bg-card border border-border rounded-lg p-6">
-              <h3 className="text-sm font-medium text-muted-foreground mb-2">Total Revenue (This Month)</h3>
-              <p className="text-3xl font-bold text-foreground">$8,450</p>
-              <p className="text-sm text-green-600 mt-1">+12% from last month</p>
-            </div>
-            <div className="bg-card border border-border rounded-lg p-6">
-              <h3 className="text-sm font-medium text-muted-foreground mb-2">Pending Payments</h3>
-              <p className="text-3xl font-bold text-foreground">$320</p>
-              <p className="text-sm text-muted-foreground mt-1">3 pending transactions</p>
-            </div>
-            <div className="bg-card border border-border rounded-lg p-6">
-              <h3 className="text-sm font-medium text-muted-foreground mb-2">Refunds (Today)</h3>
-              <p className="text-3xl font-bold text-foreground text-amber-600">$45</p>
-              <p className="text-sm text-amber-600 mt-1">1 refund processed</p>
-            </div>
-            <div className="bg-card border border-border rounded-lg p-6">
-              <h3 className="text-sm font-medium text-muted-foreground mb-2">Pending Refunds</h3>
-              <p className="text-3xl font-bold text-foreground text-amber-600">$90</p>
-              <p className="text-sm text-muted-foreground mt-1">2 refunds in progress</p>
-            </div>
-          </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="bg-card border border-border rounded-lg p-6">
               <h3 className="text-lg font-semibold text-foreground mb-4">Revenue by Service Type</h3>
               <div className="space-y-3">
-                {[
-                  { label: 'Haircut', color: 'bg-blue-500', amount: 2250, pct: 45 },
-                  { label: 'Styling', color: 'bg-green-500', amount: 1950, pct: 39 },
-                  { label: 'Beard Trim', color: 'bg-orange-500', amount: 800, pct: 16 },
-                ].map((row) => (
-                  <div key={row.label} className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className={`inline-block w-2 h-2 rounded-full ${row.color}`}></span>
-                        <span className="text-sm font-medium">{row.label}</span>
+                {paymentStats.revenueByService.length > 0 ? (
+                  (() => {
+                    const colors = ['bg-blue-500', 'bg-green-500', 'bg-orange-500', 'bg-purple-500', 'bg-pink-500'];
+                    return paymentStats.revenueByService.map((row, index) => (
+                      <div key={row.service} className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span className={`inline-block w-2 h-2 rounded-full ${colors[index % colors.length]}`}></span>
+                            <span className="text-sm font-medium">{row.service}</span>
+                          </div>
+                          <div className="text-sm tabular-nums">${row.amount.toFixed(2)} • {row.percentage}%</div>
+                        </div>
+                        <div className="h-2 w-full rounded bg-muted overflow-hidden">
+                          <div className={`h-full ${colors[index % colors.length]}`} style={{ width: `${row.percentage}%` }} />
+                        </div>
                       </div>
-                      <div className="text-sm tabular-nums">${row.amount.toLocaleString()} • {row.pct}%</div>
-                    </div>
-                    <div className="h-2 w-full rounded bg-muted overflow-hidden">
-                      <div className={`h-full ${row.color}`} style={{ width: `${row.pct}%` }} />
-                    </div>
-                  </div>
-                ))}
+                    ));
+                  })()
+                ) : (
+                  <p className="text-sm text-muted-foreground">No revenue data available</p>
+                )}
               </div>
             </div>
 
             <div className="bg-card border border-border rounded-lg p-6">
               <h3 className="text-lg font-semibold text-foreground mb-4">Revenue by Payment Method</h3>
-              {(() => {
-                const totals = transactions.reduce((acc: Record<string, number>, t) => {
-                  acc[t.method] = (acc[t.method] || 0) + t.amount;
-                  return acc;
-                }, {});
-                const rows = [
-                  { key: 'dialogcart', label: 'DialogCart', color: 'bg-indigo-500' },
-                  { key: 'cash', label: 'Cash', color: 'bg-emerald-500' },
-                  { key: 'transfer/pos', label: 'Transfer/POS', color: 'bg-amber-500' },
-                ];
-                const total = rows.reduce((s, r) => s + (totals[r.key] || 0), 0);
-                return (
-                  <div className="space-y-3">
-                    {rows.map(r => {
-                      const val = totals[r.key] || 0;
-                      const pct = total > 0 ? Math.round((val / total) * 100) : 0;
-                      return (
-                        <div key={r.key} className="space-y-1">
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <span className={`inline-block w-2 h-2 rounded-full ${r.color}`}></span>
-                              <span className="text-sm font-medium">{r.label}</span>
+              {paymentStats.revenueByMethod.length > 0 ? (
+                (() => {
+                  const methodColors: Record<string, string> = {
+                    'dialogcart': 'bg-indigo-500',
+                    'cash': 'bg-emerald-500',
+                    'transfer/pos': 'bg-amber-500',
+                    'card': 'bg-blue-500',
+                    'online': 'bg-purple-500',
+                    'unknown': 'bg-gray-500',
+                  };
+                  const methodLabels: Record<string, string> = {
+                    'dialogcart': 'DialogCart',
+                    'cash': 'Cash',
+                    'transfer/pos': 'Transfer/POS',
+                    'card': 'Card',
+                    'online': 'Online',
+                    'unknown': 'Other',
+                  };
+                  return (
+                    <div className="space-y-3">
+                      {paymentStats.revenueByMethod.map(r => {
+                        const color = methodColors[r.method] || 'bg-gray-500';
+                        const label = methodLabels[r.method] || r.method;
+                        return (
+                          <div key={r.method} className="space-y-1">
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-2">
+                                <span className={`inline-block w-2 h-2 rounded-full ${color}`}></span>
+                                <span className="text-sm font-medium">{label}</span>
+                              </div>
+                              <div className="text-sm tabular-nums">${r.amount.toFixed(2)} • {r.percentage}%</div>
                             </div>
-                            <div className="text-sm tabular-nums">${val.toFixed(2)} • {pct}%</div>
+                            <div className="h-2 w-full rounded bg-muted overflow-hidden">
+                              <div className={`h-full ${color}`} style={{ width: `${r.percentage}%` }} />
+                            </div>
                           </div>
-                          <div className="h-2 w-full rounded bg-muted overflow-hidden">
-                            <div className={`h-full ${r.color}`} style={{ width: `${pct}%` }} />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
+                        );
+                      })}
+                    </div>
+                  );
+                })()
+              ) : (
+                <p className="text-sm text-muted-foreground">No payment method data available</p>
+              )}
             </div>
           </div>
 
@@ -470,25 +557,36 @@ export function BusinessDashboardTabs(props: {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="rounded-md bg-muted p-3">
                   <div className="text-xs text-muted-foreground">Min</div>
-                  <div className="text-lg font-semibold">${'{'}Math.min(...revenueSeries[revenuePeriod]).toLocaleString(){'}'}</div>
+                  <div className="text-lg font-semibold">
+                    ${revenueSeries[revenuePeriod].length > 0 
+                      ? Math.min(...revenueSeries[revenuePeriod]).toLocaleString() 
+                      : '0'}
+                  </div>
                 </div>
                 <div className="rounded-md bg-muted p-3">
                   <div className="text-xs text-muted-foreground">Max</div>
-                  <div className="text-lg font-semibold">${'{'}Math.max(...revenueSeries[revenuePeriod]).toLocaleString(){'}'}</div>
+                  <div className="text-lg font-semibold">
+                    ${revenueSeries[revenuePeriod].length > 0 
+                      ? Math.max(...revenueSeries[revenuePeriod]).toLocaleString() 
+                      : '0'}
+                  </div>
                 </div>
                 <div className="rounded-md bg-muted p-3">
                   <div className="text-xs text-muted-foreground">Average</div>
-                  <div className="text-lg font-semibold">${'{'}Math.round(revenueSeries[revenuePeriod].reduce((a,b)=>a+b,0)/revenueSeries[revenuePeriod].length).toLocaleString(){'}'}</div>
+                  <div className="text-lg font-semibold">
+                    ${revenueSeries[revenuePeriod].length > 0
+                      ? Math.round(revenueSeries[revenuePeriod].reduce((a,b)=>a+b,0)/revenueSeries[revenuePeriod].length).toLocaleString()
+                      : '0'}
+                  </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+      </div>
 
-      {activeSection === 'reports' && (
-        <div className="space-y-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl">
-          <div className="flex items-center justify-between">
+      {/* Reports section - Keep mounted at all times */}
+      <div className={reportsClasses}>
+        <div className="flex items-center justify-between">
             <h2 className="text-xl font-semibold text-foreground">Reports</h2>
             <div className="flex items-center gap-3">
               <select value={reportsFilter} onChange={(e) => setReportsFilter(e.target.value as ReportsFilter)} className="px-3 py-2 text-sm border border-input rounded-md bg-background text-foreground">
@@ -530,67 +628,81 @@ export function BusinessDashboardTabs(props: {
             )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="bg-gradient-to-br from-green-50 to-green-100 border border-green-200 rounded-lg p-6">
-              <h3 className="text-sm font-medium text-green-700 mb-2">Total Revenue</h3>
-              <p className="text-3xl font-bold text-green-800">${getFilteredSummary().totalRevenue.toLocaleString()}</p>
+          {reportsLoading ? (
+            <div className="text-center py-8">
+              <p className="text-muted-foreground">Loading reports data...</p>
             </div>
-            <div className="bg-gradient-to-br from-blue-50 to-blue-100 border border-blue-200 rounded-lg p-6">
-              <h3 className="text-sm font-medium text-blue-700 mb-2">Appointments</h3>
-              <p className="text-3xl font-bold text-blue-800">{getFilteredSummary().appointments}</p>
-            </div>
-            <div className="bg-gradient-to-br from-orange-50 to-orange-100 border border-orange-200 rounded-lg p-6">
-              <h3 className="text-sm font-medium text-orange-700 mb-2">Refunds</h3>
-              <p className="text-3xl font-bold text-orange-800">{getFilteredSummary().refunds}</p>
-            </div>
-          </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <div className="bg-gradient-to-br from-green-50 to-green-100 border border-green-200 rounded-lg p-6">
+                  <h3 className="text-sm font-medium text-green-700 mb-2">Total Revenue</h3>
+                  <p className="text-3xl font-bold text-green-800">${(reportsSummary ? reportsSummary.totalRevenue : getFilteredSummary().totalRevenue).toLocaleString()}</p>
+                </div>
+                <div className="bg-gradient-to-br from-blue-50 to-blue-100 border border-blue-200 rounded-lg p-6">
+                  <h3 className="text-sm font-medium text-blue-700 mb-2">Appointments</h3>
+                  <p className="text-3xl font-bold text-blue-800">{reportsSummary ? reportsSummary.appointments : getFilteredSummary().appointments}</p>
+                </div>
+                <div className="bg-gradient-to-br from-orange-50 to-orange-100 border border-orange-200 rounded-lg p-6">
+                  <h3 className="text-sm font-medium text-orange-700 mb-2">Refunds</h3>
+                  <p className="text-3xl font-bold text-orange-800">{reportsSummary ? reportsSummary.refunds : getFilteredSummary().refunds}</p>
+                </div>
+              </div>
 
-          <div className="bg-card border border-border rounded-lg p-6">
-            <h3 className="text-lg font-semibold text-foreground mb-4">Recent Transactions</h3>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border">
-                    <th className="text-left py-3 px-2">Date</th>
-                    <th className="text-left py-3 px-2">Service</th>
-                    <th className="text-left py-3 px-2">Method</th>
-                    <th className="text-left py-3 px-2">Amount</th>
-                    <th className="text-left py-3 px-2">Type</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {getFilteredTransactions().map((tx, index) => (
-                    <tr key={index} className={index % 2 === 0 ? 'bg-blue-50' : 'bg-white'}>
-                      <td className="py-3 px-2">{tx.date}</td>
-                      <td className="py-3 px-2 font-medium">{tx.service}</td>
-                      <td className="py-3 px-2">{tx.method}</td>
-                      <td className={`py-3 px-2 font-semibold ${tx.type === 'Payment' ? 'text-green-700' : 'text-orange-700'}`}>{tx.type === 'Payment' ? '+' : '-'}${tx.amount}</td>
-                      <td className="py-3 px-2">
-                        <span className={`px-2 py-1 text-xs rounded-full ${tx.type === 'Payment' ? 'bg-green-100 text-green-800' : 'bg-orange-100 text-orange-800'}`}>{tx.type}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+              <div className="bg-card border border-border rounded-lg p-6">
+                <h3 className="text-lg font-semibold text-foreground mb-4">Recent Transactions</h3>
+                {getFilteredTransactions().length === 0 ? (
+                  <div className="text-center py-8">
+                    <p className="text-muted-foreground">No transactions found for the selected period</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-border">
+                          <th className="text-left py-3 px-2">Date</th>
+                          <th className="text-left py-3 px-2">Service</th>
+                          <th className="text-left py-3 px-2">Method</th>
+                          <th className="text-left py-3 px-2">Amount</th>
+                          <th className="text-left py-3 px-2">Type</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {getFilteredTransactions().map((tx, index) => (
+                          <tr key={index} className={index % 2 === 0 ? 'bg-blue-50' : 'bg-white'}>
+                            <td className="py-3 px-2">{tx.date}</td>
+                            <td className="py-3 px-2 font-medium">{tx.service}</td>
+                            <td className="py-3 px-2">{tx.method}</td>
+                            <td className={`py-3 px-2 font-semibold ${tx.type === 'Payment' ? 'text-green-700' : 'text-orange-700'}`}>{tx.type === 'Payment' ? '+' : '-'}${tx.amount.toFixed(2)}</td>
+                            <td className="py-3 px-2">
+                              <span className={`px-2 py-1 text-xs rounded-full ${tx.type === 'Payment' ? 'bg-green-100 text-green-800' : 'bg-orange-100 text-orange-800'}`}>{tx.type}</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+      </div>
+
+      {/* Settings section - Keep mounted at all times to preserve form state */}
+      <div className={settingsClasses}>
+        <div className="w-64 bg-card border border-border rounded-lg p-4">
+          <h3 className="text-lg font-semibold text-foreground mb-4">Settings</h3>
+          <nav className="space-y-2">
+            {(['profile','services','availability','payment-methods','faqs'] as SettingsTab[]).map(tab => (
+              <button key={tab} onClick={() => setActiveSettingsTab(tab)} className={`w-full text-left px-3 py-2 rounded-md text-sm ${activeSettingsTab === tab ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
+                {tab === 'faqs' ? 'FAQ Setup' : tab.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
+              </button>
+            ))}
+          </nav>
         </div>
-      )}
-
-      {activeSection === 'settings' && (
-        <div className="flex space-x-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl">
-          <div className="w-64 bg-card border border-border rounded-lg p-4">
-            <h3 className="text-lg font-semibold text-foreground mb-4">Settings</h3>
-            <nav className="space-y-2">
-              {(['profile','services','availability','payment-methods','faqs'] as SettingsTab[]).map(tab => (
-                <button key={tab} onClick={() => setActiveSettingsTab(tab)} className={`w-full text-left px-3 py-2 rounded-md text-sm ${activeSettingsTab === tab ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
-                  {tab === 'faqs' ? 'FAQ Setup' : tab.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
-                </button>
-              ))}
-            </nav>
-          </div>
-          <div className="flex-1 bg-card border border-border rounded-lg p-6">
-            {/* Keep all forms mounted to avoid reloading on tab switch */}
+        <div className="flex-1 bg-card border border-border rounded-lg p-6">
+          {/* Keep all forms mounted to avoid reloading on tab switch */}
+          <>
             <div className={activeSettingsTab === 'profile' ? '' : 'hidden'}>
               <ProfileForm mode="settings" />
             </div>
@@ -606,11 +718,9 @@ export function BusinessDashboardTabs(props: {
             <div className={activeSettingsTab === 'faqs' ? '' : 'hidden'}>
               <FAQsForm mode="settings" />
             </div>
-          </div>
+          </>
         </div>
-      )}
+      </div>
     </>
   );
 }
-
-

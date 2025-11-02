@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { SignOutButton } from '@clerk/nextjs';
 import type {
   Appointment,
   WalkInForm,
@@ -12,6 +13,7 @@ import type {
   SettingsTab,
 } from './business-dashboard.types';
 import { BusinessDashboardTabs } from './components/BusinessDashboardTabs';
+import { getDashboardData, markAppointmentNoShow, collectBalance, revertNoShow, getPaymentStatistics, getReportsData } from '@/app/actions/dashboard';
 
 export function BusinessDashboard() {
   const [activeSection, setActiveSection] = useState<'dashboard' | 'payments' | 'reports' | 'settings'>('dashboard');
@@ -32,23 +34,160 @@ export function BusinessDashboard() {
   const [reportsPeriod, setReportsPeriod] = useState<ReportsPeriod>('last7days');
   const [customDateRange, setCustomDateRange] = useState({ startDate: '', endDate: '' });
   const [reportsFilter, setReportsFilter] = useState<ReportsFilter>('all');
+  const [loading, setLoading] = useState(true);
 
-  const [completedAppointments, setCompletedAppointments] = useState<Appointment[]>([
-    { id: 1, time: '9:00 AM', customer: 'Sarah Wilson', service: 'Haircut', staff: 'John', totalAmount: '$45', reservationFee: '$45', balance: '$0', paymentStatus: 'paid-in-full', status: 'completed' },
-    { id: 2, time: '10:30 AM', customer: 'Mike Chen', service: 'Beard Trim', staff: 'Sarah', totalAmount: '$25', reservationFee: '$25', balance: '$0', paymentStatus: 'paid-in-full', status: 'completed' },
-    { id: 3, time: '12:00 PM', customer: 'Emma Davis', service: 'Premium Styling', staff: 'John', totalAmount: '$120', reservationFee: '$30', balance: '$90', paymentStatus: 'partial-payment', status: 'completed' },
-  ]);
+  const [completedAppointments, setCompletedAppointments] = useState<Appointment[]>([]);
+  const [upcomingAppointments, setUpcomingAppointments] = useState<Appointment[]>([]);
+  const [cancelledAppointments, setCancelledAppointments] = useState<Appointment[]>([]);
+  const [dashboardStats, setDashboardStats] = useState({
+    todayRevenue: 0,
+    revenueChange: 0,
+    activeStaffCount: 0,
+    todayAppointmentsCount: 0,
+    completedCount: 0,
+    upcomingCount: 0,
+    outstandingBalancesAmount: 0,
+    outstandingBalancesCount: 0,
+    cancellationsCount: 0,
+    noShowCount: 0,
+    cancelledCount: 0,
+  });
 
-  const [upcomingAppointments, setUpcomingAppointments] = useState<Appointment[]>([
-    { id: 4, time: '2:00 PM', customer: 'Alex Brown', service: 'Haircut', staff: 'Sarah', totalAmount: '$45', reservationFee: '$45', balance: '$0', paymentStatus: 'paid-in-full', status: 'upcoming' },
-    { id: 5, time: '3:30 PM', customer: 'Lisa Garcia', service: 'Color Treatment', staff: 'John', totalAmount: '$150', reservationFee: '$50', balance: '$100', paymentStatus: 'partial-payment', status: 'upcoming' },
-    { id: 6, time: '4:30 PM', customer: 'David Park', service: 'Beard Trim', staff: 'Sarah', totalAmount: '$25', reservationFee: '$0', balance: '$25', paymentStatus: 'no-payment', status: 'upcoming' },
-  ]);
+  const [paymentStats, setPaymentStats] = useState({
+    todayRevenue: 0,
+    todayChange: 0,
+    last7DaysRevenue: 0,
+    last7DaysChange: 0,
+    thisMonthRevenue: 0,
+    thisMonthChange: 0,
+    pendingPayments: 0,
+    pendingPaymentsCount: 0,
+    todayRefunds: 0,
+    todayRefundsCount: 0,
+    pendingRefunds: 0,
+    pendingRefundsCount: 0,
+    revenueByService: [] as Array<{ service: string; amount: number; percentage: number }>,
+    revenueByMethod: [] as Array<{ method: string; amount: number; percentage: number }>,
+    revenueTrends: {
+      daily: [] as number[],
+      weekly: [] as number[],
+      monthly: [] as number[],
+    },
+  });
 
-  const [cancelledAppointments, setCancelledAppointments] = useState<Appointment[]>([
-    { id: 7, time: '11:00 AM', customer: 'Tom Wilson', service: 'Haircut', staff: 'Sarah', totalAmount: '$45', reservationFee: '$45', balance: '$0', paymentStatus: 'paid-in-full', issue: 'No Show', reason: 'Customer didn\'t arrive', status: 'no-show' },
-    { id: 8, time: '1:00 PM', customer: 'Jenny Lee', service: 'Styling', staff: 'John', totalAmount: '$65', reservationFee: '$20', balance: '$45', paymentStatus: 'partial-payment', issue: 'Cancelled', reason: 'Sick - rescheduled', status: 'cancelled' },
-  ]);
+  const [reportsData, setReportsData] = useState<Array<{ date: string; service: string; method: string; amount: number; type: string }>>([]);
+  const [reportsSummary, setReportsSummary] = useState({ totalRevenue: 0, appointments: 0, refunds: 0 });
+  const [reportsLoading, setReportsLoading] = useState(false);
+
+  // Fetch dashboard data on mount
+  useEffect(() => {
+    const loadDashboardData = async () => {
+      setLoading(true);
+      try {
+        const result = await getDashboardData();
+        if (result.success && result.data) {
+          // Map database appointments to UI format
+          const mapAppointment = (apt: any): Appointment => {
+            const totalAmount = Number(apt.totalAmount);
+            const paidAmount = Number(apt.paidAmount);
+            const balanceDue = Number(apt.balanceDue);
+            const timeStr = typeof apt.appointmentTime === 'string' 
+              ? apt.appointmentTime 
+              : apt.appointmentTime?.toString() || '';
+            const timeFormatted = timeStr.slice(0, 5); // Format HH:mm
+            const time12hr = new Date(`2000-01-01T${timeFormatted}`).toLocaleTimeString('en-US', { 
+              hour: 'numeric', 
+              minute: '2-digit',
+              hour12: true 
+            });
+
+            let paymentStatus: 'paid-in-full' | 'partial-payment' | 'no-payment';
+            if (balanceDue === 0) {
+              paymentStatus = 'paid-in-full';
+            } else if (paidAmount > 0) {
+              paymentStatus = 'partial-payment';
+            } else {
+              paymentStatus = 'no-payment';
+            }
+
+            return {
+              id: apt.id,
+              time: time12hr,
+              customer: apt.customer?.name || 'Unknown',
+              service: apt.service?.name || 'Unknown',
+              staff: apt.staff?.name || 'Unknown',
+              totalAmount: `$${totalAmount.toFixed(2)}`,
+              reservationFee: `$${paidAmount.toFixed(2)}`,
+              balance: `$${balanceDue.toFixed(2)}`,
+              paymentStatus,
+              status: apt.status === 'completed' ? 'completed' : apt.status === 'scheduled' ? 'upcoming' : apt.status as any,
+            };
+          };
+
+          const completed = (result.data.completedAppointments || []).map(mapAppointment);
+          const upcoming = (result.data.upcomingAppointments || []).map(mapAppointment);
+          
+          // Map cancellations
+          const cancelled = (result.data.cancellations || []).map((canc: any) => {
+            const apt = canc.appointment;
+            const totalAmount = Number(apt.totalAmount);
+            const paidAmount = Number(apt.paidAmount);
+            const balanceDue = Number(apt.balanceDue);
+            const timeStr = typeof apt.appointmentTime === 'string' 
+              ? apt.appointmentTime 
+              : apt.appointmentTime?.toString() || '';
+            const timeFormatted = timeStr.slice(0, 5);
+            const time12hr = new Date(`2000-01-01T${timeFormatted}`).toLocaleTimeString('en-US', { 
+              hour: 'numeric', 
+              minute: '2-digit',
+              hour12: true 
+            });
+
+            let paymentStatus: 'paid-in-full' | 'partial-payment' | 'no-payment';
+            if (balanceDue === 0) {
+              paymentStatus = 'paid-in-full';
+            } else if (paidAmount > 0) {
+              paymentStatus = 'partial-payment';
+            } else {
+              paymentStatus = 'no-payment';
+            }
+
+            return {
+              id: apt.id,
+              time: time12hr,
+              customer: apt.customer?.name || 'Unknown',
+              service: apt.service?.name || 'Unknown',
+              staff: apt.staff?.name || 'Unknown',
+              totalAmount: `$${totalAmount.toFixed(2)}`,
+              reservationFee: `$${paidAmount.toFixed(2)}`,
+              balance: `$${balanceDue.toFixed(2)}`,
+              paymentStatus,
+              issue: canc.cancellationType === 'no_show' ? 'No Show' : 'Cancelled',
+              reason: canc.reason || 'N/A',
+              status: canc.cancellationType === 'no_show' ? 'no-show' : 'cancelled',
+            };
+          });
+
+          setCompletedAppointments(completed);
+          setUpcomingAppointments(upcoming);
+          setCancelledAppointments(cancelled);
+          setDashboardStats(result.data.stats);
+        }
+
+        // Load payment statistics
+        const paymentResult = await getPaymentStatistics();
+        if (paymentResult.success && paymentResult.data) {
+          setPaymentStats(paymentResult.data);
+        }
+      } catch (error) {
+        console.error('Error loading dashboard data:', error);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadDashboardData();
+  }, []);
 
   const [transactions, setTransactions] = useState<Transaction[]>([
     { id: 1234, title: 'Payment #1234', customer: 'John Doe - Haircut', amount: 45, status: 'Completed', method: 'dialogcart', type: 'payment' },
@@ -96,75 +235,240 @@ export function BusinessDashboard() {
     setShowWalkInModal(false);
   };
 
-  const markAsNoShow = (appointmentId: number) => {
-    const appointment = upcomingAppointments.find(apt => apt.id === appointmentId);
-    if (!appointment) return;
-    setUpcomingAppointments(prev => prev.filter(apt => apt.id !== appointmentId));
-    const noShowAppointment: Appointment = { id: appointment.id, time: appointment.time, customer: appointment.customer, service: appointment.service, staff: appointment.staff, totalAmount: appointment.totalAmount, reservationFee: appointment.reservationFee, balance: appointment.balance, paymentStatus: appointment.paymentStatus, issue: 'No Show', reason: 'Customer didn\'t arrive', status: 'no-show' };
-    setCancelledAppointments(prev => [...prev, noShowAppointment]);
-  };
-  const revertNoShow = (appointmentId: number) => {
-    const appointment = cancelledAppointments.find(apt => apt.id === appointmentId);
-    if (!appointment || appointment.status !== 'no-show') return;
-    setCancelledAppointments(prev => prev.filter(apt => apt.id !== appointmentId));
-    const reverted: Appointment = { id: appointment.id, time: appointment.time, customer: appointment.customer, service: appointment.service, staff: appointment.staff, totalAmount: appointment.totalAmount, reservationFee: appointment.reservationFee, balance: appointment.balance, paymentStatus: appointment.paymentStatus, status: 'upcoming' };
-    setUpcomingAppointments(prev => [...prev, reverted]);
-  };
-  const collectBalance = (appointmentId: number) => { console.log('Collecting balance for appointment:', appointmentId); };
+  const handleMarkAsNoShow = async (appointmentId: number) => {
+    const result = await markAppointmentNoShow(appointmentId);
+    if (result.success) {
+      // Refresh data
+      const dashboardResult = await getDashboardData();
+      if (dashboardResult.success && dashboardResult.data) {
+        // Re-map appointments (same logic as in useEffect)
+        const mapAppointment = (apt: any): Appointment => {
+          const totalAmount = Number(apt.totalAmount);
+          const paidAmount = Number(apt.paidAmount);
+          const balanceDue = Number(apt.balanceDue);
+          const timeStr = typeof apt.appointmentTime === 'string' 
+            ? apt.appointmentTime 
+            : apt.appointmentTime?.toString() || '';
+          const timeFormatted = timeStr.slice(0, 5);
+          const time12hr = new Date(`2000-01-01T${timeFormatted}`).toLocaleTimeString('en-US', { 
+            hour: 'numeric', 
+            minute: '2-digit',
+            hour12: true 
+          });
 
-  const handleCustomDateChange = (field: 'startDate' | 'endDate', value: string) => setCustomDateRange(prev => ({ ...prev, [field]: value }));
-  const handleCustomSearch = () => {};
+          let paymentStatus: 'paid-in-full' | 'partial-payment' | 'no-payment';
+          if (balanceDue === 0) {
+            paymentStatus = 'paid-in-full';
+          } else if (paidAmount > 0) {
+            paymentStatus = 'partial-payment';
+          } else {
+            paymentStatus = 'no-payment';
+          }
 
-  const reportsData: Record<'today' | 'last7days' | 'last30days' | 'custom', { transactions: Array<{ date: string; service: string; method: string; amount: number; type: string }> }> = {
-    today: {
-      transactions: [
-        { date: '2024-12-15', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Payment' },
-        { date: '2024-12-15', service: 'Styling', method: 'transfer/pos', amount: 65, type: 'Payment' },
-        { date: '2024-12-15', service: 'Beard Trim', method: 'cash', amount: 20, type: 'Payment' },
-        { date: '2024-12-15', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Refund' },
-      ],
-    },
-    last7days: {
-      transactions: [
-        { date: '2024-12-15', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Payment' },
-        { date: '2024-12-14', service: 'Styling', method: 'transfer/pos', amount: 65, type: 'Payment' },
-        { date: '2024-12-14', service: 'Beard Trim', method: 'cash', amount: 20, type: 'Payment' },
-        { date: '2024-12-13', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Refund' },
-        { date: '2024-12-13', service: 'Color Treatment', method: 'transfer/pos', amount: 120, type: 'Payment' },
-        { date: '2024-12-12', service: 'Styling', method: 'cash', amount: 65, type: 'Payment' },
-        { date: '2024-12-12', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Payment' },
-        { date: '2024-12-11', service: 'Beard Trim', method: 'transfer/pos', amount: 25, type: 'Refund' },
-      ],
-    },
-    last30days: {
-      transactions: [
-        { date: '2024-12-15', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Payment' },
-        { date: '2024-12-14', service: 'Styling', method: 'transfer/pos', amount: 65, type: 'Payment' },
-        { date: '2024-12-13', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Refund' },
-        { date: '2024-12-12', service: 'Color Treatment', method: 'transfer/pos', amount: 120, type: 'Payment' },
-        { date: '2024-12-11', service: 'Beard Trim', method: 'transfer/pos', amount: 25, type: 'Refund' },
-        { date: '2024-12-10', service: 'Styling', method: 'cash', amount: 65, type: 'Payment' },
-        { date: '2024-12-09', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Payment' },
-        { date: '2024-12-08', service: 'Beard Trim', method: 'cash', amount: 20, type: 'Payment' },
-      ],
-    },
-    custom: {
-      transactions: [
-        { date: '2024-12-15', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Payment' },
-        { date: '2024-12-14', service: 'Styling', method: 'transfer/pos', amount: 65, type: 'Payment' },
-        { date: '2024-12-13', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Refund' },
-        { date: '2024-12-12', service: 'Color Treatment', method: 'transfer/pos', amount: 120, type: 'Payment' },
-        { date: '2024-12-11', service: 'Beard Trim', method: 'transfer/pos', amount: 25, type: 'Refund' },
-        { date: '2024-12-10', service: 'Styling', method: 'cash', amount: 65, type: 'Payment' },
-        { date: '2024-12-09', service: 'Haircut', method: 'dialogcart', amount: 45, type: 'Payment' },
-        { date: '2024-12-08', service: 'Beard Trim', method: 'cash', amount: 20, type: 'Payment' },
-      ],
-    },
+          return {
+            id: apt.id,
+            time: time12hr,
+            customer: apt.customer?.name || 'Unknown',
+            service: apt.service?.name || 'Unknown',
+            staff: apt.staff?.name || 'Unknown',
+            totalAmount: `$${totalAmount.toFixed(2)}`,
+            reservationFee: `$${paidAmount.toFixed(2)}`,
+            balance: `$${balanceDue.toFixed(2)}`,
+            paymentStatus,
+            status: apt.status === 'completed' ? 'completed' : apt.status === 'scheduled' ? 'upcoming' : apt.status as any,
+          };
+        };
+
+        const completed = (dashboardResult.data.completedAppointments || []).map(mapAppointment);
+        const upcoming = (dashboardResult.data.upcomingAppointments || []).map(mapAppointment);
+        
+        const cancelled = (dashboardResult.data.cancellations || []).map((canc: any) => {
+          const apt = canc.appointment;
+          const totalAmount = Number(apt.totalAmount);
+          const paidAmount = Number(apt.paidAmount);
+          const balanceDue = Number(apt.balanceDue);
+          const timeStr = typeof apt.appointmentTime === 'string' 
+            ? apt.appointmentTime 
+            : apt.appointmentTime?.toString() || '';
+          const timeFormatted = timeStr.slice(0, 5);
+          const time12hr = new Date(`2000-01-01T${timeFormatted}`).toLocaleTimeString('en-US', { 
+            hour: 'numeric', 
+            minute: '2-digit',
+            hour12: true 
+          });
+
+          let paymentStatus: 'paid-in-full' | 'partial-payment' | 'no-payment';
+          if (balanceDue === 0) {
+            paymentStatus = 'paid-in-full';
+          } else if (paidAmount > 0) {
+            paymentStatus = 'partial-payment';
+          } else {
+            paymentStatus = 'no-payment';
+          }
+
+          return {
+            id: apt.id,
+            time: time12hr,
+            customer: apt.customer?.name || 'Unknown',
+            service: apt.service?.name || 'Unknown',
+            staff: apt.staff?.name || 'Unknown',
+            totalAmount: `$${totalAmount.toFixed(2)}`,
+            reservationFee: `$${paidAmount.toFixed(2)}`,
+            balance: `$${balanceDue.toFixed(2)}`,
+            paymentStatus,
+            issue: canc.cancellationType === 'no_show' ? 'No Show' : 'Cancelled',
+            reason: canc.reason || 'N/A',
+            status: canc.cancellationType === 'no_show' ? 'no-show' : 'cancelled',
+          };
+        });
+
+        setCompletedAppointments(completed);
+        setUpcomingAppointments(upcoming);
+        setCancelledAppointments(cancelled);
+        setDashboardStats(dashboardResult.data.stats);
+      }
+    }
   };
+
+  const handleRevertNoShow = async (appointmentId: number) => {
+    const result = await revertNoShow(appointmentId);
+    if (result.success) {
+      // Refresh data (same as above)
+      const dashboardResult = await getDashboardData();
+      if (dashboardResult.success && dashboardResult.data) {
+        // Same mapping logic...
+        const mapAppointment = (apt: any): Appointment => {
+          const totalAmount = Number(apt.totalAmount);
+          const paidAmount = Number(apt.paidAmount);
+          const balanceDue = Number(apt.balanceDue);
+          const timeStr = typeof apt.appointmentTime === 'string' 
+            ? apt.appointmentTime 
+            : apt.appointmentTime?.toString() || '';
+          const timeFormatted = timeStr.slice(0, 5);
+          const time12hr = new Date(`2000-01-01T${timeFormatted}`).toLocaleTimeString('en-US', { 
+            hour: 'numeric', 
+            minute: '2-digit',
+            hour12: true 
+          });
+
+          let paymentStatus: 'paid-in-full' | 'partial-payment' | 'no-payment';
+          if (balanceDue === 0) {
+            paymentStatus = 'paid-in-full';
+          } else if (paidAmount > 0) {
+            paymentStatus = 'partial-payment';
+          } else {
+            paymentStatus = 'no-payment';
+          }
+
+          return {
+            id: apt.id,
+            time: time12hr,
+            customer: apt.customer?.name || 'Unknown',
+            service: apt.service?.name || 'Unknown',
+            staff: apt.staff?.name || 'Unknown',
+            totalAmount: `$${totalAmount.toFixed(2)}`,
+            reservationFee: `$${paidAmount.toFixed(2)}`,
+            balance: `$${balanceDue.toFixed(2)}`,
+            paymentStatus,
+            status: apt.status === 'completed' ? 'completed' : apt.status === 'scheduled' ? 'upcoming' : apt.status as any,
+          };
+        };
+
+        const completed = (dashboardResult.data.completedAppointments || []).map(mapAppointment);
+        const upcoming = (dashboardResult.data.upcomingAppointments || []).map(mapAppointment);
+        const cancelled = (dashboardResult.data.cancellations || []).map((canc: any) => {
+          const apt = canc.appointment;
+          const totalAmount = Number(apt.totalAmount);
+          const paidAmount = Number(apt.paidAmount);
+          const balanceDue = Number(apt.balanceDue);
+          const timeStr = typeof apt.appointmentTime === 'string' 
+            ? apt.appointmentTime 
+            : apt.appointmentTime?.toString() || '';
+          const timeFormatted = timeStr.slice(0, 5);
+          const time12hr = new Date(`2000-01-01T${timeFormatted}`).toLocaleTimeString('en-US', { 
+            hour: 'numeric', 
+            minute: '2-digit',
+            hour12: true 
+          });
+
+          let paymentStatus: 'paid-in-full' | 'partial-payment' | 'no-payment';
+          if (balanceDue === 0) {
+            paymentStatus = 'paid-in-full';
+          } else if (paidAmount > 0) {
+            paymentStatus = 'partial-payment';
+          } else {
+            paymentStatus = 'no-payment';
+          }
+
+          return {
+            id: apt.id,
+            time: time12hr,
+            customer: apt.customer?.name || 'Unknown',
+            service: apt.service?.name || 'Unknown',
+            staff: apt.staff?.name || 'Unknown',
+            totalAmount: `$${totalAmount.toFixed(2)}`,
+            reservationFee: `$${paidAmount.toFixed(2)}`,
+            balance: `$${balanceDue.toFixed(2)}`,
+            paymentStatus,
+            issue: canc.cancellationType === 'no_show' ? 'No Show' : 'Cancelled',
+            reason: canc.reason || 'N/A',
+            status: canc.cancellationType === 'no_show' ? 'no-show' : 'cancelled',
+          };
+        });
+
+        setCompletedAppointments(completed);
+        setUpcomingAppointments(upcoming);
+        setCancelledAppointments(cancelled);
+        setDashboardStats(dashboardResult.data.stats);
+      }
+    }
+  };
+
+  const handleCollectBalance = async (appointmentId: number) => {
+    // This should open a modal to collect payment
+    // For now, just log
+    console.log('Collecting balance for appointment:', appointmentId);
+  };
+
+  const handleCustomDateChange = (field: 'startDate' | 'endDate', value: string) => {
+    setCustomDateRange(prev => ({ ...prev, [field]: value }));
+  };
+
+  // Load reports data when period or custom date range changes
+  useEffect(() => {
+    const loadReportsData = async () => {
+      if (activeSection !== 'reports') return;
+      
+      setReportsLoading(true);
+      try {
+        const result = await getReportsData(
+          reportsPeriod,
+          customDateRange.startDate || undefined,
+          customDateRange.endDate || undefined
+        );
+        
+        if (result.success && result.data) {
+          setReportsData(result.data.transactions);
+          setReportsSummary(result.data.summary);
+        }
+      } catch (error) {
+        console.error('Error loading reports data:', error);
+      } finally {
+        setReportsLoading(false);
+      }
+    };
+    
+    loadReportsData();
+  }, [reportsPeriod, customDateRange.startDate, customDateRange.endDate, activeSection]);
+
+  const handleCustomSearch = () => {
+    // Trigger reload by updating state (the useEffect will handle it)
+    setReportsPeriod('custom');
+  };
+
   const getFilteredTransactions = () => {
-    const currentData = reportsData[reportsPeriod];
-    if (reportsFilter === 'all') return currentData.transactions;
-    return currentData.transactions.filter(tx => {
+    if (reportsFilter === 'all') return reportsData;
+    return reportsData.filter(tx => {
       switch (reportsFilter) {
         case 'payments': return tx.type === 'Payment';
         case 'refunds': return tx.type === 'Refund';
@@ -175,28 +479,20 @@ export function BusinessDashboard() {
       }
     });
   };
+
   const getFilteredSummary = () => {
     const filtered = getFilteredTransactions();
     const payments = filtered.filter(tx => tx.type === 'Payment');
     const refunds = filtered.filter(tx => tx.type === 'Refund');
-    return { totalRevenue: payments.reduce((s, t) => s + t.amount, 0), appointments: payments.length, refunds: refunds.length };
+    return { 
+      totalRevenue: payments.reduce((s, t) => s + t.amount, 0), 
+      appointments: payments.length, 
+      refunds: refunds.length 
+    };
   };
 
   const exportToCSV = (period: ReportsPeriod, filter: ReportsFilter, customRange: { startDate: string; endDate: string }) => {
-    const filteredTransactions = ((): Array<{ date: string; service: string; method: string; amount: number; type: string }> => {
-      const current = reportsData[period];
-      if (filter === 'all') return current.transactions;
-      return current.transactions.filter((tx) => {
-        switch (filter) {
-          case 'payments': return tx.type === 'Payment';
-          case 'refunds': return tx.type === 'Refund';
-          case 'dialogcart': return tx.method === 'dialogcart';
-          case 'cash': return tx.method === 'cash';
-          case 'transfer-pos': return tx.method === 'transfer/pos';
-          default: return true;
-        }
-      });
-    })();
+    const filteredTransactions = getFilteredTransactions();
 
     const csvContent = [
       ['Date', 'Service', 'Method', 'Amount', 'Type'],
@@ -226,7 +522,9 @@ export function BusinessDashboard() {
             <h1 className="text-2xl font-bold text-foreground">Business Dashboard</h1>
             <div className="flex items-center space-x-4">
               <span className="text-sm text-muted-foreground">Welcome back!</span>
+              <SignOutButton>
               <button className="px-3 py-1 text-sm bg-primary text-primary-foreground rounded-md">Logout</button>
+              </SignOutButton>
             </div>
           </div>
         </div>
@@ -250,9 +548,12 @@ export function BusinessDashboard() {
           upcomingAppointments={upcomingAppointments}
           cancelledAppointments={cancelledAppointments}
           transactions={transactions}
-          onMarkAsNoShow={markAsNoShow}
-          onRevertNoShow={revertNoShow}
-          onCollectBalance={collectBalance}
+          onMarkAsNoShow={handleMarkAsNoShow}
+          onRevertNoShow={handleRevertNoShow}
+          onCollectBalance={handleCollectBalance}
+          dashboardStats={dashboardStats}
+          paymentStats={paymentStats}
+          loading={loading}
           revenuePeriod={revenuePeriod}
           setRevenuePeriod={setRevenuePeriod}
           reportsPeriod={reportsPeriod}
@@ -273,6 +574,8 @@ export function BusinessDashboard() {
           getFilteredTransactions={getFilteredTransactions}
           getFilteredSummary={getFilteredSummary}
           exportToCSV={exportToCSV}
+          reportsLoading={reportsLoading}
+          reportsSummary={reportsSummary}
         />
       </div>
 

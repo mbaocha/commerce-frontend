@@ -8,6 +8,20 @@
       "when": 1761977018247,
       "tag": "0000_silly_black_tarantula",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "5",
+      "when": 1762077568038,
+      "tag": "0001_worthless_penance",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1762087471788,
+      "tag": "0002_adorable_spectrum",
+      "breakpoints": true
     }
   ]
 }
