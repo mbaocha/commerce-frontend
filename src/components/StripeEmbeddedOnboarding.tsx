@@ -117,12 +117,17 @@ export default function StripeEmbeddedOnboarding({
             console.log('🎉✅ Onboarding completed successfully via event listener!');
             console.log('Calling onComplete callback...');
           }
-          // Immediately hide the container to prevent showing submission notification
+          // Immediately and aggressively hide the container to prevent showing submission notification
           if (containerRef.current) {
             containerRef.current.innerHTML = '';
             containerRef.current.style.display = 'none';
+            containerRef.current.style.visibility = 'hidden';
+            containerRef.current.style.opacity = '0';
+            containerRef.current.style.position = 'absolute';
+            containerRef.current.style.left = '-9999px';
+            containerRef.current.remove(); // Remove from DOM entirely
           }
-          // Call onComplete immediately to trigger redirect
+          // Call onComplete immediately to trigger redirect (no delay)
           onComplete?.();
         });
         
@@ -223,13 +228,13 @@ export default function StripeEmbeddedOnboarding({
                       console.log('🚀 Calling onComplete callback...');
                     }
                     
-                    // Immediately hide the container to prevent showing submission notification
+                    // Immediately and aggressively hide the container to prevent showing submission notification
                     if (containerRef.current) {
                       containerRef.current.innerHTML = '';
-                      containerRef.current.style.display = 'none';
+                      containerRef.current.style.cssText = 'display: none !important; visibility: hidden !important; opacity: 0 !important; position: absolute !important; left: -9999px !important; pointer-events: none !important;';
                     }
                     
-                    // Call onComplete immediately to trigger redirect
+                    // Call onComplete immediately to trigger redirect (no delay)
                     onComplete?.();
                     if (DEBUG) console.log('✅ onComplete callback called');
                     return;
@@ -292,12 +297,17 @@ export default function StripeEmbeddedOnboarding({
                 const lowerText = containerText.toLowerCase();
                 if (lowerText.includes('information submitted') || lowerText.includes('thanks for adding information')) {
                   console.log('Account onboarding completed (under review), redirecting immediately');
-                  // Immediately hide the container to prevent showing submission notification
+                  // Immediately and aggressively hide the container to prevent showing submission notification
                   if (containerRef.current) {
                     containerRef.current.innerHTML = '';
                     containerRef.current.style.display = 'none';
+                    containerRef.current.style.visibility = 'hidden';
+                    containerRef.current.style.opacity = '0';
+                    containerRef.current.style.position = 'absolute';
+                    containerRef.current.style.left = '-9999px';
+                    containerRef.current.remove(); // Remove from DOM entirely
                   }
-                  // Call onComplete immediately to trigger redirect
+                  // Call onComplete immediately to trigger redirect (no delay)
                   onComplete?.();
                   return;
                 }
@@ -365,12 +375,12 @@ export default function StripeEmbeddedOnboarding({
                   if (detailsSubmitted || chargesEnabled) {
                     console.log('✅ Server-side status indicates completion. details_submitted:', detailsSubmitted, 'charges_enabled:', chargesEnabled);
                     stopStatusPolling();
-                    // Immediately hide the container to prevent showing submission notification
+                    // Immediately and aggressively hide the container to prevent showing submission notification
                     if (containerRef.current) {
                       containerRef.current.innerHTML = '';
-                      containerRef.current.style.display = 'none';
+                      containerRef.current.style.cssText = 'display: none !important; visibility: hidden !important; opacity: 0 !important; position: absolute !important; left: -9999px !important; pointer-events: none !important;';
                     }
-                    // Call onComplete immediately to trigger redirect
+                    // Call onComplete immediately to trigger redirect (no delay)
                     onComplete?.();
                     return;
                   }

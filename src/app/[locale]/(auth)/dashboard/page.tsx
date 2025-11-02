@@ -942,23 +942,22 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
   const handleOnboardingComplete = async () => {
     console.log('Onboarding completed! Redirecting to success step...');
-    // Immediately hide the embedded onboarding to prevent showing submission notification
+    // IMMEDIATELY hide the embedded onboarding and navigate to success (synchronous, no delays)
     setShowEmbeddedOnboarding(false);
     setStripeAccountId(null);
     setStripeClientSecret('');
-    // Navigate to success step immediately (don't wait for async operations)
     setCurrentStep('success');
     setServerOnboardingStep('success');
     setMinAllowedIndex(prev => Math.max(prev, successIndex));
-    // Persist step in background (non-blocking)
-    try {
-      await saveOnboardingStep('success');
+    
+    // Persist step in background (non-blocking, doesn't delay redirect)
+    saveOnboardingStep('success').then(() => {
       if (typeof window !== 'undefined') {
         window.localStorage.setItem('currentOnboardingStep', 'success');
       }
-    } catch (e) {
+    }).catch(e => {
       console.error('[onboarding] failed to persist success step', e);
-    }
+    });
   };
 
   // Check if onboarding was already completed
