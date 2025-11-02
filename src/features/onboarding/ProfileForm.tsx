@@ -13,6 +13,7 @@ export interface ProfileFormData {
   businessAddress: string;
   businessPhone: string;
   businessAbout: string;
+  country: string;
 }
 
 interface ProfileFormProps {
@@ -34,6 +35,7 @@ export default function ProfileForm(props: ProfileFormProps) {
     businessAddress: '',
     businessPhone: '',
     businessAbout: '',
+    country: 'GB',
   });
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -64,6 +66,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               businessAddress: res.data.businessAddress || '',
               businessPhone: res.data.businessPhone || '',
               businessAbout: res.data.businessAbout || '',
+              country: res.data.country || 'GB',
             });
           } else if (res?.success && !res.data) {
             // Organization doesn't exist yet - keep default values
@@ -116,6 +119,7 @@ export default function ProfileForm(props: ProfileFormProps) {
         formDataToSend.append('businessAddress', formData.businessAddress);
         formDataToSend.append('businessPhone', formData.businessPhone);
         formDataToSend.append('businessAbout', formData.businessAbout);
+        formDataToSend.append('country', formData.country);
 
         const mod = await import('@/app/actions/organization');
         const result = await mod.saveOrganization(formDataToSend);
@@ -241,6 +245,30 @@ export default function ProfileForm(props: ProfileFormProps) {
               <option value="Consulting">Consulting</option>
               <option value="Other">Other</option>
             </select>
+          </div>
+
+          <div>
+            <label htmlFor="country" className="block text-sm font-medium text-card-foreground">Country</label>
+            <select
+              id="country"
+              value={formData.country}
+              onChange={(e) => handleInputChange('country', e.target.value)}
+              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <option value="AU">🇦🇺 Australia</option>
+              <option value="CA">🇨🇦 Canada</option>
+              <option value="CY">🇨🇾 Cyprus</option>
+              <option value="GI">🇬🇮 Gibraltar</option>
+              <option value="IE">🇮🇪 Ireland</option>
+              <option value="MT">🇲🇹 Malta</option>
+              <option value="NZ">🇳🇿 New Zealand</option>
+              <option value="SG">🇸🇬 Singapore</option>
+              <option value="GB">🇬🇧 United Kingdom</option>
+              <option value="US">🇺🇸 United States</option>
+            </select>
+            <p className="mt-1 text-xs text-muted-foreground">
+              We currently support businesses in these countries only. We're gradually expanding and more countries will be added soon.
+            </p>
           </div>
 
           <div>

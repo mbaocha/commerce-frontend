@@ -29,11 +29,16 @@ function formatPhoneForStripe(phone: string | null | undefined, country: string 
   
   // Map country codes
   const countryCodes: Record<string, string> = {
-    'GB': '44',
-    'US': '1',
-    'CA': '1',
-    'AU': '61',
-    // Add more as needed
+    'AU': '61',    // Australia
+    'CA': '1',     // Canada
+    'CY': '357',   // Cyprus
+    'GI': '350',   // Gibraltar
+    'IE': '353',   // Ireland
+    'MT': '356',   // Malta
+    'NZ': '64',    // New Zealand
+    'SG': '65',    // Singapore
+    'GB': '44',    // United Kingdom
+    'US': '1',     // United States
   };
   
   const countryCode = countryCodes[country] || '';
@@ -56,12 +61,13 @@ function formatPhoneForStripe(phone: string | null | undefined, country: string 
 export async function POST(req: Request) {
   try {
     if (DEBUG) console.log('Stripe embedded onboarding API called');
-    const { accountId, country } = await req.json();
-    if (DEBUG) console.log('Request data:', { accountId, country });
+    const { accountId, country: requestCountry } = await req.json();
+    if (DEBUG) console.log('Request data:', { accountId, country: requestCountry });
 
     // Load organization profile information and user email
     let organizationData = null;
     let userEmail: string | null = null;
+    let organizationCountry = null;
     try {
       const { userId } = await auth();
       if (DEBUG) console.log('Auth userId:', userId);
@@ -74,7 +80,8 @@ export async function POST(req: Request) {
           .limit(1);
         if (org) {
           organizationData = org;
-          const formattedPhone = formatPhoneForStripe(org.businessPhone, country || 'GB');
+          organizationCountry = org.country;
+          const formattedPhone = formatPhoneForStripe(org.businessPhone, org.country || 'GB');
           if (DEBUG) console.log('✅ Loaded organization data for Stripe:', {
             businessName: org.businessName,
             businessType: org.businessType,
@@ -108,10 +115,13 @@ export async function POST(req: Request) {
 
     let finalAccountId = accountId;
 
+    // Determine which country to use: from organization data, request, or default to GB
+    const effectiveCountry = organizationCountry || requestCountry || 'GB';
+
     // If no accountId provided, create a NEW account with profile information
     // This is the first-time onboarding flow
     if (!finalAccountId) {
-      if (!country) {
+      if (!effectiveCountry) {
         console.log('No country provided');
         return NextResponse.json(
           { error: 'Country is required when creating a new account' },
@@ -124,7 +134,7 @@ export async function POST(req: Request) {
       // Build account creation params with profile information
       const accountParams: Stripe.AccountCreateParams = {
         type: 'express',
-        country: country,
+        country: effectiveCountry,
         capabilities: {
           card_payments: { requested: true },
           transfers: { requested: true },
@@ -144,14 +154,39 @@ export async function POST(req: Request) {
           accountParams.business_profile = {
             name: organizationData.businessName,
           };
-          const formattedSupportPhone = formatPhoneForStripe(organizationData.businessPhone, country);
+          
+          // Add product_description (business about) if available
+          if (organizationData.businessAbout) {
+            accountParams.business_profile.product_description = organizationData.businessAbout;
+            if (DEBUG) console.log('Setting business_profile.product_description');
+          }
+          
+          const formattedSupportPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
           if (formattedSupportPhone) {
             accountParams.business_profile.support_phone = formattedSupportPhone;
             if (DEBUG) console.log('Setting business_profile.support_phone');
           }
-          if (organizationData.businessCategory) {
-            // Map business category to Stripe MCC if needed (optional)
-            // accountParams.business_profile.mcc = mapCategoryToMCC(organizationData.businessCategory);
+        }
+        
+        // Add MCC (Merchant Category Code) based on business category
+        if (organizationData.businessCategory) {
+          // Map categories to Stripe MCC codes
+          const mccMap: Record<string, string> = {
+            'Healthcare': '8011',         // Doctors and Physicians
+            'Beauty & Wellness': '7230',  // Beauty and Barber Shops
+            'Professional Services': '7375', // Information Retrieval Services
+            'Education & Training': '8241',  // Schools - Correspondence
+            'Consulting': '7375',         // Information Retrieval Services
+            'Other': '7375',              // Information Retrieval Services
+          };
+          
+          const mcc = mccMap[organizationData.businessCategory];
+          if (mcc) {
+            if (!accountParams.business_profile) {
+              accountParams.business_profile = {};
+            }
+            accountParams.business_profile.mcc = mcc;
+            if (DEBUG) console.log(`Setting business_profile.mcc: ${mcc} for category: ${organizationData.businessCategory}`);
           }
         }
 
@@ -160,7 +195,7 @@ export async function POST(req: Request) {
           accountParams.company = {
             name: organizationData.businessName,
           };
-          const formattedCompanyPhone = formatPhoneForStripe(organizationData.businessPhone, country);
+          const formattedCompanyPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
           if (formattedCompanyPhone) {
             accountParams.company.phone = formattedCompanyPhone;
             if (DEBUG) console.log('Setting company.phone');
@@ -173,7 +208,7 @@ export async function POST(req: Request) {
               line1: addressLines[0] || organizationData.businessAddress,
               city: addressLines[1] || '',
               postal_code: addressLines[2] || '',
-              country: country,
+              country: effectiveCountry,
             };
           }
         } else {
@@ -200,7 +235,7 @@ export async function POST(req: Request) {
             if (DEBUG) console.log('Setting individual email');
           }
           
-          const formattedIndividualPhone = formatPhoneForStripe(organizationData.businessPhone, country);
+          const formattedIndividualPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
           if (formattedIndividualPhone) {
             accountParams.individual.phone = formattedIndividualPhone;
             if (DEBUG) console.log('Setting individual.phone');
@@ -211,7 +246,7 @@ export async function POST(req: Request) {
               line1: addressLines[0] || organizationData.businessAddress,
               city: addressLines[1] || '',
               postal_code: addressLines[2] || '',
-              country: country,
+              country: effectiveCountry,
             };
           }
 
@@ -234,7 +269,7 @@ export async function POST(req: Request) {
       if (organizationData && organizationData.businessType !== 'company') {
         const firstName = organizationData.firstName?.trim();
         const lastName = organizationData.lastName?.trim();
-        const formattedPhone = formatPhoneForStripe(organizationData.businessPhone, country);
+        const formattedPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
         if (DEBUG) console.log('📋 Account created with individual data:', {
           first_name: firstName || '(not provided)',
           last_name: lastName || '(not provided)',
@@ -258,14 +293,37 @@ export async function POST(req: Request) {
         try {
           const updateParams: Stripe.AccountUpdateParams = {};
           // Always safe to update business_profile fields
-          if (organizationData.businessName || organizationData.businessPhone) {
+          if (organizationData.businessName || organizationData.businessPhone || organizationData.businessAbout) {
             updateParams.business_profile = {} as any;
             if (organizationData.businessName) {
               (updateParams.business_profile as any).name = organizationData.businessName;
             }
-            const formattedSupportPhone = formatPhoneForStripe(organizationData.businessPhone, country || 'GB');
+            if (organizationData.businessAbout) {
+              (updateParams.business_profile as any).product_description = organizationData.businessAbout;
+            }
+            const formattedSupportPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
             if (formattedSupportPhone) {
               (updateParams.business_profile as any).support_phone = formattedSupportPhone;
+            }
+          }
+          
+          // Add MCC for existing accounts if business category is available
+          if (organizationData.businessCategory) {
+            const mccMap: Record<string, string> = {
+              'Healthcare': '8011',
+              'Beauty & Wellness': '7230',
+              'Professional Services': '7375',
+              'Education & Training': '8241',
+              'Consulting': '7375',
+              'Other': '7375',
+            };
+            
+            const mcc = mccMap[organizationData.businessCategory];
+            if (mcc) {
+              if (!updateParams.business_profile) {
+                updateParams.business_profile = {} as any;
+              }
+              (updateParams.business_profile as any).mcc = mcc;
             }
           }
 
@@ -275,7 +333,7 @@ export async function POST(req: Request) {
             if (organizationData.businessName) {
               (updateParams.company as any).name = organizationData.businessName;
             }
-            const formattedCompanyPhone = formatPhoneForStripe(organizationData.businessPhone, country || 'GB');
+            const formattedCompanyPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
             if (formattedCompanyPhone) {
               (updateParams.company as any).phone = formattedCompanyPhone;
             }
@@ -285,7 +343,7 @@ export async function POST(req: Request) {
                 line1: addressLines[0] || organizationData.businessAddress,
                 city: addressLines[1] || '',
                 postal_code: addressLines[2] || '',
-                country: (country || 'GB'),
+                country: effectiveCountry,
               };
             }
           }

@@ -320,31 +320,35 @@ export default function FAQsForm(props: FAQsFormProps) {
             </tbody>
           </table>
         </div>
-        <div className="mt-4 space-y-3">
+        <div className="mt-4">
           <button
             onClick={addFAQ}
             className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
           >
             + Add Question
           </button>
-          <button 
-            onClick={saveFAQs}
-            disabled={isLoading}
-            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2"
-          >
-            {isLoading ? (
-              <>
-                <div className="w-4 h-4 border-2 border-secondary-foreground border-t-transparent rounded-full animate-spin mr-2"></div>
-                <span>Saving...</span>
-              </>
-            ) : (
-              <>
-                <span>💾</span>
-                <span className="ml-2">Save FAQs & Activate AI Agent</span>
-              </>
-            )}
-          </button>
         </div>
+      </div>
+
+      {/* Save button and status - outside the table card */}
+      <div className="mt-6">
+        <button 
+          onClick={saveFAQs}
+          disabled={isLoading}
+          className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2"
+        >
+          {isLoading ? (
+            <>
+              <div className="w-4 h-4 border-2 border-secondary-foreground border-t-transparent rounded-full animate-spin mr-2"></div>
+              <span>Saving...</span>
+            </>
+          ) : (
+            <>
+              <span>💾</span>
+              <span className="ml-2">Save FAQs & Activate AI Agent</span>
+            </>
+          )}
+        </button>
         {saveStatus === 'saved' && (
           <div className="mt-3 p-3 bg-green-50 border border-green-200 rounded-md">
             <p className="text-sm text-green-700 font-medium">

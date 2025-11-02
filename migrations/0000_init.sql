@@ -1,7 +1,42 @@
--- Migration for MySQL database initialization
--- This creates all the necessary tables for the onboarding system
+-- Consolidated Migration for MySQL database
+-- This file consolidates all migration SQL files into a single migration
 
--- Create organizations table
+-- ============================================================================
+-- ORGANIZATION TABLE
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS `organization` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `stripe_customer_id` varchar(255) NULL,
+  `stripe_subscription_id` varchar(255) NULL,
+  `stripe_subscription_price_id` varchar(255) NULL,
+  `stripe_subscription_status` varchar(255) NULL,
+  `stripe_subscription_current_period_end` bigint NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `stripe_customer_id_idx` (`stripe_customer_id`)
+);
+
+-- ============================================================================
+-- TODO TABLE
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS `todo` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `owner_id` varchar(255) NOT NULL,
+  `title` varchar(255) NOT NULL,
+  `message` text NOT NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`)
+);
+
+-- ============================================================================
+-- ORGANIZATIONS TABLE
+-- Includes all columns from initial schema + all subsequent migrations
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `organizations` (
   `id` int NOT NULL AUTO_INCREMENT,
   `user_id` varchar(255) NOT NULL,
@@ -13,13 +48,24 @@ CREATE TABLE IF NOT EXISTS `organizations` (
   `business_address` text,
   `business_phone` varchar(50),
   `business_about` text,
+  `country` varchar(2),
+  `current_onboarding_step` VARCHAR(50) NULL,
+  `onboarding_completed_at` DATETIME(3) NULL,
+  `stripe_customer_id` varchar(255) NULL,
+  `stripe_subscription_id` varchar(255) NULL,
+  `stripe_subscription_price_id` varchar(255) NULL,
+  `stripe_subscription_status` varchar(255) NULL,
+  `stripe_subscription_current_period_end` bigint NULL,
   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `user_id` (`user_id`)
 );
 
--- Create FAQ Templates table
+-- ============================================================================
+-- FAQ TEMPLATES TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `faq_templates` (
   `id` int NOT NULL AUTO_INCREMENT,
   `question` text NOT NULL,
@@ -36,7 +82,10 @@ CREATE TABLE IF NOT EXISTS `faq_templates` (
   INDEX `business_category_idx` (`business_category`)
 );
 
--- Create FAQ Answers table
+-- ============================================================================
+-- FAQ ANSWERS TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `faq_answers` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -55,7 +104,10 @@ CREATE TABLE IF NOT EXISTS `faq_answers` (
   INDEX `organization_idx` (`organization_id`)
 );
 
--- Create services table
+-- ============================================================================
+-- SERVICES TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `services` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -71,7 +123,10 @@ CREATE TABLE IF NOT EXISTS `services` (
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
 
--- Create business_hours table
+-- ============================================================================
+-- BUSINESS HOURS TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `business_hours` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -86,7 +141,10 @@ CREATE TABLE IF NOT EXISTS `business_hours` (
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
 
--- Create booking_rules table
+-- ============================================================================
+-- BOOKING RULES TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `booking_rules` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -101,7 +159,10 @@ CREATE TABLE IF NOT EXISTS `booking_rules` (
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
 
--- Create holidays table
+-- ============================================================================
+-- HOLIDAYS TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `holidays` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -113,7 +174,10 @@ CREATE TABLE IF NOT EXISTS `holidays` (
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
 
--- Create staff table
+-- ============================================================================
+-- STAFF TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `staff` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -130,7 +194,10 @@ CREATE TABLE IF NOT EXISTS `staff` (
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
 
--- Create staff_leave table
+-- ============================================================================
+-- STAFF LEAVE TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `staff_leave` (
   `id` int NOT NULL AUTO_INCREMENT,
   `staff_id` int NOT NULL,
@@ -143,7 +210,10 @@ CREATE TABLE IF NOT EXISTS `staff_leave` (
   FOREIGN KEY (`staff_id`) REFERENCES `staff`(`id`) ON DELETE CASCADE
 );
 
--- Create whatsapp_integrations table
+-- ============================================================================
+-- WHATSAPP INTEGRATIONS TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `whatsapp_integrations` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -157,7 +227,10 @@ CREATE TABLE IF NOT EXISTS `whatsapp_integrations` (
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
 
--- Create payment_settings table
+-- ============================================================================
+-- PAYMENT SETTINGS TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `payment_settings` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -173,7 +246,10 @@ CREATE TABLE IF NOT EXISTS `payment_settings` (
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
 
--- Create cancellation_rules table
+-- ============================================================================
+-- CANCELLATION RULES TABLE
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `cancellation_rules` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -189,8 +265,10 @@ CREATE TABLE IF NOT EXISTS `cancellation_rules` (
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
 
+-- ============================================================================
+-- SUBSCRIPTION CANCELLATIONS TABLE
+-- ============================================================================
 
--- Add table to record subscription cancellation reasons per organization
 CREATE TABLE IF NOT EXISTS `subscription_cancellations` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -199,5 +277,7 @@ CREATE TABLE IF NOT EXISTS `subscription_cancellations` (
   `comment` text,
   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP NOT NULL,
   PRIMARY KEY (`id`),
-  INDEX `org_idx` (`organization_id`)
+  INDEX `org_idx` (`organization_id`),
+  UNIQUE KEY `org_sub_unique` (`organization_id`, `stripe_subscription_id`)
 );
+

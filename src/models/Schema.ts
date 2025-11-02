@@ -75,6 +75,7 @@ export const organizationsSchema = mysqlTable('organizations', {
   businessAddress: text('business_address'),
   businessPhone: varchar('business_phone', { length: 50 }),
   businessAbout: text('business_about'),
+  country: varchar('country', { length: 2 }), // ISO 3166-1 alpha-2 country code
   // Onboarding progress tracking
   currentOnboardingStep: varchar('current_onboarding_step', { length: 50 }),
   onboardingCompletedAt: timestamp('onboarding_completed_at', { mode: 'date' }),

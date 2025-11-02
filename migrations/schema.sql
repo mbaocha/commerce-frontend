@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS `organizations` (
   `business_address` text,
   `business_phone` varchar(50),
   `business_about` text,
+  `country` varchar(2),
   `current_onboarding_step` VARCHAR(50) NULL,
   `onboarding_completed_at` DATETIME(3) NULL,
   `stripe_customer_id` varchar(255) NULL,

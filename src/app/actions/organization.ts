@@ -87,6 +87,7 @@ export async function saveOrganization(formData: FormData) {
     const businessAddress = formData.get('businessAddress') as string;
     const businessPhone = formData.get('businessPhone') as string;
     const businessAbout = formData.get('businessAbout') as string;
+    const country = formData.get('country') as string;
 
     /* debug: received org data */
     /*
@@ -140,6 +141,7 @@ export async function saveOrganization(formData: FormData) {
           businessAddress,
           businessPhone,
           businessAbout,
+          country,
           updatedAt: new Date(),
         })
         .where(eq(organizationsSchema.userId, userId));
@@ -168,6 +170,7 @@ export async function saveOrganization(formData: FormData) {
           businessAddress,
           businessPhone,
           businessAbout,
+          country,
         });
 
       // created org
@@ -197,6 +200,7 @@ export async function saveOrganization(formData: FormData) {
         businessAddress,
         businessPhone,
         businessAbout,
+        country,
       }
     };
   } catch (error) {

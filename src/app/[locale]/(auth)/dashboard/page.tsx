@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import { useSearchParams, useRouter } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import OnboardFlow from '@/features/onboarding/OnboardFlow';
 import { defaultConfig } from '@/config/defaults';
 import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
@@ -17,6 +17,7 @@ interface FormData {
   businessAddress: string;
   businessPhone: string;
   businessAbout: string;
+  country: string;
 }
 
 interface Service {
@@ -57,9 +58,7 @@ interface DashboardIndexPageProps { initialStep?: string | null }
 
 const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPageProps) => {
   console.log('DashboardIndexPage component function called');
-  const params = useSearchParams();
   const router = useRouter();
-  const step = params.get('step');
   
   // Test if useEffect works at all
   useEffect(() => {
@@ -89,21 +88,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   // Auto-redirect state for success tab
   const [redirectCountdown, setRedirectCountdown] = useState<number | null>(null);
   const [redirecting, setRedirecting] = useState(false);
-  
-  // Sync currentStep with URL params and localStorage after hydration
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const urlStep = new URLSearchParams(window.location.search).get('step');
-      const storedStep = window.localStorage.getItem('currentOnboardingStep');
-      if (urlStep && urlStep !== currentStep) {
-        setCurrentStep(urlStep);
-      } else if (!urlStep && storedStep && storedStep !== currentStep && !initialStepProp) {
-        // Only use stored step if server didn't provide initialStep
-        setCurrentStep(storedStep);
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // Run only once after mount to avoid hydration issues
   
   // Auto-redirect from success tab to FAQ setup
   useEffect(() => {
@@ -141,6 +125,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     businessAddress: '',
     businessPhone: '',
     businessAbout: '',
+    country: 'GB',
   });
 
   // Debug form data changes
@@ -264,6 +249,31 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     loadCancellationRules();
   }, []);
 
+  // Step navigation with forward-only constraint (defined early for payment success handler)
+  const steps = [
+    { id: 'profile', label: '1. Profile' },
+    { id: 'services', label: '2. Services' },
+    { id: 'availability', label: '3. Availability' },
+    { id: 'payments', label: '4. Billing' },
+    { id: 'onboard', label: '5. Onboard' },
+    { id: 'success', label: '6. Success' },
+  ];
+
+  const paymentsIndex = steps.findIndex(s => s.id === 'payments');
+  const onboardIndex = steps.findIndex(s => s.id === 'onboard');
+  const successIndex = steps.findIndex(s => s.id === 'success');
+  
+  const [minAllowedIndex, setMinAllowedIndex] = useState<number>(() => {
+    const local = (typeof window !== 'undefined') ? window.localStorage.getItem('onboardingMinAllowedIndex') : null;
+    const parsed = local ? parseInt(local, 10) : 0;
+    // If loaded current step is already beyond/on onboard, lock back navigation
+    const initialIndex = steps.findIndex(s => s.id === (initialStepProp || 'profile'));
+    if (initialIndex !== -1 && initialIndex >= successIndex) {
+      return Math.max(parsed, successIndex);
+    }
+    return isNaN(parsed) ? 0 : parsed;
+  });
+
   // Handle successful payment return from Stripe
   useEffect(() => {
     const handlePaymentSuccess = async () => {
@@ -321,7 +331,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     };
 
     void handlePaymentSuccess();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []); // Only run once on mount
 
   // FAQ state - template-based system
   const [faqTemplates, setFaqTemplates] = useState<any[]>([]);
@@ -395,6 +406,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   businessAddress: d.organization.businessAddress || '',
                   businessPhone: d.organization.businessPhone || '',
                   businessAbout: d.organization.businessAbout || '',
+                  country: d.organization.country || 'GB',
                 });
                 // If no explicit step is in the URL, adopt server-sourced onboarding step
                 try {
@@ -474,6 +486,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             businessAddress: orgResult.data.businessAddress || '',
             businessPhone: orgResult.data.businessPhone || '',
             businessAbout: orgResult.data.businessAbout || '',
+            country: orgResult.data.country || 'GB',
           };
           console.log('New form data:', newFormData);
           setFormData(newFormData);
@@ -996,31 +1009,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     setStripeAccountId(null);
   };
 
-
-  // Step navigation with forward-only constraint
-  const steps = [
-    { id: 'profile', label: '1. Profile' },
-    { id: 'services', label: '2. Services' },
-    { id: 'availability', label: '3. Availability' },
-    { id: 'payments', label: '4. Billing' },
-    { id: 'onboard', label: '5. Onboard' },
-    { id: 'success', label: '6. Success' },
-  ];
-
-  const paymentsIndex = steps.findIndex(s => s.id === 'payments');
-  const onboardIndex = steps.findIndex(s => s.id === 'onboard');
-  const successIndex = steps.findIndex(s => s.id === 'success');
-  const [minAllowedIndex, setMinAllowedIndex] = useState<number>(() => {
-    const local = (typeof window !== 'undefined') ? window.localStorage.getItem('onboardingMinAllowedIndex') : null;
-    const parsed = local ? parseInt(local, 10) : 0;
-    // If loaded current step is already beyond/on onboard, lock back navigation
-    const initialIndex = steps.findIndex(s => s.id === (initialStepProp || 'profile'));
-    if (initialIndex !== -1 && initialIndex >= successIndex) {
-      return Math.max(parsed, successIndex);
-    }
-    return isNaN(parsed) ? 0 : parsed;
-  });
-
   useEffect(() => {
     if (typeof window !== 'undefined') {
       window.localStorage.setItem('onboardingMinAllowedIndex', String(minAllowedIndex));
@@ -1057,7 +1045,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       const newUrl = window.location.pathname;
       window.history.replaceState({}, '', newUrl);
     }
-  }, []);
+  }, [successIndex]);
 
   // Navigation helper function
   const goToNextStep = async () => {
