@@ -5,8 +5,19 @@ import { db } from '@/libs/DB';
 import { organizationsSchema } from '@/models/Schema';
 import { eq } from 'drizzle-orm';
 
-export default async function OnboardingIndexPage() {
+export default async function OnboardingIndexPage(props: {
+  params: { locale: string };
+  searchParams: { session_id?: string; step?: string; plan?: string };
+}) {
   let initialStep: string | null = null;
+  
+  // If returning from payment with onboard step, set step immediately from URL
+  if (props.searchParams?.session_id && props.searchParams?.step === 'onboard') {
+    initialStep = 'onboard';
+    return <DashboardIndexPage initialStep={initialStep} />;
+  }
+  
+  // Otherwise, get from database
   try {
     const { userId } = await auth();
     if (userId) {

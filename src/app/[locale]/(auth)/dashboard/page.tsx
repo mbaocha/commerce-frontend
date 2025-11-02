@@ -81,9 +81,20 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const handledPaymentReturnRef = useRef(false);
   
   // State management
-  // Use only server-provided initialStepProp to avoid hydration mismatch
-  // Client-side URL/localStorage checks will happen in useEffect
-  const [currentStep, setCurrentStep] = useState<string>(initialStepProp || 'profile');
+  // Check URL params first for payment return, then server-provided initialStepProp
+  const getInitialStep = () => {
+    if (typeof window !== 'undefined') {
+      const urlParams = new URLSearchParams(window.location.search);
+      const sessionId = urlParams.get('session_id');
+      const step = urlParams.get('step');
+      // If returning from payment with onboard step, go directly to onboard
+      if (sessionId && step === 'onboard') {
+        return 'onboard';
+      }
+    }
+    return initialStepProp || 'profile';
+  };
+  const [currentStep, setCurrentStep] = useState<string>(getInitialStep());
   
   // Auto-redirect state for success tab
   const [redirectCountdown, setRedirectCountdown] = useState<number | null>(null);
@@ -409,9 +420,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   country: d.organization.country || 'GB',
                 });
                 // If no explicit step is in the URL, adopt server-sourced onboarding step
+                // But don't override if payment success handler already set it
                 try {
                   const urlStepParam = (typeof window !== 'undefined') ? new URLSearchParams(window.location.search).get('step') : null;
-                  if (!urlStepParam && d.organization.currentOnboardingStep) {
+                  if (!urlStepParam && d.organization.currentOnboardingStep && !handledPaymentReturnRef.current) {
                     setCurrentStep(d.organization.currentOnboardingStep);
                     setServerOnboardingStep(d.organization.currentOnboardingStep);
                     if (typeof window !== 'undefined') {
