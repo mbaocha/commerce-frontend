@@ -716,6 +716,7 @@ export async function getReportsData(
     }
 
     const transactions: Array<{
+      id: number;
       date: string;
       service: string;
       method: string;
@@ -726,6 +727,7 @@ export async function getReportsData(
     // Fetch payment transactions from appointment_payments
     const payments = await db
       .select({
+        paymentId: appointmentPaymentsSchema.id,
         paymentDate: appointmentPaymentsSchema.paymentDate,
         amount: appointmentPaymentsSchema.amount,
         paymentMethod: appointmentPaymentsSchema.paymentMethod,
@@ -767,6 +769,7 @@ export async function getReportsData(
       }
 
       transactions.push({
+        id: payment.paymentId,
         date: paymentDate.toISOString().split('T')[0],
         service: payment.serviceName || 'Unknown',
         method,
@@ -779,6 +782,7 @@ export async function getReportsData(
     // First get cancelled appointments
     const cancelledAppointments = await db
       .select({
+        cancellationId: appointmentCancellationsSchema.id,
         appointmentId: appointmentCancellationsSchema.appointmentId,
         cancelledAt: appointmentCancellationsSchema.cancelledAt,
         paidAmount: appointmentsSchema.paidAmount,
@@ -840,6 +844,7 @@ export async function getReportsData(
       }
 
       transactions.push({
+        id: refund.cancellationId,
         date: cancelledDate.toISOString().split('T')[0],
         service: refund.serviceName || 'Unknown',
         method,

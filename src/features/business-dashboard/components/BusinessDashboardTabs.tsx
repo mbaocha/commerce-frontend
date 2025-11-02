@@ -79,7 +79,7 @@ export function BusinessDashboardTabs(props: {
   onCloseWalkInModal: () => void;
   onSaveWalkIn: () => void;
   onSetWalkIn: (field: keyof WalkInForm, value: string) => void;
-  getFilteredTransactions: () => Array<{ date: string; service: string; method: string; amount: number; type: string }>;
+  getFilteredTransactions: () => Array<{ id: number; date: string; service: string; method: string; amount: number; type: string }>;
   getFilteredSummary: () => { totalRevenue: number; appointments: number; refunds: number };
   exportToCSV: (period: ReportsPeriod, filter: ReportsFilter, custom: { startDate: string; endDate: string }) => void;
   reportsLoading?: boolean;
@@ -547,35 +547,38 @@ export function BusinessDashboardTabs(props: {
             <h3 className="text-lg font-semibold text-foreground mb-4">Revenue Trends</h3>
             <div className="space-y-6">
               <div className="flex space-x-2">
-                {(['daily','weekly','monthly'] as Period[]).map(p => (
-                  <button key={p} onClick={() => setRevenuePeriod(p)} className={`px-3 py-1 text-sm rounded-md ${revenuePeriod === p ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>{p[0].toUpperCase()+p.slice(1)}</button>
-                ))}
+                {(['daily','weekly','monthly'] as Period[]).map((p: Period) => {
+                  const isActive = revenuePeriod === p;
+                  return (
+                    <button key={p} onClick={() => setRevenuePeriod(p)} className={`px-3 py-1 text-sm rounded-md ${isActive ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>{p[0].toUpperCase()+p.slice(1)}</button>
+                  );
+                })}
               </div>
               <div className="bg-muted rounded-lg p-2">
-                <LineChart data={revenueSeries[revenuePeriod]} />
+                <LineChart data={revenueSeries[revenuePeriod] || []} />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="rounded-md bg-muted p-3">
                   <div className="text-xs text-muted-foreground">Min</div>
                   <div className="text-lg font-semibold">
-                    ${revenueSeries[revenuePeriod].length > 0 
-                      ? Math.min(...revenueSeries[revenuePeriod]).toLocaleString() 
+                    ${(revenueSeries[revenuePeriod] || []).length > 0 
+                      ? Math.min(...(revenueSeries[revenuePeriod] || [])).toLocaleString() 
                       : '0'}
                   </div>
                 </div>
                 <div className="rounded-md bg-muted p-3">
                   <div className="text-xs text-muted-foreground">Max</div>
                   <div className="text-lg font-semibold">
-                    ${revenueSeries[revenuePeriod].length > 0 
-                      ? Math.max(...revenueSeries[revenuePeriod]).toLocaleString() 
+                    ${(revenueSeries[revenuePeriod] || []).length > 0 
+                      ? Math.max(...(revenueSeries[revenuePeriod] || [])).toLocaleString() 
                       : '0'}
                   </div>
                 </div>
                 <div className="rounded-md bg-muted p-3">
                   <div className="text-xs text-muted-foreground">Average</div>
                   <div className="text-lg font-semibold">
-                    ${revenueSeries[revenuePeriod].length > 0
-                      ? Math.round(revenueSeries[revenuePeriod].reduce((a,b)=>a+b,0)/revenueSeries[revenuePeriod].length).toLocaleString()
+                    ${(revenueSeries[revenuePeriod] || []).length > 0
+                      ? Math.round((revenueSeries[revenuePeriod] || []).reduce((a,b)=>a+b,0)/(revenueSeries[revenuePeriod] || []).length).toLocaleString()
                       : '0'}
                   </div>
                 </div>
@@ -669,7 +672,7 @@ export function BusinessDashboardTabs(props: {
                       </thead>
                       <tbody className="divide-y divide-border">
                         {getFilteredTransactions().map((tx, index) => (
-                          <tr key={index} className={index % 2 === 0 ? 'bg-blue-50' : 'bg-white'}>
+                          <tr key={tx.id} className={index % 2 === 0 ? 'bg-blue-50' : 'bg-white'}>
                             <td className="py-3 px-2">{tx.date}</td>
                             <td className="py-3 px-2 font-medium">{tx.service}</td>
                             <td className="py-3 px-2">{tx.method}</td>

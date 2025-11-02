@@ -33,7 +33,7 @@ const isProtectedRoute = createRouteMatcher([
   '/:locale/api/test-data(.*)',
 ]);
 
-export default function proxy(
+export default function middleware(
   request: NextRequest,
   event: NextFetchEvent,
 ) {

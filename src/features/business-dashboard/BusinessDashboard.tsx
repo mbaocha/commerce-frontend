@@ -75,7 +75,7 @@ export function BusinessDashboard() {
     },
   });
 
-  const [reportsData, setReportsData] = useState<Array<{ date: string; service: string; method: string; amount: number; type: string }>>([]);
+  const [reportsData, setReportsData] = useState<Array<{ id: number; date: string; service: string; method: string; amount: number; type: string }>>([]);
   const [reportsSummary, setReportsSummary] = useState({ totalRevenue: 0, appointments: 0, refunds: 0 });
   const [reportsLoading, setReportsLoading] = useState(false);
 
@@ -436,9 +436,7 @@ export function BusinessDashboard() {
 
   // Load reports data when period or custom date range changes
   useEffect(() => {
-    const loadReportsData = async () => {
-      if (activeSection !== 'reports') return;
-      
+    const loadReportsData = async () => {      
       setReportsLoading(true);
       try {
         const result = await getReportsData(
@@ -459,7 +457,7 @@ export function BusinessDashboard() {
     };
     
     loadReportsData();
-  }, [reportsPeriod, customDateRange.startDate, customDateRange.endDate, activeSection]);
+  }, [reportsPeriod, customDateRange.startDate, customDateRange.endDate]);
 
   const handleCustomSearch = () => {
     // Trigger reload by updating state (the useEffect will handle it)

@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 import withBundleAnalyzer from '@next/bundle-analyzer';
@@ -5,11 +6,14 @@ import { withSentryConfig } from '@sentry/nextjs';
 import createJiti from 'jiti';
 import withNextIntl from 'next-intl/plugin';
 
+const require = createRequire(import.meta.url);
+
 const jiti = createJiti(fileURLToPath(import.meta.url));
 
 jiti('./src/libs/Env');
 
-const withNextIntlConfig = withNextIntl('./src/i18n/request.ts');
+// Use standard relative path - should work with both webpack and Turbopack
+const withNextIntlConfig = withNextIntl();
 
 const bundleAnalyzer = withBundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
@@ -30,26 +34,39 @@ export default withSentryConfig(
         // Removed turbo key as it's invalid in Next.js 16
       },
       // Improve hot reload on Windows
-      webpack: (config, { dev }) => {
+      webpack: (config, { dev, isServer }) => {
+        // Note: Polyfills are handled in instrumentation.ts to avoid breaking vendor bundles
+        // The BannerPlugin approach was causing "exports is not defined" errors
+        
+        // Fix "exports is not defined" error - ensure proper module resolution
+        if (isServer) {
+          config.resolve = {
+            ...config.resolve,
+            extensionAlias: {
+              '.js': ['.ts', '.tsx', '.js', '.jsx'],
+            },
+          };
+        }
+
         if (dev) {
           config.watchOptions = {
             poll: 1000,
             aggregateTimeout: 300,
           };
-          // Optimize for large files
-          config.optimization = {
-            ...config.optimization,
-            splitChunks: {
-              chunks: 'all',
-              cacheGroups: {
-                vendor: {
-                  test: /[\\/]node_modules[\\/]/,
-                  name: 'vendors',
-                  chunks: 'all',
-                },
-              },
-            },
-          };
+          // Remove aggressive splitChunks to avoid CommonJS/ESM conflicts
+          // config.optimization = {
+          //   ...config.optimization,
+          //   splitChunks: {
+          //     chunks: 'all',
+          //     cacheGroups: {
+          //       vendor: {
+          //         test: /[\\/]node_modules[\\/]/,
+          //         name: 'vendors',
+          //         chunks: 'all',
+          //       },
+          //     },
+          //   },
+          // };
         }
         return config;
       },

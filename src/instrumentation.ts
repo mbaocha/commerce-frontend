@@ -1,10 +1,36 @@
-import * as Sentry from '@sentry/nextjs';
+// Polyfill browser globals in Node.js context (must be at top level)
+// This prevents "self is not defined" and "window.location is undefined" errors
+if (typeof global !== 'undefined') {
+  if (typeof (global as any).self === 'undefined') {
+    (global as any).self = global;
+  }
+  if (typeof (global as any).window === 'undefined') {
+    (global as any).window = global;
+    // Polyfill window.location for dependencies that access it (e.g., Sentry)
+    if (typeof (global as any).window.location === 'undefined') {
+      (global as any).window.location = {
+        protocol: 'https:',
+        host: 'localhost',
+        hostname: 'localhost',
+        port: '',
+        pathname: '/',
+        search: '',
+        hash: '',
+        href: 'https://localhost/',
+        origin: 'https://localhost',
+      };
+    }
+  }
+}
 
 export async function register() {
   // Only initialize Sentry if we have a DSN configured
   if (!process.env.NEXT_PUBLIC_SENTRY_DSN) {
     return;
   }
+
+  // Dynamic import to avoid loading Sentry in incompatible contexts
+  const Sentry = await import('@sentry/nextjs');
 
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     // Node.js Sentry configuration

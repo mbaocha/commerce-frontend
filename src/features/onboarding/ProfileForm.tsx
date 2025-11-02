@@ -300,9 +300,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               placeholder="+44 7123 456 789"
               value={formData.businessPhone}
               onChange={(e) => handleInputChange('businessPhone', e.target.value)}
-              disabled={mode === 'settings'}
-              readOnly={mode === 'settings'}
-              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             />
           </div>
 
@@ -314,9 +312,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               placeholder="e.g. ABC Clinic is a primary healthcare provider focused on general medicine, pediatrics, and preventive care. We serve families in the local community with comprehensive medical services."
               value={formData.businessAbout}
               onChange={(e) => handleInputChange('businessAbout', e.target.value)}
-              disabled={mode === 'settings'}
-              readOnly={mode === 'settings'}
-              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             />
             <p className="mt-1 text-xs text-muted-foreground">
               This will be the first message customers see when they reach out to you on WhatsApp. Describe your business in 2-3 sentences.
@@ -325,10 +321,25 @@ export default function ProfileForm(props: ProfileFormProps) {
         </div>
       </div>
 
-      {/* Hide save button in settings mode since fields are non-editable */}
-      {mode === 'onboarding' && (
+      {/* Save button for settings mode */}
+      {mode === 'settings' && (
         <div className="mt-6">
-          {/* Onboarding mode content if needed */}
+          <button
+            onClick={save}
+            disabled={isLoading}
+            className="px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {isLoading ? 'Saving...' : 'Save Changes'}
+          </button>
+          {saveStatus === 'saving' && (
+            <div className="mt-2 text-sm text-blue-600">💾 Saving...</div>
+          )}
+          {saveStatus === 'saved' && (
+            <div className="mt-2 text-sm text-green-600">✅ Saved successfully</div>
+          )}
+          {saveStatus === 'error' && (
+            <div className="mt-2 text-sm text-red-600">❌ Error saving data</div>
+          )}
         </div>
       )}
 
