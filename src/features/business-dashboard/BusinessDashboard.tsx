@@ -1,8 +1,20 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
-import { SignOutButton } from '@clerk/nextjs';
+import { useSearchParams, useParams } from 'next/navigation';
+import Link from 'next/link';
+import dynamic from 'next/dynamic';
+
+// Dynamically import SignOutButton to ensure it loads after ClerkProvider is available
+const SignOutButton = dynamic(
+  async () => {
+    const mod = await import('@clerk/nextjs');
+    return mod.SignOutButton;
+  },
+  {
+    ssr: false,
+  },
+);
 import type {
   Appointment,
   WalkInForm,
@@ -14,11 +26,14 @@ import type {
 } from './business-dashboard.types';
 import { BusinessDashboardTabs } from './components/BusinessDashboardTabs';
 import { getDashboardData, markAppointmentNoShow, collectBalance, revertNoShow, getPaymentStatistics, getReportsData } from '@/app/actions/dashboard';
+import { getI18nPath } from '@/utils/Helpers';
 
 export function BusinessDashboard() {
   const [activeSection, setActiveSection] = useState<'dashboard' | 'payments' | 'reports' | 'settings'>('dashboard');
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTab>('profile');
   const searchParams = useSearchParams();
+  const params = useParams();
+  const locale = params.locale as string;
 
   // Initialize from query once
   useEffect(() => {
@@ -519,6 +534,14 @@ export function BusinessDashboard() {
           <div className="flex items-center justify-between">
             <h1 className="text-2xl font-bold text-foreground">Business Dashboard</h1>
             <div className="flex items-center space-x-4">
+              <nav className="hidden md:flex items-center space-x-6">
+                <Link
+                  href={getI18nPath('/dashboard/organization-profile/organization-members', locale)}
+                  className="px-3 py-2 rounded-md text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                >
+                  Members
+                </Link>
+              </nav>
               <span className="text-sm text-muted-foreground">Welcome back!</span>
               <SignOutButton>
               <button className="px-3 py-1 text-sm bg-primary text-primary-foreground rounded-md">Logout</button>

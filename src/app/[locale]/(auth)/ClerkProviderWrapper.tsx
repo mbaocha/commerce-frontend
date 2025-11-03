@@ -2,7 +2,6 @@
 
 import { type LocalizationResource } from '@clerk/localizations';
 import dynamic from 'next/dynamic';
-import { useEffect, useState } from 'react';
 
 interface ClerkProviderWrapperProps {
   localization: LocalizationResource;
@@ -36,18 +35,8 @@ export function ClerkProviderWrapper({
   afterSignOutUrl,
   children,
 }: ClerkProviderWrapperProps) {
-  const [isMounted, setIsMounted] = useState(false);
-
-  useEffect(() => {
-    setIsMounted(true);
-  }, []);
-
-  // During SSR or before mount, render children without ClerkProvider
-  // The dynamic import with ssr: false ensures ClerkProvider won't be evaluated during SSR
-  if (!isMounted || typeof window === 'undefined') {
-    return <>{children}</>;
-  }
-
+  // Always render ClerkProvider - it will be null during SSR (due to ssr: false)
+  // but will load immediately on client hydration, providing context to children
   return (
     <ClerkProvider
       localization={localization}
