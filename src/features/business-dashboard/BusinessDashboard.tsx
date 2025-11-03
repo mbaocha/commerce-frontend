@@ -2,19 +2,6 @@
 
 import React, { useEffect, useState } from 'react';
 import { useSearchParams, useParams } from 'next/navigation';
-import Link from 'next/link';
-import dynamic from 'next/dynamic';
-
-// Dynamically import SignOutButton to ensure it loads after ClerkProvider is available
-const SignOutButton = dynamic(
-  async () => {
-    const mod = await import('@clerk/nextjs');
-    return mod.SignOutButton;
-  },
-  {
-    ssr: false,
-  },
-);
 import type {
   Appointment,
   WalkInForm,
@@ -26,7 +13,9 @@ import type {
 } from './business-dashboard.types';
 import { BusinessDashboardTabs } from './components/BusinessDashboardTabs';
 import { getDashboardData, markAppointmentNoShow, collectBalance, revertNoShow, getPaymentStatistics, getReportsData } from '@/app/actions/dashboard';
-import { getI18nPath } from '@/utils/Helpers';
+import { DashboardHeader } from '@/features/onboarding/DashboardHeader';
+import { DashboardNavigationTabs } from '@/components/DashboardNavigationTabs';
+import { DashboardFooter } from '@/components/DashboardFooter';
 
 export function BusinessDashboard() {
   const [activeSection, setActiveSection] = useState<'dashboard' | 'payments' | 'reports' | 'settings'>('dashboard');
@@ -39,12 +28,19 @@ export function BusinessDashboard() {
   useEffect(() => {
     const section = searchParams.get('section');
     const tab = searchParams.get('tab');
+    
+    // Set active section based on URL parameter
     if (section === 'settings') setActiveSection('settings');
+    else if (section === 'payments') setActiveSection('payments');
+    else if (section === 'reports') setActiveSection('reports');
+    else if (!section || section === 'dashboard') setActiveSection('dashboard');
+    
+    // Set active settings tab if on settings section
     if (tab && ['profile','services','availability','payment-methods','faqs'].includes(tab)) {
       setActiveSettingsTab(tab as SettingsTab);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [searchParams]);
 
   const [reportsPeriod, setReportsPeriod] = useState<ReportsPeriod>('last7days');
   const [customDateRange, setCustomDateRange] = useState({ startDate: '', endDate: '' });
@@ -94,9 +90,68 @@ export function BusinessDashboard() {
   const [reportsSummary, setReportsSummary] = useState({ totalRevenue: 0, appointments: 0, refunds: 0 });
   const [reportsLoading, setReportsLoading] = useState(false);
 
-  // Fetch dashboard data on mount
+  // Cache keys for dashboard data
+  const CACHE_KEY = 'business_dashboard_data';
+  const CACHE_TIMESTAMP_KEY = 'business_dashboard_timestamp';
+  const CACHE_TTL = 30000; // 30 seconds cache
+
+  // Fetch dashboard data on mount (with cache check)
   useEffect(() => {
     const loadDashboardData = async () => {
+      // Check cache first to avoid refetch on remount
+      if (typeof window !== 'undefined') {
+        const cachedData = sessionStorage.getItem(CACHE_KEY);
+        const cachedTimestamp = sessionStorage.getItem(CACHE_TIMESTAMP_KEY);
+        
+        if (cachedData && cachedTimestamp) {
+          const age = Date.now() - parseInt(cachedTimestamp, 10);
+          if (age < CACHE_TTL) {
+            // Use cached data
+            try {
+              const parsed = JSON.parse(cachedData);
+              setCompletedAppointments(parsed.completed || []);
+              setUpcomingAppointments(parsed.upcoming || []);
+              setCancelledAppointments(parsed.cancelled || []);
+              setDashboardStats(parsed.stats || {
+                todayRevenue: 0,
+                revenueChange: 0,
+                activeStaffCount: 0,
+                todayAppointmentsCount: 0,
+                completedCount: 0,
+                upcomingCount: 0,
+                outstandingBalancesAmount: 0,
+                outstandingBalancesCount: 0,
+                cancellationsCount: 0,
+                noShowCount: 0,
+                cancelledCount: 0,
+              });
+              setPaymentStats(parsed.paymentStats || {
+                todayRevenue: 0,
+                todayChange: 0,
+                last7DaysRevenue: 0,
+                last7DaysChange: 0,
+                thisMonthRevenue: 0,
+                thisMonthChange: 0,
+                pendingPayments: 0,
+                pendingPaymentsCount: 0,
+                todayRefunds: 0,
+                todayRefundsCount: 0,
+                pendingRefunds: 0,
+                pendingRefundsCount: 0,
+                revenueByService: [],
+                revenueByMethod: [],
+                revenueTrends: { daily: [], weekly: [], monthly: [] },
+              });
+              setLoading(false);
+              return; // Skip API call if cache is valid
+            } catch (e) {
+              console.error('Error parsing cached data:', e);
+              // Fall through to fetch fresh data
+            }
+          }
+        }
+      }
+
       setLoading(true);
       try {
         const result = await getDashboardData();
@@ -187,12 +242,28 @@ export function BusinessDashboard() {
           setUpcomingAppointments(upcoming);
           setCancelledAppointments(cancelled);
           setDashboardStats(result.data.stats);
-        }
 
-        // Load payment statistics
-        const paymentResult = await getPaymentStatistics();
-        if (paymentResult.success && paymentResult.data) {
-          setPaymentStats(paymentResult.data);
+          // Load payment statistics
+          const paymentResult = await getPaymentStatistics();
+          if (paymentResult.success && paymentResult.data) {
+            setPaymentStats(paymentResult.data);
+            
+            // Cache the data for faster remount
+            if (typeof window !== 'undefined') {
+              try {
+                sessionStorage.setItem(CACHE_KEY, JSON.stringify({
+                  completed,
+                  upcoming,
+                  cancelled,
+                  stats: result.data.stats,
+                  paymentStats: paymentResult.data,
+                }));
+                sessionStorage.setItem(CACHE_TIMESTAMP_KEY, Date.now().toString());
+              } catch (e) {
+                console.error('Error caching dashboard data:', e);
+              }
+            }
+          }
         }
       } catch (error) {
         console.error('Error loading dashboard data:', error);
@@ -449,8 +520,13 @@ export function BusinessDashboard() {
     setCustomDateRange(prev => ({ ...prev, [field]: value }));
   };
 
-  // Load reports data when period or custom date range changes
+  // Load reports data when period or custom date range changes (with debouncing for date changes)
   useEffect(() => {
+    // Only load if we have both dates for custom period, or if not custom period
+    if (reportsPeriod === 'custom' && (!customDateRange.startDate || !customDateRange.endDate)) {
+      return; // Don't load until both dates are set
+    }
+
     const loadReportsData = async () => {      
       setReportsLoading(true);
       try {
@@ -471,7 +547,12 @@ export function BusinessDashboard() {
       }
     };
     
-    loadReportsData();
+    // Debounce for date changes (but not for period changes)
+    const timeoutId = setTimeout(() => {
+      loadReportsData();
+    }, reportsPeriod === 'custom' ? 500 : 0); // 500ms debounce for custom date changes
+    
+    return () => clearTimeout(timeoutId);
   }, [reportsPeriod, customDateRange.startDate, customDateRange.endDate]);
 
   const handleCustomSearch = () => {
@@ -528,37 +609,19 @@ export function BusinessDashboard() {
   };
 
   return (
-    <div className="min-h-screen bg-background isolate">
-      <header className="border-b border-border bg-card sticky top-0 z-20">
-        <div className="container mx-auto px-4 py-4">
-          <div className="flex items-center justify-between">
-            <h1 className="text-2xl font-bold text-foreground">Business Dashboard</h1>
-            <div className="flex items-center space-x-4">
-              <nav className="hidden md:flex items-center space-x-6">
-                <Link
-                  href={getI18nPath('/dashboard/organization-profile/organization-members', locale)}
-                  className="px-3 py-2 rounded-md text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-                >
-                  Members
-                </Link>
-              </nav>
-              <span className="text-sm text-muted-foreground">Welcome back!</span>
-              <SignOutButton>
-              <button className="px-3 py-1 text-sm bg-primary text-primary-foreground rounded-md">Logout</button>
-              </SignOutButton>
-            </div>
-          </div>
+    <div className="min-h-screen bg-background">
+      {/* Use the same header as Organization Members page for consistency */}
+      <div className="shadow-md">
+        <div className="mx-auto flex max-w-screen-xl items-center justify-between px-3 py-4">
+          <DashboardHeader
+            menu={[]}  // Empty menu - Business Dashboard tabs handle navigation
+          />
         </div>
-      </header>
+      </div>
 
-      <div className="container mx-auto px-4 py-6">
-        <nav className="mb-8">
-          <div className="flex space-x-1 bg-muted p-1 rounded-lg w-fit">
-            {(['dashboard','payments','reports','settings'] as const).map(s => (
-              <button key={s} onClick={() => setActiveSection(s)} className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${activeSection === s ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>{s[0].toUpperCase()+s.slice(1)}</button>
-            ))}
-          </div>
-        </nav>
+      <div className="min-h-[calc(100vh-72px)] bg-muted">
+        <div className="mx-auto max-w-screen-xl px-3 pb-16 pt-6">
+          <DashboardNavigationTabs />
 
         <BusinessDashboardTabs
           activeSection={activeSection}
@@ -598,40 +661,10 @@ export function BusinessDashboard() {
           reportsLoading={reportsLoading}
           reportsSummary={reportsSummary}
         />
+        </div>
       </div>
 
-      <footer className="border-t border-border bg-card mt-12">
-        <div className="container mx-auto px-4 py-8">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-            <div>
-              <h4 className="font-semibold text-foreground mb-3">Business Dashboard</h4>
-              <p className="text-sm text-muted-foreground mb-2">Manage your appointments, payments, and business operations in one place.</p>
-              <p className="text-xs text-muted-foreground">© 2024 Your Business Name. All rights reserved.</p>
-            </div>
-            <div>
-              <h4 className="font-semibold text-foreground mb-3">Support</h4>
-              <div className="space-y-2">
-                <a href="mailto:support@dialogcart.com" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">support@dialogcart.com</a>
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">Help Center</a>
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">Documentation</a>
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">FAQ</a>
-              </div>
-            </div>
-            <div>
-              <h4 className="font-semibold text-foreground mb-3">Legal & System</h4>
-              <div className="space-y-2">
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">Privacy Policy</a>
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">Terms of Service</a>
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">Cookie Policy</a>
-                <div className="text-xs text-muted-foreground mt-3">
-                  <p>Version 1.2.3</p>
-                  <p>Last updated: {new Date().toISOString().split('T')[0]}</p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </footer>
+      <DashboardFooter />
     </div>
   );
 }

@@ -1,20 +1,48 @@
 'use client';
 
 import { OrganizationProfile } from '@clerk/nextjs';
+import { useEffect, useRef } from 'react';
 
 interface OrganizationProfileClientProps {
-  path: string;
   afterLeaveOrganizationUrl: string;
 }
 
 export function OrganizationProfileClient({
-  path,
   afterLeaveOrganizationUrl,
 }: OrganizationProfileClientProps) {
+  const hasNavigatedRef = useRef(false);
+
+  // Force navigation to Members page on mount and when hash changes
+  useEffect(() => {
+    const navigateToMembers = () => {
+      if (typeof window !== 'undefined') {
+        const currentHash = window.location.hash;
+        // If no hash or hash is not members, navigate to members
+        if (!currentHash || !currentHash.includes('members')) {
+          window.location.hash = '#/organization-members';
+          hasNavigatedRef.current = true;
+        }
+      }
+    };
+
+    // Navigate immediately
+    navigateToMembers();
+
+    // Also listen for hash changes to ensure we stay on members
+    const handleHashChange = () => {
+      const currentHash = window.location.hash;
+      if (currentHash && !currentHash.includes('members') && !currentHash.includes('invitations')) {
+        navigateToMembers();
+      }
+    };
+
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
+
   return (
     <OrganizationProfile
-      routing="path"
-      path={path}
+      routing="hash" // Use hash routing to prevent POST requests to the route (hash routing doesn't use path prop)
       afterLeaveOrganizationUrl={afterLeaveOrganizationUrl}
       appearance={{
         elements: {
@@ -29,6 +57,12 @@ export function OrganizationProfileClient({
               display: 'none !important',
             },
             '&:first-child:not([href*="members"])': {
+              display: 'none !important',
+            },
+          },
+          // Hide General page content
+          card: {
+            '& > div:has([data-page="general"])': {
               display: 'none !important',
             },
           },

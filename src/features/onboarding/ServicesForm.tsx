@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { getCurrencyFromCountry, formatPrice, getCurrencySymbol } from '@/utils/currency';
 
 type Mode = 'onboarding' | 'settings';
@@ -48,6 +48,12 @@ export default function ServicesForm(props: ServicesFormProps) {
     }
   }, [countryProp]);
 
+  // Use ref to track if we've loaded to prevent duplicate loads on remount
+  const hasLoadedRef = useRef(false);
+  const cacheKey = 'services_form_data';
+  const cacheTimestampKey = 'services_form_timestamp';
+  const cacheTTL = 30000; // 30 seconds
+
   useEffect(() => {
     // Debug: incoming initial services
     console.log('[ServicesForm] mount initialServices len=', Array.isArray(initialServices) ? initialServices.length : 'undefined', 'mode=', mode);
@@ -66,7 +72,38 @@ export default function ServicesForm(props: ServicesFormProps) {
         }
       }
       
-      if (initialServices) return;
+      if (initialServices) {
+        hasLoadedRef.current = true;
+        return;
+      }
+
+      // Check cache first (only in settings mode to avoid remount refetch)
+      if (mode === 'settings' && typeof window !== 'undefined') {
+        const cachedData = sessionStorage.getItem(cacheKey);
+        const cachedTimestamp = sessionStorage.getItem(cacheTimestampKey);
+        
+        if (cachedData && cachedTimestamp) {
+          const age = Date.now() - parseInt(cachedTimestamp, 10);
+          if (age < cacheTTL && !cancelled) {
+            try {
+              const parsed = JSON.parse(cachedData);
+              setServices(parsed);
+              setIsLoading(false);
+              hasLoadedRef.current = true;
+              console.log('[ServicesForm] using cached data, services len=', parsed.length);
+              return; // Skip API call
+            } catch (e) {
+              console.error('Error parsing cached services:', e);
+            }
+          }
+        }
+
+        // Prevent duplicate loads if already loaded in this session
+        if (hasLoadedRef.current) {
+          return;
+        }
+      }
+
       setIsLoading(true);
       setError(null);
       try {
@@ -74,17 +111,27 @@ export default function ServicesForm(props: ServicesFormProps) {
         const res = await mod.loadServices();
         console.log('[ServicesForm] loadServices result success=', res?.success, 'rows=', Array.isArray(res?.data) ? res.data.length : 'NA');
         if (!cancelled && res?.success) {
-          setServices(
-            (res.data || []).map((s: any) => ({
-              name: s.name ?? '',
-              role: s.role ?? '',
-              price: String(s.price ?? ''),
-              duration: String((s.durationMinutes ?? s.duration) ?? ''),
-              details: s.details ?? '',
-              reservationFee: String(s.reservationFee ?? ''),
-            })),
-          );
-          console.log('[ServicesForm] state set; services len=', (res.data || []).length);
+          const mappedServices = (res.data || []).map((s: any) => ({
+            name: s.name ?? '',
+            role: s.role ?? '',
+            price: String(s.price ?? ''),
+            duration: String((s.durationMinutes ?? s.duration) ?? ''),
+            details: s.details ?? '',
+            reservationFee: String(s.reservationFee ?? ''),
+          }));
+          setServices(mappedServices);
+          hasLoadedRef.current = true;
+          console.log('[ServicesForm] state set; services len=', mappedServices.length);
+          
+          // Cache the data
+          if (mode === 'settings' && typeof window !== 'undefined') {
+            try {
+              sessionStorage.setItem(cacheKey, JSON.stringify(mappedServices));
+              sessionStorage.setItem(cacheTimestampKey, Date.now().toString());
+            } catch (e) {
+              console.error('Error caching services:', e);
+            }
+          }
         }
       } catch (e: any) {
         if (!cancelled) setError('Failed to load services');
@@ -96,7 +143,7 @@ export default function ServicesForm(props: ServicesFormProps) {
     return () => {
       cancelled = true;
     };
-  }, [initialServices, mode]);
+  }, [initialServices, mode, countryProp]);
 
   const title = useMemo(() => (
     mode === 'onboarding' ? 'Step 2: Add Your Services' : 'Services'

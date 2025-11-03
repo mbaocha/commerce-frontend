@@ -2,8 +2,8 @@ import type { Metadata } from 'next';
 import '@/styles/global.css';
 
 export const metadata: Metadata = {
-  title: 'SaaS Template',
-  description: 'A modern SaaS template built with Next.js',
+  title: 'Dialogcart',
+  description: 'A modern e-commerce platform built with Next.js',
 };
 
 export default function RootLayout({

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { getEnabledCountriesForSelect } from '@/config/countries';
 
 type Mode = 'onboarding' | 'settings';
@@ -41,6 +41,12 @@ export default function ProfileForm(props: ProfileFormProps) {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
 
+  // Cache key for profile data
+  const cacheKey = 'profile_form_data';
+  const cacheTimestampKey = 'profile_form_timestamp';
+  const cacheTTL = 30000; // 30 seconds
+  const hasLoadedRef = useRef(false);
+
   useEffect(() => {
     let cancelled = false;
     async function load() {
@@ -59,8 +65,37 @@ export default function ProfileForm(props: ProfileFormProps) {
           }
           return prev;
         });
+        hasLoadedRef.current = true;
         return;
       }
+
+      // Check cache first (only in settings mode to avoid remount refetch)
+      if (mode === 'settings' && typeof window !== 'undefined') {
+        const cachedData = sessionStorage.getItem(cacheKey);
+        const cachedTimestamp = sessionStorage.getItem(cacheTimestampKey);
+        
+        if (cachedData && cachedTimestamp) {
+          const age = Date.now() - parseInt(cachedTimestamp, 10);
+          if (age < cacheTTL && !cancelled) {
+            try {
+              const parsed = JSON.parse(cachedData);
+              setFormData(parsed);
+              setIsLoading(false);
+              hasLoadedRef.current = true;
+              console.log('[ProfileForm] using cached data');
+              return; // Skip API call
+            } catch (e) {
+              console.error('Error parsing cached profile data:', e);
+            }
+          }
+        }
+
+        // Prevent duplicate loads if already loaded in this session
+        if (hasLoadedRef.current) {
+          return;
+        }
+      }
+
       setIsLoading(true);
       setError(null);
       try {
@@ -69,7 +104,7 @@ export default function ProfileForm(props: ProfileFormProps) {
         console.log('ProfileForm loadOrganization result:', res);
         if (!cancelled) {
           if (res?.success && res.data) {
-            setFormData({
+            const loadedData = {
               businessType: (res.data.businessType as 'individual' | 'company') || 'company',
               businessName: res.data.businessName || '',
               firstName: res.data.firstName || '',
@@ -78,7 +113,19 @@ export default function ProfileForm(props: ProfileFormProps) {
               businessPhone: res.data.businessPhone || '',
               businessAbout: res.data.businessAbout || '',
               country: res.data.country || 'GB',
-            });
+            };
+            setFormData(loadedData);
+            hasLoadedRef.current = true;
+            
+            // Cache the data
+            if (mode === 'settings' && typeof window !== 'undefined') {
+              try {
+                sessionStorage.setItem(cacheKey, JSON.stringify(loadedData));
+                sessionStorage.setItem(cacheTimestampKey, Date.now().toString());
+              } catch (e) {
+                console.error('Error caching profile data:', e);
+              }
+            }
           } else if (res?.success && !res.data) {
             // Organization doesn't exist yet - keep default values
             console.log('ProfileForm: No organization found, keeping default values');
@@ -95,7 +142,7 @@ export default function ProfileForm(props: ProfileFormProps) {
     return () => {
       cancelled = true;
     };
-  }, [initialData]);
+  }, [initialData, mode]);
 
   const title = useMemo(() => (
     mode === 'onboarding' ? 'Step 1: Tell Us About Your Business' : 'Profile'

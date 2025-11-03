@@ -7,6 +7,8 @@ import { useEffect } from 'react';
 
 import { TitleBar } from '@/features/onboarding/TitleBar';
 import { getI18nPath } from '@/utils/Helpers';
+import { DashboardNavigationTabs } from '@/components/DashboardNavigationTabs';
+import { DashboardFooter } from '@/components/DashboardFooter';
 
 import { OrganizationProfileClient } from './OrganizationProfileClient';
 
@@ -35,18 +37,18 @@ const OrganizationProfilePage = () => {
 
   return (
     <>
+      <DashboardNavigationTabs />
+      
       <TitleBar
         title={t('title_bar')}
         description={t('title_bar_description')}
       />
 
       <DynamicOrganizationProfile
-        path={getI18nPath(
-          '/dashboard/organization-profile',
-          locale,
-        )}
         afterLeaveOrganizationUrl="/onboarding/organization-selection"
       />
+
+      <DashboardFooter />
     </>
   );
 };

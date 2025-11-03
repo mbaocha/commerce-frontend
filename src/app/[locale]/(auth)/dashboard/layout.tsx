@@ -20,32 +20,13 @@ export default async function DashboardLayout(props: {
   params: Promise<{ locale: string }>;
 }) {
   const params = await props.params;
-  const t = await getTranslations({
-    locale: params.locale,
-    namespace: 'DashboardLayout',
-  });
 
   return (
     <>
       <div className="shadow-md">
         <div className="mx-auto flex max-w-screen-xl items-center justify-between px-3 py-4">
           <DashboardHeader
-            menu={[
-              {
-                href: '/onboarding',
-                label: t('home'),
-              },
-              // PRO: Link to the /dashboard/todos page
-              {
-                href: '/dashboard/organization-profile/organization-members',
-                label: t('members'),
-              },
-              {
-                href: '/dashboard/organization-profile',
-                label: t('settings'),
-              },
-              // PRO: Link to the /dashboard/billing page
-            ]}
+            menu={[]}  // Empty menu - navigation handled by Clerk sidebar and page-specific tabs
           />
         </div>
       </div>
