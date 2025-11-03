@@ -1,8 +1,9 @@
 'use client';
 
-import { OrganizationSwitcher, UserButton } from '@clerk/nextjs';
 import Link from 'next/link';
 import { useLocale } from 'next-intl';
+
+import { OrganizationSwitcher, UserButton } from './ClerkComponents';
 
 import { ActiveLink } from '@/components/ActiveLink';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';

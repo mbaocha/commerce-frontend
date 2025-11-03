@@ -4,8 +4,9 @@ import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { organizationsSchema, businessHoursSchema, bookingRulesSchema, holidaysSchema } from '@/models/Schema';
+import { organizationsSchema, businessHoursSchema, bookingRulesSchema, holidaysSchema, organizationMembersSchema } from '@/models/Schema';
 import { defaultConfig } from '@/config/defaults';
+import { getOrganization } from '@/utils/organization';
 
 // Function to initialize default data for a new organization
 async function initializeDefaultData(organizationId: number, businessCategory: string) {
@@ -74,7 +75,7 @@ async function checkIfUserHasDefaultData(organizationId: number) {
 export async function saveOrganization(formData: FormData) {
   // saveOrganization
   try {
-    const { userId } = await auth();
+    const { userId, orgId } = await auth();
     if (!userId) {
       throw new Error('Unauthorized');
     }
@@ -129,11 +130,24 @@ export async function saveOrganization(formData: FormData) {
     }
 
     // Check if organization already exists
-    const existingOrg = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    let existingOrg: any[] = [];
+    if (orgId) {
+      // Try to find by Clerk orgId first (multi-tenant)
+      existingOrg = await db
+        .select()
+        .from(organizationsSchema)
+        .where(eq(organizationsSchema.clerkOrgId, orgId))
+        .limit(1);
+    }
+    
+    // Fallback to userId if not found by orgId
+    if (existingOrg.length === 0) {
+      existingOrg = await db
+        .select()
+        .from(organizationsSchema)
+        .where(eq(organizationsSchema.userId, userId))
+        .limit(1);
+    }
 
     if (existingOrg.length > 0 && existingOrg[0]) {
       // Preserve existing country if not provided in form data
@@ -145,6 +159,10 @@ export async function saveOrganization(formData: FormData) {
       console.log('[saveOrganization] Final country to save:', finalCountry);
       
       // Update existing organization
+      const whereClause = orgId 
+        ? eq(organizationsSchema.clerkOrgId, orgId)
+        : eq(organizationsSchema.userId, userId);
+      
       await db
         .update(organizationsSchema)
         .set({
@@ -159,7 +177,7 @@ export async function saveOrganization(formData: FormData) {
           country: finalCountry,
           updatedAt: new Date(),
         })
-        .where(eq(organizationsSchema.userId, userId));
+        .where(whereClause);
 
       // updated org
 
@@ -178,6 +196,7 @@ export async function saveOrganization(formData: FormData) {
       await db
         .insert(organizationsSchema)
         .values({
+          clerkOrgId: orgId || undefined, // Store Clerk org ID if available
           userId,
           businessType,
           businessName: clearedBusinessName,
@@ -193,15 +212,27 @@ export async function saveOrganization(formData: FormData) {
       // created org
 
       // Get the created organization to initialize default data
+      // Use INSERT result or query by userId
       const [newOrg] = await db
         .select()
         .from(organizationsSchema)
-        .where(eq(organizationsSchema.userId, userId))
+        .where(orgId 
+          ? eq(organizationsSchema.clerkOrgId, orgId)
+          : eq(organizationsSchema.userId, userId))
         .limit(1);
 
       // Initialize default data for new organization
       if (newOrg) {
         await initializeDefaultData(newOrg.id, businessCategory);
+        
+        // If we have a Clerk orgId, also create the membership record
+        if (orgId && userId) {
+          await db.insert(organizationMembersSchema).values({
+            organizationId: newOrg.id,
+            clerkUserId: userId,
+            role: 'owner',
+          });
+        }
       }
     }
 
@@ -236,16 +267,7 @@ export async function saveOrganization(formData: FormData) {
 
 export async function loadOrganization() {
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      throw new Error('Unauthorized');
-    }
-
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    const organization = await getOrganization();
 
     return {
       success: true,

@@ -38,9 +38,13 @@ export default function middleware(
   event: NextFetchEvent,
 ) {
   const { pathname, search } = request.nextUrl;
-  // Locale-aware redirect: /.../dashboard → /.../onboarding (but keep /dashboard-demo and /business-dashboard)
+  // Locale-aware redirect: /.../dashboard → /.../onboarding (but keep /dashboard-demo, /business-dashboard, and /organization-profile)
   // Note: Database check for onboarding completion is handled in dashboard page server component
-  if (pathname.includes('/dashboard') && !pathname.includes('/dashboard-demo') && !pathname.includes('/business-dashboard')) {
+  if (pathname.includes('/dashboard') 
+      && !pathname.includes('/dashboard-demo') 
+      && !pathname.includes('/business-dashboard')
+      && !pathname.includes('/dashboard/organization-profile')
+      && !pathname.includes('/dashboard/user-profile')) {
     const redirected = pathname.replace('/dashboard', '/onboarding');
     if (redirected !== pathname) {
       const url = new URL(request.url);

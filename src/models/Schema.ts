@@ -68,7 +68,8 @@ export const todoSchema = mysqlTable('todo', {
 // Onboarding Tables
 export const organizationsSchema = mysqlTable('organizations', {
   id: int('id').primaryKey().autoincrement(),
-  userId: varchar('user_id', { length: 255 }).notNull(), // Clerk user ID
+  clerkOrgId: varchar('clerk_org_id', { length: 255 }), // Clerk Organization ID for multi-tenant support
+  userId: varchar('user_id', { length: 255 }).notNull(), // Clerk user ID of the original creator
   businessType: varchar('business_type', { length: 20 }), // 'individual' or 'company'
   businessName: varchar('business_name', { length: 255 }).notNull(),
   firstName: varchar('first_name', { length: 100 }), // For individuals
@@ -95,7 +96,26 @@ export const organizationsSchema = mysqlTable('organizations', {
     .defaultNow()
     .$onUpdate(() => new Date())
     .notNull(),
-});
+}, (table) => ({
+  clerkOrgIdIdx: uniqueIndex('clerk_org_id_idx').on(table.clerkOrgId),
+}));
+
+// Organization Members - Track which users belong to which organizations
+export const organizationMembersSchema = mysqlTable('organization_members', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  clerkUserId: varchar('clerk_user_id', { length: 255 }).notNull(), // Clerk user ID
+  role: varchar('role', { length: 50 }).default('member').notNull(), // 'owner', 'admin', 'member'
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => ({
+  uniqueMemberOrg: uniqueIndex('unique_member_org').on(table.organizationId, table.clerkUserId),
+  orgIdx: index('org_members_org_idx').on(table.organizationId),
+  userIdx: index('org_members_user_idx').on(table.clerkUserId),
+}));
 
 export const servicesSchema = mysqlTable('services', {
   id: int('id').primaryKey().autoincrement(),

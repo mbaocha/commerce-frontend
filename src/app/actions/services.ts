@@ -1,30 +1,14 @@
 'use server';
 
-import { auth } from '@clerk/nextjs/server';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { appointmentsSchema, organizationsSchema, servicesSchema } from '@/models/Schema';
+import { appointmentsSchema, servicesSchema } from '@/models/Schema';
+import { getOrganization } from '@/utils/organization';
 
 export async function saveServices(services: any[]) {
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      console.error('No userId found - user not authenticated');
-      throw new Error('Unauthorized');
-    }
-
-    // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
-
-    if (!organization) {
-      console.error('No organization found for userId:', userId);
-      throw new Error('Organization not found');
-    }
+    const organization = await getOrganization();
 
     // Get existing services
     const existingServices = await db
@@ -129,26 +113,8 @@ export async function saveServices(services: any[]) {
 
 export async function loadServices() {
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      throw new Error('Unauthorized');
-    }
-
-    // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
-
-    if (!organization) {
-      console.warn('[services.load] No organization for userId=', userId);
-      return {
-        success: true,
-        data: []
-      };
-    }
-
+    // Get organization
+    const organization = await getOrganization();
     console.log('[services.load] orgId=', organization.id);
     const services = await db
       .select()

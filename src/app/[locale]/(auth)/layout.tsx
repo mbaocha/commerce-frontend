@@ -1,7 +1,11 @@
 import { enUS, frFR } from '@clerk/localizations';
-import { ClerkProvider } from '@clerk/nextjs';
 
 import { AppConfig } from '@/utils/AppConfig';
+
+import { ClerkProviderWrapper } from './ClerkProviderWrapper';
+
+// Disable static generation for this layout to prevent SSR issues with Clerk
+export const dynamic = 'force-dynamic';
 
 export default async function AuthLayout(props: {
   children: React.ReactNode;
@@ -26,8 +30,7 @@ export default async function AuthLayout(props: {
   }
 
   return (
-    <ClerkProvider
-      // PRO: Dark mode support for Clerk
+    <ClerkProviderWrapper
       localization={clerkLocale}
       signInUrl={signInUrl}
       signUpUrl={signUpUrl}
@@ -36,6 +39,6 @@ export default async function AuthLayout(props: {
       afterSignOutUrl={afterSignOutUrl}
     >
       {props.children}
-    </ClerkProvider>
+    </ClerkProviderWrapper>
   );
 }

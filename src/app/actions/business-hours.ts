@@ -1,28 +1,14 @@
 'use server';
 
-import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { organizationsSchema, businessHoursSchema } from '@/models/Schema';
+import { businessHoursSchema } from '@/models/Schema';
+import { getOrganization } from '@/utils/organization';
 
 export async function saveBusinessHours(businessHours: any[]) {
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      throw new Error('Unauthorized');
-    }
-
-    // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
-
-    if (!organization) {
-      throw new Error('Organization not found');
-    }
+    const organization = await getOrganization();
 
     // Delete existing business hours
     await db
@@ -57,24 +43,7 @@ export async function saveBusinessHours(businessHours: any[]) {
 
 export async function loadBusinessHours() {
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      throw new Error('Unauthorized');
-    }
-
-    // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
-
-    if (!organization) {
-      return {
-        success: true,
-        data: []
-      };
-    }
+    const organization = await getOrganization();
 
     const businessHours = await db
       .select()

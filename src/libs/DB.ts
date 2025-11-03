@@ -62,6 +62,7 @@ try {
   const migrationFiles = [
     '0000_init.sql',
     '0002_adorable_spectrum.sql', // New tables: customers, appointments, appointment_payments, appointment_cancellations
+    '0003_aromatic_quicksilver.sql', // Add clerk_org_id and organization_members for multi-tenancy
   ];
   
   for (const migrationFile of migrationFiles) {

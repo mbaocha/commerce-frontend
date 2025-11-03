@@ -1,6 +1,5 @@
 'use server';
 
-import { auth } from '@clerk/nextjs/server';
 import { eq, and, gte, lte, sql, desc, or } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
@@ -13,25 +12,7 @@ import {
   appointmentPaymentsSchema,
   appointmentCancellationsSchema,
 } from '@/models/Schema';
-
-async function getOrganization() {
-  const { userId } = await auth();
-  if (!userId) {
-    throw new Error('Unauthorized');
-  }
-
-  const [organization] = await db
-    .select()
-    .from(organizationsSchema)
-    .where(eq(organizationsSchema.userId, userId))
-    .limit(1);
-
-  if (!organization) {
-    throw new Error('Organization not found');
-  }
-
-  return organization;
-}
+import { getOrganization } from '@/utils/organization';
 
 export async function getDashboardData() {
   try {

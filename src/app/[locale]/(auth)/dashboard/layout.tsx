@@ -37,11 +37,11 @@ export default async function DashboardLayout(props: {
               },
               // PRO: Link to the /dashboard/todos page
               {
-                href: '/onboarding/organization-profile/organization-members',
+                href: '/dashboard/organization-profile/organization-members',
                 label: t('members'),
               },
               {
-                href: '/onboarding/organization-profile',
+                href: '/dashboard/organization-profile',
                 label: t('settings'),
               },
               // PRO: Link to the /dashboard/billing page
