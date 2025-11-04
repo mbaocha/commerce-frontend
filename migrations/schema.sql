@@ -250,3 +250,45 @@ CREATE TABLE IF NOT EXISTS `subscription_cancellations` (
   INDEX `org_idx` (`organization_id`),
   UNIQUE KEY `org_sub_unique` (`organization_id`, `stripe_subscription_id`)
 );
+
+CREATE TABLE IF NOT EXISTS `room_types` (
+  `id` INT NOT NULL AUTO_INCREMENT,
+  `organization_id` INT NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `category` VARCHAR(50) NULL,
+  `description` TEXT NULL,
+  `price_per_night` DECIMAL(10,2) NOT NULL,
+  `currency` VARCHAR(3) NOT NULL,
+  `max_guests` INT NOT NULL,
+  `inventory_count` INT NOT NULL,
+  `min_stay_nights` INT DEFAULT 1,
+  `max_stay_nights` INT NULL,
+  `images_json` TEXT NULL,
+  `is_active` BOOLEAN NOT NULL DEFAULT TRUE,
+  `extra_bed_allowed` INT NOT NULL DEFAULT 0,
+  `extra_bed_fee` DECIMAL(10,2) NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `room_types_organization_idx` (`organization_id`),
+  CONSTRAINT `room_types_org_fk`
+    FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`)
+    ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ============================================================================
+-- HOTEL AVAILABILITY TABLE
+-- JSON rules for hospitality (check-in/out, booking limits, blackout, policies)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS `hotel_availability` (
+  `id` INT NOT NULL AUTO_INCREMENT,
+  `organization_id` INT NOT NULL,
+  `rules_json` TEXT NOT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `hotel_availability_org_unique` (`organization_id`),
+  CONSTRAINT `hotel_availability_org_fk`
+    FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

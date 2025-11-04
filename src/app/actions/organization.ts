@@ -96,6 +96,11 @@ export async function saveOrganization(formData: FormData) {
     
     // Normalize country: treat empty string as null, so we can preserve existing value
     const normalizedCountry = (country && country.trim() !== '') ? country : null;
+    const normalizedBusinessCategory = (businessCategory && businessCategory.trim() !== '') ? businessCategory : null;
+
+    // Debug logs for category investigation
+    console.log('[saveOrganization] Incoming businessCategory:', businessCategory);
+    console.log('[saveOrganization] Normalized businessCategory:', normalizedBusinessCategory);
 
     /* debug: received org data */
     /*
@@ -158,11 +163,14 @@ export async function saveOrganization(formData: FormData) {
       console.log('[saveOrganization] Normalized country from form:', normalizedCountry);
       console.log('[saveOrganization] Final country to save:', finalCountry);
       
-      // Update existing organization
-      const whereClause = orgId 
-        ? eq(organizationsSchema.clerkOrgId, orgId)
-        : eq(organizationsSchema.userId, userId);
+      // Update existing organization — always target by numeric primary key for reliability
+      const targetOrgId = existingOrg[0].id as number;
+      const whereById = eq(organizationsSchema.id, targetOrgId);
       
+      const categoryToPersist = normalizedBusinessCategory ?? existingOrg[0].businessCategory ?? '';
+      console.log('[saveOrganization] Existing org businessCategory:', existingOrg[0].businessCategory);
+      console.log('[saveOrganization] Category to persist (update):', categoryToPersist);
+
       await db
         .update(organizationsSchema)
         .set({
@@ -170,16 +178,22 @@ export async function saveOrganization(formData: FormData) {
           businessName: clearedBusinessName,
           firstName: clearedFirstName,
           lastName: clearedLastName,
-          businessCategory,
+          businessCategory: categoryToPersist,
           businessAddress,
           businessPhone,
           businessAbout,
           country: finalCountry,
           updatedAt: new Date(),
         })
-        .where(whereClause);
+        .where(whereById);
 
-      // updated org
+      // Verify persisted value
+      const [postUpdate] = await db
+        .select()
+        .from(organizationsSchema)
+        .where(whereById)
+        .limit(1);
+      console.log('[saveOrganization] Post-update businessCategory in DB:', postUpdate?.businessCategory);
 
       // Check if this existing user needs default data initialization
       if (existingOrg.length > 0 && existingOrg[0]) {
@@ -193,6 +207,9 @@ export async function saveOrganization(formData: FormData) {
       // Create new organization - use provided country or default to GB
       const finalCountry = normalizedCountry || 'GB';
       
+      const categoryToInsert = normalizedBusinessCategory || '';
+      console.log('[saveOrganization] Category to persist (insert):', categoryToInsert);
+
       await db
         .insert(organizationsSchema)
         .values({
@@ -202,7 +219,7 @@ export async function saveOrganization(formData: FormData) {
           businessName: clearedBusinessName,
           firstName: clearedFirstName,
           lastName: clearedLastName,
-          businessCategory,
+          businessCategory: categoryToInsert,
           businessAddress,
           businessPhone,
           businessAbout,
@@ -240,6 +257,8 @@ export async function saveOrganization(formData: FormData) {
     const finalCountry = (existingOrg.length > 0 && existingOrg[0])
       ? (normalizedCountry || existingOrg[0].country || 'GB')
       : (normalizedCountry || 'GB');
+    // Fetch final org to return accurate category
+    const finalOrg = await getOrganization();
     
     return {
       success: true,
@@ -249,7 +268,7 @@ export async function saveOrganization(formData: FormData) {
         businessName: clearedBusinessName,
         firstName: clearedFirstName,
         lastName: clearedLastName,
-        businessCategory,
+        businessCategory: finalOrg?.businessCategory || businessCategory,
         businessAddress,
         businessPhone,
         businessAbout,

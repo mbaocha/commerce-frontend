@@ -31,7 +31,23 @@ export default function ServicesForm(props: ServicesFormProps) {
   const [success, setSuccess] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
-  const [userCountry, setUserCountry] = useState<string>('GB');
+  // Track if country has been loaded to prevent flicker
+  const countryLoadedRef = useRef(false);
+  const [userCountry, setUserCountry] = useState<string>(() => {
+    // Try to get country from cache first to prevent flicker
+    if (mode === 'settings' && typeof window !== 'undefined') {
+      try {
+        const cachedCountry = sessionStorage.getItem('services_form_country');
+        if (cachedCountry) {
+          countryLoadedRef.current = true;
+          return cachedCountry;
+        }
+      } catch (e) {
+        // Ignore cache errors
+      }
+    }
+    return 'GB';
+  });
   const [form, setForm] = useState<Service>({
     name: '',
     role: '',
@@ -59,16 +75,36 @@ export default function ServicesForm(props: ServicesFormProps) {
     console.log('[ServicesForm] mount initialServices len=', Array.isArray(initialServices) ? initialServices.length : 'undefined', 'mode=', mode);
     let cancelled = false;
     async function load() {
-      // Load user's country only if not provided as prop
-      if (!countryProp) {
+      // Load user's country only if not provided as prop and not already loaded from cache
+      if (!countryProp && !countryLoadedRef.current) {
         try {
           const orgMod = await import('@/app/actions/organization');
           const orgResult = await orgMod.loadOrganization();
           if (!cancelled && orgResult?.success && orgResult.data?.country) {
             setUserCountry(orgResult.data.country);
+            countryLoadedRef.current = true;
+            // Cache country to prevent flicker on next mount
+            if (mode === 'settings' && typeof window !== 'undefined') {
+              try {
+                sessionStorage.setItem('services_form_country', orgResult.data.country);
+              } catch (e) {
+                // Ignore cache errors
+              }
+            }
           }
         } catch (e) {
           console.error('Error loading organization country:', e);
+        }
+      } else if (countryProp) {
+        // If country prop is provided, use it and cache it
+        setUserCountry(countryProp);
+        countryLoadedRef.current = true;
+        if (mode === 'settings' && typeof window !== 'undefined') {
+          try {
+            sessionStorage.setItem('services_form_country', countryProp);
+          } catch (e) {
+            // Ignore cache errors
+          }
         }
       }
       

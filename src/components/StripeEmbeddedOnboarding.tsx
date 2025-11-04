@@ -32,6 +32,8 @@ export default function StripeEmbeddedOnboarding({
   const containerRef = useRef<HTMLDivElement>(null);
   // Completion flag that survives remounts and prevents duplicate calls
   const completionHandledRef = useRef(false);
+  // Timeout ID for polling - accessible in cleanup
+  const pollTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_ENV !== 'production';
 
   // Centralized function to hide container and handle completion
@@ -43,6 +45,17 @@ export default function StripeEmbeddedOnboarding({
     }
     
     completionHandledRef.current = true;
+    
+    // Stop polling immediately
+    if (pollTimeoutRef.current) {
+      clearTimeout(pollTimeoutRef.current);
+      pollTimeoutRef.current = null;
+    }
+    // Clean up global poller flag
+    if (typeof window !== 'undefined' && accountId) {
+      const globalPollKey = `stripe_poll_${accountId}`;
+      delete (window as any)[globalPollKey];
+    }
     
     // Aggressively hide container immediately (synchronous DOM manipulation)
     if (containerRef.current) {
@@ -360,10 +373,28 @@ export default function StripeEmbeddedOnboarding({
              * Last verified working: 2025-10-31
              */
             let statusPollCount = 0;
-            const maxStatusPolls = 240; // ~2 minutes at 500ms interval
+            const maxStatusPolls = 60; // ~2 minutes at 2000ms interval
+            const pollInterval = 2000; // 2 seconds instead of 500ms
+
+            // Global singleton to prevent multiple pollers for the same account
+            const globalPollKey = `stripe_poll_${accountId || 'unknown'}`;
+            if (typeof window !== 'undefined' && (window as any)[globalPollKey]) {
+              if (DEBUG) console.log('🛑 Polling already active for this account, skipping duplicate');
+              return;
+            }
+            if (typeof window !== 'undefined') {
+              (window as any)[globalPollKey] = true;
+            }
 
             const stopStatusPolling = () => {
               statusPollingStopped = true;
+              if (pollTimeoutRef.current) {
+                clearTimeout(pollTimeoutRef.current);
+                pollTimeoutRef.current = null;
+              }
+              if (typeof window !== 'undefined') {
+                delete (window as any)[globalPollKey];
+              }
             };
 
             const pollServerStatus = async () => {
@@ -372,6 +403,7 @@ export default function StripeEmbeddedOnboarding({
                 if (DEBUG && completionHandledRef.current) {
                   console.log('🛑 Server polling stopped - completion already handled');
                 }
+                stopStatusPolling();
                 return;
               }
               
@@ -380,7 +412,9 @@ export default function StripeEmbeddedOnboarding({
                 if (!accountId) {
                   // No account ID yet, continue polling (account might be created soon)
                   if (statusPollCount < maxStatusPolls) {
-                    setTimeout(pollServerStatus, 500);
+                    pollTimeoutRef.current = setTimeout(pollServerStatus, pollInterval);
+                  } else {
+                    stopStatusPolling();
                   }
                   return;
                 }
@@ -416,9 +450,12 @@ export default function StripeEmbeddedOnboarding({
               } finally {
                 // Continue polling unless stopped or completion handled
                 if (!statusPollingStopped && !completionHandledRef.current && statusPollCount < maxStatusPolls) {
-                  setTimeout(pollServerStatus, 500);
-                } else if (statusPollCount >= maxStatusPolls) {
-                  if (DEBUG) console.log('⚠️ Server-side status polling timeout after', maxStatusPolls, 'checks');
+                  pollTimeoutRef.current = setTimeout(pollServerStatus, pollInterval);
+                } else {
+                  stopStatusPolling();
+                  if (statusPollCount >= maxStatusPolls) {
+                    if (DEBUG) console.log('⚠️ Server-side status polling timeout after', maxStatusPolls, 'checks');
+                  }
                 }
               }
             };
@@ -463,6 +500,17 @@ export default function StripeEmbeddedOnboarding({
 
     return () => {
       isMounted = false;
+      statusPollingStopped = true;
+      // Clear polling timeout on unmount
+      if (pollTimeoutRef.current) {
+        clearTimeout(pollTimeoutRef.current);
+        pollTimeoutRef.current = null;
+      }
+      // Clean up global poller flag
+      if (typeof window !== 'undefined' && accountId) {
+        const globalPollKey = `stripe_poll_${accountId}`;
+        delete (window as any)[globalPollKey];
+      }
       // Don't reset completionHandledRef here - it should persist across remounts
       // to prevent duplicate completion handling
     };

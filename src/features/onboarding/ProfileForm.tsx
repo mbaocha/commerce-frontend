@@ -46,25 +46,34 @@ export default function ProfileForm(props: ProfileFormProps) {
   const cacheTimestampKey = 'profile_form_timestamp';
   const cacheTTL = 30000; // 30 seconds
   const hasLoadedRef = useRef(false);
+  const lastInitialSerializedRef = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     async function load() {
       if (initialData !== undefined) {
-        // Only update if the data actually changed to avoid unnecessary resets
-        setFormData(prev => {
-          // Compare key fields to see if update is needed
-          const hasChanged = 
-            prev.businessType !== initialData.businessType ||
-            prev.businessName !== initialData.businessName ||
-            prev.country !== initialData.country;
-          
-          if (hasChanged) {
-            console.log('[ProfileForm] Updating formData from initialData, country:', initialData.country);
-            return initialData;
-          }
-          return prev;
-        });
+        // Serialize and compare to avoid infinite loops from changed object identity
+        const serialized = JSON.stringify(initialData);
+        if (lastInitialSerializedRef.current !== serialized) {
+          lastInitialSerializedRef.current = serialized;
+          // Only update if values differ
+          setFormData(prev => {
+            const hasChanged =
+              prev.businessType !== initialData.businessType ||
+              prev.businessName !== initialData.businessName ||
+              prev.firstName !== (initialData.firstName || '') ||
+              prev.lastName !== (initialData.lastName || '') ||
+              prev.businessCategory !== initialData.businessCategory ||
+              prev.businessPhone !== initialData.businessPhone ||
+              prev.businessAbout !== initialData.businessAbout ||
+              prev.country !== initialData.country;
+            if (hasChanged) {
+              console.log('[ProfileForm] Updating formData from initialData, country:', initialData.country);
+              return initialData as ProfileFormData;
+            }
+            return prev;
+          });
+        }
         hasLoadedRef.current = true;
         return;
       }
@@ -310,6 +319,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               <option value="">Select Category</option>
               <option value="Healthcare">Healthcare</option>
               <option value="Beauty & Wellness">Beauty & Wellness</option>
+              <option value="Hospitality & Accommodation">Hospitality & Accommodation</option>
               <option value="Professional Services">Professional Services</option>
               <option value="Education & Training">Education & Training</option>
               <option value="Consulting">Consulting</option>

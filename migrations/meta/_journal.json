@@ -29,6 +29,13 @@
       "when": 1762108034896,
       "tag": "0003_aromatic_quicksilver",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1762152904269,
+      "tag": "0004_deep_star_brand",
+      "breakpoints": true
     }
   ]
 }

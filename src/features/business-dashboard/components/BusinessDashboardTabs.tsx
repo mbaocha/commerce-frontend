@@ -1,5 +1,5 @@
 'use client';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type {
   Appointment,
   ReportsFilter,
@@ -14,6 +14,8 @@ import ProfileForm from '@/features/onboarding/ProfileForm';
 import AvailabilitySettingsForm from '@/features/onboarding/AvailabilitySettingsForm';
 import PaymentMethodsForm from '@/features/onboarding/PaymentMethodsForm';
 import FAQsForm from '@/features/onboarding/FAQsForm';
+import RoomTypeForm from '@/features/onboarding/RoomTypeForm';
+import HotelAvailabilityForm from '@/features/onboarding/HotelAvailabilityForm';
 
 export function BusinessDashboardTabs(props: {
   activeSection: 'dashboard' | 'payments' | 'reports' | 'settings';
@@ -123,6 +125,36 @@ export function BusinessDashboardTabs(props: {
     reportsLoading = false,
     reportsSummary,
   } = props;
+
+  // Load business category to determine which forms to show
+  const [businessCategory, setBusinessCategory] = useState<string | null>(null);
+  const [isLoadingCategory, setIsLoadingCategory] = useState(true);
+
+  useEffect(() => {
+    const loadBusinessCategory = async () => {
+      try {
+        const { loadOrganization } = await import('@/app/actions/organization');
+        const result = await loadOrganization();
+        if (result.success && result.data?.businessCategory) {
+          setBusinessCategory(result.data.businessCategory);
+          console.log('[BusinessDashboardTabs] Loaded business category:', result.data.businessCategory);
+        }
+      } catch (error) {
+        console.error('Error loading business category:', error);
+      } finally {
+        setIsLoadingCategory(false);
+      }
+    };
+
+    loadBusinessCategory();
+  }, []);
+
+  // Check if business category is hospitality/accommodation related
+  // Handles variations: "Hospitality & Accommodation", "hospitality", "Accommodation", etc.
+  const isHospitality = businessCategory 
+    ? businessCategory.toLowerCase().includes('hospitality') || 
+      businessCategory.toLowerCase().includes('accommodation')
+    : false;
 
   const LineChart = ({ data, height = 240 }: { data: number[]; height?: number }) => {
     const width = 800;
@@ -704,24 +736,38 @@ export function BusinessDashboardTabs(props: {
           </nav>
         </div>
         <div className="flex-1 bg-card border border-border rounded-lg p-6">
-          {/* Keep all forms mounted to avoid reloading on tab switch */}
-          <>
-            <div className={activeSettingsTab === 'profile' ? '' : 'hidden'}>
-              <ProfileForm mode="settings" />
+          {/* Keep all forms mounted to preserve state, but only show the active tab */}
+          {isLoadingCategory ? (
+            <div className="text-center py-8">
+              <p className="text-muted-foreground">Loading...</p>
             </div>
-            <div className={activeSettingsTab === 'services' ? '' : 'hidden'}>
-              <ServicesForm mode="settings" />
-            </div>
-            <div className={activeSettingsTab === 'availability' ? '' : 'hidden'}>
-              <AvailabilitySettingsForm mode="settings" />
-            </div>
-            <div className={activeSettingsTab === 'payment-methods' ? '' : 'hidden'}>
-              <PaymentMethodsForm mode="settings" />
-            </div>
-            <div className={activeSettingsTab === 'faqs' ? '' : 'hidden'}>
-              <FAQsForm mode="settings" />
-            </div>
-          </>
+          ) : (
+            <>
+              <div className={activeSettingsTab === 'profile' ? '' : 'hidden'}>
+                <ProfileForm mode="settings" />
+              </div>
+              <div className={activeSettingsTab === 'services' ? '' : 'hidden'}>
+                {isHospitality ? (
+                  <RoomTypeForm mode="settings" />
+                ) : (
+                  <ServicesForm mode="settings" />
+                )}
+              </div>
+              <div className={activeSettingsTab === 'availability' ? '' : 'hidden'}>
+                {isHospitality ? (
+                  <HotelAvailabilityForm mode="settings" />
+                ) : (
+                  <AvailabilitySettingsForm mode="settings" />
+                )}
+              </div>
+              <div className={activeSettingsTab === 'payment-methods' ? '' : 'hidden'}>
+                <PaymentMethodsForm mode="settings" />
+              </div>
+              <div className={activeSettingsTab === 'faqs' ? '' : 'hidden'}>
+                <FAQsForm mode="settings" />
+              </div>
+            </>
+          )}
         </div>
       </div>
     </>

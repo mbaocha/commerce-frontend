@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { getCurrencyFromCountry, getPlanPriceConfig, formatPrice } from '@/utils/currency';
 import { type PlanId, getPlanConfig, getEnabledPlanIds } from '@/config/plans';
 
@@ -256,20 +256,59 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
   const [userCountry, setUserCountry] = useState<string>('GB');
   const userCurrency = getCurrencyFromCountry(userCountry);
 
+  // Track if we've loaded data to prevent duplicate loads
+  const hasLoadedRef = useRef(false);
+  const cacheKey = 'payment_methods_form_data';
+  const cacheTimestampKey = 'payment_methods_form_timestamp';
+  const cacheTTL = 30000; // 30 seconds
+
   useEffect(() => {
+    let cancelled = false;
     async function loadCurrentPlan() {
       if (mode === 'onboarding') {
         // Load country for onboarding mode
         try {
           const { loadOrganization } = await import('@/app/actions/organization');
           const result = await loadOrganization();
-          if (result?.success && result.data?.country) {
+          if (!cancelled && result?.success && result.data?.country) {
             setUserCountry(result.data.country);
           }
         } catch (error) {
           console.error('Error loading organization country:', error);
         }
         return;
+      }
+      
+      // Settings mode: prevent duplicate loads
+      if (hasLoadedRef.current) {
+        return;
+      }
+
+      // Check cache first (only in settings mode)
+      if (mode === 'settings' && typeof window !== 'undefined') {
+        const cachedData = sessionStorage.getItem(cacheKey);
+        const cachedTimestamp = sessionStorage.getItem(cacheTimestampKey);
+        
+        if (cachedData && cachedTimestamp) {
+          const age = Date.now() - parseInt(cachedTimestamp, 10);
+          if (age < cacheTTL && !cancelled) {
+            try {
+              const parsed = JSON.parse(cachedData);
+              if (parsed.currentPlan && getEnabledPlanIds().includes(parsed.currentPlan as PlanId)) {
+                setCurrentPlan(parsed.currentPlan);
+                setSelectedPlan(parsed.currentPlan);
+              }
+              if (parsed.userCountry) {
+                setUserCountry(parsed.userCountry);
+              }
+              hasLoadedRef.current = true;
+              console.log('[PaymentMethodsForm] using cached data');
+              return; // Skip API call
+            } catch (e) {
+              console.error('Error parsing cached payment data:', e);
+            }
+          }
+        }
       }
       
       // Settings mode: load current plan and country
@@ -279,22 +318,42 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
           import('@/app/actions/organization').then(m => m.loadOrganization())
         ]);
         
-        if (paymentsResult.success && paymentsResult.data) {
-          const plan = paymentsResult.data.plan as Plan | undefined;
-          if (plan && getEnabledPlanIds().includes(plan as PlanId)) {
-            setCurrentPlan(plan);
-            setSelectedPlan(plan);
+        if (!cancelled) {
+          if (paymentsResult.success && paymentsResult.data) {
+            const plan = paymentsResult.data.plan as Plan | undefined;
+            if (plan && getEnabledPlanIds().includes(plan as PlanId)) {
+              setCurrentPlan(plan);
+              setSelectedPlan(plan);
+            }
+          }
+          
+          if (orgResult?.success && orgResult.data?.country) {
+            setUserCountry(orgResult.data.country);
+          }
+
+          hasLoadedRef.current = true;
+
+          // Cache the data
+          if (mode === 'settings' && typeof window !== 'undefined') {
+            try {
+              sessionStorage.setItem(cacheKey, JSON.stringify({
+                currentPlan: paymentsResult.success && paymentsResult.data ? paymentsResult.data.plan : null,
+                userCountry: orgResult?.success && orgResult.data?.country ? orgResult.data.country : null,
+              }));
+              sessionStorage.setItem(cacheTimestampKey, Date.now().toString());
+            } catch (e) {
+              console.error('Error caching payment data:', e);
+            }
           }
         }
-        
-        if (orgResult?.success && orgResult.data?.country) {
-          setUserCountry(orgResult.data.country);
-        }
       } catch (error) {
-        console.error('Error loading current plan or country:', error);
+        if (!cancelled) {
+          console.error('Error loading current plan or country:', error);
+        }
       }
     }
     loadCurrentPlan();
+    return () => { cancelled = true; };
   }, [mode]);
 
   const createCheckoutSession = async (plan: Plan) => {

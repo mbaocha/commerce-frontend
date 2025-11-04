@@ -1,19 +1,22 @@
+'use server';
+
 import Stripe from 'stripe';
 import { NextRequest, NextResponse } from 'next/server';
+import { eq } from 'drizzle-orm';
 import { db } from '@/libs/DB';
 import { organizationsSchema, paymentSettingsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
-import { eq } from 'drizzle-orm';
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2024-06-20' });
 const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET!;
 
 export async function POST(req: NextRequest) {
   const body = await req.text();
-  const signature = req.headers.get('stripe-signature')!;
+  const signature = req.headers.get('stripe-signature');
 
   let event: Stripe.Event;
 
   try {
+    if (!signature) throw new Error('Missing stripe-signature header');
     event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
   } catch (err) {
     console.error('Webhook signature verification failed:', err);
@@ -22,6 +25,25 @@ export async function POST(req: NextRequest) {
 
   try {
     switch (event.type) {
+      case 'account.updated': {
+        const account = event.data.object as Stripe.Account;
+        const connectId = account.id;
+        const detailsSubmitted = !!account.details_submitted;
+        const chargesEnabled = !!account.charges_enabled;
+        if (detailsSubmitted || chargesEnabled) {
+          await db
+            .update(organizationsSchema)
+            .set({
+              stripeConnectAccountId: connectId,
+              stripeConnectAccountStatus: chargesEnabled ? 'active' : 'pending',
+              currentOnboardingStep: 'success' as any,
+              onboardingCompletedAt: new Date(),
+              updatedAt: new Date(),
+            } as any)
+            .where(eq(organizationsSchema.stripeConnectAccountId, connectId));
+        }
+        break;
+      }
       case 'checkout.session.completed': {
         const session = event.data.object as Stripe.Checkout.Session;
         console.log('Checkout session completed:', session.id);
@@ -44,7 +66,7 @@ export async function POST(req: NextRequest) {
               .set({
                 stripeCustomerId: customerId,
                 stripeSubscriptionId: subscription.id,
-                stripeSubscriptionPriceId: subscription.items.data[0].price.id,
+                stripeSubscriptionPriceId: subscription.items.data[0]?.price?.id || '',
                 stripeSubscriptionStatus: subscription.status,
                 stripeSubscriptionCurrentPeriodEnd: subscription.current_period_end,
                 updatedAt: new Date(),
@@ -62,7 +84,7 @@ export async function POST(req: NextRequest) {
               .set({
                 stripeCustomerId: customerId,
                 stripeSubscriptionId: subscription.id,
-                stripeSubscriptionPriceId: subscription.items.data[0].price.id,
+                stripeSubscriptionPriceId: subscription.items.data[0]?.price?.id || '',
                 stripeSubscriptionStatus: subscription.status,
                 stripeSubscriptionCurrentPeriodEnd: subscription.current_period_end,
                 updatedAt: new Date(),

@@ -422,3 +422,47 @@ export const appointmentCancellationsSchema = mysqlTable('appointment_cancellati
     cancelledAtIdx: index('appointment_cancellations_date_idx').on(table.cancelledAt),
   };
 });
+
+// Room Types - For hospitality businesses (hotels, guesthouses, etc.)
+export const roomTypesSchema = mysqlTable('room_types', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  name: varchar('name', { length: 255 }).notNull(),
+  category: varchar('category', { length: 50 }), // 'Single', 'Double', 'Family', 'Apartment', 'Suite'
+  description: text('description'),
+  pricePerNight: decimal('price_per_night', { precision: 10, scale: 2 }).notNull(),
+  currency: varchar('currency', { length: 3 }).notNull(), // ISO currency code (derived from org.country)
+  maxGuests: int('max_guests').notNull(),
+  inventoryCount: int('inventory_count').notNull(),
+  minStayNights: int('min_stay_nights').default(1),
+  maxStayNights: int('max_stay_nights'),
+  imagesJson: text('images_json'), // JSON.stringify(string[]) - array of image URLs
+  isActive: boolean('is_active').default(true).notNull(),
+  extraBedAllowed: int('extra_bed_allowed').default(0).notNull(),
+  extraBedFee: decimal('extra_bed_fee', { precision: 10, scale: 2 }),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    organizationIdx: index('room_types_organization_idx').on(table.organizationId),
+  };
+});
+
+// Hotel Availability - JSON rules for hospitality availability & booking policies
+export const hotelAvailabilitySchema = mysqlTable('hotel_availability', {
+  id: int('id').primaryKey().autoincrement(),
+  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  rulesJson: text('rules_json').notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => {
+  return {
+    organizationUnique: uniqueIndex('hotel_availability_org_unique').on(table.organizationId),
+  };
+});

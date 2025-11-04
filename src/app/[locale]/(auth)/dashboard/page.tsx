@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import OnboardFlow from '@/features/onboarding/OnboardFlow';
 import { defaultConfig } from '@/config/defaults';
@@ -162,9 +162,60 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   // Reusable onboarding forms (shared with settings)
   const ProfileForm = require('@/features/onboarding/ProfileForm').default;
   const ServicesForm = require('@/features/onboarding/ServicesForm').default;
+  const RoomTypeForm = require('@/features/onboarding/RoomTypeForm').default;
   const AvailabilitySettingsForm = require('@/features/onboarding/AvailabilitySettingsForm').default;
+  const HotelAvailabilityForm = require('@/features/onboarding/HotelAvailabilityForm').default;
+  const [triggerHotelSave, setTriggerHotelSave] = useState<null | (() => void)>(null);
+  const registerHotelSave = useCallback((fn: () => void) => setTriggerHotelSave(() => fn), []);
+  const [hotelAvailability, setHotelAvailability] = useState<any | null>(null);
+  // Prevents rendering Stripe iframe until we pre-check completion
+  const [stripePrechecked, setStripePrechecked] = useState(false);
   const FAQsForm = require('@/features/onboarding/FAQsForm').default;
   const PaymentMethodsForm = require('@/features/onboarding/PaymentMethodsForm').default;
+  // Track hospitality room types in onboarding
+  const [roomTypes, setRoomTypes] = useState<any[]>([]);
+
+  // Load room types from DB when category is hospitality
+  useEffect(() => {
+    let cancelled = false;
+    async function loadRooms() {
+      if (formData.businessCategory !== 'Hospitality & Accommodation') return;
+      try {
+        const { loadRoomTypes } = await import('@/app/actions/room-types');
+        const res = await loadRoomTypes();
+        if (!cancelled && res?.success) {
+          setRoomTypes(res.data || []);
+        }
+      } catch (e) {
+        console.error('[onboarding] failed to load room types', e);
+      }
+    }
+    loadRooms();
+    return () => { cancelled = true; };
+  }, [formData.businessCategory]);
+
+  // Load hotel availability JSON (always try; logs explain skips)
+  useEffect(() => {
+    let cancelled = false;
+    async function loadAvail() {
+      try {
+        const category = formData.businessCategory;
+        console.log('[availability.load] current businessCategory:', category);
+        const { loadHotelAvailability } = await import('@/app/actions/hotel-availability');
+        const res = await loadHotelAvailability();
+        console.log('[availability.load] server response:', res);
+        if (!cancelled && res?.success) {
+          setHotelAvailability(res.data);
+        }
+      } catch (e) {
+        console.error('[onboarding] failed to load hotel availability', e);
+      }
+    }
+    loadAvail();
+    return () => { cancelled = true; };
+  }, [formData.businessCategory]);
+
+  
 
   const [services, setServices] = useState<Service[]>([
     { name: 'Haircut', role: 'Barber', price: '25', duration: '30', details: '', reservationFee: '25' },
@@ -664,6 +715,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     
     console.log(`saveOrganization: Starting save operation [${componentId.current}]`);
     console.log('saveOrganization: Current formData.country:', formData.country);
+    console.log('saveOrganization: Current formData.businessCategory:', formData.businessCategory);
     isSavingRef.current = true;
     try {
       setIsLoading(true);
@@ -672,17 +724,19 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       // Use a ref to get the latest formData value to avoid stale closure issues
       const currentFormData = formData;
       console.log('saveOrganization: Saving with country:', currentFormData.country || 'GB');
+      console.log('saveOrganization: Saving with businessCategory:', currentFormData.businessCategory);
       
       const formDataToSend = new FormData();
       formDataToSend.append('businessType', currentFormData.businessType);
       formDataToSend.append('businessName', currentFormData.businessName);
       formDataToSend.append('firstName', currentFormData.firstName || '');
       formDataToSend.append('lastName', currentFormData.lastName || '');
-      formDataToSend.append('businessCategory', currentFormData.businessCategory);
+      formDataToSend.append('businessCategory', currentFormData.businessCategory || '');
       formDataToSend.append('businessPhone', currentFormData.businessPhone);
       formDataToSend.append('businessAbout', currentFormData.businessAbout);
       formDataToSend.append('country', currentFormData.country || 'GB');
 
+      console.log('[saveOrganization] Sending businessCategory to server:', formDataToSend.get('businessCategory'));
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       const result = await saveOrgAction(formDataToSend);
       
@@ -733,16 +787,18 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       
       // First, ensure organization exists (in case user jumped directly to this step)
       console.log('saveServices: Ensuring organization exists first');
+      console.log('[saveServices] formData.businessCategory before save:', formData.businessCategory);
       const formDataToSend = new FormData();
       formDataToSend.append('businessType', formData.businessType);
       formDataToSend.append('businessName', formData.businessName);
       formDataToSend.append('firstName', formData.firstName || '');
       formDataToSend.append('lastName', formData.lastName || '');
-      formDataToSend.append('businessCategory', formData.businessCategory);
+      formDataToSend.append('businessCategory', formData.businessCategory || '');
       formDataToSend.append('businessPhone', formData.businessPhone);
       formDataToSend.append('businessAbout', formData.businessAbout);
       formDataToSend.append('country', formData.country || 'GB');
 
+      console.log('[saveServices] Sending businessCategory to server:', formDataToSend.get('businessCategory'));
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       const orgResult = await saveOrgAction(formDataToSend);
       console.log('saveServices: Organization save result:', orgResult);
@@ -1021,6 +1077,33 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     }
   }, [stripeAccountId, stripeClientSecret]);
 
+  // Pre-check Stripe status when entering onboard step; skip iframe if already complete
+  useEffect(() => {
+    (async () => {
+      if (currentStep !== 'onboard') return;
+      if (!stripeAccountId) { setStripePrechecked(true); return; }
+      try {
+        const res = await fetch('/api/stripe/embedded-onboarding', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accountId: stripeAccountId, country: 'GB' }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const done = !!data?.accountStatus?.details_submitted || !!data?.accountStatus?.charges_enabled;
+          if (done) {
+            await handleOnboardingComplete();
+            setStripePrechecked(false);
+            return;
+          }
+        }
+      } catch (e) {
+        console.error('[onboard precheck] failed to check Stripe status', e);
+      }
+      setStripePrechecked(true);
+    })();
+  }, [currentStep, stripeAccountId]);
+
   const handleOnboardingError = (error: string) => {
     console.error('Onboarding error:', error);
     alert(`Onboarding failed: ${error}`);
@@ -1092,8 +1175,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     const currentIndex = steps.findIndex(step => step.id === currentStep);
     const prev = steps[currentIndex - 1];
     if (!prev) return;
-    // Block going back past minAllowedIndex (locked to 'success' after payment)
-    if (currentIndex - 1 < minAllowedIndex) return;
+    // Only enforce minAllowedIndex when we're at/after onboard or success lock
+    const lockIndex = (currentStep === 'onboard' || currentStep === 'success') ? minAllowedIndex : 0;
+    if (currentIndex - 1 < lockIndex) return;
     setCurrentStep(prev.id);
   };
 
@@ -1629,7 +1713,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               businessAbout: formData.businessAbout,
               country: formData.country,
             }}
-            onChange={(data) => {
+            onChange={(data: any) => {
               // Update dashboard formData when ProfileForm changes
               console.log('[Dashboard] ProfileForm onChange called, country:', data.country);
               setFormData({
@@ -1788,6 +1872,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     <option value="">Select Category</option>
                     <option value="Healthcare">Healthcare</option>
                     <option value="Beauty & Wellness">Beauty & Wellness</option>
+                    <option value="Hospitality & Accommodation">Hospitality & Accommodation</option>
                     <option value="Professional Services">Professional Services</option>
                     <option value="Education & Training">Education & Training</option>
                     <option value="Consulting">Consulting</option>
@@ -1828,7 +1913,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             <div className="mt-6 flex items-center gap-3">
               <button
                 onClick={goToPrevStep}
-                disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || (serverOnboardingStep === 'onboard' || serverOnboardingStep === 'success')}
+                disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
                 className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Previous
@@ -1850,63 +1935,170 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           </section>
         )}
 
-        {/* Services Section (kept mounted) */}
+        {/* Services/Rooms Section (kept mounted) */}
         <section className={`content max-w-5xl ${currentStep === 'services' ? '' : 'hidden'}`}>
-          <ServicesForm
-            mode="onboarding"
-            country={formData.country}
-            onSubmit={async (services: any[]) => {
-              try {
-                setIsLoading(true);
-                setSaveStatus('saving');
-                const fd = new FormData();
-                fd.append('businessType', formData.businessType);
-                fd.append('businessName', formData.businessName);
-                fd.append('firstName', formData.firstName || '');
-                fd.append('lastName', formData.lastName || '');
-                fd.append('businessCategory', formData.businessCategory || '');
-                fd.append('businessPhone', formData.businessPhone || '');
-                fd.append('businessAbout', formData.businessAbout || '');
-                fd.append('country', formData.country || 'GB');
-                const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
-                const orgResult = await saveOrgAction(fd);
-                if (!orgResult.success) throw new Error(orgResult.error);
-                const { saveServices: saveServicesAction } = await import('@/app/actions/services');
-                const result = await saveServicesAction(services);
-                if (!result.success) throw new Error(result.error);
-                setSaveStatus('saved');
-                setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
-              } catch (e) {
-                console.error('Onboarding services save error:', e);
-                setSaveStatus('error');
-              } finally {
-                setIsLoading(false);
-              }
-            }}
-          />
-          {/* Bottom controls for Services Step (mirror Availability) */}
-          <div className="mt-6 flex items-center gap-3">
-              <button
-                onClick={goToPrevStep}
-                disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || (serverOnboardingStep === 'onboard' || serverOnboardingStep === 'success')}
-              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Previous
-            </button>
-            <button
-              onClick={saveServicesAndContinue}
-              disabled={isLoading}
-              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
-            >
-              {isLoading ? 'Saving...' : 'Save & Continue'}
-            </button>
-            {saveStatus === 'saved' && (
-              <div className="text-sm text-green-600">✅ Services saved successfully</div>
-            )}
-            {saveStatus === 'error' && (
-              <div className="text-sm text-red-600">❌ Error saving services</div>
-            )}
-          </div>
+          {formData.businessCategory === 'Hospitality & Accommodation' ? (
+            <>
+              <RoomTypeForm
+                mode="onboarding"
+                country={formData.country}
+                initialRooms={roomTypes}
+                onChange={(rows: any[]) => setRoomTypes(rows)}
+                onSubmit={async (rows: any[]) => {
+                  try {
+                    setIsLoading(true);
+                    setSaveStatus('saving');
+                    console.log('[RoomTypeForm onSubmit] formData.businessCategory:', formData.businessCategory);
+                    const fd = new FormData();
+                    fd.append('businessType', formData.businessType);
+                    fd.append('businessName', formData.businessName);
+                    fd.append('firstName', formData.firstName || '');
+                    fd.append('lastName', formData.lastName || '');
+                    fd.append('businessCategory', formData.businessCategory || '');
+                    fd.append('businessPhone', formData.businessPhone || '');
+                    fd.append('businessAbout', formData.businessAbout || '');
+                    fd.append('country', formData.country || 'GB');
+                    console.log('[RoomTypeForm onSubmit] Sending businessCategory to server:', fd.get('businessCategory'));
+                    const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+                    const orgResult = await saveOrgAction(fd);
+                    if (!orgResult.success) throw new Error(orgResult.error);
+                    const { saveRoomTypes: saveRoomTypesAction } = await import('@/app/actions/room-types');
+                    // Ensure currency is derived from country for each room
+                    const { getCurrencyFromCountry } = await import('@/utils/currency');
+                    const orgCurrency = getCurrencyFromCountry(formData.country || 'GB');
+                    const roomsWithCurrency = rows.map((r: any) => ({
+                      ...r,
+                      currency: r.currency || orgCurrency,
+                    }));
+                    const roomsResult = await saveRoomTypesAction(roomsWithCurrency);
+                    if (!roomsResult.success) throw new Error(roomsResult.error || 'Failed to save room types');
+                    setSaveStatus('saved');
+                    setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
+                  } catch (e) {
+                    console.error('Onboarding room types save error:', e);
+                    setSaveStatus('error');
+                  } finally {
+                    setIsLoading(false);
+                  }
+                }}
+              />
+              {/* Bottom controls for Rooms Step (mirror Services) */}
+              <div className="mt-6 flex items-center gap-3">
+                <button
+                  onClick={goToPrevStep}
+                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
+                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  Previous
+                </button>
+                <button
+                  onClick={async () => {
+                    try {
+                      setIsLoading(true);
+                      setSaveStatus('saving');
+                      const fd = new FormData();
+                      fd.append('businessType', formData.businessType);
+                      fd.append('businessName', formData.businessName);
+                      fd.append('firstName', formData.firstName || '');
+                      fd.append('lastName', formData.lastName || '');
+                      fd.append('businessCategory', formData.businessCategory || '');
+                      fd.append('businessPhone', formData.businessPhone || '');
+                      fd.append('businessAbout', formData.businessAbout || '');
+                      fd.append('country', formData.country || 'GB');
+                      const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+                      const orgResult = await saveOrgAction(fd);
+                      if (!orgResult.success) throw new Error(orgResult.error);
+                      const { saveRoomTypes: saveRoomTypesAction } = await import('@/app/actions/room-types');
+                      // Ensure currency is derived from country for each room
+                      const { getCurrencyFromCountry } = await import('@/utils/currency');
+                      const orgCurrency = getCurrencyFromCountry(formData.country || 'GB');
+                      const roomsWithCurrency = roomTypes.map((r: any) => ({
+                        ...r,
+                        currency: r.currency || orgCurrency,
+                      }));
+                      const roomsResult = await saveRoomTypesAction(roomsWithCurrency);
+                      if (!roomsResult.success) throw new Error(roomsResult.error || 'Failed to save room types');
+                      setSaveStatus('saved');
+                      setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
+                    } catch (e) {
+                      console.error('Onboarding room types save error:', e);
+                      setSaveStatus('error');
+                    } finally {
+                      setIsLoading(false);
+                    }
+                  }}
+                  disabled={isLoading}
+                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                >
+                  {isLoading ? 'Saving...' : 'Save & Continue'}
+                </button>
+                {saveStatus === 'saved' && (
+                  <div className="text-sm text-green-600">✅ Rooms saved successfully</div>
+                )}
+                {saveStatus === 'error' && (
+                  <div className="text-sm text-red-600">❌ Error saving rooms</div>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <ServicesForm
+                mode="onboarding"
+                country={formData.country}
+                onSubmit={async (services: any[]) => {
+                  try {
+                    setIsLoading(true);
+                    setSaveStatus('saving');
+                    const fd = new FormData();
+                    fd.append('businessType', formData.businessType);
+                    fd.append('businessName', formData.businessName);
+                    fd.append('firstName', formData.firstName || '');
+                    fd.append('lastName', formData.lastName || '');
+                    fd.append('businessCategory', formData.businessCategory || '');
+                    fd.append('businessPhone', formData.businessPhone || '');
+                    fd.append('businessAbout', formData.businessAbout || '');
+                    fd.append('country', formData.country || 'GB');
+                    const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+                    const orgResult = await saveOrgAction(fd);
+                    if (!orgResult.success) throw new Error(orgResult.error);
+                    const { saveServices: saveServicesAction } = await import('@/app/actions/services');
+                    const result = await saveServicesAction(services);
+                    if (!result.success) throw new Error(result.error);
+                    setSaveStatus('saved');
+                    setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
+                  } catch (e) {
+                    console.error('Onboarding services save error:', e);
+                    setSaveStatus('error');
+                  } finally {
+                    setIsLoading(false);
+                  }
+                }}
+              />
+              {/* Bottom controls for Services Step (mirror Availability) */}
+              <div className="mt-6 flex items-center gap-3">
+                <button
+                  onClick={goToPrevStep}
+                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
+                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  Previous
+                </button>
+                <button
+                  onClick={saveServicesAndContinue}
+                  disabled={isLoading}
+                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                >
+                  {isLoading ? 'Saving...' : 'Save & Continue'}
+                </button>
+                {saveStatus === 'saved' && (
+                  <div className="text-sm text-green-600">✅ Services saved successfully</div>
+                )}
+                {saveStatus === 'error' && (
+                  <div className="text-sm text-red-600">❌ Error saving services</div>
+                )}
+              </div>
+            </>
+          )}
         </section>
 
         {false && currentStep === 'services' && (
@@ -2130,30 +2322,89 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
         {/* Availability Section (kept mounted) */}
         <section className={`content max-w-6xl ${currentStep === 'availability' ? '' : 'hidden'}`}>
-          <AvailabilitySettingsForm mode="onboarding" />
-          {/* Save/Prev Controls for Availability Step */}
-          <div className="mt-6 flex items-center gap-3">
-            <button
-              onClick={goToPrevStep}
-              disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || (serverOnboardingStep === 'onboard' || serverOnboardingStep === 'success')}
-              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Previous
-            </button>
-            <button
-              onClick={saveAvailability}
-              disabled={isLoading || saveStatus === 'saving'}
-              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
-            >
-              {saveStatus === 'saving' ? 'Saving...' : 'Save & Continue'}
-            </button>
-            {saveStatus === 'saved' && (
-              <div className="text-sm text-green-600">✅ Availability saved successfully</div>
-            )}
-            {saveStatus === 'error' && (
-              <div className="text-sm text-red-600">❌ Error saving availability</div>
-            )}
-          </div>
+          {formData.businessCategory === 'Hospitality & Accommodation' ? (
+            <>
+            <HotelAvailabilityForm
+              mode="onboarding"
+              initial={hotelAvailability || undefined}
+              onRegisterSubmit={registerHotelSave}
+              onSubmit={async (payload: any) => {
+                try {
+                  setIsLoading(true);
+                  setSaveStatus('saving');
+                  console.log('[HotelAvailabilityForm onSubmit] formData.businessCategory:', formData.businessCategory);
+                  const fd = new FormData();
+                  fd.append('businessType', formData.businessType);
+                  fd.append('businessName', formData.businessName);
+                  fd.append('firstName', formData.firstName || '');
+                  fd.append('lastName', formData.lastName || '');
+                  fd.append('businessCategory', formData.businessCategory || '');
+                  fd.append('businessPhone', formData.businessPhone || '');
+                  fd.append('businessAbout', formData.businessAbout || '');
+                  fd.append('country', formData.country || 'GB');
+                  console.log('[HotelAvailabilityForm onSubmit] Sending businessCategory to server:', fd.get('businessCategory'));
+                  const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+                  const orgResult = await saveOrgAction(fd);
+                  if (!orgResult.success) throw new Error(orgResult.error);
+                  const { saveHotelAvailability } = await import('@/app/actions/hotel-availability');
+                  const result = await saveHotelAvailability(payload);
+                  if (!result.success) throw new Error(result.error || 'Failed to save hotel availability');
+                  setSaveStatus('saved');
+                  setTimeout(() => { setSaveStatus('idle'); void goToNextStep(); }, 600);
+                } catch (e) {
+                  console.error('Onboarding hotel availability save error:', e);
+                  setSaveStatus('error');
+                } finally {
+                  setIsLoading(false);
+                }
+              }}
+            />
+            {/* Bottom controls for Availability Step (hospitality) */}
+            <div className="mt-6 flex items-center gap-3">
+              <button
+                onClick={goToPrevStep}
+                disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
+                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Previous
+              </button>
+              <button
+                onClick={() => triggerHotelSave?.()}
+                disabled={isLoading}
+                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+              >
+                {isLoading ? 'Saving...' : 'Save & Continue'}
+              </button>
+            </div>
+            </>
+          ) : (
+            <>
+              <AvailabilitySettingsForm mode="onboarding" />
+              {/* Save/Prev Controls for Availability Step */}
+              <div className="mt-6 flex items-center gap-3">
+                <button
+                  onClick={goToPrevStep}
+                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
+                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  Previous
+                </button>
+                <button
+                  onClick={saveAvailability}
+                  disabled={isLoading || saveStatus === 'saving'}
+                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                >
+                  {saveStatus === 'saving' ? 'Saving...' : 'Save & Continue'}
+                </button>
+                {saveStatus === 'saved' && (
+                  <div className="text-sm text-green-600">✅ Availability saved successfully</div>
+                )}
+                {saveStatus === 'error' && (
+                  <div className="text-sm text-red-600">❌ Error saving availability</div>
+                )}
+              </div>
+            </>
+          )}
         </section>
 
         {false && currentStep === 'availability' && (
@@ -2937,7 +3188,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <p className="text-muted-foreground mt-1">Finish setting up your payment processing to start accepting payments from customers.</p>
             </header>
 
-            {showEmbeddedOnboarding && stripeAccountId ? (
+            {showEmbeddedOnboarding && stripeAccountId && stripePrechecked ? (
               <div className="bg-card rounded-lg border border-border p-6 md:p-8">
                 <div className="mb-4">
                   <h2 className="text-xl font-semibold text-foreground mb-2">Complete Your Account Setup</h2>
