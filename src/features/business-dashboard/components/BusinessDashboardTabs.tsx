@@ -11,7 +11,7 @@ import type {
 import { WalkInModal } from './WalkInModal';
 import ServicesForm from '@/features/onboarding/ServicesForm';
 import ProfileForm from '@/features/onboarding/ProfileForm';
-import AvailabilitySettingsForm from '@/features/onboarding/AvailabilitySettingsForm';
+import GeneralAvailabilityForm from '@/features/onboarding/GeneralAvailabilityForm';
 import PaymentMethodsForm from '@/features/onboarding/PaymentMethodsForm';
 import FAQsForm from '@/features/onboarding/FAQsForm';
 import RoomTypeForm from '@/features/onboarding/RoomTypeForm';
@@ -757,7 +757,7 @@ export function BusinessDashboardTabs(props: {
                 {isHospitality ? (
                   <HotelAvailabilityForm mode="settings" />
                 ) : (
-                  <AvailabilitySettingsForm mode="settings" />
+                  <GeneralAvailabilityForm mode="settings" />
                 )}
               </div>
               <div className={activeSettingsTab === 'payment-methods' ? '' : 'hidden'}>

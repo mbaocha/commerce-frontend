@@ -51,6 +51,7 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
     cancellation_policy: { ...defaultData.cancellation_policy, ...(initial?.cancellation_policy || {}) },
     rescheduling_policy: { ...defaultData.rescheduling_policy, ...(initial?.rescheduling_policy || {}) },
   }));
+  const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -104,6 +105,47 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onRegisterSubmit]);
 
+  // Load data on mount if initial is not provided
+  useEffect(() => {
+    // Skip loading if initial data is already provided
+    if (initial && Object.keys(initial).length > 0) {
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadData() {
+      setIsLoading(true);
+      try {
+        const { loadHotelAvailability } = await import('@/app/actions/hotel-availability');
+        const result = await loadHotelAvailability();
+
+        if (cancelled) return;
+
+        if (result?.success && result.data) {
+          // Merge loaded data with defaults
+          setData(prev => ({
+            ...prev,
+            ...result.data,
+            booking_limits: { ...prev.booking_limits, ...(result.data.booking_limits || {}) },
+            blackout_dates: result.data.blackout_dates ?? prev.blackout_dates,
+            cancellation_policy: { ...prev.cancellation_policy, ...(result.data.cancellation_policy || {}) },
+            rescheduling_policy: { ...prev.rescheduling_policy, ...(result.data.rescheduling_policy || {}) },
+          }));
+        }
+      } catch (e: any) {
+        if (!cancelled) setError(e?.message || 'Failed to load hotel availability settings');
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    }
+
+    loadData();
+    return () => {
+      cancelled = true;
+    };
+  }, []); // Only run on mount
+
   // Sync when parent-provided initial changes (e.g., async DB load)
   useEffect(() => {
     if (initial && Object.keys(initial).length > 0) {
@@ -119,8 +161,16 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
   }, [initial]);
 
   const openBlkModal = (index?: number) => {
-    if (typeof index === 'number') { setBlkIndex(index); setBlkForm(data.blackout_dates[index]); }
-    else { setBlkIndex(null); setBlkForm({ date_from: '', date_to: '', notes: '' }); }
+    if (typeof index === 'number') {
+      const blackout = data.blackout_dates[index];
+      if (blackout) {
+        setBlkIndex(index);
+        setBlkForm(blackout);
+      }
+    } else {
+      setBlkIndex(null);
+      setBlkForm({ date_from: '', date_to: '', notes: '' });
+    }
     setShowBlkModal(true);
   };
 
@@ -218,7 +268,9 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {data.blackout_dates.length > 0 ? data.blackout_dates.map((b, i) => (
+              {isLoading ? (
+                <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground">Loading blackout dates...</td></tr>
+              ) : data.blackout_dates.length > 0 ? data.blackout_dates.map((b, i) => (
                 <tr key={i}>
                   <td className="px-3 py-2 text-card-foreground">{b.date_from}</td>
                   <td className="px-3 py-2 text-card-foreground">{b.date_to || ''}</td>
@@ -353,7 +405,7 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
 
       {mode === 'settings' && (
         <div className="mt-6 flex items-center gap-3">
-          <button onClick={save} disabled={isSaving} className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed">
+          <button onClick={save} disabled={isSaving || isLoading} className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed">
             {isSaving ? 'Saving…' : 'Save Changes'}
           </button>
         </div>

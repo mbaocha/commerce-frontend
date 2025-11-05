@@ -163,10 +163,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const ProfileForm = require('@/features/onboarding/ProfileForm').default;
   const ServicesForm = require('@/features/onboarding/ServicesForm').default;
   const RoomTypeForm = require('@/features/onboarding/RoomTypeForm').default;
-  const AvailabilitySettingsForm = require('@/features/onboarding/AvailabilitySettingsForm').default;
+  const GeneralAvailabilityForm = require('@/features/onboarding/GeneralAvailabilityForm').default;
   const HotelAvailabilityForm = require('@/features/onboarding/HotelAvailabilityForm').default;
   const [triggerHotelSave, setTriggerHotelSave] = useState<null | (() => void)>(null);
   const registerHotelSave = useCallback((fn: () => void) => setTriggerHotelSave(() => fn), []);
+  const [triggerGeneralAvailabilitySave, setTriggerGeneralAvailabilitySave] = useState<null | (() => void)>(null);
+  const registerGeneralAvailabilitySave = useCallback((fn: () => void) => setTriggerGeneralAvailabilitySave(() => fn), []);
   const [hotelAvailability, setHotelAvailability] = useState<any | null>(null);
   // Prevents rendering Stripe iframe until we pre-check completion
   const [stripePrechecked, setStripePrechecked] = useState(false);
@@ -2379,7 +2381,66 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             </>
           ) : (
             <>
-              <AvailabilitySettingsForm mode="onboarding" />
+              <GeneralAvailabilityForm
+                mode="onboarding"
+                onRegisterSubmit={registerGeneralAvailabilitySave}
+                onSubmit={async (payload: any) => {
+                  try {
+                    setIsLoading(true);
+                    setSaveStatus('saving');
+                    console.log('[GeneralAvailabilityForm onSubmit] formData.businessCategory:', formData.businessCategory);
+                    const fd = new FormData();
+                    fd.append('businessType', formData.businessType);
+                    fd.append('businessName', formData.businessName);
+                    fd.append('firstName', formData.firstName || '');
+                    fd.append('lastName', formData.lastName || '');
+                    fd.append('businessCategory', formData.businessCategory || '');
+                    fd.append('businessPhone', formData.businessPhone || '');
+                    fd.append('businessAbout', formData.businessAbout || '');
+                    fd.append('country', formData.country || 'GB');
+                    console.log('[GeneralAvailabilityForm onSubmit] Sending businessCategory to server:', fd.get('businessCategory'));
+                    const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+                    const orgResult = await saveOrgAction(fd);
+                    if (!orgResult.success) throw new Error(orgResult.error);
+                    
+                    // Save all availability data in parallel
+                    const [
+                      { saveBusinessHours },
+                      { saveBookingRules },
+                      { saveHolidays },
+                      { saveStaff },
+                      { saveCancellationRules }
+                    ] = await Promise.all([
+                      import('@/app/actions/business-hours'),
+                      import('@/app/actions/booking-rules'),
+                      import('@/app/actions/holidays'),
+                      import('@/app/actions/staff'),
+                      import('@/app/actions/cancellation-rules')
+                    ]);
+
+                    await Promise.all([
+                      saveBusinessHours(payload.businessHours),
+                      saveBookingRules(payload.bookingRules).then(r => {
+                        if (!r.success) throw new Error(r.error || 'Failed to save booking rules');
+                      }),
+                      saveHolidays(payload.holidays),
+                      saveStaff(payload.staff),
+                      saveCancellationRules(payload.cancellationRules).then(r => {
+                        if (!r.success) throw new Error(r.error || 'Failed to save cancellation rules');
+                      }),
+                    ]);
+                    
+                    setSaveStatus('saved');
+                    setTimeout(() => { setSaveStatus('idle'); void goToNextStep(); }, 600);
+                  } catch (error: any) {
+                    console.error('Error saving general availability:', error);
+                    setSaveStatus('error');
+                    throw error;
+                  } finally {
+                    setIsLoading(false);
+                  }
+                }}
+              />
               {/* Save/Prev Controls for Availability Step */}
               <div className="mt-6 flex items-center gap-3">
                 <button
@@ -2390,11 +2451,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   Previous
                 </button>
                 <button
-                  onClick={saveAvailability}
-                  disabled={isLoading || saveStatus === 'saving'}
+                  onClick={() => triggerGeneralAvailabilitySave?.()}
+                  disabled={isLoading}
                   className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
                 >
-                  {saveStatus === 'saving' ? 'Saving...' : 'Save & Continue'}
+                  {isLoading ? 'Saving...' : 'Save & Continue'}
                 </button>
                 {saveStatus === 'saved' && (
                   <div className="text-sm text-green-600">✅ Availability saved successfully</div>
