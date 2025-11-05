@@ -202,46 +202,52 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
       setIsLoading(true);
       setError(null);
       try {
-        const [businessHoursMod, bookingRulesMod, holidaysMod, staffMod, cancellationMod] = await Promise.all([
-          import('@/app/actions/business-hours'),
-          import('@/app/actions/booking-rules'),
+        // Load from consolidated availability_settings table
+        const [availabilityMod, holidaysMod, staffMod] = await Promise.all([
+          import('@/app/actions/availability-settings'),
           import('@/app/actions/holidays'),
           import('@/app/actions/staff'),
-          import('@/app/actions/cancellation-rules'),
         ]);
 
-        const [businessHoursRes, bookingRulesRes, holidaysRes, staffRes, cancellationRes] = await Promise.all([
-          businessHoursMod.loadBusinessHours(),
-          bookingRulesMod.loadBookingRules(),
+        const [availabilityRes, holidaysRes, staffRes] = await Promise.all([
+          availabilityMod.loadAvailabilitySettingsAction(),
           holidaysMod.loadHolidays(),
           staffMod.loadStaff(),
-          cancellationMod.getCancellationRules(),
         ]);
 
         if (cancelled) return;
 
-        const businessHours = normalizeBusinessHours(businessHoursRes?.success ? (businessHoursRes.data || null) : null);
-        const bookingRules: BookingRules = bookingRulesRes?.success && bookingRulesRes.data
+        // Transform availability settings data to form format
+        const availabilityData = availabilityRes?.success && availabilityRes.data ? availabilityRes.data : null;
+        
+        const businessHours = availabilityData?.businessHours 
+          ? normalizeBusinessHours(availabilityData.businessHours)
+          : normalizeBusinessHours(null);
+        
+        const bookingRules: BookingRules = availabilityData?.bookingRules
           ? {
-              earliestBookingValue: bookingRulesRes.data.earliestBookingValue ?? 2,
-              earliestBookingUnit: (bookingRulesRes.data.earliestBookingUnit || 'hours') as 'hours' | 'days',
-              latestBookingValue: bookingRulesRes.data.latestBookingValue ?? 30,
-              latestBookingUnit: (bookingRulesRes.data.latestBookingUnit || 'days') as 'days' | 'weeks' | 'months',
+              earliestBookingValue: availabilityData.bookingRules.earliestBookingValue ?? 2,
+              earliestBookingUnit: (availabilityData.bookingRules.earliestBookingUnit || 'hours') as 'hours' | 'days',
+              latestBookingValue: availabilityData.bookingRules.latestBookingValue ?? 30,
+              latestBookingUnit: (availabilityData.bookingRules.latestBookingUnit || 'days') as 'days' | 'weeks' | 'months',
             }
           : defaultData.bookingRules;
+        
         const holidays = normalizeHolidays(holidaysRes?.success ? (holidaysRes.data || null) : null);
         const staff = normalizeStaff(staffRes?.success ? (staffRes.data || null) : null);
-        const cancellationRules = cancellationRes?.success && cancellationRes.data
-          ? (cancellationRes.data as CancellationRules)
+        
+        const cancellationRules = availabilityData?.cancellationRules
+          ? (availabilityData.cancellationRules as CancellationRules)
           : defaultData.cancellationRules;
 
-        setData({
+        setData(prev => ({
+          ...prev,
           businessHours,
           bookingRules,
           holidays,
           staff,
           cancellationRules,
-        });
+        }));
       } catch (e: any) {
         if (!cancelled) setError(e?.message || 'Failed to load availability settings');
       } finally {

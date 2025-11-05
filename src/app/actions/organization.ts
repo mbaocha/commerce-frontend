@@ -4,32 +4,15 @@ import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { organizationsSchema, businessHoursSchema, bookingRulesSchema, holidaysSchema, organizationMembersSchema } from '@/models/Schema';
+import { organizationsSchema, holidaysSchema, organizationMembersSchema } from '@/models/Schema';
 import { defaultConfig } from '@/config/defaults';
 import { getOrganization } from '@/utils/organization';
 
 // Function to initialize default data for a new organization
 async function initializeDefaultData(organizationId: number, businessCategory: string) {
   try {
-    // Create default business hours
-    await db.insert(businessHoursSchema).values(
-      defaultConfig.businessHours.map(hours => ({
-        organizationId,
-        dayOfWeek: hours.dayOfWeek,
-        isOpen: hours.isOpen,
-        startTime: hours.startTime,
-        endTime: hours.endTime,
-      }))
-    );
-
-    // Create default booking rules
-    await db.insert(bookingRulesSchema).values({
-      organizationId,
-      earliestBookingValue: defaultConfig.bookingRules.earliestBookingValue,
-      earliestBookingUnit: defaultConfig.bookingRules.earliestBookingUnit,
-      latestBookingValue: defaultConfig.bookingRules.latestBookingValue,
-      latestBookingUnit: defaultConfig.bookingRules.latestBookingUnit,
-    });
+    // Note: Business hours and booking rules are now stored in availability_settings table
+    // They will be created when the user first saves availability settings
 
     // Create default holidays
     await db.insert(holidaysSchema).values(
@@ -51,11 +34,11 @@ async function initializeDefaultData(organizationId: number, businessCategory: s
 async function checkIfUserHasDefaultData(organizationId: number) {
   try {
     // Check if business hours exist for this organization
-    const businessHours = await db
-      .select()
-      .from(businessHoursSchema)
-      .where(eq(businessHoursSchema.organizationId, organizationId))
-      .limit(1);
+    // Note: Business hours are now stored in availability_settings table
+    // Check if availability settings exist instead
+    const { getAvailabilitySettings } = await import('@/services/availabilitySettings');
+    const availabilitySettings = await getAvailabilitySettings(organizationId);
+    const hasBusinessHours = availabilitySettings?.config.business_hours && availabilitySettings.config.business_hours.length > 0;
     
     // Check if holidays exist for this organization
     const holidays = await db
@@ -65,7 +48,7 @@ async function checkIfUserHasDefaultData(organizationId: number) {
       .limit(1);
     
     // Return true only if both business hours and holidays exist
-    return businessHours.length > 0 && holidays.length > 0;
+    return hasBusinessHours && holidays.length > 0;
   } catch (error) {
     console.error('Error checking default data:', error);
     return false; // If error, assume no default data exists

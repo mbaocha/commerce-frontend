@@ -136,26 +136,29 @@ This document lists all code references that need to be updated before dropping 
 
 ## Migration Strategy
 
-### Step 1: Update all code references
-1. Update `GeneralAvailabilityForm.tsx` to use `loadAvailabilitySettingsAction`
-2. Update `dashboard/page.tsx` to use `loadAvailabilitySettingsAction`
-3. Update `onboarding/load/route.ts` to use `loadAvailabilitySettingsAction`
-4. Update or deprecate old action files:
-   - `booking-rules.ts`
-   - `business-hours.ts`
-   - `cancellation-rules.ts`
-5. Update `organization.ts` to not create default data in old tables
+### Step 1: Update all code references ✅ COMPLETED
+1. ✅ Updated `GeneralAvailabilityForm.tsx` to use `loadAvailabilitySettingsAction`
+2. ✅ Updated `dashboard/page.tsx` to use `loadAvailabilitySettingsAction`
+3. ✅ Updated `onboarding/load/route.ts` to use `loadAvailabilitySettingsAction`
+4. ⚠️ Old action files still exist but are no longer called:
+   - `booking-rules.ts` - Can be deprecated/removed
+   - `business-hours.ts` - Can be deprecated/removed
+   - `cancellation-rules.ts` - Can be deprecated/removed
+5. ✅ Updated `organization.ts` to not create default data in old tables
 
-### Step 2: Migrate existing data (if needed)
-- Create migration script to move data from old tables to `availability_settings`
-- Run migration and verify data integrity
+### Step 2: Migrate existing data ⚠️ READY
+- ✅ Created migration script `0010_migrate_old_tables_to_availability_settings.sql`
+- ⚠️ **ACTION REQUIRED**: Run migration and verify data integrity before dropping tables
 
-### Step 3: Drop deprecated tables
-- Drop `booking_rules`
-- Drop `business_hours`
-- Drop `cancellation_rules`
-- Drop `todo` (if confirmed unused)
-- Drop `organization` (if confirmed unused)
+### Step 3: Drop deprecated tables ⚠️ READY
+- ✅ Created migration script `0011_drop_deprecated_tables.sql`
+- ⚠️ **ACTION REQUIRED**: Run after verifying migration 0010 worked correctly
+- Tables to drop:
+  - `booking_rules`
+  - `business_hours`
+  - `cancellation_rules`
+  - `todo` (verify unused first)
+  - `organization` (verify unused first)
 
 ---
 

@@ -293,23 +293,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     reschedulingTimeLimit: 4 // hours before appointment
   });
 
-  // Load cancellation rules on component mount
-  useEffect(() => {
-    const loadCancellationRules = async () => {
-      try {
-        const { getCancellationRules } = await import('@/app/actions/cancellation-rules');
-        const result = await getCancellationRules();
-        if (result.success && result.data) {
-          setCancellationRules(result.data);
-        }
-      } catch (error) {
-        console.error('Error loading cancellation rules:', error);
-        // Keep default values if loading fails
-      }
-    };
-
-    loadCancellationRules();
-  }, []);
+  // Cancellation rules are now loaded from availability_settings (see useEffect above)
+  // This separate loader is no longer needed
 
   // Step navigation with forward-only constraint (defined early for payment success handler)
   const steps = [
@@ -562,15 +547,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           console.log('No organization data found or failed to load');
         }
 
-        // Load availability data
-        const [businessHoursResult, bookingRulesResult, holidaysResult, staffResult, servicesResult] = await Promise.all([
-          cachedRequest('loadBusinessHours', async () => {
-            const { loadBusinessHours } = await import('@/app/actions/business-hours');
-            return loadBusinessHours();
-          }),
-          cachedRequest('loadBookingRules', async () => {
-            const { loadBookingRules } = await import('@/app/actions/booking-rules');
-            return loadBookingRules();
+        // Load from consolidated availability_settings table
+        const [availabilityResult, holidaysResult, staffResult, servicesResult] = await Promise.all([
+          cachedRequest('loadAvailabilitySettings', async () => {
+            const { loadAvailabilitySettingsAction } = await import('@/app/actions/availability-settings');
+            return loadAvailabilitySettingsAction();
           }),
           cachedRequest('loadHolidays', async () => {
             const { loadHolidays } = await import('@/app/actions/holidays');
@@ -588,21 +569,24 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
         if (!isMounted) return; // Check if component is still mounted
 
-        console.log('Business hours result:', businessHoursResult);
-        console.log('Booking rules result:', bookingRulesResult);
+        console.log('Availability settings result:', availabilityResult);
         console.log('Holidays result:', holidaysResult);
         console.log('Holidays result data:', holidaysResult?.data);
         console.log('Holidays result success:', holidaysResult?.success);
         console.log('Staff result:', staffResult);
         console.log('Services result:', servicesResult);
         
-        // Set data directly from API results (data should always exist now)
-        if (businessHoursResult.success) {
-          setBusinessHours(businessHoursResult.data || []);
-        }
-        
-        if (bookingRulesResult.success) {
-          setBookingRules(bookingRulesResult.data || defaultConfig.bookingRules);
+        // Set data from consolidated availability_settings
+        if (availabilityResult.success && availabilityResult.data) {
+          setBusinessHours(availabilityResult.data.businessHours || []);
+          setBookingRules(availabilityResult.data.bookingRules || defaultConfig.bookingRules);
+          setCancellationRules(availabilityResult.data.cancellationRules || {
+            policy: 'free',
+            timeLimit: 24,
+            refundPercentage: 50,
+            reschedulingPolicy: 'allowed',
+            reschedulingTimeLimit: 4,
+          });
         }
         
         if (holidaysResult.success) {

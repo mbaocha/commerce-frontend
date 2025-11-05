@@ -64,6 +64,27 @@
       "when": 1762322414431,
       "tag": "0008_migrate_hotel_availability_to_availability_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "10",
+      "when": 1762322414432,
+      "tag": "0009_drop_hotel_availability_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "11",
+      "when": 1762322414433,
+      "tag": "0010_migrate_old_tables_to_availability_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "12",
+      "when": 1762322414434,
+      "tag": "0011_drop_deprecated_tables",
+      "breakpoints": true
     }
   ]
 }
