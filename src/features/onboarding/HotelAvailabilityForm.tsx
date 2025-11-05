@@ -86,8 +86,43 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
     if (err) { setError(err); return; }
     setIsSaving(true);
     try {
-      await onSubmit?.(data);
-      setSuccess('Saved successfully');
+      if (onSubmit) {
+        await onSubmit(data);
+        setSuccess('Saved successfully');
+        return;
+      }
+
+      // Save directly (settings mode) - using new consolidated availability_settings table
+      const { saveHotelAvailabilityAction } = await import('@/app/actions/availability-settings');
+      
+      const result = await saveHotelAvailabilityAction({
+        checkInTime: data.check_in_time,
+        checkOutTime: data.check_out_time,
+        bookingLimits: {
+          earliestBookingHours: data.booking_limits.earliest_booking_hours,
+          latestBookingDays: data.booking_limits.latest_booking_days,
+        },
+        blackoutDates: data.blackout_dates.map(bd => ({
+          dateFrom: bd.date_from,
+          dateTo: bd.date_to || null,
+          notes: bd.notes,
+        })),
+        cancellationPolicy: {
+          refundType: data.cancellation_policy.refund_type,
+          cancelBeforeHours: data.cancellation_policy.cancel_before_hours,
+          refundPercent: data.cancellation_policy.refund_percent,
+        },
+        reschedulingPolicy: {
+          type: data.rescheduling_policy.type,
+          rescheduleBeforeHours: data.rescheduling_policy.reschedule_before_hours,
+        },
+      });
+
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to save hotel availability settings');
+      }
+
+      setSuccess('Hotel availability settings saved successfully');
     } catch (e: any) {
       setError(e?.message || 'Failed to save');
     } finally { setIsSaving(false); }
@@ -114,23 +149,38 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
 
     let cancelled = false;
 
-    async function loadData() {
+      async function loadData() {
       setIsLoading(true);
       try {
-        const { loadHotelAvailability } = await import('@/app/actions/hotel-availability');
-        const result = await loadHotelAvailability();
+        const { loadHotelAvailabilityAction } = await import('@/app/actions/availability-settings');
+        const result = await loadHotelAvailabilityAction();
 
         if (cancelled) return;
 
         if (result?.success && result.data) {
-          // Merge loaded data with defaults
+          // Transform from standardized format to form format
           setData(prev => ({
             ...prev,
-            ...result.data,
-            booking_limits: { ...prev.booking_limits, ...(result.data.booking_limits || {}) },
-            blackout_dates: result.data.blackout_dates ?? prev.blackout_dates,
-            cancellation_policy: { ...prev.cancellation_policy, ...(result.data.cancellation_policy || {}) },
-            rescheduling_policy: { ...prev.rescheduling_policy, ...(result.data.rescheduling_policy || {}) },
+            check_in_time: result.data?.checkInTime || prev.check_in_time,
+            check_out_time: result.data?.checkOutTime || prev.check_out_time,
+            booking_limits: { 
+              earliest_booking_hours: result.data?.bookingLimits?.earliestBookingHours || prev.booking_limits.earliest_booking_hours,
+              latest_booking_days: result.data?.bookingLimits?.latestBookingDays || prev.booking_limits.latest_booking_days,
+            },
+            blackout_dates: result.data?.blackoutDates?.map(bd => ({
+              date_from: bd.dateFrom,
+              date_to: bd.dateTo || null,
+              notes: bd.notes,
+            })) ?? prev.blackout_dates,
+            cancellation_policy: {
+              refund_type: result.data?.cancellationPolicy?.refundType || prev.cancellation_policy.refund_type,
+              cancel_before_hours: result.data?.cancellationPolicy?.cancelBeforeHours || prev.cancellation_policy.cancel_before_hours,
+              refund_percent: result.data?.cancellationPolicy?.refundPercent || prev.cancellation_policy.refund_percent,
+            },
+            rescheduling_policy: {
+              type: (result.data?.reschedulingPolicy?.type || prev.rescheduling_policy.type) as 'always' | 'allowed_until',
+              reschedule_before_hours: result.data?.reschedulingPolicy?.rescheduleBeforeHours || prev.rescheduling_policy.reschedule_before_hours,
+            },
           }));
         }
       } catch (e: any) {

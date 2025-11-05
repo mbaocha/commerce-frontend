@@ -1530,39 +1530,49 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       setIsLoading(true);
       setSaveStatus('saving');
 
+      // Save availability settings using new consolidated table
+      const { saveAvailabilitySettingsAction } = await import('@/app/actions/availability-settings');
+      
+      // Transform businessHours and bookingRules to match the form format
+      const availabilityResult = await saveAvailabilitySettingsAction({
+        businessHours: businessHours.map(h => ({
+          dayOfWeek: h.dayOfWeek,
+          isOpen: h.isOpen,
+          startTime: h.startTime || '09:00',
+          endTime: h.endTime || '17:00',
+        })),
+        bookingRules: bookingRules || {
+          earliestBookingValue: 2,
+          earliestBookingUnit: 'hours',
+          latestBookingValue: 30,
+          latestBookingUnit: 'days',
+        },
+        cancellationRules: cancellationRules || {
+          policy: 'free',
+          timeLimit: 24,
+          refundPercentage: 50,
+          reschedulingPolicy: 'allowed',
+          reschedulingTimeLimit: 4,
+        },
+      });
+
+      if (!availabilityResult.success) {
+        throw new Error(availabilityResult.error || 'Failed to save availability settings');
+      }
+
+      // Still save holidays and staff to their separate tables (not part of availability_settings)
       const [
-        { saveBusinessHours },
-        { saveBookingRules },
         { saveHolidays },
-        { saveStaff: saveStaffAction },
-        { saveCancellationRules }
+        { saveStaff: saveStaffAction }
       ] = await Promise.all([
-        import('@/app/actions/business-hours'),
-        import('@/app/actions/booking-rules'),
         import('@/app/actions/holidays'),
-        import('@/app/actions/staff'),
-        import('@/app/actions/cancellation-rules')
+        import('@/app/actions/staff')
       ]);
 
-      // Save business hours (if any changes were made)
-      if (businessHours.length > 0) {
-        await saveBusinessHours(businessHours);
-      }
-
-      // Save booking rules (if any changes were made)
-      if (bookingRules) {
-        await saveBookingRules(bookingRules);
-      }
-
-      // Save holidays
-      await saveHolidays(holidays);
-
-      // Save staff
-      await saveStaffAction(staff);
-
-      // Save cancellation rules
-      console.log('Saving cancellation rules:', cancellationRules);
-      await saveCancellationRules(cancellationRules);
+      await Promise.all([
+        saveHolidays(holidays),
+        saveStaffAction(staff),
+      ]);
 
       setSaveStatus('saved');
       setTimeout(() => {
@@ -2348,8 +2358,31 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                   const orgResult = await saveOrgAction(fd);
                   if (!orgResult.success) throw new Error(orgResult.error);
-                  const { saveHotelAvailability } = await import('@/app/actions/hotel-availability');
-                  const result = await saveHotelAvailability(payload);
+                  
+                  // Save hotel availability using new consolidated availability_settings table
+                  const { saveHotelAvailabilityAction } = await import('@/app/actions/availability-settings');
+                  const result = await saveHotelAvailabilityAction({
+                    checkInTime: payload.check_in_time,
+                    checkOutTime: payload.check_out_time,
+                    bookingLimits: {
+                      earliestBookingHours: payload.booking_limits.earliest_booking_hours,
+                      latestBookingDays: payload.booking_limits.latest_booking_days,
+                    },
+                    blackoutDates: payload.blackout_dates.map((bd: any) => ({
+                      dateFrom: bd.date_from,
+                      dateTo: bd.date_to || null,
+                      notes: bd.notes,
+                    })),
+                    cancellationPolicy: {
+                      refundType: payload.cancellation_policy.refund_type,
+                      cancelBeforeHours: payload.cancellation_policy.cancel_before_hours,
+                      refundPercent: payload.cancellation_policy.refund_percent,
+                    },
+                    reschedulingPolicy: {
+                      type: payload.rescheduling_policy.type,
+                      rescheduleBeforeHours: payload.rescheduling_policy.reschedule_before_hours,
+                    },
+                  });
                   if (!result.success) throw new Error(result.error || 'Failed to save hotel availability');
                   setSaveStatus('saved');
                   setTimeout(() => { setSaveStatus('idle'); void goToNextStep(); }, 600);
@@ -2403,31 +2436,30 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     const orgResult = await saveOrgAction(fd);
                     if (!orgResult.success) throw new Error(orgResult.error);
                     
-                    // Save all availability data in parallel
+                    // Save availability settings using new consolidated table
+                    const { saveAvailabilitySettingsAction } = await import('@/app/actions/availability-settings');
+                    const availabilityResult = await saveAvailabilitySettingsAction({
+                      businessHours: payload.businessHours,
+                      bookingRules: payload.bookingRules,
+                      cancellationRules: payload.cancellationRules,
+                    });
+
+                    if (!availabilityResult.success) {
+                      throw new Error(availabilityResult.error || 'Failed to save availability settings');
+                    }
+
+                    // Still save holidays and staff to their separate tables (not part of availability_settings)
                     const [
-                      { saveBusinessHours },
-                      { saveBookingRules },
                       { saveHolidays },
-                      { saveStaff },
-                      { saveCancellationRules }
+                      { saveStaff }
                     ] = await Promise.all([
-                      import('@/app/actions/business-hours'),
-                      import('@/app/actions/booking-rules'),
                       import('@/app/actions/holidays'),
-                      import('@/app/actions/staff'),
-                      import('@/app/actions/cancellation-rules')
+                      import('@/app/actions/staff')
                     ]);
 
                     await Promise.all([
-                      saveBusinessHours(payload.businessHours),
-                      saveBookingRules(payload.bookingRules).then(r => {
-                        if (!r.success) throw new Error(r.error || 'Failed to save booking rules');
-                      }),
                       saveHolidays(payload.holidays),
                       saveStaff(payload.staff),
-                      saveCancellationRules(payload.cancellationRules).then(r => {
-                        if (!r.success) throw new Error(r.error || 'Failed to save cancellation rules');
-                      }),
                     ]);
                     
                     setSaveStatus('saved');

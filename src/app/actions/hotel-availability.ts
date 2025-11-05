@@ -1,28 +1,73 @@
 'use server';
 
-import { eq } from 'drizzle-orm';
-
-import { db } from '@/libs/DB';
-import { hotelAvailabilitySchema } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
+import { getAvailabilitySettings, saveAvailabilitySettings } from '@/services/availabilitySettings';
+import { AvailabilityConfig } from '@/types/AvailabilitySettings';
 
-export async function saveHotelAvailability(payload: any) {
+// HotelAvailabilityData is the form format (snake_case)
+interface HotelAvailabilityData {
+  check_in_time: string;
+  check_out_time: string;
+  booking_limits: {
+    earliest_booking_hours: number;
+    latest_booking_days: number;
+  };
+  blackout_dates: Array<{ date_from: string; date_to?: string | null; notes?: string }>;
+  cancellation_policy: {
+    refund_type: 'free' | 'partial' | 'none';
+    cancel_before_hours?: number;
+    refund_percent?: number;
+  };
+  rescheduling_policy: {
+    type: 'always' | 'allowed_until';
+    reschedule_before_hours?: number;
+  };
+}
+
+/**
+ * Save hotel availability settings
+ * Converts form format to storage format and saves to availability_settings table
+ */
+export async function saveHotelAvailability(payload: HotelAvailabilityData) {
   try {
     const org = await getOrganization();
-    const existing = await db
-      .select()
-      .from(hotelAvailabilitySchema)
-      .where(eq(hotelAvailabilitySchema.organizationId, org.id));
-
-    const json = JSON.stringify(payload);
-    if (existing.length === 0) {
-      await db.insert(hotelAvailabilitySchema).values({ organizationId: org.id, rulesJson: json });
-    } else {
-      await db
-        .update(hotelAvailabilitySchema)
-        .set({ rulesJson: json })
-        .where(eq(hotelAvailabilitySchema.organizationId, org.id));
+    if (!org) {
+      return { success: false, error: 'Organization not found' };
     }
+
+    // Get existing settings or create defaults
+    const existing = await getAvailabilitySettings(org.id);
+    
+    // Build the availability config with hotel settings
+    const availabilityConfig: AvailabilityConfig = {
+      // Preserve existing common fields or use defaults
+      business_hours: existing?.config.business_hours || [],
+      booking_rules: {
+        earliestBookingHours: payload.booking_limits.earliest_booking_hours,
+        latestBookingDays: payload.booking_limits.latest_booking_days,
+      },
+      cancellation_rules: {
+        refundType: payload.cancellation_policy.refund_type,
+        cancelBeforeHours: payload.cancellation_policy.cancel_before_hours || 24,
+        refundPercent: payload.cancellation_policy.refund_percent || 0,
+      },
+      rescheduling_policy: {
+        type: payload.rescheduling_policy.type === 'always' ? 'always' : 'allowed_until',
+        rescheduleBeforeHours: payload.rescheduling_policy.reschedule_before_hours,
+      },
+      hotel_settings: {
+        checkInTime: payload.check_in_time,
+        checkOutTime: payload.check_out_time,
+        blackoutDates: payload.blackout_dates.map(bd => ({
+          dateFrom: bd.date_from,
+          dateTo: bd.date_to || null,
+          notes: bd.notes,
+        })),
+      },
+    };
+
+    await saveAvailabilitySettings(org.id, availabilityConfig);
+
     return { success: true };
   } catch (error) {
     console.error('[hotel-availability.save] error:', error);
@@ -30,16 +75,50 @@ export async function saveHotelAvailability(payload: any) {
   }
 }
 
+/**
+ * Load hotel availability settings
+ * Converts storage format to form format
+ */
 export async function loadHotelAvailability() {
   try {
     const org = await getOrganization();
-    const rows = await db
-      .select()
-      .from(hotelAvailabilitySchema)
-      .where(eq(hotelAvailabilitySchema.organizationId, org.id));
-    if (rows.length === 0) return { success: true, data: null };
-    const parsed = rows[0]?.rulesJson ? JSON.parse(rows[0].rulesJson) : null;
-    return { success: true, data: parsed };
+    if (!org) {
+      return { success: true, data: null };
+    }
+
+    const settings = await getAvailabilitySettings(org.id);
+    
+    if (!settings || !settings.config.hotel_settings) {
+      return { success: true, data: null };
+    }
+
+    const config = settings.config;
+
+    // Transform storage format to form format
+    const formData: HotelAvailabilityData = {
+      check_in_time: config.hotel_settings.checkInTime,
+      check_out_time: config.hotel_settings.checkOutTime,
+      booking_limits: {
+        earliest_booking_hours: config.booking_rules.earliestBookingHours,
+        latest_booking_days: config.booking_rules.latestBookingDays,
+      },
+      blackout_dates: config.hotel_settings.blackoutDates.map(bd => ({
+        date_from: bd.dateFrom,
+        date_to: bd.dateTo || null,
+        notes: bd.notes,
+      })),
+      cancellation_policy: {
+        refund_type: config.cancellation_rules.refundType,
+        cancel_before_hours: config.cancellation_rules.cancelBeforeHours,
+        refund_percent: config.cancellation_rules.refundPercent,
+      },
+      rescheduling_policy: {
+        type: config.rescheduling_policy.type === 'always' ? 'always' : 'allowed_until',
+        reschedule_before_hours: config.rescheduling_policy.rescheduleBeforeHours,
+      },
+    };
+
+    return { success: true, data: formData };
   } catch (error) {
     console.error('[hotel-availability.load] error:', error);
     return { success: false, error: 'Failed to load hotel availability' };

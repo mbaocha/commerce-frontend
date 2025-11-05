@@ -6,6 +6,7 @@ import {
   decimal,
   index,
   int,
+  json,
   mysqlTable,
   text,
   time,
@@ -451,11 +452,44 @@ export const roomTypesSchema = mysqlTable('room_types', {
   };
 });
 
-// Hotel Availability - JSON rules for hospitality availability & booking policies
-export const hotelAvailabilitySchema = mysqlTable('hotel_availability', {
-  id: int('id').primaryKey().autoincrement(),
+// Hotel Availability - DEPRECATED: Now consolidated into availability_settings
+// This schema is kept temporarily for migration purposes only
+// TODO: Remove after migration is complete
+
+// Availability Settings - Consolidated availability configuration (general + hotels)
+export const availabilitySettingsSchema = mysqlTable('availability_settings', {
+  id: varchar('id', { length: 36 }).primaryKey(), // UUID stored as VARCHAR(36)
   organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  rulesJson: text('rules_json').notNull(),
+  config: json('config').$type<{
+    business_hours: Array<{
+      dayOfWeek: number;
+      isOpen: boolean;
+      startTime: string;
+      endTime: string;
+    }>;
+    booking_rules: {
+      earliestBookingHours: number;
+      latestBookingDays: number;
+    };
+    cancellation_rules: {
+      refundType: 'free' | 'partial' | 'none';
+      cancelBeforeHours: number;
+      refundPercent: number;
+    };
+    rescheduling_policy: {
+      type: 'always' | 'allowed_until' | 'not_allowed';
+      rescheduleBeforeHours?: number;
+    };
+    hotel_settings?: {
+      checkInTime: string;
+      checkOutTime: string;
+      blackoutDates: Array<{
+        dateFrom: string;
+        dateTo?: string | null;
+        notes?: string;
+      }>;
+    };
+  }>().notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' })
     .defaultNow()
@@ -463,6 +497,7 @@ export const hotelAvailabilitySchema = mysqlTable('hotel_availability', {
     .notNull(),
 }, (table) => {
   return {
-    organizationUnique: uniqueIndex('hotel_availability_org_unique').on(table.organizationId),
+    organizationIdUnique: uniqueIndex('availability_settings_organization_id_unique').on(table.organizationId),
+    organizationIdIdx: index('availability_settings_organization_id_idx').on(table.organizationId),
   };
 });

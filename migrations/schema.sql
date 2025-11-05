@@ -277,18 +277,73 @@ CREATE TABLE IF NOT EXISTS `room_types` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ============================================================================
--- HOTEL AVAILABILITY TABLE
--- JSON rules for hospitality (check-in/out, booking limits, blackout, policies)
+-- HOTEL AVAILABILITY TABLE (DEPRECATED)
+-- This table has been consolidated into availability_settings
+-- Migration script: 0008_migrate_hotel_availability_to_availability_settings.sql
+-- ============================================================================
+-- CREATE TABLE IF NOT EXISTS `hotel_availability` (
+--   `id` INT NOT NULL AUTO_INCREMENT,
+--   `organization_id` INT NOT NULL,
+--   `rules_json` TEXT NOT NULL,
+--   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+--   `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+--   PRIMARY KEY (`id`),
+--   UNIQUE KEY `hotel_availability_org_unique` (`organization_id`),
+--   CONSTRAINT `hotel_availability_org_fk`
+--     FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+-- ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ============================================================================
+-- AVAILABILITY SETTINGS TABLE
+-- Consolidated availability configuration for both general businesses and hotels
+-- Replaces separate tables: business_hours, booking_rules, cancellation_rules, hotel_availability
+-- 
+-- Config JSON structure (all fields required except hotel_settings):
+-- {
+--   "business_hours": [
+--     {
+--       "dayOfWeek": number (0=Sunday, 1=Monday, ..., 6=Saturday),
+--       "isOpen": boolean,
+--       "startTime": string (HH:mm format),
+--       "endTime": string (HH:mm format)
+--     }
+--   ],
+--   "booking_rules": {
+--     "earliestBookingHours": number,
+--     "latestBookingDays": number
+--   },
+--   "cancellation_rules": {
+--     "refundType": "free" | "partial" | "none",
+--     "cancelBeforeHours": number,
+--     "refundPercent": number (0-100)
+--   },
+--   "rescheduling_policy": {
+--     "type": "always" | "allowed_until" | "not_allowed",
+--     "rescheduleBeforeHours": number (optional, required for "allowed_until" and "not_allowed")
+--   },
+--   "hotel_settings": {  // Optional - only present for hotels
+--     "checkInTime": string (HH:mm format),
+--     "checkOutTime": string (HH:mm format),
+--     "blackoutDates": [
+--       {
+--         "dateFrom": string (YYYY-MM-DD),
+--         "dateTo": string | null (YYYY-MM-DD),
+--         "notes": string | undefined
+--       }
+--     ]
+--   }
+-- }
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS `hotel_availability` (
-  `id` INT NOT NULL AUTO_INCREMENT,
-  `organization_id` INT NOT NULL,
-  `rules_json` TEXT NOT NULL,
-  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+CREATE TABLE IF NOT EXISTS `availability_settings` (
+  `id` varchar(36) NOT NULL,
+  `organization_id` int NOT NULL,
+  `config` json NOT NULL,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `hotel_availability_org_unique` (`organization_id`),
-  CONSTRAINT `hotel_availability_org_fk`
-    FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+  UNIQUE KEY `availability_settings_organization_id_unique` (`organization_id`),
+  INDEX `availability_settings_organization_id_idx` (`organization_id`),
+  CONSTRAINT `availability_settings_organization_id_organizations_id_fk`
+    FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE ON UPDATE NO ACTION
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

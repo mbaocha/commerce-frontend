@@ -6,7 +6,7 @@
       "idx": 0,
       "version": "5",
       "when": 1761977018247,
-      "tag": "0000_silly_black_tarantula",
+      "tag": "0000_init",
       "breakpoints": true
     },
     {
@@ -35,6 +35,34 @@
       "version": "5",
       "when": 1762152904269,
       "tag": "0004_deep_star_brand",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1762320717254,
+      "tag": "0005_far_mother_askani",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1762320717255,
+      "tag": "0006_rename_business_id_to_organization_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "5",
+      "when": 1762322414430,
+      "tag": "0007_low_sumo",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "9",
+      "when": 1762322414431,
+      "tag": "0008_migrate_hotel_availability_to_availability_settings",
       "breakpoints": true
     }
   ]

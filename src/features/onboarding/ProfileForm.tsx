@@ -51,7 +51,16 @@ export default function ProfileForm(props: ProfileFormProps) {
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      if (initialData !== undefined) {
+      // Check if initialData has meaningful values (not just empty defaults)
+      const hasMeaningfulData = initialData && (
+        initialData.businessName?.trim() ||
+        initialData.businessCategory?.trim() ||
+        initialData.businessPhone?.trim() ||
+        initialData.businessAbout?.trim() ||
+        (initialData.firstName?.trim() && initialData.lastName?.trim())
+      );
+
+      if (initialData !== undefined && hasMeaningfulData) {
         // Serialize and compare to avoid infinite loops from changed object identity
         const serialized = JSON.stringify(initialData);
         if (lastInitialSerializedRef.current !== serialized) {
@@ -77,6 +86,8 @@ export default function ProfileForm(props: ProfileFormProps) {
         hasLoadedRef.current = true;
         return;
       }
+
+      // If initialData is undefined or empty, load from database (unless already loaded)
 
       // Check cache first (only in settings mode to avoid remount refetch)
       if (mode === 'settings' && typeof window !== 'undefined') {
