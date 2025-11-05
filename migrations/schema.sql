@@ -93,40 +93,44 @@ CREATE TABLE IF NOT EXISTS `services` (
 );
 
 -- ============================================================================
--- BUSINESS HOURS TABLE
+-- BUSINESS HOURS TABLE (DEPRECATED)
+-- This table has been consolidated into availability_settings
+-- Migration script: 0010_migrate_old_tables_to_availability_settings.sql
+-- This table will be dropped in migration 0011
 -- ============================================================================
-
-CREATE TABLE IF NOT EXISTS `business_hours` (
-  `id` int NOT NULL AUTO_INCREMENT,
-  `organization_id` int NOT NULL,
-  `day_of_week` int NOT NULL,
-  `is_open` boolean DEFAULT true NOT NULL,
-  `start_time` time,
-  `end_time` time,
-  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
-  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `organization_day_unique` (`organization_id`, `day_of_week`),
-  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
-);
+-- CREATE TABLE IF NOT EXISTS `business_hours` (
+--   `id` int NOT NULL AUTO_INCREMENT,
+--   `organization_id` int NOT NULL,
+--   `day_of_week` int NOT NULL,
+--   `is_open` boolean DEFAULT true NOT NULL,
+--   `start_time` time,
+--   `end_time` time,
+--   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+--   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+--   PRIMARY KEY (`id`),
+--   UNIQUE KEY `organization_day_unique` (`organization_id`, `day_of_week`),
+--   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+-- );
 
 -- ============================================================================
--- BOOKING RULES TABLE
+-- BOOKING RULES TABLE (DEPRECATED)
+-- This table has been consolidated into availability_settings
+-- Migration script: 0010_migrate_old_tables_to_availability_settings.sql
+-- This table will be dropped in migration 0011
 -- ============================================================================
-
-CREATE TABLE IF NOT EXISTS `booking_rules` (
-  `id` int NOT NULL AUTO_INCREMENT,
-  `organization_id` int NOT NULL,
-  `earliest_booking_value` int NOT NULL,
-  `earliest_booking_unit` varchar(20) NOT NULL,
-  `latest_booking_value` int NOT NULL,
-  `latest_booking_unit` varchar(20) NOT NULL,
-  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
-  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `organization_booking_rules_unique` (`organization_id`),
-  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
-);
+-- CREATE TABLE IF NOT EXISTS `booking_rules` (
+--   `id` int NOT NULL AUTO_INCREMENT,
+--   `organization_id` int NOT NULL,
+--   `earliest_booking_value` int NOT NULL,
+--   `earliest_booking_unit` varchar(20) NOT NULL,
+--   `latest_booking_value` int NOT NULL,
+--   `latest_booking_unit` varchar(20) NOT NULL,
+--   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+--   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+--   PRIMARY KEY (`id`),
+--   UNIQUE KEY `organization_booking_rules_unique` (`organization_id`),
+--   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+-- );
 
 -- ============================================================================
 -- HOLIDAYS TABLE
@@ -216,23 +220,25 @@ CREATE TABLE IF NOT EXISTS `payment_settings` (
 );
 
 -- ============================================================================
--- CANCELLATION RULES TABLE
+-- CANCELLATION RULES TABLE (DEPRECATED)
+-- This table has been consolidated into availability_settings
+-- Migration script: 0010_migrate_old_tables_to_availability_settings.sql
+-- This table will be dropped in migration 0011
 -- ============================================================================
-
-CREATE TABLE IF NOT EXISTS `cancellation_rules` (
-  `id` int NOT NULL AUTO_INCREMENT,
-  `organization_id` int NOT NULL,
-  `policy` varchar(20) NOT NULL,
-  `time_limit` int NOT NULL,
-  `refund_percentage` int NOT NULL,
-  `rescheduling_policy` varchar(20) NOT NULL,
-  `rescheduling_time_limit` int NOT NULL,
-  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP NOT NULL,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `organization_cancellation_rules_unique` (`organization_id`),
-  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
-);
+-- CREATE TABLE IF NOT EXISTS `cancellation_rules` (
+--   `id` int NOT NULL AUTO_INCREMENT,
+--   `organization_id` int NOT NULL,
+--   `policy` varchar(20) NOT NULL,
+--   `time_limit` int NOT NULL,
+--   `refund_percentage` int NOT NULL,
+--   `rescheduling_policy` varchar(20) NOT NULL,
+--   `rescheduling_time_limit` int NOT NULL,
+--   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP NOT NULL,
+--   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP NOT NULL,
+--   PRIMARY KEY (`id`),
+--   UNIQUE KEY `organization_cancellation_rules_unique` (`organization_id`),
+--   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+-- );
 
 -- ============================================================================
 -- SUBSCRIPTION CANCELLATIONS TABLE

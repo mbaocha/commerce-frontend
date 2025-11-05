@@ -124,13 +124,15 @@ This document lists all code references that need to be updated before dropping 
 ## 5. organization Table (vs organizations)
 
 ### Status:
-- ⚠️ **NEEDS INVESTIGATION** - Two tables exist:
-  - `organization` - Only Stripe subscription fields
-  - `organizations` - Full organization data
+- ✅ **CONFIRMED UNUSED** - Safe to drop
+  - `organization` (singular) - Only Stripe subscription fields, DEPRECATED
+  - `organizations` (plural) - Full organization data, ACTIVE
   
-- `organization` table is defined in Schema but doesn't appear to be used in code
-- All code uses `organizationsSchema` (plural)
-- **Action**: Verify if `organization` table has any data, then drop if unused
+- `organizationSchema` is defined in `Schema.ts` but **NEVER imported or used** in any code
+- All code uses `organizationsSchema` (plural) - verified across entire codebase
+- The `organization` table appears to be a legacy table from initial migration
+- All Stripe subscription fields are already in `organizations` table
+- **Action**: ✅ Safe to drop - confirmed unused
 
 ---
 

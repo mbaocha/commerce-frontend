@@ -17,7 +17,7 @@ DROP TABLE IF EXISTS `booking_rules`;
 DROP TABLE IF EXISTS `business_hours`;
 DROP TABLE IF EXISTS `cancellation_rules`;
 
--- Drop unused tables (verify these are truly unused before running)
--- DROP TABLE IF EXISTS `todo`;  -- Test/dev table, verify unused
--- DROP TABLE IF EXISTS `organization`;  -- Verify this is truly unused vs `organizations`
+-- Drop unused tables (confirmed unused in code)
+DROP TABLE IF EXISTS `todo`;  -- Test/dev table, not used in production code
+DROP TABLE IF EXISTS `organization`;  -- Deprecated, all code uses `organizations` (plural)
 

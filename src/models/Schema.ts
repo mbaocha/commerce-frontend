@@ -27,6 +27,14 @@ import {
 
 // Need a database for production? Check out https://www.prisma.io/?via=saasboilerplatesrc
 // Tested and compatible with Next.js Boilerplate
+
+// ============================================================================
+// DEPRECATED: organization table (singular) - NOT USED IN CODE
+// All code uses organizationsSchema (plural) instead
+// This table will be dropped in migration 0011
+// TODO: Remove this schema definition after migration is complete
+// ============================================================================
+/*
 export const organizationSchema = mysqlTable(
   'organization',
   {
@@ -53,7 +61,14 @@ export const organizationSchema = mysqlTable(
     };
   },
 );
+*/
 
+// ============================================================================
+// DEPRECATED: todo table - NOT USED IN CODE
+// This table will be dropped in migration 0011
+// TODO: Remove this schema definition after migration is complete
+// ============================================================================
+/*
 export const todoSchema = mysqlTable('todo', {
   id: int('id').primaryKey().autoincrement(),
   ownerId: varchar('owner_id', { length: 255 }).notNull(),
@@ -65,6 +80,7 @@ export const todoSchema = mysqlTable('todo', {
     .notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
 });
+*/
 
 // Onboarding Tables
 export const organizationsSchema = mysqlTable('organizations', {
@@ -133,6 +149,12 @@ export const servicesSchema = mysqlTable('services', {
     .notNull(),
 });
 
+// ============================================================================
+// DEPRECATED: business_hours table - Consolidated into availability_settings
+// This table will be dropped in migration 0011
+// TODO: Remove this schema definition after migration is complete
+// ============================================================================
+/*
 export const businessHoursSchema = mysqlTable('business_hours', {
   id: int('id').primaryKey().autoincrement(),
   organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
@@ -153,7 +175,14 @@ export const businessHoursSchema = mysqlTable('business_hours', {
     ),
   };
 });
+*/
 
+// ============================================================================
+// DEPRECATED: booking_rules table - Consolidated into availability_settings
+// This table will be dropped in migration 0011
+// TODO: Remove this schema definition after migration is complete
+// ============================================================================
+/*
 export const bookingRulesSchema = mysqlTable('booking_rules', {
   id: int('id').primaryKey().autoincrement(),
   organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
@@ -173,6 +202,7 @@ export const bookingRulesSchema = mysqlTable('booking_rules', {
     ),
   };
 });
+*/
 
 export const holidaysSchema = mysqlTable('holidays', {
   id: int('id').primaryKey().autoincrement(),
@@ -266,6 +296,12 @@ export const subscriptionCancellationsSchema = mysqlTable('subscription_cancella
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
 });
 
+// ============================================================================
+// DEPRECATED: cancellation_rules table - Consolidated into availability_settings
+// This table will be dropped in migration 0011
+// TODO: Remove this schema definition after migration is complete
+// ============================================================================
+/*
 export const cancellationRulesSchema = mysqlTable('cancellation_rules', {
   id: int('id').primaryKey().autoincrement(),
   organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
@@ -286,6 +322,7 @@ export const cancellationRulesSchema = mysqlTable('cancellation_rules', {
     ),
   };
 });
+*/
 
 // FAQ Templates - Standard questions that businesses answer
 export const faqTemplatesSchema = mysqlTable('faq_templates', {

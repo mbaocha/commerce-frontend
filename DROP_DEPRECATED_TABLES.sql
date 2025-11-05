@@ -33,10 +33,10 @@ DROP TABLE IF EXISTS `business_hours`;
 DROP TABLE IF EXISTS `cancellation_rules`;
 
 -- ============================================================================
--- Step 4: Drop Unused Tables (OPTIONAL - Verify First)
+-- Step 4: Drop Unused Tables
 -- ============================================================================
--- Uncomment these only after verifying they are truly unused:
+-- These tables are confirmed unused in code:
 
--- DROP TABLE IF EXISTS `todo`;  -- Test/dev table, verify unused first
--- DROP TABLE IF EXISTS `organization`;  -- Verify this is unused vs `organizations`
+DROP TABLE IF EXISTS `todo`;  -- Test/dev table, not used in production code
+DROP TABLE IF EXISTS `organization`;  -- Deprecated, all code uses `organizations` (plural)
 

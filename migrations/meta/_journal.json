@@ -85,6 +85,13 @@
       "when": 1762322414434,
       "tag": "0011_drop_deprecated_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "5",
+      "when": 1762326879935,
+      "tag": "0012_dusty_doomsday",
+      "breakpoints": true
     }
   ]
 }
