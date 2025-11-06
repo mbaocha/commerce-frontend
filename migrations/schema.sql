@@ -1,13 +1,6 @@
--- Consolidated Migration for MySQL database
--- This file consolidates all migration SQL files into a single migration
-
--- ============================================================================
--- ORGANIZATIONS TABLE
--- Includes all columns from initial schema + all subsequent migrations
--- ============================================================================
-
 CREATE TABLE IF NOT EXISTS `organizations` (
   `id` int NOT NULL AUTO_INCREMENT,
+  `clerk_org_id` varchar(255) NULL,
   `user_id` varchar(255) NOT NULL,
   `business_type` varchar(20),
   `business_name` varchar(255) NOT NULL,
@@ -25,15 +18,14 @@ CREATE TABLE IF NOT EXISTS `organizations` (
   `stripe_subscription_price_id` varchar(255) NULL,
   `stripe_subscription_status` varchar(255) NULL,
   `stripe_subscription_current_period_end` bigint NULL,
+  `stripe_connect_account_id` varchar(255) NULL,
+  `stripe_connect_account_status` varchar(50) NULL,
   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `user_id` (`user_id`)
+  UNIQUE KEY `user_id` (`user_id`),
+  UNIQUE KEY `clerk_org_id_idx` (`clerk_org_id`)
 );
-
--- ============================================================================
--- FAQ TEMPLATES TABLE
--- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `faq_templates` (
   `id` int NOT NULL AUTO_INCREMENT,
@@ -50,10 +42,6 @@ CREATE TABLE IF NOT EXISTS `faq_templates` (
   INDEX `scope_idx` (`scope`),
   INDEX `business_category_idx` (`business_category`)
 );
-
--- ============================================================================
--- FAQ ANSWERS TABLE
--- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `faq_answers` (
   `id` int NOT NULL AUTO_INCREMENT,
@@ -73,10 +61,6 @@ CREATE TABLE IF NOT EXISTS `faq_answers` (
   INDEX `organization_idx` (`organization_id`)
 );
 
--- ============================================================================
--- SERVICES TABLE
--- ============================================================================
-
 CREATE TABLE IF NOT EXISTS `services` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -92,50 +76,6 @@ CREATE TABLE IF NOT EXISTS `services` (
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
 
--- ============================================================================
--- BUSINESS HOURS TABLE (DEPRECATED)
--- This table has been consolidated into availability_settings
--- Migration script: 0010_migrate_old_tables_to_availability_settings.sql
--- This table will be dropped in migration 0011
--- ============================================================================
--- CREATE TABLE IF NOT EXISTS `business_hours` (
---   `id` int NOT NULL AUTO_INCREMENT,
---   `organization_id` int NOT NULL,
---   `day_of_week` int NOT NULL,
---   `is_open` boolean DEFAULT true NOT NULL,
---   `start_time` time,
---   `end_time` time,
---   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
---   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
---   PRIMARY KEY (`id`),
---   UNIQUE KEY `organization_day_unique` (`organization_id`, `day_of_week`),
---   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
--- );
-
--- ============================================================================
--- BOOKING RULES TABLE (DEPRECATED)
--- This table has been consolidated into availability_settings
--- Migration script: 0010_migrate_old_tables_to_availability_settings.sql
--- This table will be dropped in migration 0011
--- ============================================================================
--- CREATE TABLE IF NOT EXISTS `booking_rules` (
---   `id` int NOT NULL AUTO_INCREMENT,
---   `organization_id` int NOT NULL,
---   `earliest_booking_value` int NOT NULL,
---   `earliest_booking_unit` varchar(20) NOT NULL,
---   `latest_booking_value` int NOT NULL,
---   `latest_booking_unit` varchar(20) NOT NULL,
---   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
---   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
---   PRIMARY KEY (`id`),
---   UNIQUE KEY `organization_booking_rules_unique` (`organization_id`),
---   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
--- );
-
--- ============================================================================
--- HOLIDAYS TABLE
--- ============================================================================
-
 CREATE TABLE IF NOT EXISTS `holidays` (
   `id` int NOT NULL AUTO_INCREMENT,
   `organization_id` int NOT NULL,
@@ -146,10 +86,6 @@ CREATE TABLE IF NOT EXISTS `holidays` (
   PRIMARY KEY (`id`),
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
-
--- ============================================================================
--- STAFF TABLE
--- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `staff` (
   `id` int NOT NULL AUTO_INCREMENT,
@@ -167,10 +103,6 @@ CREATE TABLE IF NOT EXISTS `staff` (
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
 
--- ============================================================================
--- STAFF LEAVE TABLE
--- ============================================================================
-
 CREATE TABLE IF NOT EXISTS `staff_leave` (
   `id` int NOT NULL AUTO_INCREMENT,
   `staff_id` int NOT NULL,
@@ -182,10 +114,6 @@ CREATE TABLE IF NOT EXISTS `staff_leave` (
   PRIMARY KEY (`id`),
   FOREIGN KEY (`staff_id`) REFERENCES `staff`(`id`) ON DELETE CASCADE
 );
-
--- ============================================================================
--- WHATSAPP INTEGRATIONS TABLE
--- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `whatsapp_integrations` (
   `id` int NOT NULL AUTO_INCREMENT,
@@ -199,10 +127,6 @@ CREATE TABLE IF NOT EXISTS `whatsapp_integrations` (
   UNIQUE KEY `organization_whatsapp_unique` (`organization_id`),
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
-
--- ============================================================================
--- PAYMENT SETTINGS TABLE
--- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `payment_settings` (
   `id` int NOT NULL AUTO_INCREMENT,
@@ -218,32 +142,6 @@ CREATE TABLE IF NOT EXISTS `payment_settings` (
   UNIQUE KEY `organization_payment_unique` (`organization_id`),
   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 );
-
--- ============================================================================
--- CANCELLATION RULES TABLE (DEPRECATED)
--- This table has been consolidated into availability_settings
--- Migration script: 0010_migrate_old_tables_to_availability_settings.sql
--- This table will be dropped in migration 0011
--- ============================================================================
--- CREATE TABLE IF NOT EXISTS `cancellation_rules` (
---   `id` int NOT NULL AUTO_INCREMENT,
---   `organization_id` int NOT NULL,
---   `policy` varchar(20) NOT NULL,
---   `time_limit` int NOT NULL,
---   `refund_percentage` int NOT NULL,
---   `rescheduling_policy` varchar(20) NOT NULL,
---   `rescheduling_time_limit` int NOT NULL,
---   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP NOT NULL,
---   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP NOT NULL,
---   PRIMARY KEY (`id`),
---   UNIQUE KEY `organization_cancellation_rules_unique` (`organization_id`),
---   FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
--- );
-
--- ============================================================================
--- SUBSCRIPTION CANCELLATIONS TABLE
--- Includes unique constraint from migration 0005
--- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `subscription_cancellations` (
   `id` int NOT NULL AUTO_INCREMENT,
@@ -282,64 +180,92 @@ CREATE TABLE IF NOT EXISTS `room_types` (
     ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- ============================================================================
--- HOTEL AVAILABILITY TABLE (DEPRECATED)
--- This table has been consolidated into availability_settings
--- Migration script: 0008_migrate_hotel_availability_to_availability_settings.sql
--- ============================================================================
--- CREATE TABLE IF NOT EXISTS `hotel_availability` (
---   `id` INT NOT NULL AUTO_INCREMENT,
---   `organization_id` INT NOT NULL,
---   `rules_json` TEXT NOT NULL,
---   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
---   `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
---   PRIMARY KEY (`id`),
---   UNIQUE KEY `hotel_availability_org_unique` (`organization_id`),
---   CONSTRAINT `hotel_availability_org_fk`
---     FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
--- ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `organization_members` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `clerk_user_id` varchar(255) NOT NULL,
+  `role` varchar(50) NOT NULL DEFAULT 'member',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `unique_member_org` (`organization_id`, `clerk_user_id`),
+  INDEX `org_members_org_idx` (`organization_id`),
+  INDEX `org_members_user_idx` (`clerk_user_id`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);
 
--- ============================================================================
--- AVAILABILITY SETTINGS TABLE
--- Consolidated availability configuration for both general businesses and hotels
--- Replaces separate tables: business_hours, booking_rules, cancellation_rules, hotel_availability
--- 
--- Config JSON structure (all fields required except hotel_settings):
--- {
---   "business_hours": [
---     {
---       "dayOfWeek": number (0=Sunday, 1=Monday, ..., 6=Saturday),
---       "isOpen": boolean,
---       "startTime": string (HH:mm format),
---       "endTime": string (HH:mm format)
---     }
---   ],
---   "booking_rules": {
---     "earliestBookingHours": number,
---     "latestBookingDays": number
---   },
---   "cancellation_rules": {
---     "refundType": "free" | "partial" | "none",
---     "cancelBeforeHours": number,
---     "refundPercent": number (0-100)
---   },
---   "rescheduling_policy": {
---     "type": "always" | "allowed_until" | "not_allowed",
---     "rescheduleBeforeHours": number (optional, required for "allowed_until" and "not_allowed")
---   },
---   "hotel_settings": {  // Optional - only present for hotels
---     "checkInTime": string (HH:mm format),
---     "checkOutTime": string (HH:mm format),
---     "blackoutDates": [
---       {
---         "dateFrom": string (YYYY-MM-DD),
---         "dateTo": string | null (YYYY-MM-DD),
---         "notes": string | undefined
---       }
---     ]
---   }
--- }
--- ============================================================================
+CREATE TABLE IF NOT EXISTS `customers` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `email` varchar(255),
+  `phone` varchar(50),
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `customers_organization_idx` (`organization_id`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS `appointments` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `customer_id` int NOT NULL,
+  `service_id` int NOT NULL,
+  `staff_id` int NOT NULL,
+  `appointment_date` date NOT NULL,
+  `appointment_time` time NOT NULL,
+  `appointment_datetime` datetime NOT NULL,
+  `total_amount` decimal(10,2) NOT NULL,
+  `paid_amount` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `balance_due` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `status` varchar(20) NOT NULL,
+  `notes` text,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `appointments_organization_idx` (`organization_id`),
+  INDEX `appointments_customer_idx` (`customer_id`),
+  INDEX `appointments_service_idx` (`service_id`),
+  INDEX `appointments_staff_idx` (`staff_id`),
+  INDEX `appointments_datetime_idx` (`appointment_datetime`),
+  INDEX `appointments_status_idx` (`status`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE,
+  FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE RESTRICT,
+  FOREIGN KEY (`service_id`) REFERENCES `services`(`id`) ON DELETE RESTRICT,
+  FOREIGN KEY (`staff_id`) REFERENCES `staff`(`id`) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS `appointment_payments` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `appointment_id` int NOT NULL,
+  `amount` decimal(10,2) NOT NULL,
+  `payment_method` varchar(50),
+  `payment_date` datetime NOT NULL,
+  `reference` varchar(255),
+  `notes` text,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `appointment_payments_appointment_idx` (`appointment_id`),
+  INDEX `appointment_payments_date_idx` (`payment_date`),
+  FOREIGN KEY (`appointment_id`) REFERENCES `appointments`(`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS `appointment_cancellations` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `appointment_id` int NOT NULL,
+  `cancellation_type` varchar(20) NOT NULL,
+  `reason` text,
+  `cancelled_at` datetime NOT NULL,
+  `notes` text,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `appointment_cancellations_appointment_idx` (`appointment_id`),
+  INDEX `appointment_cancellations_date_idx` (`cancelled_at`),
+  FOREIGN KEY (`appointment_id`) REFERENCES `appointments`(`id`) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS `availability_settings` (
   `id` varchar(36) NOT NULL,
@@ -352,4 +278,53 @@ CREATE TABLE IF NOT EXISTS `availability_settings` (
   INDEX `availability_settings_organization_id_idx` (`organization_id`),
   CONSTRAINT `availability_settings_organization_id_organizations_id_fk`
     FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE ON UPDATE NO ACTION
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `service_bookings` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `service_id` int NOT NULL,
+  `staff_id` int,
+  `customer_id` int NOT NULL,
+  `start_time` datetime NOT NULL,
+  `end_time` datetime NOT NULL,
+  `status` enum('pending','confirmed','completed','cancelled') DEFAULT 'pending',
+  `notes` text,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `prevent_staff_overlap` (`staff_id`, `start_time`, `end_time`),
+  INDEX `service_bookings_organization_idx` (`organization_id`),
+  INDEX `service_bookings_customer_idx` (`customer_id`),
+  INDEX `service_bookings_service_idx` (`service_id`),
+  INDEX `service_bookings_staff_idx` (`staff_id`),
+  INDEX `service_bookings_start_time_idx` (`start_time`),
+  INDEX `service_bookings_status_idx` (`status`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE,
+  FOREIGN KEY (`service_id`) REFERENCES `services`(`id`) ON DELETE CASCADE,
+  FOREIGN KEY (`staff_id`) REFERENCES `staff`(`id`) ON DELETE SET NULL,
+  FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `room_reservations` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `organization_id` int NOT NULL,
+  `room_type_id` int NOT NULL,
+  `customer_id` int NOT NULL,
+  `check_in` date NOT NULL,
+  `check_out` date NOT NULL,
+  `total_price` decimal(10,2),
+  `status` enum('pending','confirmed','checked_in','checked_out','cancelled') DEFAULT 'pending',
+  `notes` text,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `room_reservations_organization_idx` (`organization_id`),
+  INDEX `room_reservations_room_type_idx` (`room_type_id`),
+  INDEX `room_reservations_customer_idx` (`customer_id`),
+  INDEX `room_reservations_check_in_idx` (`check_in`),
+  INDEX `room_reservations_status_idx` (`status`),
+  FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE,
+  FOREIGN KEY (`room_type_id`) REFERENCES `room_types`(`id`) ON DELETE CASCADE,
+  FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

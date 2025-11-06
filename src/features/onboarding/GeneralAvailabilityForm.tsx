@@ -803,36 +803,59 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
             <tbody className="divide-y divide-border">
               {isLoading ? (
                 <TableSkeleton colSpan={3} />
-              ) : data.holidays.length > 0 ? (
-                data.holidays.map((r, i) => (
-                  <tr key={`${r.date}-${i}`}>
-                    <td className="px-3 py-2 text-card-foreground">{r.date}</td>
-                    <td className="px-3 py-2 text-card-foreground">{r.notes}</td>
-                    <td className="px-3 py-2">
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() => editHoliday(i)}
-                          className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1"
-                          aria-label={`Edit holiday on ${r.date}`}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          onClick={() => deleteHoliday(i)}
-                          className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1"
-                          aria-label={`Delete holiday on ${r.date}`}
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr><td colSpan={3} className="px-3 py-4 text-center text-muted-foreground">No holidays configured</td></tr>
-              )}
+              ) : (() => {
+                // Get next 5 upcoming holidays
+                const today = new Date();
+                today.setHours(0, 0, 0, 0);
+                const upcomingHolidays = data.holidays
+                  .filter(h => {
+                    const holidayDate = new Date(h.date);
+                    holidayDate.setHours(0, 0, 0, 0);
+                    return holidayDate >= today;
+                  })
+                  .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+                  .slice(0, 5);
+                
+                return upcomingHolidays.length > 0 ? (
+                  upcomingHolidays.map((r, i) => {
+                    // Find original index for edit/delete operations
+                    const originalIndex = data.holidays.findIndex(h => h.date === r.date && h.notes === r.notes);
+                    return (
+                      <tr key={`${r.date}-${i}`}>
+                        <td className="px-3 py-2 text-card-foreground">{r.date}</td>
+                        <td className="px-3 py-2 text-card-foreground">{r.notes}</td>
+                        <td className="px-3 py-2">
+                          <div className="flex gap-2">
+                            <button
+                              onClick={() => editHoliday(originalIndex)}
+                              className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1"
+                              aria-label={`Edit holiday on ${r.date}`}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              onClick={() => deleteHoliday(originalIndex)}
+                              className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1"
+                              aria-label={`Delete holiday on ${r.date}`}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                ) : (
+                  <tr><td colSpan={3} className="px-3 py-4 text-center text-muted-foreground">No upcoming holidays</td></tr>
+                );
+              })()}
             </tbody>
           </table>
+          {data.holidays.length > 5 && (
+            <p className="text-xs text-muted-foreground mt-2 px-3">
+              Showing next 5 holidays. Total: {data.holidays.length} holidays configured.
+            </p>
+          )}
         </div>
         <div className="mt-3">
           <button

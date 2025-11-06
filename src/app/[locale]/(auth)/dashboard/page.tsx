@@ -2644,38 +2644,61 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                           Loading holidays...
                         </td>
                       </tr>
-                    ) : holidays.length > 0 ? (
-                      holidays.map((holiday, index) => (
-                        <tr key={index}>
-                          <td className="px-3 py-2 text-card-foreground">{holiday.date}</td>
-                          <td className="px-3 py-2 text-card-foreground">{holiday.notes}</td>
-                          <td className="px-3 py-2">
-                            <div className="flex gap-2">
-                              <button
-                                onClick={() => editHoliday(index)}
-                                className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50"
-                              >
-                                Edit
-                              </button>
-                              <button
-                                onClick={() => deleteHoliday(index)}
-                                className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50"
-                              >
-                                Delete
-                              </button>
-                            </div>
+                    ) : (() => {
+                      // Get next 5 upcoming holidays
+                      const today = new Date();
+                      today.setHours(0, 0, 0, 0);
+                      const upcomingHolidays = holidays
+                        .filter(h => {
+                          const holidayDate = new Date(h.date);
+                          holidayDate.setHours(0, 0, 0, 0);
+                          return holidayDate >= today;
+                        })
+                        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+                        .slice(0, 5);
+                      
+                      return upcomingHolidays.length > 0 ? (
+                        upcomingHolidays.map((holiday, i) => {
+                          // Find original index for edit/delete operations
+                          const originalIndex = holidays.findIndex(h => h.date === holiday.date && h.notes === holiday.notes);
+                          return (
+                            <tr key={i}>
+                              <td className="px-3 py-2 text-card-foreground">{holiday.date}</td>
+                              <td className="px-3 py-2 text-card-foreground">{holiday.notes}</td>
+                              <td className="px-3 py-2">
+                                <div className="flex gap-2">
+                                  <button
+                                    onClick={() => editHoliday(originalIndex)}
+                                    className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    onClick={() => deleteHoliday(originalIndex)}
+                                    className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50"
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      ) : (
+                        <tr>
+                          <td colSpan={3} className="px-3 py-2 text-center text-muted-foreground">
+                            No upcoming holidays
                           </td>
                         </tr>
-                      ))
-                    ) : (
-                      <tr>
-                        <td colSpan={3} className="px-3 py-2 text-center text-muted-foreground">
-                          No holidays configured
-                        </td>
-                      </tr>
-                    )}
+                      );
+                    })()}
                   </tbody>
                 </table>
+                {holidays.length > 5 && (
+                  <p className="text-xs text-muted-foreground mt-2 px-3">
+                    Showing next 5 holidays. Total: {holidays.length} holidays configured.
+                  </p>
+                )}
               </div>
               
               <div className="mt-6">
