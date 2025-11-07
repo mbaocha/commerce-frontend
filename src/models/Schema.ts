@@ -2,18 +2,19 @@ import {
   bigint,
   boolean,
   date,
-  datetime,
-  decimal,
   index,
-  int,
-  json,
-  mysqlTable,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  serial,
   text,
   time,
   timestamp,
   uniqueIndex,
   varchar,
-} from 'drizzle-orm/mysql-core';
+  uuid,
+} from 'drizzle-orm/pg-core';
 
 // This file defines the structure of your database tables using the Drizzle ORM.
 
@@ -83,8 +84,8 @@ export const todoSchema = mysqlTable('todo', {
 */
 
 // Onboarding Tables
-export const organizationsSchema = mysqlTable('organizations', {
-  id: int('id').primaryKey().autoincrement(),
+export const organizationsSchema = pgTable('organizations', {
+  id: serial('id').primaryKey(),
   clerkOrgId: varchar('clerk_org_id', { length: 255 }), // Clerk Organization ID for multi-tenant support
   userId: varchar('user_id', { length: 255 }).notNull(), // Clerk user ID of the original creator
   businessType: varchar('business_type', { length: 20 }), // 'individual' or 'company'
@@ -109,44 +110,35 @@ export const organizationsSchema = mysqlTable('organizations', {
   stripeConnectAccountId: varchar('stripe_connect_account_id', { length: 255 }),
   stripeConnectAccountStatus: varchar('stripe_connect_account_status', { length: 50 }), // e.g., 'active', 'pending', 'restricted'
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => ({
   clerkOrgIdIdx: uniqueIndex('clerk_org_id_idx').on(table.clerkOrgId),
 }));
 
 // Organization Members - Track which users belong to which organizations
-export const organizationMembersSchema = mysqlTable('organization_members', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+export const organizationMembersSchema = pgTable('organization_members', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   clerkUserId: varchar('clerk_user_id', { length: 255 }).notNull(), // Clerk user ID
   role: varchar('role', { length: 50 }).default('member').notNull(), // 'owner', 'admin', 'member'
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => ({
   uniqueMemberOrg: uniqueIndex('unique_member_org').on(table.organizationId, table.clerkUserId),
   orgIdx: index('org_members_org_idx').on(table.organizationId),
   userIdx: index('org_members_user_idx').on(table.clerkUserId),
 }));
 
-export const servicesSchema = mysqlTable('services', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+export const servicesSchema = pgTable('services', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   name: varchar('name', { length: 255 }).notNull(),
   role: varchar('role', { length: 100 }).notNull(),
-  price: decimal('price', { precision: 10, scale: 2 }).notNull(),
-  durationMinutes: int('duration_minutes').notNull(),
+  price: numeric('price', { precision: 10, scale: 2 }).notNull(),
+  durationMinutes: integer('duration_minutes').notNull(),
   details: text('details'),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 });
 
 // ============================================================================
@@ -204,21 +196,18 @@ export const bookingRulesSchema = mysqlTable('booking_rules', {
 });
 */
 
-export const holidaysSchema = mysqlTable('holidays', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  date: varchar('date', { length: 50 }).notNull(), // Using varchar for date to match form input
+export const holidaysSchema = pgTable('holidays', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  date: date('date').notNull(),
   notes: text('notes'),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 });
 
-export const staffSchema = mysqlTable('staff', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+export const staffSchema = pgTable('staff', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   name: varchar('name', { length: 255 }).notNull(),
   role: varchar('role', { length: 100 }).notNull(),
   workStartTime: time('work_start_time'),
@@ -227,36 +216,27 @@ export const staffSchema = mysqlTable('staff', {
   breakEndTime: time('break_end_time'),
   isAvailable: boolean('is_available').default(true).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 });
 
-export const staffLeaveSchema = mysqlTable('staff_leave', {
-  id: int('id').primaryKey().autoincrement(),
-  staffId: int('staff_id').references(() => staffSchema.id, { onDelete: 'cascade' }).notNull(),
-  startDate: varchar('start_date', { length: 50 }).notNull(), // Using varchar for date to match form input
-  endDate: varchar('end_date', { length: 50 }).notNull(),
+export const staffLeaveSchema = pgTable('staff_leave', {
+  id: serial('id').primaryKey(),
+  staffId: integer('staff_id').references(() => staffSchema.id, { onDelete: 'cascade' }).notNull(),
+  startDate: date('start_date').notNull(),
+  endDate: date('end_date').notNull(),
   notes: text('notes'),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 });
 
-export const whatsappIntegrationsSchema = mysqlTable('whatsapp_integrations', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+export const whatsappIntegrationsSchema = pgTable('whatsapp_integrations', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   phoneNumber: varchar('phone_number', { length: 50 }),
   integrationType: varchar('integration_type', { length: 50 }).notNull(), // 'demo' or 'twilio'
   isActive: boolean('is_active').default(false).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     organizationUnique: uniqueIndex('organization_whatsapp_unique').on(
@@ -265,19 +245,16 @@ export const whatsappIntegrationsSchema = mysqlTable('whatsapp_integrations', {
   };
 });
 
-export const paymentSettingsSchema = mysqlTable('payment_settings', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+export const paymentSettingsSchema = pgTable('payment_settings', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   provider: varchar('provider', { length: 50 }).notNull(), // 'stripe', 'paystack', 'flutterwave'
   bankAccount: varchar('bank_account', { length: 255 }),
   sortCode: varchar('sort_code', { length: 50 }),
   plan: varchar('plan', { length: 50 }), // 'basic' | 'professional' | 'premium'
   isActive: boolean('is_active').default(false).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     organizationUnique: uniqueIndex('organization_payment_unique').on(
@@ -287,9 +264,9 @@ export const paymentSettingsSchema = mysqlTable('payment_settings', {
 });
 
 // Subscription cancellations history (reason/comment logging)
-export const subscriptionCancellationsSchema = mysqlTable('subscription_cancellations', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').notNull(),
+export const subscriptionCancellationsSchema = pgTable('subscription_cancellations', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').notNull(),
   stripeSubscriptionId: varchar('stripe_subscription_id', { length: 255 }),
   reason: varchar('reason', { length: 50 }),
   comment: text('comment'),
@@ -325,20 +302,17 @@ export const cancellationRulesSchema = mysqlTable('cancellation_rules', {
 */
 
 // FAQ Templates - Standard questions that businesses answer
-export const faqTemplatesSchema = mysqlTable('faq_templates', {
-  id: int('id').primaryKey().autoincrement(),
+export const faqTemplatesSchema = pgTable('faq_templates', {
+  id: serial('id').primaryKey(),
   question: text('question').notNull(),
   scope: varchar('scope', { length: 20 }).notNull(), // 'global', 'category'
   category: varchar('category', { length: 100 }), // 'general', 'payments', 'services', 'policies'
   businessCategory: varchar('business_category', { length: 100 }), // 'salon', 'restaurant', 'clinic'
-  displayOrder: int('display_order').default(0),
+  displayOrder: integer('display_order').default(0),
   isActive: boolean('is_active').default(true).notNull(),
   placeholderHint: text('placeholder_hint'), // Help text for businesses
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     scopeIdx: index('scope_idx').on(table.scope),
@@ -347,20 +321,17 @@ export const faqTemplatesSchema = mysqlTable('faq_templates', {
 });
 
 // FAQ Answers - Each business's responses to templates + custom FAQs
-export const faqAnswersSchema = mysqlTable('faq_answers', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  faqTemplateId: int('faq_template_id').references(() => faqTemplatesSchema.id, { onDelete: 'set null' }),
+export const faqAnswersSchema = pgTable('faq_answers', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  faqTemplateId: integer('faq_template_id').references(() => faqTemplatesSchema.id, { onDelete: 'set null' }),
   question: text('question').notNull(), // Used for custom FAQs
   answer: text('answer').notNull(),
   category: varchar('category', { length: 100 }),
-  displayOrder: int('display_order').default(0),
+  displayOrder: integer('display_order').default(0),
   isVisible: boolean('is_visible').default(true).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     organizationTemplateUnique: uniqueIndex('organization_template_unique').on(
@@ -372,17 +343,14 @@ export const faqAnswersSchema = mysqlTable('faq_answers', {
 });
 
 // Customers - Store customer information for appointments
-export const customersSchema = mysqlTable('customers', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+export const customersSchema = pgTable('customers', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   name: varchar('name', { length: 255 }).notNull(),
   email: varchar('email', { length: 255 }),
   phone: varchar('phone', { length: 50 }),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     organizationIdx: index('customers_organization_idx').on(table.organizationId),
@@ -390,25 +358,22 @@ export const customersSchema = mysqlTable('customers', {
 });
 
 // Appointments - Main appointment booking table
-export const appointmentsSchema = mysqlTable('appointments', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  customerId: int('customer_id').references(() => customersSchema.id, { onDelete: 'restrict' }).notNull(),
-  serviceId: int('service_id').references(() => servicesSchema.id, { onDelete: 'restrict' }).notNull(),
-  staffId: int('staff_id').references(() => staffSchema.id, { onDelete: 'restrict' }).notNull(),
+export const appointmentsSchema = pgTable('appointments', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  customerId: integer('customer_id').references(() => customersSchema.id, { onDelete: 'restrict' }).notNull(),
+  serviceId: integer('service_id').references(() => servicesSchema.id, { onDelete: 'restrict' }).notNull(),
+  staffId: integer('staff_id').references(() => staffSchema.id, { onDelete: 'restrict' }).notNull(),
   appointmentDate: date('appointment_date').notNull(), // Date only
   appointmentTime: time('appointment_time').notNull(), // Time only
-  appointmentDatetime: datetime('appointment_datetime', { mode: 'date' }).notNull(), // Full datetime for querying
-  totalAmount: decimal('total_amount', { precision: 10, scale: 2 }).notNull(),
-  paidAmount: decimal('paid_amount', { precision: 10, scale: 2 }).default('0.00').notNull(),
-  balanceDue: decimal('balance_due', { precision: 10, scale: 2 }).default('0.00').notNull(),
+  appointmentDatetime: timestamp('appointment_datetime', { mode: 'date' }).notNull(), // Full datetime for querying
+  totalAmount: numeric('total_amount', { precision: 10, scale: 2 }).notNull(),
+  paidAmount: numeric('paid_amount', { precision: 10, scale: 2 }).default('0.00').notNull(),
+  balanceDue: numeric('balance_due', { precision: 10, scale: 2 }).default('0.00').notNull(),
   status: varchar('status', { length: 20 }).notNull(), // 'scheduled', 'completed', 'cancelled', 'no_show'
   notes: text('notes'),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     organizationIdx: index('appointments_organization_idx').on(table.organizationId),
@@ -421,19 +386,16 @@ export const appointmentsSchema = mysqlTable('appointments', {
 });
 
 // Appointment Payments - Track individual payments for appointments (supports partial payments)
-export const appointmentPaymentsSchema = mysqlTable('appointment_payments', {
-  id: int('id').primaryKey().autoincrement(),
-  appointmentId: int('appointment_id').references(() => appointmentsSchema.id, { onDelete: 'cascade' }).notNull(),
-  amount: decimal('amount', { precision: 10, scale: 2 }).notNull(),
+export const appointmentPaymentsSchema = pgTable('appointment_payments', {
+  id: serial('id').primaryKey(),
+  appointmentId: integer('appointment_id').references(() => appointmentsSchema.id, { onDelete: 'cascade' }).notNull(),
+  amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
   paymentMethod: varchar('payment_method', { length: 50 }), // 'cash', 'card', 'online', 'other'
-  paymentDate: datetime('payment_date', { mode: 'date' }).notNull(),
+  paymentDate: timestamp('payment_date', { mode: 'date' }).notNull(),
   reference: varchar('reference', { length: 255 }), // Payment reference/transaction ID
   notes: text('notes'),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     appointmentIdx: index('appointment_payments_appointment_idx').on(table.appointmentId),
@@ -442,18 +404,15 @@ export const appointmentPaymentsSchema = mysqlTable('appointment_payments', {
 });
 
 // Appointment Cancellations - Track cancellations with reasons
-export const appointmentCancellationsSchema = mysqlTable('appointment_cancellations', {
-  id: int('id').primaryKey().autoincrement(),
-  appointmentId: int('appointment_id').references(() => appointmentsSchema.id, { onDelete: 'cascade' }).notNull(),
+export const appointmentCancellationsSchema = pgTable('appointment_cancellations', {
+  id: serial('id').primaryKey(),
+  appointmentId: integer('appointment_id').references(() => appointmentsSchema.id, { onDelete: 'cascade' }).notNull(),
   cancellationType: varchar('cancellation_type', { length: 20 }).notNull(), // 'no_show', 'cancelled', 'rescheduled'
   reason: text('reason'), // Detailed reason for cancellation
-  cancelledAt: datetime('cancelled_at', { mode: 'date' }).notNull(),
+  cancelledAt: timestamp('cancelled_at', { mode: 'date' }).notNull(),
   notes: text('notes'),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     appointmentIdx: index('appointment_cancellations_appointment_idx').on(table.appointmentId),
@@ -462,27 +421,24 @@ export const appointmentCancellationsSchema = mysqlTable('appointment_cancellati
 });
 
 // Room Types - For hospitality businesses (hotels, guesthouses, etc.)
-export const roomTypesSchema = mysqlTable('room_types', {
-  id: int('id').primaryKey().autoincrement(),
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+export const roomTypesSchema = pgTable('room_types', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   name: varchar('name', { length: 255 }).notNull(),
   category: varchar('category', { length: 50 }), // 'Single', 'Double', 'Family', 'Apartment', 'Suite'
   description: text('description'),
-  pricePerNight: decimal('price_per_night', { precision: 10, scale: 2 }).notNull(),
+  pricePerNight: numeric('price_per_night', { precision: 10, scale: 2 }).notNull(),
   currency: varchar('currency', { length: 3 }).notNull(), // ISO currency code (derived from org.country)
-  maxGuests: int('max_guests').notNull(),
-  inventoryCount: int('inventory_count').notNull(),
-  minStayNights: int('min_stay_nights').default(1),
-  maxStayNights: int('max_stay_nights'),
+  maxGuests: integer('max_guests').notNull(),
+  inventoryCount: integer('inventory_count').notNull(),
+  minStayNights: integer('min_stay_nights').default(1),
+  maxStayNights: integer('max_stay_nights'),
   imagesJson: text('images_json'), // JSON.stringify(string[]) - array of image URLs
   isActive: boolean('is_active').default(true).notNull(),
-  extraBedAllowed: int('extra_bed_allowed').default(0).notNull(),
-  extraBedFee: decimal('extra_bed_fee', { precision: 10, scale: 2 }),
+  extraBedAllowed: integer('extra_bed_allowed').default(0).notNull(),
+  extraBedFee: numeric('extra_bed_fee', { precision: 10, scale: 2 }),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     organizationIdx: index('room_types_organization_idx').on(table.organizationId),
@@ -494,10 +450,10 @@ export const roomTypesSchema = mysqlTable('room_types', {
 // TODO: Remove after migration is complete
 
 // Availability Settings - Consolidated availability configuration (general + hotels)
-export const availabilitySettingsSchema = mysqlTable('availability_settings', {
-  id: varchar('id', { length: 36 }).primaryKey(), // UUID stored as VARCHAR(36)
-  organizationId: int('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  config: json('config').$type<{
+export const availabilitySettingsSchema = pgTable('availability_settings', {
+  id: uuid('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  config: jsonb('config').$type<{
     business_hours: Array<{
       dayOfWeek: number;
       isOpen: boolean;
@@ -506,7 +462,7 @@ export const availabilitySettingsSchema = mysqlTable('availability_settings', {
     }>;
     booking_rules: {
       earliestBookingHours: number;
-      latestBookingDays: number;
+      latestBookingHours: number; // Changed from latestBookingDays for consistency
     };
     cancellation_rules: {
       refundType: 'free' | 'partial' | 'none';
@@ -528,10 +484,7 @@ export const availabilitySettingsSchema = mysqlTable('availability_settings', {
     };
   }>().notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     organizationIdUnique: uniqueIndex('availability_settings_organization_id_unique').on(table.organizationId),

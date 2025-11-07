@@ -9,6 +9,9 @@ import { getOrganization } from '@/utils/organization';
 export async function saveStaff(staff: any[]) {
   try {
     const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
 
     // Delete existing staff
     await db
@@ -48,6 +51,9 @@ export async function saveStaff(staff: any[]) {
 export async function loadStaff() {
   try {
     const organization = await getOrganization();
+    if (!organization) {
+      return { success: true, data: [] };
+    }
 
     const staff = await db
       .select()

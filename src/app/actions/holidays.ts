@@ -29,16 +29,27 @@ export async function saveHolidays(holidays: any[]) {
       .delete(holidaysSchema)
       .where(eq(holidaysSchema.organizationId, organization.id));
 
-    // Insert new holidays
+    // Insert new holidays (deduplicate first)
     if (holidays && holidays.length > 0) {
-      const holidaysToInsert = holidays.map((holiday: any) => ({
+      // Deduplicate holidays by date and notes before inserting
+      const seen = new Set<string>();
+      const uniqueHolidays = holidays.filter((holiday: any) => {
+        const key = `${holiday.date}-${holiday.notes || ''}`;
+        if (seen.has(key)) {
+          return false;
+        }
+        seen.add(key);
+        return true;
+      });
+
+      const holidaysToInsert = uniqueHolidays.map((holiday: any) => ({
         organizationId: organization.id,
         date: holiday.date,
         notes: holiday.notes,
       }));
 
       await db.insert(holidaysSchema).values(holidaysToInsert);
-      console.log(`Inserted ${holidaysToInsert.length} holidays`);
+      console.log(`Inserted ${holidaysToInsert.length} holidays (${holidays.length - uniqueHolidays.length} duplicates removed)`);
     }
 
     return {
@@ -80,9 +91,20 @@ export async function loadHolidays() {
       .from(holidaysSchema)
       .where(eq(holidaysSchema.organizationId, organization.id));
 
+    // Deduplicate holidays by date and notes (keep the first occurrence)
+    const seen = new Set<string>();
+    const uniqueHolidays = holidays.filter(holiday => {
+      const key = `${holiday.date}-${holiday.notes || ''}`;
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+
     return {
       success: true,
-      data: holidays
+      data: uniqueHolidays
     };
   } catch (error) {
     console.error('Error loading holidays:', error);

@@ -44,7 +44,7 @@ export async function saveHotelAvailability(payload: HotelAvailabilityData) {
       business_hours: existing?.config.business_hours || [],
       booking_rules: {
         earliestBookingHours: payload.booking_limits.earliest_booking_hours,
-        latestBookingDays: payload.booking_limits.latest_booking_days,
+        latestBookingHours: payload.booking_limits.latest_booking_days * 24, // Convert days to hours for consistency
       },
       cancellation_rules: {
         refundType: payload.cancellation_policy.refund_type,
@@ -100,7 +100,7 @@ export async function loadHotelAvailability() {
       check_out_time: config.hotel_settings.checkOutTime,
       booking_limits: {
         earliest_booking_hours: config.booking_rules.earliestBookingHours,
-        latest_booking_days: config.booking_rules.latestBookingDays,
+        latest_booking_days: config.booking_rules.latestBookingHours / 24, // Convert hours back to days for API
       },
       blackout_dates: config.hotel_settings.blackoutDates.map(bd => ({
         date_from: bd.dateFrom,

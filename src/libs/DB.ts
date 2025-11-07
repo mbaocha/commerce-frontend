@@ -1,53 +1,55 @@
-import { drizzle } from 'drizzle-orm/mysql2';
-import mysql from 'mysql2/promise';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
 import { PHASE_PRODUCTION_BUILD } from 'next/dist/shared/lib/constants';
 
 import * as schema from '@/models/Schema';
 
-let connection: mysql.Pool;
+let connection: Pool;
 let db: ReturnType<typeof drizzle>;
 
-// MySQL configuration
-const mysqlConfig = {
+// Postgres configuration
+const pgConfig = {
   host: process.env.DB_HOST || 'localhost',
-  port: parseInt(process.env.DB_PORT || '3306'),
-  user: process.env.DB_USER || 'root',
+  port: parseInt(process.env.DB_PORT || '5432'),
+  user: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASSWORD || '',
   database: process.env.DB_NAME || 'dialogcart',
-  charset: 'utf8mb4',
+  ssl: process.env.DB_SSL === 'true'
+    ? { rejectUnauthorized: false }
+    : false,
 };
 
-// Create MySQL connection
+// Create Postgres connection
 if (process.env.NEXT_PHASE !== PHASE_PRODUCTION_BUILD) {
   // Development mode - use connection pooling
-  const global = globalThis as unknown as { 
-    connection: mysql.Pool; 
-    db: ReturnType<typeof drizzle> 
+  const global = globalThis as unknown as {
+    connection: Pool;
+    db: ReturnType<typeof drizzle>
   };
 
   if (!global.connection) {
-    global.connection = mysql.createPool({
-      ...mysqlConfig,
-      waitForConnections: true,
-      connectionLimit: 10,
-      queueLimit: 0,
+    global.connection = new Pool({
+      ...pgConfig,
+      max: 10,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 30000, // Increased to 30s
     });
 
-    global.db = drizzle(global.connection, { schema, mode: 'default' });
+    global.db = drizzle(global.connection, { schema });
   }
 
   connection = global.connection;
   db = global.db;
 } else {
   // Production mode
-  connection = mysql.createPool({
-    ...mysqlConfig,
-    waitForConnections: true,
-    connectionLimit: 10,
-    queueLimit: 0,
+  connection = new Pool({
+    ...pgConfig,
+    max: 10,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 30000, // Increased to 30s
   });
 
-  db = drizzle(connection, { schema, mode: 'default' });
+  db = drizzle(connection, { schema });
 }
 
 // Migrations should be run manually via CLI: npm run db:migrate

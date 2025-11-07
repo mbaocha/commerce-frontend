@@ -55,7 +55,7 @@ export async function getOrganization() {
     .limit(1);
 
   if (!organization) {
-    throw new Error('Organization not found');
+    return null;
   }
 
   return organization;

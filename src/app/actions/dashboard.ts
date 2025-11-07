@@ -17,6 +17,30 @@ import { getOrganization } from '@/utils/organization';
 export async function getDashboardData() {
   try {
     const organization = await getOrganization();
+    if (!organization) {
+      return {
+        success: true,
+        data: {
+          stats: {
+            todayRevenue: 0,
+            revenueChange: 0,
+            activeStaffCount: 0,
+            todayAppointmentsCount: 0,
+            completedCount: 0,
+            upcomingCount: 0,
+            outstandingBalancesAmount: 0,
+            outstandingBalancesCount: 0,
+            cancellationsCount: 0,
+            noShowCount: 0,
+            cancelledCount: 0,
+          },
+          completedAppointments: [],
+          upcomingAppointments: [],
+          outstandingBalances: [],
+          cancellations: [],
+        },
+      };
+    }
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const tomorrow = new Date(today);
@@ -205,6 +229,9 @@ export async function getDashboardData() {
 export async function markAppointmentNoShow(appointmentId: number) {
   try {
     const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
 
     // Update appointment status
     await db
@@ -238,6 +265,9 @@ export async function markAppointmentNoShow(appointmentId: number) {
 export async function collectBalance(appointmentId: number, amount: number, paymentMethod: string) {
   try {
     const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
 
     // Get current appointment
     const [appointment] = await db
@@ -286,6 +316,9 @@ export async function collectBalance(appointmentId: number, amount: number, paym
 export async function revertNoShow(appointmentId: number) {
   try {
     const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
 
     // Update appointment status back to scheduled
     await db
@@ -321,6 +354,28 @@ export async function revertNoShow(appointmentId: number) {
 export async function getPaymentStatistics() {
   try {
     const organization = await getOrganization();
+    if (!organization) {
+      return {
+        success: true,
+        data: {
+          todayRevenue: 0,
+          todayChange: 0,
+          last7DaysRevenue: 0,
+          last7DaysChange: 0,
+          thisMonthRevenue: 0,
+          thisMonthChange: 0,
+          pendingPayments: 0,
+          pendingPaymentsCount: 0,
+          todayRefunds: 0,
+          todayRefundsCount: 0,
+          pendingRefunds: 0,
+          pendingRefundsCount: 0,
+          revenueByService: [],
+          revenueByMethod: [],
+          revenueTrends: { daily: [], weekly: [], monthly: [] },
+        },
+      };
+    }
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const tomorrow = new Date(today);
@@ -669,6 +724,15 @@ export async function getReportsData(
 ) {
   try {
     const organization = await getOrganization();
+    if (!organization) {
+      return {
+        success: true,
+        data: {
+          transactions: [],
+          summary: { totalRevenue: 0, appointments: 0, refunds: 0 },
+        },
+      };
+    }
     
     // Calculate date range based on period
     const today = new Date();

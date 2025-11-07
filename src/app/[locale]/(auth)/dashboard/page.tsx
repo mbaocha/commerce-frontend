@@ -482,7 +482,19 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               }
               if (Array.isArray(d.businessHours)) setBusinessHours(d.businessHours);
               if (d.bookingRules) setBookingRules(d.bookingRules);
-              if (Array.isArray(d.holidays)) setHolidays(d.holidays);
+              if (Array.isArray(d.holidays)) {
+                // Deduplicate holidays by date and notes
+                const seen = new Set<string>();
+                const uniqueHolidays = d.holidays.filter((holiday: any) => {
+                  const key = `${holiday.date}-${holiday.notes || ''}`;
+                  if (seen.has(key)) {
+                    return false;
+                  }
+                  seen.add(key);
+                  return true;
+                });
+                setHolidays(uniqueHolidays);
+              }
               if (Array.isArray(d.staff)) setStaff(d.staff);
               if (Array.isArray(d.services)) {
                 console.log('[onboarding.load] services from API len=', d.services.length);
@@ -593,7 +605,17 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           console.log('Setting holidays data:', holidaysResult.data);
           // If server returns empty array, keep the default holidays
           if (holidaysResult.data && holidaysResult.data.length > 0) {
-            setHolidays(holidaysResult.data);
+            // Deduplicate holidays by date and notes
+            const seen = new Set<string>();
+            const uniqueHolidays = holidaysResult.data.filter((holiday: any) => {
+              const key = `${holiday.date}-${holiday.notes || ''}`;
+              if (seen.has(key)) {
+                return false;
+              }
+              seen.add(key);
+              return true;
+            });
+            setHolidays(uniqueHolidays);
           } else {
             console.log('Server returned empty holidays, keeping default holidays');
             // Keep the default holidays that were already loaded
@@ -1446,8 +1468,16 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         index === editingHolidayIndex ? holidayForm : holiday
       ));
     } else {
-      // Add new holiday
-      setHolidays(prev => [...prev, holidayForm]);
+      // Add new holiday (check for duplicates first)
+      const holidayKey = `${holidayForm.date}-${holidayForm.notes || ''}`;
+      setHolidays(prev => {
+        const isDuplicate = prev.some(h => `${h.date}-${h.notes || ''}` === holidayKey);
+        if (isDuplicate) {
+          console.warn('Duplicate holiday detected, not adding:', holidayForm);
+          return prev; // Don't add duplicate
+        }
+        return [...prev, holidayForm];
+      });
     }
     setShowHolidayForm(false);
     setHolidayForm({ date: '', notes: '' });
@@ -2660,9 +2690,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       return upcomingHolidays.length > 0 ? (
                         upcomingHolidays.map((holiday, i) => {
                           // Find original index for edit/delete operations
-                          const originalIndex = holidays.findIndex(h => h.date === holiday.date && h.notes === holiday.notes);
+                          // Use a unique key based on date and notes to avoid issues with duplicates
+                          const uniqueKey = `${holiday.date}-${holiday.notes || ''}`;
+                          const originalIndex = holidays.findIndex(h => `${h.date}-${h.notes || ''}` === uniqueKey);
                           return (
-                            <tr key={i}>
+                            <tr key={`${uniqueKey}-${i}`}>
                               <td className="px-3 py-2 text-card-foreground">{holiday.date}</td>
                               <td className="px-3 py-2 text-card-foreground">{holiday.notes}</td>
                               <td className="px-3 py-2">

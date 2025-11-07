@@ -2,7 +2,7 @@
  * Availability Settings Service
  * 
  * Provides CRUD operations for availability_settings table using Drizzle ORM.
- * Handles atomic updates and partial JSON merges using MySQL's JSON_SET.
+ * Handles atomic updates and partial JSON merges using Postgres's jsonb_set.
  */
 
 import { randomUUID } from 'crypto';
@@ -88,7 +88,7 @@ export async function saveAvailabilitySettings(
 
 /**
  * Partially update a single section of the availability config
- * Uses MySQL's JSON_SET for atomic updates without overwriting other sections
+ * Uses Postgres's jsonb_set for atomic updates without overwriting other sections
  * 
  * @param organizationId - The organization ID
  * @param sectionKey - The key in the config object ('business_hours', 'booking_rules', 'cancellation_rules', 'rescheduling_policy', 'hotel_settings')
@@ -116,13 +116,15 @@ export async function updateAvailabilitySection(
           endTime: h.endTime || '17:00',
         })),
         booking_rules: {
-          // Convert from form format (hours/days) to storage format (hours/days)
+          // Convert from form format to storage format (both in hours for consistency)
           earliestBookingHours: defaultConfig.bookingRules.earliestBookingUnit === 'days'
             ? defaultConfig.bookingRules.earliestBookingValue * 24
             : defaultConfig.bookingRules.earliestBookingValue,
-          latestBookingDays: defaultConfig.bookingRules.latestBookingUnit === 'days'
-            ? defaultConfig.bookingRules.latestBookingValue
-            : defaultConfig.bookingRules.latestBookingValue * (defaultConfig.bookingRules.latestBookingUnit === 'weeks' ? 7 : 30),
+          latestBookingHours: defaultConfig.bookingRules.latestBookingUnit === 'days'
+            ? defaultConfig.bookingRules.latestBookingValue * 24
+            : defaultConfig.bookingRules.latestBookingUnit === 'weeks'
+            ? defaultConfig.bookingRules.latestBookingValue * 7 * 24
+            : defaultConfig.bookingRules.latestBookingValue * 30 * 24, // months
         },
         cancellation_rules: {
           refundType: 'partial', // Default from form
@@ -155,21 +157,22 @@ export async function updateAvailabilitySection(
       return inserted;
     }
 
-    // Use MySQL's JSON_SET to update only the specific section
-    // JSON_SET(json_doc, path, val[, path, val] ...)
-    // The path format is '$.sectionKey'
-    const jsonPath = `$.${sectionKey}`;
+    // Use Postgres's jsonb_set to update only the specific section
+    // jsonb_set(target, path, new_value, create_missing)
+    // The path format is an array like '{sectionKey}'
     const jsonValue = JSON.stringify(sectionValue);
-
+    
+    // For Postgres, we need to use jsonb_set with proper path array syntax
     // Escape single quotes in JSON value for SQL safety
     const escapedJsonValue = jsonValue.replace(/'/g, "''");
     
-    // Execute raw SQL for JSON_SET operation
-    // Using sql.raw for the entire query since JSON_SET requires string interpolation
+    // Execute raw SQL for jsonb_set operation (Postgres syntax)
+    // jsonb_set(target, path, new_value, create_missing)
+    // Path is an array: '{sectionKey}' becomes ['sectionKey']
     await db.execute(sql.raw(
       `UPDATE availability_settings
        SET 
-         config = JSON_SET(config, '${jsonPath}', CAST('${escapedJsonValue}' AS JSON)),
+         config = jsonb_set(config, '{${sectionKey}}', '${escapedJsonValue}'::jsonb, true),
          updated_at = CURRENT_TIMESTAMP
        WHERE organization_id = ${organizationId}`
     ));

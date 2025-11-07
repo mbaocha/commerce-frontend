@@ -9,6 +9,9 @@ import { getOrganization } from '@/utils/organization';
 export async function saveServices(services: any[]) {
   try {
     const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
 
     // Get existing services
     const existingServices = await db
@@ -115,6 +118,9 @@ export async function loadServices() {
   try {
     // Get organization
     const organization = await getOrganization();
+    if (!organization) {
+      return { success: true, data: [] };
+    }
     console.log('[services.load] orgId=', organization.id);
     const services = await db
       .select()

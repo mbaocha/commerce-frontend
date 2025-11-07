@@ -9,6 +9,9 @@ import { getOrganization } from '@/utils/organization';
 export async function saveRoomTypes(rooms: any[]) {
   try {
     const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
 
     // Get existing room types
     const existingRooms = await db
@@ -131,6 +134,9 @@ export async function loadRoomTypes() {
   try {
     // Get organization
     const organization = await getOrganization();
+    if (!organization) {
+      return { success: true, data: [] };
+    }
     console.log('[room-types.load] orgId=', organization.id);
     const rooms = await db
       .select()

@@ -13,7 +13,7 @@ export interface BusinessHour {
 
 export interface BookingRules {
   earliestBookingHours: number;
-  latestBookingDays: number;
+  latestBookingHours: number; // Changed from latestBookingDays for consistency
 }
 
 export interface CancellationRules {

@@ -127,7 +127,18 @@ const normalizeStaff = (staff: any[] | null): StaffMember[] => {
 
 const normalizeHolidays = (holidays: any[] | null): HolidayRow[] => {
   if (!holidays || holidays.length === 0) return [];
-  return holidays.map((h: any) => ({ date: h.date, notes: h.notes || '' }));
+  // Deduplicate holidays by date and notes
+  const seen = new Set<string>();
+  return holidays
+    .map((h: any) => ({ date: h.date, notes: h.notes || '' }))
+    .filter((h: HolidayRow) => {
+      const key = `${h.date}-${h.notes || ''}`;
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
 };
 
 const validateAvailabilityData = (data: GeneralAvailabilityData): string | null => {
@@ -456,10 +467,20 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
       setError('Date is required');
       return;
     }
-    const updated = editingHolidayIndex !== null
-      ? data.holidays.map((r, i) => (i === editingHolidayIndex ? holidayForm : r))
-      : [...data.holidays, holidayForm];
-    setData(prev => ({ ...prev, holidays: updated }));
+    if (editingHolidayIndex !== null) {
+      // Update existing holiday
+      const updated = data.holidays.map((r, i) => (i === editingHolidayIndex ? holidayForm : r));
+      setData(prev => ({ ...prev, holidays: updated }));
+    } else {
+      // Add new holiday (check for duplicates first)
+      const holidayKey = `${holidayForm.date}-${holidayForm.notes || ''}`;
+      const isDuplicate = data.holidays.some(h => `${h.date}-${h.notes || ''}` === holidayKey);
+      if (isDuplicate) {
+        setError('This holiday already exists');
+        return; // Don't add duplicate
+      }
+      setData(prev => ({ ...prev, holidays: [...prev.holidays, holidayForm] }));
+    }
     setShowHolidayModal(false);
     setEditingHolidayIndex(null);
     setHolidayForm({ date: '', notes: '' });
@@ -819,9 +840,11 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                 return upcomingHolidays.length > 0 ? (
                   upcomingHolidays.map((r, i) => {
                     // Find original index for edit/delete operations
-                    const originalIndex = data.holidays.findIndex(h => h.date === r.date && h.notes === r.notes);
+                    // Use a unique key based on date and notes to avoid issues with duplicates
+                    const uniqueKey = `${r.date}-${r.notes || ''}`;
+                    const originalIndex = data.holidays.findIndex(h => `${h.date}-${h.notes || ''}` === uniqueKey);
                     return (
-                      <tr key={`${r.date}-${i}`}>
+                      <tr key={`${uniqueKey}-${i}`}>
                         <td className="px-3 py-2 text-card-foreground">{r.date}</td>
                         <td className="px-3 py-2 text-card-foreground">{r.notes}</td>
                         <td className="px-3 py-2">
