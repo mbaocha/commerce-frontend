@@ -1,3 +1,5 @@
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
 CREATE TABLE IF NOT EXISTS organizations (
   id SERIAL PRIMARY KEY,
   clerk_org_id VARCHAR(255) UNIQUE,
@@ -56,19 +58,19 @@ CREATE TABLE IF NOT EXISTS faq_answers (
 );
 CREATE INDEX IF NOT EXISTS faq_answers_organization_idx ON faq_answers(organization_id);
 
-CREATE TABLE IF NOT EXISTS services (
+CREATE TABLE IF NOT EXISTS catalog_items (
   id SERIAL PRIMARY KEY,
   organization_id INT NOT NULL,
+  type VARCHAR(20) NOT NULL CHECK (type IN ('room_type','service','extra')),
   name VARCHAR(255) NOT NULL,
-  role VARCHAR(100) NOT NULL,
-  price NUMERIC(10,2) NOT NULL,
-  duration_minutes INT NOT NULL,
-  details TEXT,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  config JSONB DEFAULT '{}'::jsonb NOT NULL,
+  is_active BOOLEAN DEFAULT TRUE NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS services_organization_idx ON services(organization_id);
+CREATE INDEX IF NOT EXISTS catalog_items_organization_idx ON catalog_items(organization_id);
+CREATE INDEX IF NOT EXISTS catalog_items_organization_type_idx ON catalog_items(organization_id, type);
 
 CREATE TABLE IF NOT EXISTS holidays (
   id SERIAL PRIMARY KEY,
@@ -145,27 +147,7 @@ CREATE TABLE IF NOT EXISTS subscription_cancellations (
 );
 CREATE INDEX IF NOT EXISTS subscription_cancellations_org_idx ON subscription_cancellations(organization_id);
 
-CREATE TABLE IF NOT EXISTS room_types (
-  id SERIAL PRIMARY KEY,
-  organization_id INT NOT NULL,
-  name VARCHAR(255) NOT NULL,
-  category VARCHAR(50),
-  description TEXT,
-  price_per_night NUMERIC(10,2) NOT NULL,
-  currency VARCHAR(3) NOT NULL,
-  max_guests INT NOT NULL,
-  inventory_count INT NOT NULL,
-  min_stay_nights INT DEFAULT 1,
-  max_stay_nights INT,
-  images_json TEXT,
-  is_active BOOLEAN DEFAULT TRUE NOT NULL,
-  extra_bed_allowed INT DEFAULT 0 NOT NULL,
-  extra_bed_fee NUMERIC(10,2),
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS room_types_organization_idx ON room_types(organization_id);
+-- room_types, services, and room_extras consolidated into catalog_items
 
 CREATE TABLE IF NOT EXISTS organization_members (
   id SERIAL PRIMARY KEY,
@@ -191,16 +173,18 @@ CREATE TABLE IF NOT EXISTS customers (
   FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS customers_organization_idx ON customers(organization_id);
+CREATE UNIQUE INDEX IF NOT EXISTS customers_org_email_unique_idx ON customers(organization_id, LOWER(email)) WHERE email IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS customers_org_phone_unique_idx ON customers(organization_id, phone) WHERE phone IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS appointments (
   id SERIAL PRIMARY KEY,
   organization_id INT NOT NULL,
   customer_id INT NOT NULL,
-  service_id INT NOT NULL,
+  catalog_item_id INT NOT NULL,
   staff_id INT NOT NULL,
   appointment_date DATE NOT NULL,
   appointment_time TIME NOT NULL,
-  appointment_datetime TIMESTAMP NOT NULL,
+  appointment_datetime TIMESTAMPTZ NOT NULL,
   total_amount NUMERIC(10,2) NOT NULL,
   paid_amount NUMERIC(10,2) DEFAULT 0.00 NOT NULL,
   balance_due NUMERIC(10,2) DEFAULT 0.00 NOT NULL,
@@ -208,46 +192,55 @@ CREATE TABLE IF NOT EXISTS appointments (
   notes TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT appointments_status_valid CHECK (status IN ('pending','confirmed','completed','cancelled')),
   FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
   FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT,
-  FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE RESTRICT,
+  FOREIGN KEY (catalog_item_id) REFERENCES catalog_items(id) ON DELETE RESTRICT,
   FOREIGN KEY (staff_id) REFERENCES staff(id) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS appointments_organization_idx ON appointments(organization_id);
 CREATE INDEX IF NOT EXISTS appointments_customer_idx ON appointments(customer_id);
-CREATE INDEX IF NOT EXISTS appointments_service_idx ON appointments(service_id);
+CREATE INDEX IF NOT EXISTS appointments_catalog_item_idx ON appointments(catalog_item_id);
 CREATE INDEX IF NOT EXISTS appointments_staff_idx ON appointments(staff_id);
 CREATE INDEX IF NOT EXISTS appointments_datetime_idx ON appointments(appointment_datetime);
 CREATE INDEX IF NOT EXISTS appointments_status_idx ON appointments(status);
 
-CREATE TABLE IF NOT EXISTS appointment_payments (
+CREATE TABLE IF NOT EXISTS payments (
   id SERIAL PRIMARY KEY,
-  appointment_id INT NOT NULL,
+  organization_id INT NOT NULL,
+  booking_type VARCHAR(20) DEFAULT 'appointment' NOT NULL,
+  booking_id INT NOT NULL,
   amount NUMERIC(10,2) NOT NULL,
   payment_method VARCHAR(50),
-  payment_date TIMESTAMP NOT NULL,
+  payment_date TIMESTAMPTZ NOT NULL,
   reference VARCHAR(255),
   notes TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  FOREIGN KEY (appointment_id) REFERENCES appointments(id) ON DELETE CASCADE
+  CHECK (booking_type IN ('appointment', 'service', 'room')),
+  FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS appointment_payments_appointment_idx ON appointment_payments(appointment_id);
-CREATE INDEX IF NOT EXISTS appointment_payments_date_idx ON appointment_payments(payment_date);
+CREATE INDEX IF NOT EXISTS payments_booking_idx ON payments(booking_type, booking_id);
+CREATE INDEX IF NOT EXISTS payments_date_idx ON payments(payment_date);
+CREATE INDEX IF NOT EXISTS payments_organization_id_idx ON payments(organization_id);
 
-CREATE TABLE IF NOT EXISTS appointment_cancellations (
+CREATE TABLE IF NOT EXISTS cancellations (
   id SERIAL PRIMARY KEY,
-  appointment_id INT NOT NULL,
+  organization_id INT NOT NULL,
+  booking_type VARCHAR(20) DEFAULT 'appointment' NOT NULL,
+  booking_id INT NOT NULL,
   cancellation_type VARCHAR(20) NOT NULL,
   reason TEXT,
-  cancelled_at TIMESTAMP NOT NULL,
+  cancelled_at TIMESTAMPTZ NOT NULL,
   notes TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  FOREIGN KEY (appointment_id) REFERENCES appointments(id) ON DELETE CASCADE
+  CHECK (booking_type IN ('appointment', 'service', 'room')),
+  FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS appointment_cancellations_appointment_idx ON appointment_cancellations(appointment_id);
-CREATE INDEX IF NOT EXISTS appointment_cancellations_date_idx ON appointment_cancellations(cancelled_at);
+CREATE INDEX IF NOT EXISTS cancellations_booking_idx ON cancellations(booking_type, booking_id);
+CREATE INDEX IF NOT EXISTS cancellations_date_idx ON cancellations(cancelled_at);
+CREATE INDEX IF NOT EXISTS cancellations_organization_id_idx ON cancellations(organization_id);
 
 CREATE TABLE IF NOT EXISTS availability_settings (
   id UUID PRIMARY KEY,
@@ -268,27 +261,35 @@ END $$;
 CREATE TABLE IF NOT EXISTS service_bookings (
   id SERIAL PRIMARY KEY,
   organization_id INT NOT NULL,
-  service_id INT NOT NULL,
+  catalog_item_id INT NOT NULL,
   staff_id INT,
   customer_id INT NOT NULL,
-  start_time TIMESTAMP NOT NULL,
-  end_time TIMESTAMP NOT NULL,
+  booking_code VARCHAR(64) UNIQUE NOT NULL,
+  start_time TIMESTAMPTZ NOT NULL,
+  end_time TIMESTAMPTZ NOT NULL,
   status service_booking_status DEFAULT 'pending',
   notes TEXT,
+  addons JSONB DEFAULT '[]'::jsonb NOT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE (staff_id, start_time, end_time),
+  CONSTRAINT service_bookings_staff_time_excl
+    EXCLUDE USING gist (
+      staff_id WITH =,
+      tstzrange(start_time, end_time, '[)') WITH &&
+    )
+    WHERE (staff_id IS NOT NULL),
   FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
-  FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE,
+  FOREIGN KEY (catalog_item_id) REFERENCES catalog_items(id) ON DELETE CASCADE,
   FOREIGN KEY (staff_id) REFERENCES staff(id) ON DELETE SET NULL,
   FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS service_bookings_organization_idx ON service_bookings(organization_id);
 CREATE INDEX IF NOT EXISTS service_bookings_customer_idx ON service_bookings(customer_id);
-CREATE INDEX IF NOT EXISTS service_bookings_service_idx ON service_bookings(service_id);
+CREATE INDEX IF NOT EXISTS service_bookings_catalog_item_idx ON service_bookings(catalog_item_id);
 CREATE INDEX IF NOT EXISTS service_bookings_staff_idx ON service_bookings(staff_id);
 CREATE INDEX IF NOT EXISTS service_bookings_start_time_idx ON service_bookings(start_time);
 CREATE INDEX IF NOT EXISTS service_bookings_status_idx ON service_bookings(status);
+CREATE INDEX IF NOT EXISTS service_bookings_booking_code_idx ON service_bookings(booking_code);
 
 DO $$ BEGIN
   CREATE TYPE reservation_status AS ENUM ('pending','confirmed','checked_in','checked_out','cancelled');
@@ -299,30 +300,90 @@ END $$;
 CREATE TABLE IF NOT EXISTS room_reservations (
   id SERIAL PRIMARY KEY,
   organization_id INT NOT NULL,
-  room_type_id INT NOT NULL,
+  catalog_item_id INT NOT NULL,
   customer_id INT NOT NULL,
-  check_in DATE NOT NULL,
-  check_out DATE NOT NULL,
+  booking_code VARCHAR(64) UNIQUE NOT NULL,
+  check_in TIMESTAMPTZ NOT NULL,
+  check_out TIMESTAMPTZ NOT NULL,
   total_price NUMERIC(10,2),
   status reservation_status DEFAULT 'pending',
   notes TEXT,
+  extras JSONB DEFAULT '[]'::jsonb NOT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT room_reservations_check_out_after_check_in CHECK (check_out > check_in),
+  CONSTRAINT room_reservations_total_price_nonnegative CHECK (total_price IS NULL OR total_price >= 0),
   FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
-  FOREIGN KEY (room_type_id) REFERENCES room_types(id) ON DELETE CASCADE,
+  FOREIGN KEY (catalog_item_id) REFERENCES catalog_items(id) ON DELETE CASCADE,
   FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS room_reservations_organization_idx ON room_reservations(organization_id);
-CREATE INDEX IF NOT EXISTS room_reservations_room_type_idx ON room_reservations(room_type_id);
+CREATE INDEX IF NOT EXISTS room_reservations_catalog_item_idx ON room_reservations(catalog_item_id);
 CREATE INDEX IF NOT EXISTS room_reservations_customer_idx ON room_reservations(customer_id);
 CREATE INDEX IF NOT EXISTS room_reservations_check_in_idx ON room_reservations(check_in);
 CREATE INDEX IF NOT EXISTS room_reservations_status_idx ON room_reservations(status);
+CREATE INDEX IF NOT EXISTS room_reservations_booking_code_idx ON room_reservations(booking_code);
 
 -- Trigger function to automatically update updated_at timestamp
 CREATE OR REPLACE FUNCTION update_updated_at_column()
 RETURNS TRIGGER AS $$
 BEGIN
     NEW.updated_at = CURRENT_TIMESTAMP;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION enforce_service_catalog_item()
+RETURNS TRIGGER AS $$
+DECLARE
+    item_type catalog_items.type%TYPE;
+BEGIN
+    SELECT type INTO item_type FROM catalog_items WHERE id = NEW.catalog_item_id;
+
+    IF item_type IS NULL THEN
+        RAISE EXCEPTION USING MESSAGE = format('Catalog item %s does not exist for appointment', NEW.catalog_item_id);
+    ELSIF item_type <> 'service' THEN
+        RAISE EXCEPTION USING MESSAGE = format('Catalog item %s must be of type service, found %s', NEW.catalog_item_id, item_type);
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION enforce_room_catalog_item()
+RETURNS TRIGGER AS $$
+DECLARE
+    item_type catalog_items.type%TYPE;
+BEGIN
+    SELECT type INTO item_type FROM catalog_items WHERE id = NEW.catalog_item_id;
+
+    IF item_type IS NULL THEN
+        RAISE EXCEPTION USING MESSAGE = format('Catalog item %s does not exist for room reservation', NEW.catalog_item_id);
+    ELSIF item_type <> 'room_type' THEN
+        RAISE EXCEPTION USING MESSAGE = format('Catalog item %s must be of type room_type, found %s', NEW.catalog_item_id, item_type);
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION sync_appointment_datetime()
+RETURNS TRIGGER AS $$
+DECLARE
+    computed_datetime timestamptz;
+BEGIN
+    IF NEW.appointment_datetime IS NOT NULL THEN
+        computed_datetime := NEW.appointment_datetime;
+    ELSIF NEW.appointment_date IS NOT NULL AND NEW.appointment_time IS NOT NULL THEN
+        computed_datetime := (NEW.appointment_date + NEW.appointment_time) AT TIME ZONE 'UTC';
+    ELSE
+        RAISE EXCEPTION 'appointment_datetime or both appointment_date and appointment_time must be provided';
+    END IF;
+
+    NEW.appointment_datetime := computed_datetime;
+    NEW.appointment_date := (computed_datetime AT TIME ZONE 'UTC')::date;
+    NEW.appointment_time := (computed_datetime AT TIME ZONE 'UTC')::time;
+
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -337,7 +398,7 @@ CREATE TRIGGER update_faq_templates_updated_at BEFORE UPDATE ON faq_templates
 CREATE TRIGGER update_faq_answers_updated_at BEFORE UPDATE ON faq_answers
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
-CREATE TRIGGER update_services_updated_at BEFORE UPDATE ON services
+CREATE TRIGGER update_catalog_items_updated_at BEFORE UPDATE ON catalog_items
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 CREATE TRIGGER update_holidays_updated_at BEFORE UPDATE ON holidays
@@ -355,9 +416,6 @@ CREATE TRIGGER update_whatsapp_integrations_updated_at BEFORE UPDATE ON whatsapp
 CREATE TRIGGER update_payment_settings_updated_at BEFORE UPDATE ON payment_settings
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
-CREATE TRIGGER update_room_types_updated_at BEFORE UPDATE ON room_types
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
 CREATE TRIGGER update_organization_members_updated_at BEFORE UPDATE ON organization_members
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
@@ -367,10 +425,10 @@ CREATE TRIGGER update_customers_updated_at BEFORE UPDATE ON customers
 CREATE TRIGGER update_appointments_updated_at BEFORE UPDATE ON appointments
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
-CREATE TRIGGER update_appointment_payments_updated_at BEFORE UPDATE ON appointment_payments
+CREATE TRIGGER update_payments_updated_at BEFORE UPDATE ON payments
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
-CREATE TRIGGER update_appointment_cancellations_updated_at BEFORE UPDATE ON appointment_cancellations
+CREATE TRIGGER update_cancellations_updated_at BEFORE UPDATE ON cancellations
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 CREATE TRIGGER update_availability_settings_updated_at BEFORE UPDATE ON availability_settings
@@ -381,3 +439,19 @@ CREATE TRIGGER update_service_bookings_updated_at BEFORE UPDATE ON service_booki
 
 CREATE TRIGGER update_room_reservations_updated_at BEFORE UPDATE ON room_reservations
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER appointments_catalog_item_service_chk
+    BEFORE INSERT OR UPDATE ON appointments
+    FOR EACH ROW EXECUTE FUNCTION enforce_service_catalog_item();
+
+CREATE TRIGGER appointments_sync_datetime_trg
+    BEFORE INSERT OR UPDATE ON appointments
+    FOR EACH ROW EXECUTE FUNCTION sync_appointment_datetime();
+
+CREATE TRIGGER service_bookings_catalog_item_service_chk
+    BEFORE INSERT OR UPDATE ON service_bookings
+    FOR EACH ROW EXECUTE FUNCTION enforce_service_catalog_item();
+
+CREATE TRIGGER room_reservations_catalog_item_room_type_chk
+    BEFORE INSERT OR UPDATE ON room_reservations
+    FOR EACH ROW EXECUTE FUNCTION enforce_room_catalog_item();

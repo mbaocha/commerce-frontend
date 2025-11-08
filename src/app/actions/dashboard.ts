@@ -7,10 +7,10 @@ import {
   organizationsSchema,
   appointmentsSchema,
   customersSchema,
-  servicesSchema,
+  catalogItemsSchema,
   staffSchema,
-  appointmentPaymentsSchema,
-  appointmentCancellationsSchema,
+  paymentsSchema,
+  cancellationsSchema,
 } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
 
@@ -65,8 +65,8 @@ export async function getDashboardData() {
           phone: customersSchema.phone,
         },
         service: {
-          id: servicesSchema.id,
-          name: servicesSchema.name,
+          id: catalogItemsSchema.id,
+          name: catalogItemsSchema.name,
         },
         staff: {
           id: staffSchema.id,
@@ -75,11 +75,13 @@ export async function getDashboardData() {
       })
       .from(appointmentsSchema)
       .innerJoin(customersSchema, eq(appointmentsSchema.customerId, customersSchema.id))
-      .innerJoin(servicesSchema, eq(appointmentsSchema.serviceId, servicesSchema.id))
+      .innerJoin(catalogItemsSchema, eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id))
       .innerJoin(staffSchema, eq(appointmentsSchema.staffId, staffSchema.id))
       .where(
         and(
           eq(appointmentsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'service'),
           gte(appointmentsSchema.appointmentDatetime, today),
           lte(appointmentsSchema.appointmentDatetime, tomorrow)
         )
@@ -148,12 +150,13 @@ export async function getDashboardData() {
     // Get cancellations
     const cancellations = await db
       .select({
-        id: appointmentCancellationsSchema.id,
-        appointmentId: appointmentCancellationsSchema.appointmentId,
-        cancellationType: appointmentCancellationsSchema.cancellationType,
-        reason: appointmentCancellationsSchema.reason,
-        cancelledAt: appointmentCancellationsSchema.cancelledAt,
-        notes: appointmentCancellationsSchema.notes,
+        id: cancellationsSchema.id,
+        bookingType: cancellationsSchema.bookingType,
+        appointmentId: cancellationsSchema.bookingId,
+        cancellationType: cancellationsSchema.cancellationType,
+        reason: cancellationsSchema.reason,
+        cancelledAt: cancellationsSchema.cancelledAt,
+        notes: cancellationsSchema.notes,
         appointment: {
           id: appointmentsSchema.id,
           appointmentTime: appointmentsSchema.appointmentTime,
@@ -165,26 +168,29 @@ export async function getDashboardData() {
             name: customersSchema.name,
           },
           service: {
-            name: servicesSchema.name,
+            name: catalogItemsSchema.name,
           },
           staff: {
             name: staffSchema.name,
           },
         },
       })
-      .from(appointmentCancellationsSchema)
-      .innerJoin(appointmentsSchema, eq(appointmentCancellationsSchema.appointmentId, appointmentsSchema.id))
+      .from(cancellationsSchema)
+      .innerJoin(appointmentsSchema, eq(cancellationsSchema.bookingId, appointmentsSchema.id))
       .innerJoin(customersSchema, eq(appointmentsSchema.customerId, customersSchema.id))
-      .innerJoin(servicesSchema, eq(appointmentsSchema.serviceId, servicesSchema.id))
+      .innerJoin(catalogItemsSchema, eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id))
       .innerJoin(staffSchema, eq(appointmentsSchema.staffId, staffSchema.id))
       .where(
         and(
+          eq(cancellationsSchema.bookingType, 'appointment'),
           eq(appointmentsSchema.organizationId, organization.id),
-          gte(appointmentCancellationsSchema.cancelledAt, today),
-          lte(appointmentCancellationsSchema.cancelledAt, tomorrow)
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'service'),
+          gte(cancellationsSchema.cancelledAt, today),
+          lte(cancellationsSchema.cancelledAt, tomorrow)
         )
       )
-      .orderBy(desc(appointmentCancellationsSchema.cancelledAt));
+      .orderBy(desc(cancellationsSchema.cancelledAt));
 
     // Separate completed and upcoming appointments
     const completed = todayAppointments.filter(apt => apt.status === 'completed');
@@ -248,8 +254,9 @@ export async function markAppointmentNoShow(appointmentId: number) {
       );
 
     // Create cancellation record
-    await db.insert(appointmentCancellationsSchema).values({
-      appointmentId,
+    await db.insert(cancellationsSchema).values({
+      bookingType: 'appointment',
+      bookingId: appointmentId,
       cancellationType: 'no_show',
       reason: 'Customer didn\'t arrive',
       cancelledAt: new Date(),
@@ -299,8 +306,9 @@ export async function collectBalance(appointmentId: number, amount: number, paym
       .where(eq(appointmentsSchema.id, appointmentId));
 
     // Create payment record
-    await db.insert(appointmentPaymentsSchema).values({
-      appointmentId,
+    await db.insert(paymentsSchema).values({
+      bookingType: 'appointment',
+      bookingId: appointmentId,
       amount: String(amount),
       paymentMethod,
       paymentDate: new Date(),
@@ -336,11 +344,12 @@ export async function revertNoShow(appointmentId: number) {
 
     // Remove cancellation record
     await db
-      .delete(appointmentCancellationsSchema)
+      .delete(cancellationsSchema)
       .where(
         and(
-          eq(appointmentCancellationsSchema.appointmentId, appointmentId),
-          eq(appointmentCancellationsSchema.cancellationType, 'no_show')
+          eq(cancellationsSchema.bookingType, 'appointment'),
+          eq(cancellationsSchema.bookingId, appointmentId),
+          eq(cancellationsSchema.cancellationType, 'no_show')
         )
       );
 
@@ -529,20 +538,21 @@ export async function getPaymentStatistics() {
     const pendingAmount = Number(pendingPayments[0]?.total || '0');
     const pendingCount = Number(pendingPayments[0]?.count || 0);
 
-    // Refunds (today) - from appointment_cancellations with paid amounts
+    // Refunds (today) - from cancellations with paid amounts scoped to appointments
     const todayRefunds = await db
       .select({
         total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
         count: sql<number>`COUNT(*)`.as('count'),
       })
-      .from(appointmentCancellationsSchema)
-      .innerJoin(appointmentsSchema, eq(appointmentCancellationsSchema.appointmentId, appointmentsSchema.id))
+      .from(cancellationsSchema)
+      .innerJoin(appointmentsSchema, eq(cancellationsSchema.bookingId, appointmentsSchema.id))
       .where(
         and(
+          eq(cancellationsSchema.bookingType, 'appointment'),
           eq(appointmentsSchema.organizationId, organization.id),
-          gte(appointmentCancellationsSchema.cancelledAt, today),
-          lte(appointmentCancellationsSchema.cancelledAt, tomorrow),
-          eq(appointmentCancellationsSchema.cancellationType, 'cancelled')
+          gte(cancellationsSchema.cancelledAt, today),
+          lte(cancellationsSchema.cancelledAt, tomorrow),
+          eq(cancellationsSchema.cancellationType, 'cancelled')
         )
       );
 
@@ -555,10 +565,11 @@ export async function getPaymentStatistics() {
         total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
         count: sql<number>`COUNT(*)`.as('count'),
       })
-      .from(appointmentCancellationsSchema)
-      .innerJoin(appointmentsSchema, eq(appointmentCancellationsSchema.appointmentId, appointmentsSchema.id))
+      .from(cancellationsSchema)
+      .innerJoin(appointmentsSchema, eq(cancellationsSchema.bookingId, appointmentsSchema.id))
       .where(
         and(
+          eq(cancellationsSchema.bookingType, 'appointment'),
           eq(appointmentsSchema.organizationId, organization.id),
           sql`${appointmentsSchema.paidAmount} > 0`
         )
@@ -570,18 +581,20 @@ export async function getPaymentStatistics() {
     // Revenue by service type
     const revenueByService = await db
       .select({
-        serviceName: servicesSchema.name,
+        serviceName: catalogItemsSchema.name,
         total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
       })
       .from(appointmentsSchema)
-      .innerJoin(servicesSchema, eq(appointmentsSchema.serviceId, servicesSchema.id))
+      .innerJoin(catalogItemsSchema, eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id))
       .where(
         and(
           eq(appointmentsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'service'),
           eq(appointmentsSchema.status, 'completed')
         )
       )
-      .groupBy(servicesSchema.id, servicesSchema.name)
+      .groupBy(catalogItemsSchema.id, catalogItemsSchema.name)
       .orderBy(desc(sql`SUM(${appointmentsSchema.paidAmount})`));
 
     const totalRevenueByService = revenueByService.reduce((sum, s) => sum + Number(s.total), 0);
@@ -589,13 +602,19 @@ export async function getPaymentStatistics() {
     // Revenue by payment method
     const revenueByMethod = await db
       .select({
-        paymentMethod: appointmentPaymentsSchema.paymentMethod,
-        total: sql<string>`COALESCE(SUM(${appointmentPaymentsSchema.amount}), 0)`.as('total'),
+        paymentMethod: paymentsSchema.paymentMethod,
+        total: sql<string>`COALESCE(SUM(${paymentsSchema.amount}), 0)`.as('total'),
       })
-      .from(appointmentPaymentsSchema)
-      .innerJoin(appointmentsSchema, eq(appointmentPaymentsSchema.appointmentId, appointmentsSchema.id))
+      .from(paymentsSchema)
+      .innerJoin(
+        appointmentsSchema,
+        and(
+          eq(paymentsSchema.bookingId, appointmentsSchema.id),
+          eq(paymentsSchema.bookingType, 'appointment')
+        )
+      )
       .where(eq(appointmentsSchema.organizationId, organization.id))
-      .groupBy(appointmentPaymentsSchema.paymentMethod);
+      .groupBy(paymentsSchema.paymentMethod);
 
     const totalRevenueByMethod = revenueByMethod.reduce((sum, m) => sum + Number(m.total || '0'), 0);
 
@@ -769,32 +788,37 @@ export async function getReportsData(
       type: 'Payment' | 'Refund';
     }> = [];
 
-    // Fetch payment transactions from appointment_payments
+    // Fetch payment transactions from unified payments table
     const payments = await db
       .select({
-        paymentId: appointmentPaymentsSchema.id,
-        paymentDate: appointmentPaymentsSchema.paymentDate,
-        amount: appointmentPaymentsSchema.amount,
-        paymentMethod: appointmentPaymentsSchema.paymentMethod,
-        serviceName: servicesSchema.name,
+        paymentId: paymentsSchema.id,
+        paymentDate: paymentsSchema.paymentDate,
+        amount: paymentsSchema.amount,
+        paymentMethod: paymentsSchema.paymentMethod,
+        serviceName: catalogItemsSchema.name,
       })
-      .from(appointmentPaymentsSchema)
+      .from(paymentsSchema)
       .innerJoin(
         appointmentsSchema,
-        eq(appointmentPaymentsSchema.appointmentId, appointmentsSchema.id)
+        and(
+          eq(paymentsSchema.bookingId, appointmentsSchema.id),
+          eq(paymentsSchema.bookingType, 'appointment')
+        )
       )
       .innerJoin(
-        servicesSchema,
-        eq(appointmentsSchema.serviceId, servicesSchema.id)
+        catalogItemsSchema,
+        eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id)
       )
       .where(
         and(
           eq(appointmentsSchema.organizationId, organization.id),
-          gte(appointmentPaymentsSchema.paymentDate, startDate),
-          lte(appointmentPaymentsSchema.paymentDate, endDate)
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'service'),
+          gte(paymentsSchema.paymentDate, startDate),
+          lte(paymentsSchema.paymentDate, endDate)
         )
       )
-      .orderBy(desc(appointmentPaymentsSchema.paymentDate));
+      .orderBy(desc(paymentsSchema.paymentDate));
 
     // Add payment transactions
     payments.forEach(payment => {
@@ -827,41 +851,50 @@ export async function getReportsData(
     // First get cancelled appointments
     const cancelledAppointments = await db
       .select({
-        cancellationId: appointmentCancellationsSchema.id,
-        appointmentId: appointmentCancellationsSchema.appointmentId,
-        cancelledAt: appointmentCancellationsSchema.cancelledAt,
+        cancellationId: cancellationsSchema.id,
+        bookingType: cancellationsSchema.bookingType,
+        appointmentId: cancellationsSchema.bookingId,
+        cancelledAt: cancellationsSchema.cancelledAt,
         paidAmount: appointmentsSchema.paidAmount,
-        serviceName: servicesSchema.name,
+        serviceName: catalogItemsSchema.name,
       })
-      .from(appointmentCancellationsSchema)
+      .from(cancellationsSchema)
       .innerJoin(
         appointmentsSchema,
-        eq(appointmentCancellationsSchema.appointmentId, appointmentsSchema.id)
+        eq(cancellationsSchema.bookingId, appointmentsSchema.id)
       )
       .innerJoin(
-        servicesSchema,
-        eq(appointmentsSchema.serviceId, servicesSchema.id)
+        catalogItemsSchema,
+        eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id)
       )
       .where(
         and(
+          eq(cancellationsSchema.bookingType, 'appointment'),
           eq(appointmentsSchema.organizationId, organization.id),
-          gte(appointmentCancellationsSchema.cancelledAt, startDate),
-          lte(appointmentCancellationsSchema.cancelledAt, endDate),
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'service'),
+          gte(cancellationsSchema.cancelledAt, startDate),
+          lte(cancellationsSchema.cancelledAt, endDate),
           sql`${appointmentsSchema.paidAmount} > 0`
         )
       )
-      .orderBy(desc(appointmentCancellationsSchema.cancelledAt));
+      .orderBy(desc(cancellationsSchema.cancelledAt));
 
     // Then get payment methods for each cancelled appointment
     const refunds = await Promise.all(
       cancelledAppointments.map(async (cancelled) => {
         const paymentRecord = await db
           .select({
-            paymentMethod: appointmentPaymentsSchema.paymentMethod,
+            paymentMethod: paymentsSchema.paymentMethod,
           })
-          .from(appointmentPaymentsSchema)
-          .where(eq(appointmentPaymentsSchema.appointmentId, cancelled.appointmentId))
-          .orderBy(desc(appointmentPaymentsSchema.paymentDate))
+          .from(paymentsSchema)
+          .where(
+            and(
+              eq(paymentsSchema.bookingType, 'appointment'),
+              eq(paymentsSchema.bookingId, cancelled.appointmentId)
+            )
+          )
+          .orderBy(desc(paymentsSchema.paymentDate))
           .limit(1);
 
         return {

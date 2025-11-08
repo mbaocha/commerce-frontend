@@ -1,16 +1,16 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
   organizationsSchema,
   customersSchema,
-  servicesSchema,
+  catalogItemsSchema,
   staffSchema,
   appointmentsSchema,
-  appointmentPaymentsSchema,
+  paymentsSchema,
 } from '@/models/Schema';
 
 async function getOrganization() {
@@ -39,8 +39,13 @@ export async function seedTestAppointmentData() {
     // Get first service and staff (required for appointments)
     const [firstService] = await db
       .select()
-      .from(servicesSchema)
-      .where(eq(servicesSchema.organizationId, organization.id))
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'service')
+        )
+      )
       .limit(1);
 
     const [firstStaff] = await db
@@ -140,7 +145,7 @@ export async function seedTestAppointmentData() {
         paidAmount: '45.00',
         balanceDue: '0.00',
         status: 'completed',
-        serviceId: firstService.id,
+        catalogItemId: firstService.id,
       },
       {
         // Completed, fully paid - counts toward revenue
@@ -151,7 +156,7 @@ export async function seedTestAppointmentData() {
         paidAmount: '25.00',
         balanceDue: '0.00',
         status: 'completed',
-        serviceId: firstService.id,
+        catalogItemId: firstService.id,
       },
       {
         // Completed, partial payment - outstanding balance
@@ -162,7 +167,7 @@ export async function seedTestAppointmentData() {
         paidAmount: '30.00',
         balanceDue: '90.00',
         status: 'completed',
-        serviceId: firstService.id,
+        catalogItemId: firstService.id,
       },
       {
         // Upcoming, fully paid
@@ -173,7 +178,7 @@ export async function seedTestAppointmentData() {
         paidAmount: '45.00',
         balanceDue: '0.00',
         status: 'scheduled',
-        serviceId: firstService.id,
+        catalogItemId: firstService.id,
       },
       {
         // Upcoming, partial payment - outstanding balance
@@ -184,7 +189,7 @@ export async function seedTestAppointmentData() {
         paidAmount: '50.00',
         balanceDue: '100.00',
         status: 'scheduled',
-        serviceId: firstService.id,
+        catalogItemId: firstService.id,
       },
       {
         // Upcoming, no payment - outstanding balance
@@ -195,7 +200,7 @@ export async function seedTestAppointmentData() {
         paidAmount: '0.00',
         balanceDue: '25.00',
         status: 'scheduled',
-        serviceId: firstService.id,
+        catalogItemId: firstService.id,
       },
     ];
 
@@ -223,7 +228,7 @@ export async function seedTestAppointmentData() {
           .values({
             organizationId: organization.id,
             customerId: customersToUse[apt.customerIndex].id,
-            serviceId: apt.serviceId,
+            catalogItemId: apt.catalogItemId,
             staffId: firstStaff.id,
             appointmentDate,
             appointmentTime: apt.time as any,
@@ -248,8 +253,9 @@ export async function seedTestAppointmentData() {
 
           // Create payment record if paidAmount > 0
           if (parseFloat(apt.paidAmount) > 0) {
-            await db.insert(appointmentPaymentsSchema).values({
-              appointmentId: newAppointment.id,
+            await db.insert(paymentsSchema).values({
+              bookingType: 'appointment',
+              bookingId: newAppointment.id,
               amount: apt.paidAmount,
               paymentMethod: 'cash',
               paymentDate: apt.datetime,

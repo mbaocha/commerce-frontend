@@ -8,6 +8,34 @@
       "when": 1762420265723,
       "tag": "0000_rapid_siren",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1762520265723,
+      "tag": "0001_booking_traceability",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1762620265723,
+      "tag": "0002_room_extras",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1762720265723,
+      "tag": "0003_remove_extra_bed",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1762495594297,
+      "tag": "0004_cynical_silver_fox",
+      "breakpoints": true
     }
   ]
 }

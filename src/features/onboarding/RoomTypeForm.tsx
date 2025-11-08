@@ -10,7 +10,7 @@ export type RoomCategory = 'Single' | 'Double' | 'Family' | 'Apartment' | 'Suite
 export interface RoomType {
   id?: number;
   name: string;
-  category?: RoomCategory | '';
+  category?: RoomCategory | string;
   description?: string;
   price_per_night: number;
   currency: string;
@@ -20,8 +20,6 @@ export interface RoomType {
   max_stay_nights?: number;
   images?: string[];
   is_active: boolean;
-  extra_bed_allowed?: number;
-  extra_bed_fee?: number;
 }
 
 interface RoomTypeFormProps {
@@ -44,15 +42,55 @@ const defaultRoom: RoomType = {
   max_stay_nights: undefined,
   images: [],
   is_active: true,
-  extra_bed_allowed: 0,
-  extra_bed_fee: undefined,
+};
+
+const mapRoomFromSource = (room: any): RoomType => {
+  const parsedImages = (() => {
+    if (Array.isArray(room?.images)) {
+      return room.images.filter((img: unknown) => typeof img === 'string') as string[];
+    }
+    if (typeof room?.imagesJson === 'string') {
+      try {
+        const json = JSON.parse(room.imagesJson);
+        if (Array.isArray(json)) {
+          return json.filter((img: unknown) => typeof img === 'string') as string[];
+        }
+      } catch (e) {
+        console.warn('Failed to parse room images JSON', e);
+      }
+    }
+    return [] as string[];
+  })();
+
+  const pricePerNight = Number(room?.price_per_night ?? room?.pricePerNight ?? 0);
+  const maxGuests = Number(room?.max_guests ?? room?.maxGuests ?? 1);
+  const inventoryCount = Number(room?.inventory_count ?? room?.inventoryCount ?? 1);
+  const minStay = room?.min_stay_nights ?? room?.minStayNights;
+  const maxStay = room?.max_stay_nights ?? room?.maxStayNights;
+
+  return {
+    id: room?.id !== undefined && room?.id !== null ? Number(room.id) : undefined,
+    name: String(room?.name ?? '').trim(),
+    category: room?.category ?? '',
+    description: room?.description ? String(room.description).trim() : '',
+    price_per_night: Number.isFinite(pricePerNight) ? pricePerNight : 0,
+    currency: String(room?.currency ?? '').toUpperCase() || '',
+    max_guests: Number.isFinite(maxGuests) ? maxGuests : 1,
+    inventory_count: Number.isFinite(inventoryCount) ? inventoryCount : 1,
+    min_stay_nights: Number.isFinite(Number(minStay)) ? Number(minStay) : undefined,
+    max_stay_nights: Number.isFinite(Number(maxStay)) ? Number(maxStay) : undefined,
+    images: parsedImages,
+    is_active: room?.is_active !== false,
+  };
 };
 
 export default function RoomTypeForm(props: RoomTypeFormProps) {
   const { initialRooms, mode = 'settings', onChange, onSubmit, country: countryProp } = props;
 
   const [userCountry, setUserCountry] = useState<string>('GB');
-  const [rooms, setRooms] = useState<RoomType[]>(initialRooms || []);
+  const [rooms, setRooms] = useState<RoomType[]>(() =>
+    initialRooms && Array.isArray(initialRooms) ? initialRooms.map(mapRoomFromSource) : []
+  );
   const [showForm, setShowForm] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [form, setForm] = useState<RoomType>({ ...defaultRoom });
@@ -61,7 +99,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
   // Sync rooms when parent initialRooms changes (e.g., loaded from DB)
   React.useEffect(() => {
     if (initialRooms && Array.isArray(initialRooms)) {
-      setRooms(initialRooms);
+      setRooms(initialRooms.map(mapRoomFromSource));
     }
   }, [initialRooms]);
 
@@ -101,9 +139,10 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
           if (age < cacheTTL && !cancelled) {
             try {
               const parsed = JSON.parse(cachedData);
-              setRooms(parsed);
+              const normalized = Array.isArray(parsed) ? parsed.map(mapRoomFromSource) : [];
+              setRooms(normalized);
               hasLoadedRoomsRef.current = true;
-              console.log('[RoomTypeForm] using cached data, rooms len=', parsed.length);
+              console.log('[RoomTypeForm] using cached data, rooms len=', normalized.length);
               return; // Skip API call
             } catch (e) {
               console.error('Error parsing cached room types:', e);
@@ -122,7 +161,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
         const result = await loadRoomTypes();
         if (!cancelled && result?.success && Array.isArray(result.data)) {
           console.log('[RoomTypeForm] Loaded room types from DB:', result.data.length);
-          setRooms(result.data);
+          setRooms(result.data.map(mapRoomFromSource));
           hasLoadedRoomsRef.current = true;
           
           // Cache the data
@@ -152,10 +191,11 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
       try {
         const orgMod = await import('@/app/actions/organization');
         const orgResult = await orgMod.loadOrganization();
-        if (!cancelled && orgResult?.success && orgResult.data?.country) {
-          setUserCountry(orgResult.data.country);
+        const country = orgResult?.data?.country;
+        if (!cancelled && orgResult?.success && country) {
+          setUserCountry(country);
           // Update default currency from country
-          setForm(prev => ({ ...prev, currency: getCurrencyFromCountry(orgResult.data.country) }));
+          setForm(prev => ({ ...prev, currency: getCurrencyFromCountry(country) }));
         }
       } catch (e) {
         // noop
@@ -229,14 +269,6 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
         next.max_stay_nights = 'Max stay cannot be less than min stay';
       }
     }
-    if (form.extra_bed_allowed !== undefined) {
-      const val = Number(form.extra_bed_allowed);
-      if (isNaN(val) || val < 0) next.extra_bed_allowed = 'Extra beds allowed must be 0 or more';
-    }
-    if (form.extra_bed_fee !== undefined) {
-      const val = Number(form.extra_bed_fee);
-      if (isNaN(val) || val < 0) next.extra_bed_fee = 'Extra bed fee must be 0 or more';
-    }
     setErrors(next);
     return Object.keys(next).length === 0;
   };
@@ -258,8 +290,6 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
         max_stay_nights: form.max_stay_nights !== undefined && form.max_stay_nights !== null ? Number(form.max_stay_nights) : undefined,
         images: (previewUrls && previewUrls.length > 0) ? previewUrls : undefined,
         is_active: Boolean(form.is_active),
-        extra_bed_allowed: form.extra_bed_allowed !== undefined && form.extra_bed_allowed !== null ? Number(form.extra_bed_allowed) : 0,
-        extra_bed_fee: form.extra_bed_fee !== undefined && form.extra_bed_fee !== null && String(form.extra_bed_fee) !== '' ? Number(form.extra_bed_fee) : undefined,
       };
 
       const updated = editingIndex !== null
@@ -300,6 +330,9 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
 
   const editRoom = (index: number) => {
     const row = rooms[index];
+    if (!row) {
+      return;
+    }
     setEditingIndex(index);
     setForm({
       ...defaultRoom,
@@ -310,8 +343,6 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
       min_stay_nights: row.min_stay_nights !== undefined ? Number(row.min_stay_nights) : undefined,
       max_stay_nights: row.max_stay_nights !== undefined ? Number(row.max_stay_nights) : undefined,
       is_active: Boolean(row.is_active),
-      extra_bed_allowed: row.extra_bed_allowed !== undefined ? Number(row.extra_bed_allowed) : 0,
-      extra_bed_fee: row.extra_bed_fee !== undefined ? Number(row.extra_bed_fee) : undefined,
     });
     setPreviewUrls(row.images || []);
     setErrors({});
@@ -455,7 +486,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
 
               <div className="border-t pt-4">
                 <h4 className="text-sm font-medium mb-3 text-card-foreground">👥 Capacity & Bedding</h4>
-                <div className="grid md:grid-cols-3 gap-4">
+                <div className="grid md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium mb-1">👥 Max Guests<span className="text-red-500">*</span></label>
                     <input type="number" min={1} step={1} value={form.max_guests} onChange={(e) => setField('max_guests', Number(e.target.value))} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="e.g., 2" />
@@ -466,26 +497,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
                     <input type="number" min={1} step={1} value={form.inventory_count} onChange={(e) => setField('inventory_count', Number(e.target.value))} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="e.g., 5" />
                     {errors.inventory_count && <p className="mt-1 text-xs text-red-600">{errors.inventory_count}</p>}
                   </div>
-                  <div>
-                    <label className="block text-sm font-medium mb-1">Extra Beds Allowed</label>
-                    <input type="number" min={0} step={1} value={form.extra_bed_allowed ?? 0} onChange={(e) => setField('extra_bed_allowed', Number(e.target.value))} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="0" />
-                    <p className="mt-1 text-xs text-muted-foreground">Number of additional beds that can be arranged beyond base capacity.</p>
-                    {errors.extra_bed_allowed && <p className="mt-1 text-xs text-red-600">{errors.extra_bed_allowed}</p>}
-                  </div>
                 </div>
-                {(Number(form.extra_bed_allowed || 0) > 0) && (
-                  <div className="mt-4 grid md:grid-cols-3 gap-4">
-                    <div className="md:col-span-1">
-                      <label className="block text-sm font-medium mb-1">Extra Bed Fee (per night)</label>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm text-muted-foreground">{currencySymbol}</span>
-                        <input type="number" min={0} step="0.01" value={form.extra_bed_fee ?? ''} onChange={(e) => setField('extra_bed_fee', e.target.value === '' ? undefined : Number(e.target.value))} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="0.00" />
-                      </div>
-                      <p className="mt-1 text-xs text-muted-foreground">Leave blank if extra bed is free.</p>
-                      {errors.extra_bed_fee && <p className="mt-1 text-xs text-red-600">{errors.extra_bed_fee}</p>}
-                    </div>
-                  </div>
-                )}
               </div>
 
               <div className="border-t pt-4">

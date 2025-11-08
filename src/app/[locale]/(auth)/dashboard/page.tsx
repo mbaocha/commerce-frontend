@@ -163,6 +163,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const ProfileForm = require('@/features/onboarding/ProfileForm').default;
   const ServicesForm = require('@/features/onboarding/ServicesForm').default;
   const RoomTypeForm = require('@/features/onboarding/RoomTypeForm').default;
+  const RoomExtrasForm = require('@/features/onboarding/RoomExtrasForm').default;
   const GeneralAvailabilityForm = require('@/features/onboarding/GeneralAvailabilityForm').default;
   const HotelAvailabilityForm = require('@/features/onboarding/HotelAvailabilityForm').default;
   const [triggerHotelSave, setTriggerHotelSave] = useState<null | (() => void)>(null);
@@ -176,6 +177,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const PaymentMethodsForm = require('@/features/onboarding/PaymentMethodsForm').default;
   // Track hospitality room types in onboarding
   const [roomTypes, setRoomTypes] = useState<any[]>([]);
+  const [roomExtras, setRoomExtras] = useState<any[]>([]);
 
   // Load room types from DB when category is hospitality
   useEffect(() => {
@@ -195,6 +197,81 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     loadRooms();
     return () => { cancelled = true; };
   }, [formData.businessCategory]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadExtras() {
+      if (formData.businessCategory !== 'Hospitality & Accommodation') {
+        setRoomExtras([]);
+        return;
+      }
+      try {
+        const { loadRoomExtras } = await import('@/app/actions/room-extras');
+        const res = await loadRoomExtras();
+        if (!cancelled && res?.success) {
+          setRoomExtras(normaliseRoomExtras(res.data || []));
+        }
+      } catch (e) {
+        console.error('[onboarding] failed to load room extras', e);
+      }
+    }
+    void loadExtras();
+    return () => { cancelled = true; };
+  }, [formData.businessCategory]);
+
+  const normaliseRoomExtras = useCallback((rows: any[]) => {
+    return (rows || []).map((extra) => {
+      const name = String(extra?.name ?? '').trim();
+
+      let description: string | undefined;
+      const rawDescription = extra?.description ?? extra?.Description;
+      if (rawDescription !== undefined && rawDescription !== null) {
+        const trimmed = String(rawDescription).trim();
+        if (trimmed.length > 0) {
+          description = trimmed;
+        }
+      }
+
+      const price = Number(extra?.price ?? 0);
+      const chargeType = (extra?.charge_type ?? extra?.chargeType ?? 'per_night') as 'per_night' | 'per_person' | 'one_time';
+      const appliesToAll = Boolean(extra?.applies_to_all ?? extra?.appliesToAll);
+      const rawRooms = extra?.applicable_rooms ?? extra?.applicableRooms ?? [];
+      const applicableRooms = Array.isArray(rawRooms)
+        ? rawRooms
+            .map((value: any) => Number(value))
+            .filter((value: number) => Number.isFinite(value))
+        : [];
+      const isActive = extra?.is_active ?? extra?.isActive ?? true;
+      const meta = typeof extra?.meta === 'object' && extra?.meta !== null ? extra.meta : {};
+
+      return {
+        id: extra?.id ? Number(extra.id) : undefined,
+        name,
+        description,
+        price,
+        charge_type: chargeType,
+        applies_to_all: appliesToAll,
+        applicable_rooms: appliesToAll ? [] : applicableRooms,
+        is_active: Boolean(isActive),
+        meta,
+      };
+    });
+  }, []);
+
+  const mapRoomExtrasForSave = useCallback((extrasList: any[]) => {
+    const normalised = normaliseRoomExtras(extrasList);
+    return normalised.map((extra) => ({
+      id: extra.id,
+      name: extra.name,
+      description: extra.description,
+      price: Number(extra.price ?? 0),
+      charge_type: extra.charge_type,
+      applies_to_all: extra.applies_to_all,
+      applicable_rooms: extra.applies_to_all ? [] : extra.applicable_rooms,
+      is_active: extra.is_active,
+      meta: extra.meta || {},
+    }));
+  }, [normaliseRoomExtras]);
 
   // Load hotel availability JSON (always try; logs explain skips)
   useEffect(() => {
@@ -219,10 +296,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
   
 
-  const [services, setServices] = useState<Service[]>([
-    { name: 'Haircut', role: 'Barber', price: '25', duration: '30', details: '', reservationFee: '25' },
-    { name: 'Beard Trim', role: 'Barber', price: '15', duration: '20', details: '', reservationFee: '15' },
-  ]);
+  const [services, setServices] = useState<Service[]>([]);
 
   // Service form state
   const [showServiceForm, setShowServiceForm] = useState(false);
@@ -1989,6 +2063,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     const orgResult = await saveOrgAction(fd);
                     if (!orgResult.success) throw new Error(orgResult.error);
                     const { saveRoomTypes: saveRoomTypesAction } = await import('@/app/actions/room-types');
+                    const { saveRoomExtras: saveRoomExtrasAction } = await import('@/app/actions/room-extras');
                     // Ensure currency is derived from country for each room
                     const { getCurrencyFromCountry } = await import('@/utils/currency');
                     const orgCurrency = getCurrencyFromCountry(formData.country || 'GB');
@@ -1998,6 +2073,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     }));
                     const roomsResult = await saveRoomTypesAction(roomsWithCurrency);
                     if (!roomsResult.success) throw new Error(roomsResult.error || 'Failed to save room types');
+                    const extrasPayload = mapRoomExtrasForSave(roomExtras);
+                    const extrasResult = await saveRoomExtrasAction(extrasPayload);
+                    if (!extrasResult.success) throw new Error(extrasResult.error || 'Failed to save room extras');
                     setSaveStatus('saved');
                     setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
                   } catch (e) {
@@ -2008,7 +2086,15 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   }
                 }}
               />
-              {/* Bottom controls for Rooms Step (mirror Services) */}
+              <div className="mt-8">
+                <RoomExtrasForm
+                  mode="onboarding"
+                  country={formData.country}
+                  initialExtras={roomExtras}
+                  availableRooms={roomTypes}
+                  onChange={(rows: any[]) => setRoomExtras(normaliseRoomExtras(rows))}
+                />
+              </div>
               <div className="mt-6 flex items-center gap-3">
                 <button
                   onClick={goToPrevStep}
@@ -2035,7 +2121,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       const orgResult = await saveOrgAction(fd);
                       if (!orgResult.success) throw new Error(orgResult.error);
                       const { saveRoomTypes: saveRoomTypesAction } = await import('@/app/actions/room-types');
-                      // Ensure currency is derived from country for each room
+                      const { saveRoomExtras: saveRoomExtrasAction } = await import('@/app/actions/room-extras');
                       const { getCurrencyFromCountry } = await import('@/utils/currency');
                       const orgCurrency = getCurrencyFromCountry(formData.country || 'GB');
                       const roomsWithCurrency = roomTypes.map((r: any) => ({
@@ -2044,6 +2130,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       }));
                       const roomsResult = await saveRoomTypesAction(roomsWithCurrency);
                       if (!roomsResult.success) throw new Error(roomsResult.error || 'Failed to save room types');
+                      const extrasPayload = mapRoomExtrasForSave(roomExtras);
+                      const extrasResult = await saveRoomExtrasAction(extrasPayload);
+                      if (!extrasResult.success) throw new Error(extrasResult.error || 'Failed to save room extras');
                       setSaveStatus('saved');
                       setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
                     } catch (e) {
@@ -2059,10 +2148,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   {isLoading ? 'Saving...' : 'Save & Continue'}
                 </button>
                 {saveStatus === 'saved' && (
-                  <div className="text-sm text-green-600">✅ Rooms saved successfully</div>
+                  <div className="text-sm text-green-600">✅ Rooms & extras saved successfully</div>
                 )}
                 {saveStatus === 'error' && (
-                  <div className="text-sm text-red-600">❌ Error saving rooms</div>
+                  <div className="text-sm text-red-600">❌ Error saving rooms or extras</div>
                 )}
               </div>
             </>
@@ -2071,6 +2160,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <ServicesForm
                 mode="onboarding"
                 country={formData.country}
+                onChange={setServices}
                 onSubmit={async (services: any[]) => {
                   try {
                     setIsLoading(true);

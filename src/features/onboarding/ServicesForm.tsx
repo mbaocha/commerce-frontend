@@ -26,6 +26,14 @@ export default function ServicesForm(props: ServicesFormProps) {
   const { initialServices, mode = 'settings', onChange, onSubmit, country: countryProp } = props;
 
   const [services, setServices] = useState<Service[]>(initialServices || []);
+
+  useEffect(() => {
+    if (initialServices) {
+      onChange?.(initialServices);
+    } else {
+      onChange?.([]);
+    }
+  }, [initialServices, onChange]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -124,6 +132,7 @@ export default function ServicesForm(props: ServicesFormProps) {
             try {
               const parsed = JSON.parse(cachedData);
               setServices(parsed);
+              onChange?.(parsed);
               setIsLoading(false);
               hasLoadedRef.current = true;
               console.log('[ServicesForm] using cached data, services len=', parsed.length);
@@ -156,6 +165,7 @@ export default function ServicesForm(props: ServicesFormProps) {
             reservationFee: String(s.reservationFee ?? ''),
           }));
           setServices(mappedServices);
+          onChange?.(mappedServices);
           hasLoadedRef.current = true;
           console.log('[ServicesForm] state set; services len=', mappedServices.length);
           

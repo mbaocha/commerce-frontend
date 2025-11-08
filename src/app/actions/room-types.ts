@@ -3,7 +3,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { roomTypesSchema } from '@/models/Schema';
+import { catalogItemsSchema } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
 
 export async function saveRoomTypes(rooms: any[]) {
@@ -16,8 +16,13 @@ export async function saveRoomTypes(rooms: any[]) {
     // Get existing room types
     const existingRooms = await db
       .select()
-      .from(roomTypesSchema)
-      .where(eq(roomTypesSchema.organizationId, organization.id));
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'room_type')
+        )
+      );
 
     // Normalize and filter incoming room types
     const roomsToSave = rooms
@@ -26,16 +31,14 @@ export async function saveRoomTypes(rooms: any[]) {
         const category = String(room?.category ?? '').trim() || null;
         const description = String(room?.description ?? '').trim() || null;
         const pricePerNight = Number(room?.price_per_night ?? 0);
-        const currency = String(room?.currency ?? '').toUpperCase() || null;
+        const rawCurrency = room?.currency;
+        const currency = rawCurrency ? String(rawCurrency).toUpperCase() : undefined;
         const maxGuests = Number(room?.max_guests ?? 1);
         const inventoryCount = Number(room?.inventory_count ?? 1);
         const minStayNights = room?.min_stay_nights !== undefined && room?.min_stay_nights !== null ? Number(room.min_stay_nights) : 1;
         const maxStayNights = room?.max_stay_nights !== undefined && room?.max_stay_nights !== null ? Number(room.max_stay_nights) : null;
         const images = Array.isArray(room?.images) ? room.images : [];
-        const imagesJson = images.length > 0 ? JSON.stringify(images) : null;
         const isActive = Boolean(room?.is_active !== false);
-        const extraBedAllowed = room?.extra_bed_allowed !== undefined && room?.extra_bed_allowed !== null ? Number(room.extra_bed_allowed) : 0;
-        const extraBedFee = room?.extra_bed_fee !== undefined && room?.extra_bed_fee !== null && String(room.extra_bed_fee) !== '' ? Number(room.extra_bed_fee) : null;
 
         return {
           id: room?.id ? parseInt(String(room.id)) : null,
@@ -48,31 +51,30 @@ export async function saveRoomTypes(rooms: any[]) {
           inventoryCount,
           minStayNights,
           maxStayNights,
-          imagesJson,
+          images,
           isActive,
-          extraBedAllowed,
-          extraBedFee: extraBedFee !== null ? extraBedFee.toFixed(2) : null,
         };
       })
-      .filter((r) => r.name !== '' && r.pricePerNight !== null && r.currency !== null);
+      .filter((r) => r.name !== '' && r.pricePerNight !== null && typeof r.currency === 'string' && r.currency !== '');
 
     const roomsToInsert = roomsToSave
       .filter((r) => !r.id) // New rooms without ID
       .map((r) => ({
         organizationId: organization.id,
         name: r.name,
-        category: r.category,
-        description: r.description,
-        pricePerNight: r.pricePerNight,
-        currency: r.currency,
-        maxGuests: r.maxGuests,
-        inventoryCount: r.inventoryCount,
-        minStayNights: r.minStayNights,
-        maxStayNights: r.maxStayNights,
-        imagesJson: r.imagesJson,
+        type: 'room_type' as const,
+        config: {
+          category: r.category,
+          description: r.description,
+          pricePerNight: parseFloat(r.pricePerNight) || 0,
+          currency: r.currency!,
+          maxGuests: r.maxGuests,
+          inventoryCount: r.inventoryCount,
+          minStayNights: r.minStayNights,
+          maxStayNights: r.maxStayNights,
+          images: r.images,
+        },
         isActive: r.isActive,
-        extraBedAllowed: r.extraBedAllowed,
-        extraBedFee: r.extraBedFee,
       }));
 
     const roomsToUpdate = roomsToSave.filter((r) => r.id); // Existing rooms with ID
@@ -80,28 +82,34 @@ export async function saveRoomTypes(rooms: any[]) {
     // Update existing rooms
     for (const room of roomsToUpdate) {
       await db
-        .update(roomTypesSchema)
+        .update(catalogItemsSchema)
         .set({
           name: room.name,
-          category: room.category,
-          description: room.description,
-          pricePerNight: room.pricePerNight,
-          currency: room.currency,
-          maxGuests: room.maxGuests,
-          inventoryCount: room.inventoryCount,
-          minStayNights: room.minStayNights,
-          maxStayNights: room.maxStayNights,
-          imagesJson: room.imagesJson,
           isActive: room.isActive,
-          extraBedAllowed: room.extraBedAllowed,
-          extraBedFee: room.extraBedFee,
+          config: {
+            category: room.category,
+            description: room.description,
+            pricePerNight: parseFloat(room.pricePerNight) || 0,
+            currency: room.currency!,
+            maxGuests: room.maxGuests,
+            inventoryCount: room.inventoryCount,
+            minStayNights: room.minStayNights,
+            maxStayNights: room.maxStayNights,
+            images: room.images,
+          },
         })
-        .where(eq(roomTypesSchema.id, room.id!));
+        .where(
+          and(
+            eq(catalogItemsSchema.id, room.id!),
+            eq(catalogItemsSchema.organizationId, organization.id),
+            eq(catalogItemsSchema.type, 'room_type')
+          )
+        );
     }
 
     // Insert new rooms
     if (roomsToInsert.length > 0) {
-      await db.insert(roomTypesSchema).values(roomsToInsert);
+      await db.insert(catalogItemsSchema).values(roomsToInsert);
     }
 
     // Delete rooms that are no longer in the list
@@ -113,8 +121,8 @@ export async function saveRoomTypes(rooms: any[]) {
     if (roomsToDelete.length > 0) {
       const idsToDelete = roomsToDelete.map((r) => r.id);
       await db
-        .delete(roomTypesSchema)
-        .where(inArray(roomTypesSchema.id, idsToDelete));
+        .delete(catalogItemsSchema)
+        .where(inArray(catalogItemsSchema.id, idsToDelete));
     }
 
     return {
@@ -140,27 +148,33 @@ export async function loadRoomTypes() {
     console.log('[room-types.load] orgId=', organization.id);
     const rooms = await db
       .select()
-      .from(roomTypesSchema)
-      .where(eq(roomTypesSchema.organizationId, organization.id));
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'room_type')
+        )
+      );
     console.log('[room-types.load] rows=', rooms.length);
     
     // Transform DB format to form format
-    const transformed = rooms.map((r) => ({
-      id: r.id,
-      name: r.name ?? '',
-      category: r.category || '',
-      description: r.description || '',
-      price_per_night: parseFloat(r.pricePerNight),
-      currency: r.currency || 'GBP',
-      max_guests: r.maxGuests,
-      inventory_count: r.inventoryCount,
-      min_stay_nights: r.minStayNights ?? undefined,
-      max_stay_nights: r.maxStayNights ?? undefined,
-      images: r.imagesJson ? JSON.parse(r.imagesJson) : [],
-      is_active: Boolean(r.isActive),
-      extra_bed_allowed: r.extraBedAllowed ?? 0,
-      extra_bed_fee: r.extraBedFee ? parseFloat(r.extraBedFee) : undefined,
-    }));
+    const transformed = rooms.map((r) => {
+      const config = (r.config ?? {}) as Record<string, any>;
+      return {
+        id: r.id,
+        name: r.name ?? '',
+        category: config.category || '',
+        description: config.description || '',
+        price_per_night: parseFloat(config.pricePerNight ?? '0'),
+        currency: config.currency || 'GBP',
+        max_guests: config.maxGuests ?? 1,
+        inventory_count: config.inventoryCount ?? 1,
+        min_stay_nights: config.minStayNights ?? undefined,
+        max_stay_nights: config.maxStayNights ?? undefined,
+        images: Array.isArray(config.images) ? config.images : [],
+        is_active: Boolean(r.isActive),
+      };
+    });
     
     return {
       success: true,

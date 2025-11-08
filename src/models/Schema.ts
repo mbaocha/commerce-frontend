@@ -6,6 +6,7 @@ import {
   integer,
   jsonb,
   numeric,
+  pgEnum,
   pgTable,
   serial,
   text,
@@ -15,6 +16,7 @@ import {
   varchar,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 
 // This file defines the structure of your database tables using the Drizzle ORM.
 
@@ -129,17 +131,21 @@ export const organizationMembersSchema = pgTable('organization_members', {
   userIdx: index('org_members_user_idx').on(table.clerkUserId),
 }));
 
-export const servicesSchema = pgTable('services', {
+export const catalogItemTypeEnum = pgEnum('catalog_item_type', ['room_type', 'service', 'extra']);
+
+export const catalogItemsSchema = pgTable('catalog_items', {
   id: serial('id').primaryKey(),
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  type: catalogItemTypeEnum('type').notNull(),
   name: varchar('name', { length: 255 }).notNull(),
-  role: varchar('role', { length: 100 }).notNull(),
-  price: numeric('price', { precision: 10, scale: 2 }).notNull(),
-  durationMinutes: integer('duration_minutes').notNull(),
-  details: text('details'),
+  config: jsonb('config').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
+  isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
-});
+}, (table) => ({
+  organizationIdx: index('catalog_items_organization_idx').on(table.organizationId),
+  organizationTypeIdx: index('catalog_items_organization_type_idx').on(table.organizationId, table.type),
+}));
 
 // ============================================================================
 // DEPRECATED: business_hours table - Consolidated into availability_settings
@@ -362,7 +368,7 @@ export const appointmentsSchema = pgTable('appointments', {
   id: serial('id').primaryKey(),
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   customerId: integer('customer_id').references(() => customersSchema.id, { onDelete: 'restrict' }).notNull(),
-  serviceId: integer('service_id').references(() => servicesSchema.id, { onDelete: 'restrict' }).notNull(),
+  catalogItemId: integer('catalog_item_id').references(() => catalogItemsSchema.id, { onDelete: 'restrict' }).notNull(),
   staffId: integer('staff_id').references(() => staffSchema.id, { onDelete: 'restrict' }).notNull(),
   appointmentDate: date('appointment_date').notNull(), // Date only
   appointmentTime: time('appointment_time').notNull(), // Time only
@@ -378,17 +384,18 @@ export const appointmentsSchema = pgTable('appointments', {
   return {
     organizationIdx: index('appointments_organization_idx').on(table.organizationId),
     customerIdx: index('appointments_customer_idx').on(table.customerId),
-    serviceIdx: index('appointments_service_idx').on(table.serviceId),
+    catalogItemIdx: index('appointments_catalog_item_idx').on(table.catalogItemId),
     staffIdx: index('appointments_staff_idx').on(table.staffId),
     appointmentDatetimeIdx: index('appointments_datetime_idx').on(table.appointmentDatetime),
     statusIdx: index('appointments_status_idx').on(table.status),
   };
 });
 
-// Appointment Payments - Track individual payments for appointments (supports partial payments)
-export const appointmentPaymentsSchema = pgTable('appointment_payments', {
+// Payments - Unified payments table supporting multiple booking types
+export const paymentsSchema = pgTable('payments', {
   id: serial('id').primaryKey(),
-  appointmentId: integer('appointment_id').references(() => appointmentsSchema.id, { onDelete: 'cascade' }).notNull(),
+  bookingType: varchar('booking_type', { length: 20 }).default('appointment').notNull(),
+  bookingId: integer('booking_id').notNull(),
   amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
   paymentMethod: varchar('payment_method', { length: 50 }), // 'cash', 'card', 'online', 'other'
   paymentDate: timestamp('payment_date', { mode: 'date' }).notNull(),
@@ -398,15 +405,16 @@ export const appointmentPaymentsSchema = pgTable('appointment_payments', {
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
-    appointmentIdx: index('appointment_payments_appointment_idx').on(table.appointmentId),
-    paymentDateIdx: index('appointment_payments_date_idx').on(table.paymentDate),
+    bookingIdx: index('payments_booking_idx').on(table.bookingType, table.bookingId),
+    paymentDateIdx: index('payments_date_idx').on(table.paymentDate),
   };
 });
 
-// Appointment Cancellations - Track cancellations with reasons
-export const appointmentCancellationsSchema = pgTable('appointment_cancellations', {
+// Cancellations - Unified cancellations table supporting multiple booking types
+export const cancellationsSchema = pgTable('cancellations', {
   id: serial('id').primaryKey(),
-  appointmentId: integer('appointment_id').references(() => appointmentsSchema.id, { onDelete: 'cascade' }).notNull(),
+  bookingType: varchar('booking_type', { length: 20 }).default('appointment').notNull(),
+  bookingId: integer('booking_id').notNull(),
   cancellationType: varchar('cancellation_type', { length: 20 }).notNull(), // 'no_show', 'cancelled', 'rescheduled'
   reason: text('reason'), // Detailed reason for cancellation
   cancelledAt: timestamp('cancelled_at', { mode: 'date' }).notNull(),
@@ -415,35 +423,13 @@ export const appointmentCancellationsSchema = pgTable('appointment_cancellations
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
-    appointmentIdx: index('appointment_cancellations_appointment_idx').on(table.appointmentId),
-    cancelledAtIdx: index('appointment_cancellations_date_idx').on(table.cancelledAt),
+    bookingIdx: index('cancellations_booking_idx').on(table.bookingType, table.bookingId),
+    cancelledAtIdx: index('cancellations_date_idx').on(table.cancelledAt),
   };
 });
 
 // Room Types - For hospitality businesses (hotels, guesthouses, etc.)
-export const roomTypesSchema = pgTable('room_types', {
-  id: serial('id').primaryKey(),
-  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  name: varchar('name', { length: 255 }).notNull(),
-  category: varchar('category', { length: 50 }), // 'Single', 'Double', 'Family', 'Apartment', 'Suite'
-  description: text('description'),
-  pricePerNight: numeric('price_per_night', { precision: 10, scale: 2 }).notNull(),
-  currency: varchar('currency', { length: 3 }).notNull(), // ISO currency code (derived from org.country)
-  maxGuests: integer('max_guests').notNull(),
-  inventoryCount: integer('inventory_count').notNull(),
-  minStayNights: integer('min_stay_nights').default(1),
-  maxStayNights: integer('max_stay_nights'),
-  imagesJson: text('images_json'), // JSON.stringify(string[]) - array of image URLs
-  isActive: boolean('is_active').default(true).notNull(),
-  extraBedAllowed: integer('extra_bed_allowed').default(0).notNull(),
-  extraBedFee: numeric('extra_bed_fee', { precision: 10, scale: 2 }),
-  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
-}, (table) => {
-  return {
-    organizationIdx: index('room_types_organization_idx').on(table.organizationId),
-  };
-});
+// room_types, services, and room_extras consolidated into catalogItemsSchema
 
 // Hotel Availability - DEPRECATED: Now consolidated into availability_settings
 // This schema is kept temporarily for migration purposes only

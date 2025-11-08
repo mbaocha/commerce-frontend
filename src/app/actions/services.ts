@@ -1,9 +1,9 @@
 'use server';
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { appointmentsSchema, servicesSchema } from '@/models/Schema';
+import { appointmentsSchema, catalogItemsSchema } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
 
 export async function saveServices(services: any[]) {
@@ -16,22 +16,29 @@ export async function saveServices(services: any[]) {
     // Get existing services
     const existingServices = await db
       .select()
-      .from(servicesSchema)
-      .where(eq(servicesSchema.organizationId, organization.id));
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'service')
+        )
+      );
 
     // Get services that are referenced by appointments (cannot be deleted)
     const referencedServiceIds = await db
-      .selectDistinct({ serviceId: appointmentsSchema.serviceId })
+      .selectDistinct({ catalogItemId: appointmentsSchema.catalogItemId })
       .from(appointmentsSchema)
-      .where(
+      .innerJoin(
+        catalogItemsSchema,
         and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          sql`${appointmentsSchema.serviceId} IS NOT NULL`
+          eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id),
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'service')
         )
       );
 
     const referencedIds = new Set(
-      referencedServiceIds.map((r) => r.serviceId).filter((id): id is number => id !== null)
+      referencedServiceIds.map((r) => r.catalogItemId).filter((id): id is number => id !== null)
     );
 
     // Normalize and filter incoming services
@@ -42,6 +49,7 @@ export async function saveServices(services: any[]) {
         const priceStr = String(service?.price ?? '').trim();
         const durationStr = String(service?.duration ?? service?.durationMinutes ?? '').trim();
         const details = String(service?.details ?? '').trim();
+        const reservationFeeStr = String(service?.reservationFee ?? '').trim();
 
         return {
           id: service?.id ? parseInt(String(service.id)) : null,
@@ -50,6 +58,7 @@ export async function saveServices(services: any[]) {
           priceStr,
           durationStr,
           details,
+          reservationFeeStr,
         };
       })
       .filter((s) => s.name !== '' && s.role !== '' && s.priceStr !== '' && s.durationStr !== '');
@@ -59,10 +68,15 @@ export async function saveServices(services: any[]) {
       .map((s) => ({
         organizationId: organization.id,
         name: s.name,
-        role: s.role,
-        price: s.priceStr,
-        durationMinutes: parseInt(s.durationStr) || 0,
-        details: s.details,
+        type: 'service' as const,
+        config: {
+          role: s.role,
+          price: parseFloat(s.priceStr) || 0,
+          durationMinutes: parseInt(s.durationStr, 10) || 0,
+          details: s.details,
+          reservationFee: parseFloat(s.reservationFeeStr) || 0,
+        },
+        isActive: true,
       }));
 
     const servicesToUpdate = servicesToSave.filter((s) => s.id); // Existing services with ID
@@ -70,20 +84,29 @@ export async function saveServices(services: any[]) {
     // Update existing services
     for (const service of servicesToUpdate) {
       await db
-        .update(servicesSchema)
+        .update(catalogItemsSchema)
         .set({
           name: service.name,
-          role: service.role,
-          price: service.priceStr,
-          durationMinutes: parseInt(service.durationStr) || 0,
-          details: service.details,
+          config: {
+            role: service.role,
+            price: parseFloat(service.priceStr) || 0,
+            durationMinutes: parseInt(service.durationStr, 10) || 0,
+            details: service.details,
+            reservationFee: parseFloat(service.reservationFeeStr) || 0,
+          },
         })
-        .where(eq(servicesSchema.id, service.id!));
+        .where(
+          and(
+            eq(catalogItemsSchema.id, service.id!),
+            eq(catalogItemsSchema.organizationId, organization.id),
+            eq(catalogItemsSchema.type, 'service')
+          )
+        );
     }
 
     // Insert new services
     if (servicesToInsert.length > 0) {
-      await db.insert(servicesSchema).values(servicesToInsert);
+      await db.insert(catalogItemsSchema).values(servicesToInsert);
     }
 
     // Delete services that are no longer in the list, BUT only if they're not referenced by appointments
@@ -97,8 +120,8 @@ export async function saveServices(services: any[]) {
     if (servicesToDelete.length > 0) {
       const idsToDelete = servicesToDelete.map((s) => s.id);
       await db
-        .delete(servicesSchema)
-        .where(inArray(servicesSchema.id, idsToDelete));
+        .delete(catalogItemsSchema)
+        .where(inArray(catalogItemsSchema.id, idsToDelete));
     }
 
     return {
@@ -124,12 +147,29 @@ export async function loadServices() {
     console.log('[services.load] orgId=', organization.id);
     const services = await db
       .select()
-      .from(servicesSchema)
-      .where(eq(servicesSchema.organizationId, organization.id));
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'service')
+        )
+      );
     console.log('[services.load] rows=', services.length);
     return {
       success: true,
-      data: services
+      data: services.map((service) => {
+        const config = (service.config ?? {}) as Record<string, any>;
+        return {
+          id: service.id,
+          name: service.name,
+          role: config.role ?? '',
+          price: config.price ?? '',
+          durationMinutes: config.durationMinutes ?? '',
+          duration: config.durationMinutes ?? '',
+          details: config.details ?? '',
+          reservationFee: config.reservationFee ?? '',
+        };
+      })
     };
   } catch (error) {
     console.error('Error loading services:', error);

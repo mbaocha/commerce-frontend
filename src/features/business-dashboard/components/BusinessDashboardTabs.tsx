@@ -15,6 +15,7 @@ import GeneralAvailabilityForm from '@/features/onboarding/GeneralAvailabilityFo
 import PaymentMethodsForm from '@/features/onboarding/PaymentMethodsForm';
 import FAQsForm from '@/features/onboarding/FAQsForm';
 import RoomTypeForm from '@/features/onboarding/RoomTypeForm';
+import RoomExtrasForm from '@/features/onboarding/RoomExtrasForm';
 import HotelAvailabilityForm from '@/features/onboarding/HotelAvailabilityForm';
 
 export function BusinessDashboardTabs(props: {
@@ -748,7 +749,10 @@ export function BusinessDashboardTabs(props: {
               </div>
               <div className={activeSettingsTab === 'services' ? '' : 'hidden'}>
                 {isHospitality ? (
-                  <RoomTypeForm mode="settings" />
+                  <div className="space-y-8">
+                    <RoomTypeForm mode="settings" />
+                    <RoomExtrasForm mode="settings" />
+                  </div>
                 ) : (
                   <ServicesForm mode="settings" />
                 )}
