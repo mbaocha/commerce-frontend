@@ -347,6 +347,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const [holidays, setHolidays] = useState<Holiday[]>(defaultConfig.holidays);
   const [staff, setStaff] = useState<Staff[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(false);
+  const [isBootstrapping, setIsBootstrapping] = useState(true);
 
   // Debug holidays state
   useEffect(() => {
@@ -493,6 +494,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     // Skip duplicate initial load on dev StrictMode remounts
     if (typeof window !== 'undefined' && (window as any).__onboardingInitialLoadDone) {
       console.log('[onboarding] Skipping duplicate initial load due to StrictMode remount');
+      setIsLoadingData(false);
+      setIsBootstrapping(false);
       return;
     }
     
@@ -588,6 +591,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               // FAQ data kept as is in forms
             }
           } finally {
+            setIsBootstrapping(false);
             setIsLoadingData(false);
             isLoadingDataRef.current = false;
             if (typeof window !== 'undefined') {
@@ -1766,6 +1770,20 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         break;
     }
   };
+
+  if (isLoadingData) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">Loading your setup</p>
+            <p className="text-xs text-muted-foreground">Please wait while we fetch your latest onboarding data.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="grid min-h-screen grid-cols-1 lg:grid-cols-[260px_1fr]">
