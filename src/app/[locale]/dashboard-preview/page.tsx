@@ -9,14 +9,14 @@ const DashboardHeader = ({ menu }: { menu: Array<{ href: string; label: string }
   return (
     <div className="flex items-center space-x-8">
       <div className="flex items-center space-x-2">
-        <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
-          <span className="text-primary-foreground font-bold text-sm">B</span>
+        <div className="flex size-8 items-center justify-center rounded-lg bg-primary">
+          <span className="text-sm font-bold text-primary-foreground">B</span>
         </div>
-        <span className="font-semibold text-lg">BusinessApp</span>
+        <span className="text-lg font-semibold">BusinessApp</span>
       </div>
-      
-      <nav className="hidden md:flex items-center space-x-6">
-        {menu.map((item) => (
+
+      <nav className="hidden items-center space-x-6 md:flex">
+        {menu.map(item => (
           <a
             key={item.href}
             href={item.href}
@@ -24,10 +24,10 @@ const DashboardHeader = ({ menu }: { menu: Array<{ href: string; label: string }
               e.preventDefault();
               setActiveMenu(item.href);
             }}
-            className={`px-3 py-2 rounded-md text-sm font-medium transition-colors ${
+            className={`rounded-md px-3 py-2 text-sm font-medium transition-colors ${
               activeMenu === item.href
                 ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:text-foreground hover:bg-muted'
+                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
             }`}
           >
             {item.label}
@@ -41,29 +41,29 @@ const DashboardHeader = ({ menu }: { menu: Array<{ href: string; label: string }
 // Mock title bar component
 const TitleBar = ({ title, description }: { title: string; description: string }) => (
   <div className="mb-8">
-    <h1 className="text-3xl font-bold text-foreground mb-2">{title}</h1>
+    <h1 className="mb-2 text-3xl font-bold text-foreground">{title}</h1>
     <p className="text-muted-foreground">{description}</p>
   </div>
 );
 
 // Mock message state component
-const MessageState = ({ 
-  icon, 
-  title, 
-  description, 
-  button 
-}: { 
-  icon: React.ReactNode; 
-  title: string; 
-  description: string; 
-  button: React.ReactNode; 
+const MessageState = ({
+  icon,
+  title,
+  description,
+  button,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  description: string;
+  button: React.ReactNode;
 }) => (
-  <div className="text-center py-12">
-    <div className="mx-auto w-16 h-16 bg-muted rounded-full flex items-center justify-center mb-6">
+  <div className="py-12 text-center">
+    <div className="mx-auto mb-6 flex size-16 items-center justify-center rounded-full bg-muted">
       {icon}
     </div>
-    <h2 className="text-2xl font-semibold text-foreground mb-4">{title}</h2>
-    <p className="text-muted-foreground mb-8 max-w-md mx-auto">{description}</p>
+    <h2 className="mb-4 text-2xl font-semibold text-foreground">{title}</h2>
+    <p className="mx-auto mb-8 max-w-md text-muted-foreground">{description}</p>
     {button}
   </div>
 );
@@ -100,7 +100,7 @@ const DashboardPreviewPage = () => {
                 fill="none"
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className="w-8 h-8 text-muted-foreground"
+                className="size-8 text-muted-foreground"
               >
                 <path d="M0 0h24v24H0z" stroke="none" />
                 <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3M12 12l8-4.5M12 12v9M12 12L4 7.5" />
@@ -111,7 +111,8 @@ const DashboardPreviewPage = () => {
             button={(
               <>
                 <div className="mt-2 text-xs font-light text-muted-foreground">
-                  Want more features using the same stack? Try{' '}
+                  Want more features using the same stack? Try
+                  {' '}
                   <a
                     className="text-blue-500 hover:text-blue-600"
                     href="https://nextjs-boilerplate.com/pro-saas-starter-kit"

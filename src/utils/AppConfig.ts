@@ -71,4 +71,3 @@ export const PricingPlanList: Record<string, PricingPlan> = {
     },
   },
 };
-

@@ -3,9 +3,9 @@
 import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
-import { db } from '@/libs/DB';
-import { organizationsSchema, holidaysSchema, organizationMembersSchema } from '@/models/Schema';
 import { defaultConfig } from '@/config/defaults';
+import { db } from '@/libs/DB';
+import { holidaysSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
 
 // Function to initialize default data for a new organization
@@ -20,7 +20,7 @@ async function initializeDefaultData(organizationId: number, businessCategory: s
         organizationId,
         date: holiday.date,
         notes: holiday.notes,
-      }))
+      })),
     );
 
     console.log(`Initialized default data for organization ${organizationId} with business type: ${businessCategory}`);
@@ -39,14 +39,14 @@ async function checkIfUserHasDefaultData(organizationId: number) {
     const { getAvailabilitySettings } = await import('@/services/availabilitySettings');
     const availabilitySettings = await getAvailabilitySettings(organizationId);
     const hasBusinessHours = availabilitySettings?.config.business_hours && availabilitySettings.config.business_hours.length > 0;
-    
+
     // Check if holidays exist for this organization
     const holidays = await db
       .select()
       .from(holidaysSchema)
       .where(eq(holidaysSchema.organizationId, organizationId))
       .limit(1);
-    
+
     // Return true only if both business hours and holidays exist
     return hasBusinessHours && holidays.length > 0;
   } catch (error) {
@@ -76,7 +76,7 @@ export async function saveOrganization(formData: FormData) {
     // Debug logging for country field
     console.log('[saveOrganization] Country from formData:', country);
     console.log('[saveOrganization] Country type:', typeof country, 'is null?', country === null, 'is empty?', country === '');
-    
+
     // Normalize country: treat empty string as null, so we can preserve existing value
     const normalizedCountry = (country && country.trim() !== '') ? country : null;
     const normalizedBusinessCategory = (businessCategory && businessCategory.trim() !== '') ? businessCategory : null;
@@ -105,7 +105,7 @@ export async function saveOrganization(formData: FormData) {
     let clearedBusinessName = businessName;
     let clearedFirstName = firstName;
     let clearedLastName = lastName;
-    
+
     if (businessType === 'individual') {
       // Clear business name when switching to individual
       clearedBusinessName = '';
@@ -127,7 +127,7 @@ export async function saveOrganization(formData: FormData) {
         .where(eq(organizationsSchema.clerkOrgId, orgId))
         .limit(1);
     }
-    
+
     // Fallback to userId if not found by orgId
     if (existingOrg.length === 0) {
       existingOrg = await db
@@ -141,15 +141,15 @@ export async function saveOrganization(formData: FormData) {
       // Preserve existing country if not provided in form data
       const existingCountry = existingOrg[0].country;
       const finalCountry = normalizedCountry || existingCountry || 'GB';
-      
+
       console.log('[saveOrganization] Existing country:', existingCountry);
       console.log('[saveOrganization] Normalized country from form:', normalizedCountry);
       console.log('[saveOrganization] Final country to save:', finalCountry);
-      
+
       // Update existing organization — always target by numeric primary key for reliability
       const targetOrgId = existingOrg[0].id as number;
       const whereById = eq(organizationsSchema.id, targetOrgId);
-      
+
       const categoryToPersist = normalizedBusinessCategory ?? existingOrg[0].businessCategory ?? '';
       console.log('[saveOrganization] Existing org businessCategory:', existingOrg[0].businessCategory);
       console.log('[saveOrganization] Category to persist (update):', categoryToPersist);
@@ -189,7 +189,7 @@ export async function saveOrganization(formData: FormData) {
     } else {
       // Create new organization - use provided country or default to GB
       const finalCountry = normalizedCountry || 'GB';
-      
+
       const categoryToInsert = normalizedBusinessCategory || '';
       console.log('[saveOrganization] Category to persist (insert):', categoryToInsert);
 
@@ -216,7 +216,7 @@ export async function saveOrganization(formData: FormData) {
       const [newOrg] = await db
         .select()
         .from(organizationsSchema)
-        .where(orgId 
+        .where(orgId
           ? eq(organizationsSchema.clerkOrgId, orgId)
           : eq(organizationsSchema.userId, userId))
         .limit(1);
@@ -224,7 +224,7 @@ export async function saveOrganization(formData: FormData) {
       // Initialize default data for new organization
       if (newOrg) {
         await initializeDefaultData(newOrg.id, businessCategory);
-        
+
         // If we have a Clerk orgId, also create the membership record
         if (orgId && userId) {
           await db.insert(organizationMembersSchema).values({
@@ -242,7 +242,7 @@ export async function saveOrganization(formData: FormData) {
       : (normalizedCountry || 'GB');
     // Fetch final org to return accurate category
     const finalOrg = await getOrganization();
-    
+
     return {
       success: true,
       message: 'Organization data saved successfully',
@@ -256,13 +256,13 @@ export async function saveOrganization(formData: FormData) {
         businessPhone,
         businessAbout,
         country: finalCountry,
-      }
+      },
     };
   } catch (error) {
     console.error('Error saving organization:', error);
     return {
       success: false,
-      error: 'Failed to save organization data'
+      error: 'Failed to save organization data',
     };
   }
 }
@@ -273,13 +273,13 @@ export async function loadOrganization() {
 
     return {
       success: true,
-      data: organization || null
+      data: organization || null,
     };
   } catch (error) {
     console.error('Error loading organization:', error);
     return {
       success: false,
-      error: 'Failed to load organization data'
+      error: 'Failed to load organization data',
     };
   }
 }
@@ -303,16 +303,16 @@ export async function saveStripeConnectAccount(accountId: string, status: string
       .where(eq(organizationsSchema.userId, userId));
 
     console.log(`[saveStripeConnectAccount] Saved account ID: ${accountId} with status: ${status}`);
-    
+
     return {
       success: true,
-      message: 'Stripe Connect account saved successfully'
+      message: 'Stripe Connect account saved successfully',
     };
   } catch (error) {
     console.error('Error saving Stripe Connect account:', error);
     return {
       success: false,
-      error: 'Failed to save Stripe Connect account'
+      error: 'Failed to save Stripe Connect account',
     };
   }
 }
@@ -322,7 +322,9 @@ export async function saveOnboardingStep(step: string) {
   'use server';
   try {
     const { userId } = await auth();
-    if (!userId) throw new Error('Unauthorized');
+    if (!userId) {
+      throw new Error('Unauthorized');
+    }
 
     const update: Partial<typeof organizationsSchema.$inferInsert> = {
       // cast to any to satisfy partial mapping without importing Infer

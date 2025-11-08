@@ -20,8 +20,8 @@ export async function saveRoomTypes(rooms: any[]) {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'room_type')
-        )
+          eq(catalogItemsSchema.type, 'room_type'),
+        ),
       );
 
     // Normalize and filter incoming room types
@@ -41,7 +41,7 @@ export async function saveRoomTypes(rooms: any[]) {
         const isActive = Boolean(room?.is_active !== false);
 
         return {
-          id: room?.id ? parseInt(String(room.id)) : null,
+          id: room?.id ? Number.parseInt(String(room.id)) : null,
           name,
           category,
           description,
@@ -55,18 +55,18 @@ export async function saveRoomTypes(rooms: any[]) {
           isActive,
         };
       })
-      .filter((r) => r.name !== '' && r.pricePerNight !== null && typeof r.currency === 'string' && r.currency !== '');
+      .filter(r => r.name !== '' && r.pricePerNight !== null && typeof r.currency === 'string' && r.currency !== '');
 
     const roomsToInsert = roomsToSave
-      .filter((r) => !r.id) // New rooms without ID
-      .map((r) => ({
+      .filter(r => !r.id) // New rooms without ID
+      .map(r => ({
         organizationId: organization.id,
         name: r.name,
         type: 'room_type' as const,
         config: {
           category: r.category,
           description: r.description,
-          pricePerNight: parseFloat(r.pricePerNight) || 0,
+          pricePerNight: Number.parseFloat(r.pricePerNight) || 0,
           currency: r.currency!,
           maxGuests: r.maxGuests,
           inventoryCount: r.inventoryCount,
@@ -77,7 +77,7 @@ export async function saveRoomTypes(rooms: any[]) {
         isActive: r.isActive,
       }));
 
-    const roomsToUpdate = roomsToSave.filter((r) => r.id); // Existing rooms with ID
+    const roomsToUpdate = roomsToSave.filter(r => r.id); // Existing rooms with ID
 
     // Update existing rooms
     for (const room of roomsToUpdate) {
@@ -89,7 +89,7 @@ export async function saveRoomTypes(rooms: any[]) {
           config: {
             category: room.category,
             description: room.description,
-            pricePerNight: parseFloat(room.pricePerNight) || 0,
+            pricePerNight: Number.parseFloat(room.pricePerNight) || 0,
             currency: room.currency!,
             maxGuests: room.maxGuests,
             inventoryCount: room.inventoryCount,
@@ -102,8 +102,8 @@ export async function saveRoomTypes(rooms: any[]) {
           and(
             eq(catalogItemsSchema.id, room.id!),
             eq(catalogItemsSchema.organizationId, organization.id),
-            eq(catalogItemsSchema.type, 'room_type')
-          )
+            eq(catalogItemsSchema.type, 'room_type'),
+          ),
         );
     }
 
@@ -114,12 +114,12 @@ export async function saveRoomTypes(rooms: any[]) {
 
     // Delete rooms that are no longer in the list
     const incomingIds = new Set(
-      roomsToSave.map((r) => r.id).filter((id): id is number => id !== null)
+      roomsToSave.map(r => r.id).filter((id): id is number => id !== null),
     );
-    const roomsToDelete = existingRooms.filter((existing) => !incomingIds.has(existing.id));
+    const roomsToDelete = existingRooms.filter(existing => !incomingIds.has(existing.id));
 
     if (roomsToDelete.length > 0) {
-      const idsToDelete = roomsToDelete.map((r) => r.id);
+      const idsToDelete = roomsToDelete.map(r => r.id);
       await db
         .delete(catalogItemsSchema)
         .where(inArray(catalogItemsSchema.id, idsToDelete));
@@ -152,11 +152,11 @@ export async function loadRoomTypes() {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'room_type')
-        )
+          eq(catalogItemsSchema.type, 'room_type'),
+        ),
       );
     console.log('[room-types.load] rows=', rooms.length);
-    
+
     // Transform DB format to form format
     const transformed = rooms.map((r) => {
       const config = (r.config ?? {}) as Record<string, any>;
@@ -165,7 +165,7 @@ export async function loadRoomTypes() {
         name: r.name ?? '',
         category: config.category || '',
         description: config.description || '',
-        price_per_night: parseFloat(config.pricePerNight ?? '0'),
+        price_per_night: Number.parseFloat(config.pricePerNight ?? '0'),
         currency: config.currency || 'GBP',
         max_guests: config.maxGuests ?? 1,
         inventory_count: config.inventoryCount ?? 1,
@@ -175,7 +175,7 @@ export async function loadRoomTypes() {
         is_active: Boolean(r.isActive),
       };
     });
-    
+
     return {
       success: true,
       data: transformed,
@@ -188,4 +188,3 @@ export async function loadRoomTypes() {
     };
   }
 }
-

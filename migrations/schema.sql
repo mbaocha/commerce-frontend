@@ -116,13 +116,13 @@ CREATE TABLE IF NOT EXISTS whatsapp_integrations (
   organization_id INT NOT NULL UNIQUE,
   phone_number VARCHAR(50),
   integration_type VARCHAR(50) NOT NULL,
-  is_active BOOLEAN DEFAULT FALSE NOT NULL,
+  is_active BOOLEAN DEFAULT TRUE NOT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS payment_settings (
+CREATE TABLE IF NOT EXISTS billing_subscriptions (
   id SERIAL PRIMARY KEY,
   organization_id INT NOT NULL UNIQUE,
   provider VARCHAR(50) NOT NULL,
@@ -211,13 +211,20 @@ CREATE TABLE IF NOT EXISTS payments (
   booking_type VARCHAR(20) DEFAULT 'appointment' NOT NULL,
   booking_id INT NOT NULL,
   amount NUMERIC(10,2) NOT NULL,
+  amount_minor BIGINT DEFAULT 0 NOT NULL,
+  currency VARCHAR(10),
   payment_method VARCHAR(50),
   payment_date TIMESTAMPTZ NOT NULL,
   reference VARCHAR(255),
+  stripe_payment_intent_id VARCHAR(255),
+  stripe_charge_id VARCHAR(255),
+  status VARCHAR(20) DEFAULT 'succeeded',
+  raw JSONB DEFAULT '{}'::jsonb NOT NULL,
   notes TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CHECK (booking_type IN ('appointment', 'service', 'room')),
+  UNIQUE (organization_id, booking_type, booking_id, stripe_payment_intent_id),
   FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS payments_booking_idx ON payments(booking_type, booking_id);
@@ -233,16 +240,32 @@ CREATE TABLE IF NOT EXISTS cancellations (
   reason TEXT,
   cancelled_at TIMESTAMPTZ NOT NULL,
   notes TEXT,
+  refund_amount NUMERIC(10,2) DEFAULT 0.00 NOT NULL,
+  refund_amount_minor BIGINT DEFAULT 0 NOT NULL,
+  refund_currency VARCHAR(10),
+  refund_status VARCHAR(20) DEFAULT 'not_applicable' NOT NULL,
+  processor_ref VARCHAR(255),
+  processed_at TIMESTAMP,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CHECK (booking_type IN ('appointment', 'service', 'room')),
+  CONSTRAINT cancellations_refund_status_check CHECK (refund_status IN ('not_applicable','pending','processed','failed')),
   FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS cancellations_booking_idx ON cancellations(booking_type, booking_id);
 CREATE INDEX IF NOT EXISTS cancellations_date_idx ON cancellations(cancelled_at);
 CREATE INDEX IF NOT EXISTS cancellations_organization_id_idx ON cancellations(organization_id);
+CREATE INDEX IF NOT EXISTS cancellations_refund_status_processed_idx ON cancellations(refund_status, processed_at);
 
 CREATE TABLE IF NOT EXISTS availability_settings (
+CREATE TABLE IF NOT EXISTS webhook_events (
+  id SERIAL PRIMARY KEY,
+  stripe_event_id VARCHAR(255) UNIQUE NOT NULL,
+  type VARCHAR(100),
+  received_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  raw JSONB NOT NULL
+);
+
   id UUID PRIMARY KEY,
   organization_id INT NOT NULL UNIQUE,
   config JSONB NOT NULL,
@@ -413,7 +436,7 @@ CREATE TRIGGER update_staff_leave_updated_at BEFORE UPDATE ON staff_leave
 CREATE TRIGGER update_whatsapp_integrations_updated_at BEFORE UPDATE ON whatsapp_integrations
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
-CREATE TRIGGER update_payment_settings_updated_at BEFORE UPDATE ON payment_settings
+CREATE TRIGGER update_billing_subscriptions_updated_at BEFORE UPDATE ON billing_subscriptions
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 CREATE TRIGGER update_organization_members_updated_at BEFORE UPDATE ON organization_members

@@ -4,7 +4,7 @@ import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { organizationsSchema, holidaysSchema } from '@/models/Schema';
+import { holidaysSchema, organizationsSchema } from '@/models/Schema';
 
 export async function saveHolidays(holidays: any[]) {
   try {
@@ -54,13 +54,13 @@ export async function saveHolidays(holidays: any[]) {
 
     return {
       success: true,
-      message: 'Holidays saved successfully'
+      message: 'Holidays saved successfully',
     };
   } catch (error) {
     console.error('Error saving holidays:', error);
     return {
       success: false,
-      error: 'Failed to save holidays'
+      error: 'Failed to save holidays',
     };
   }
 }
@@ -82,7 +82,7 @@ export async function loadHolidays() {
     if (!organization) {
       return {
         success: true,
-        data: []
+        data: [],
       };
     }
 
@@ -93,7 +93,7 @@ export async function loadHolidays() {
 
     // Deduplicate holidays by date and notes (keep the first occurrence)
     const seen = new Set<string>();
-    const uniqueHolidays = holidays.filter(holiday => {
+    const uniqueHolidays = holidays.filter((holiday) => {
       const key = `${holiday.date}-${holiday.notes || ''}`;
       if (seen.has(key)) {
         return false;
@@ -104,14 +104,13 @@ export async function loadHolidays() {
 
     return {
       success: true,
-      data: uniqueHolidays
+      data: uniqueHolidays,
     };
   } catch (error) {
     console.error('Error loading holidays:', error);
     return {
       success: false,
-      error: 'Failed to load holidays'
+      error: 'Failed to load holidays',
     };
   }
 }
-

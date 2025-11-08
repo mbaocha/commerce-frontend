@@ -3,9 +3,9 @@
 import { OrganizationProfile } from '@clerk/nextjs';
 import { useEffect, useRef } from 'react';
 
-interface OrganizationProfileClientProps {
+type OrganizationProfileClientProps = {
   afterLeaveOrganizationUrl: string;
-}
+};
 
 export function OrganizationProfileClient({
   afterLeaveOrganizationUrl,
@@ -74,4 +74,3 @@ export function OrganizationProfileClient({
     </OrganizationProfile>
   );
 }
-

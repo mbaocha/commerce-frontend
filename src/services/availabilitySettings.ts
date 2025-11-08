@@ -1,24 +1,25 @@
 /**
  * Availability Settings Service
- * 
+ *
  * Provides CRUD operations for availability_settings table using Drizzle ORM.
  * Handles atomic updates and partial JSON merges using Postgres's jsonb_set.
  */
 
-import { randomUUID } from 'crypto';
+import { randomUUID } from 'node:crypto';
+
 import { eq, sql } from 'drizzle-orm';
 
+import { defaultConfig } from '@/config/defaults';
 import { db } from '@/libs/DB';
 import { availabilitySettingsSchema } from '@/models/Schema';
-import { AvailabilityConfig, AvailabilitySettings } from '@/types/AvailabilitySettings';
-import { defaultConfig } from '@/config/defaults';
+import type { AvailabilityConfig, AvailabilitySettings } from '@/types/AvailabilitySettings';
 
 /**
  * Get availability settings for an organization
  * Returns null if not found
  */
 export async function getAvailabilitySettings(
-  organizationId: number
+  organizationId: number,
 ): Promise<AvailabilitySettings | null> {
   try {
     const [settings] = await db
@@ -40,7 +41,7 @@ export async function getAvailabilitySettings(
  */
 export async function saveAvailabilitySettings(
   organizationId: number,
-  config: AvailabilityConfig
+  config: AvailabilityConfig,
 ): Promise<AvailabilitySettings> {
   try {
     // Check if record exists
@@ -89,7 +90,7 @@ export async function saveAvailabilitySettings(
 /**
  * Partially update a single section of the availability config
  * Uses Postgres's jsonb_set for atomic updates without overwriting other sections
- * 
+ *
  * @param organizationId - The organization ID
  * @param sectionKey - The key in the config object ('business_hours', 'booking_rules', 'cancellation_rules', 'rescheduling_policy', 'hotel_settings')
  * @param sectionValue - The new value for that section
@@ -97,7 +98,7 @@ export async function saveAvailabilitySettings(
 export async function updateAvailabilitySection(
   organizationId: number,
   sectionKey: 'business_hours' | 'booking_rules' | 'cancellation_rules' | 'rescheduling_policy' | 'hotel_settings',
-  sectionValue: AvailabilityConfig['business_hours'] | AvailabilityConfig['booking_rules'] | AvailabilityConfig['cancellation_rules'] | AvailabilityConfig['rescheduling_policy'] | AvailabilityConfig['hotel_settings']
+  sectionValue: AvailabilityConfig['business_hours'] | AvailabilityConfig['booking_rules'] | AvailabilityConfig['cancellation_rules'] | AvailabilityConfig['rescheduling_policy'] | AvailabilityConfig['hotel_settings'],
 ): Promise<AvailabilitySettings> {
   try {
     // Check if record exists
@@ -106,7 +107,7 @@ export async function updateAvailabilitySection(
     if (!existing) {
       // Create new record with default structure and the updated section
       const id = randomUUID();
-      
+
       // Convert config defaults to AvailabilityConfig format
       const defaultAvailabilityConfig: AvailabilityConfig = {
         business_hours: defaultConfig.businessHours.map(h => ({
@@ -123,8 +124,8 @@ export async function updateAvailabilitySection(
           latestBookingHours: defaultConfig.bookingRules.latestBookingUnit === 'days'
             ? defaultConfig.bookingRules.latestBookingValue * 24
             : defaultConfig.bookingRules.latestBookingUnit === 'weeks'
-            ? defaultConfig.bookingRules.latestBookingValue * 7 * 24
-            : defaultConfig.bookingRules.latestBookingValue * 30 * 24, // months
+              ? defaultConfig.bookingRules.latestBookingValue * 7 * 24
+              : defaultConfig.bookingRules.latestBookingValue * 30 * 24, // months
         },
         cancellation_rules: {
           refundType: 'partial', // Default from form
@@ -161,11 +162,11 @@ export async function updateAvailabilitySection(
     // jsonb_set(target, path, new_value, create_missing)
     // The path format is an array like '{sectionKey}'
     const jsonValue = JSON.stringify(sectionValue);
-    
+
     // For Postgres, we need to use jsonb_set with proper path array syntax
     // Escape single quotes in JSON value for SQL safety
-    const escapedJsonValue = jsonValue.replace(/'/g, "''");
-    
+    const escapedJsonValue = jsonValue.replace(/'/g, '\'\'');
+
     // Execute raw SQL for jsonb_set operation (Postgres syntax)
     // jsonb_set(target, path, new_value, create_missing)
     // Path is an array: '{sectionKey}' becomes ['sectionKey']
@@ -174,7 +175,7 @@ export async function updateAvailabilitySection(
        SET 
          config = jsonb_set(config, '{${sectionKey}}', '${escapedJsonValue}'::jsonb, true),
          updated_at = CURRENT_TIMESTAMP
-       WHERE organization_id = ${organizationId}`
+       WHERE organization_id = ${organizationId}`,
     ));
 
     // Fetch and return the updated record
@@ -189,4 +190,3 @@ export async function updateAvailabilitySection(
     throw new Error(`Failed to update ${sectionKey}`);
   }
 }
-

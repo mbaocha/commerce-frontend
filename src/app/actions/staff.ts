@@ -37,13 +37,13 @@ export async function saveStaff(staff: any[]) {
 
     return {
       success: true,
-      message: 'Staff saved successfully'
+      message: 'Staff saved successfully',
     };
   } catch (error) {
     console.error('Error saving staff:', error);
     return {
       success: false,
-      error: 'Failed to save staff'
+      error: 'Failed to save staff',
     };
   }
 }
@@ -73,13 +73,13 @@ export async function loadStaff() {
 
     return {
       success: true,
-      data: mappedStaff
+      data: mappedStaff,
     };
   } catch (error) {
     console.error('Error loading staff:', error);
     return {
       success: false,
-      error: 'Failed to load staff'
+      error: 'Failed to load staff',
     };
   }
 }

@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
@@ -13,7 +14,7 @@ export async function GET(request: NextRequest) {
     if (!sessionId) {
       return NextResponse.json(
         { error: 'Session ID is required' },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
@@ -37,9 +38,7 @@ export async function GET(request: NextRequest) {
     console.error('Stripe session verification error:', error);
     return NextResponse.json(
       { error: 'Failed to verify session' },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }
-
-

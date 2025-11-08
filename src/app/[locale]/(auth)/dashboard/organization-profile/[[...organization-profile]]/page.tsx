@@ -1,14 +1,14 @@
 'use client';
 
-import { useTranslations } from 'next-intl';
 import dynamic from 'next/dynamic';
 import { useParams, usePathname, useRouter } from 'next/navigation';
+import { useTranslations } from 'next-intl';
 import { useEffect } from 'react';
 
+import { DashboardFooter } from '@/components/DashboardFooter';
+import { DashboardNavigationTabs } from '@/components/DashboardNavigationTabs';
 import { TitleBar } from '@/features/onboarding/TitleBar';
 import { getI18nPath } from '@/utils/Helpers';
-import { DashboardNavigationTabs } from '@/components/DashboardNavigationTabs';
-import { DashboardFooter } from '@/components/DashboardFooter';
 
 import { OrganizationProfileClient } from './OrganizationProfileClient';
 
@@ -38,7 +38,7 @@ const OrganizationProfilePage = () => {
   return (
     <>
       <DashboardNavigationTabs />
-      
+
       <TitleBar
         title={t('title_bar')}
         description={t('title_bar_description')}

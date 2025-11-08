@@ -1,6 +1,6 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
 import { PHASE_PRODUCTION_BUILD } from 'next/dist/shared/lib/constants';
+import { Pool } from 'pg';
 
 import * as schema from '@/models/Schema';
 
@@ -10,7 +10,7 @@ let db: ReturnType<typeof drizzle>;
 // Postgres configuration
 const pgConfig = {
   host: process.env.DB_HOST || 'localhost',
-  port: parseInt(process.env.DB_PORT || '5432'),
+  port: Number.parseInt(process.env.DB_PORT || '5432'),
   user: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASSWORD || '',
   database: process.env.DB_NAME || 'dialogcart',
@@ -24,7 +24,7 @@ if (process.env.NEXT_PHASE !== PHASE_PRODUCTION_BUILD) {
   // Development mode - use connection pooling
   const global = globalThis as unknown as {
     connection: Pool;
-    db: ReturnType<typeof drizzle>
+    db: ReturnType<typeof drizzle>;
   };
 
   if (!global.connection) {

@@ -1,10 +1,11 @@
 'use client';
 
 import React, { useState } from 'react';
-import type { Appointment, Transaction, ReportsPeriod, ReportsFilter, Period, SettingsTab, CustomDateRange } from '../dashboard.types';
-import { WalkInBookingModal, LineChart } from './WalkInBookingModal';
 
-interface DashboardTabsProps {
+import type { Appointment, CustomDateRange, Period, ReportsFilter, ReportsPeriod, SettingsTab, Transaction } from '../dashboard.types';
+import { LineChart, WalkInBookingModal } from './WalkInBookingModal';
+
+type DashboardTabsProps = {
   activeSection: 'dashboard' | 'payments' | 'reports' | 'settings';
   completedAppointments: Appointment[];
   upcomingAppointments: Appointment[];
@@ -19,7 +20,7 @@ interface DashboardTabsProps {
   onCloseWalkInModal: () => void;
   onSaveWalkIn: () => void;
   onSetWalkIn: (field: string, value: string) => void;
-}
+};
 
 export function DashboardTabs(props: DashboardTabsProps) {
   const {
@@ -64,7 +65,7 @@ export function DashboardTabs(props: DashboardTabsProps) {
   };
 
   const appointmentsWithBalance = [...completedAppointments, ...upcomingAppointments].filter(a => a.balance !== '$0');
-  const totalOutstandingBalances = appointmentsWithBalance.reduce((s, a) => s + parseFloat(a.balance.replace('$', '')), 0);
+  const totalOutstandingBalances = appointmentsWithBalance.reduce((s, a) => s + Number.parseFloat(a.balance.replace('$', '')), 0);
 
   const handleCustomDateChange = (field: 'startDate' | 'endDate', value: string) => {
     setCustomDateRange(prev => ({ ...prev, [field]: value }));
@@ -74,8 +75,10 @@ export function DashboardTabs(props: DashboardTabsProps) {
 
   const getFilteredTransactions = () => {
     const current = reportsData[reportsPeriod];
-    if (reportsFilter === 'all') return current.transactions;
-    return current.transactions.filter(tx => {
+    if (reportsFilter === 'all') {
+      return current.transactions;
+    }
+    return current.transactions.filter((tx) => {
       switch (reportsFilter) {
         case 'payments':
           return tx.type === 'Payment';
@@ -101,13 +104,16 @@ export function DashboardTabs(props: DashboardTabsProps) {
   return (
     <>
       {activeSection === 'dashboard' && (
-        <div className="space-y-6 bg-card border border-border rounded-xl p-6 shadow-xl">
+        <div className="space-y-6 rounded-xl border border-border bg-card p-6 shadow-xl">
           <h2 className="text-xl font-semibold text-foreground">Dashboard Overview</h2>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-lg border border-green-200 bg-green-50 p-5">
               <div className="text-sm font-medium text-green-700">Today's Revenue</div>
-              <div className="text-3xl font-bold text-green-800">${completedAppointments.reduce((s, a) => s + parseInt(a.totalAmount.replace('$', '')), 0)}</div>
+              <div className="text-3xl font-bold text-green-800">
+                $
+                {completedAppointments.reduce((s, a) => s + Number.parseInt(a.totalAmount.replace('$', '')), 0)}
+              </div>
             </div>
             <div className="rounded-lg border border-blue-200 bg-blue-50 p-5">
               <div className="text-sm font-medium text-blue-700">Today's Appointments</div>
@@ -115,7 +121,10 @@ export function DashboardTabs(props: DashboardTabsProps) {
             </div>
             <div className="rounded-lg border border-orange-200 bg-orange-50 p-5">
               <div className="text-sm font-medium text-orange-700">Outstanding Balances</div>
-              <div className="text-3xl font-bold text-orange-800">${totalOutstandingBalances}</div>
+              <div className="text-3xl font-bold text-orange-800">
+                $
+                {totalOutstandingBalances}
+              </div>
             </div>
             <div className="rounded-lg border border-purple-200 bg-purple-50 p-5">
               <div className="text-sm font-medium text-purple-700">Cancellations</div>
@@ -123,11 +132,11 @@ export function DashboardTabs(props: DashboardTabsProps) {
             </div>
           </div>
 
-          <div className="bg-muted rounded-lg p-2">
-            <div className="flex gap-2 mb-2">
-              <button onClick={() => setRevenuePeriod('daily')} className={`px-3 py-1 text-sm rounded-md ${revenuePeriod === 'daily' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Daily</button>
-              <button onClick={() => setRevenuePeriod('weekly')} className={`px-3 py-1 text-sm rounded-md ${revenuePeriod === 'weekly' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Weekly</button>
-              <button onClick={() => setRevenuePeriod('monthly')} className={`px-3 py-1 text-sm rounded-md ${revenuePeriod === 'monthly' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Monthly</button>
+          <div className="rounded-lg bg-muted p-2">
+            <div className="mb-2 flex gap-2">
+              <button onClick={() => setRevenuePeriod('daily')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'daily' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Daily</button>
+              <button onClick={() => setRevenuePeriod('weekly')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'weekly' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Weekly</button>
+              <button onClick={() => setRevenuePeriod('monthly')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'monthly' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Monthly</button>
             </div>
             <LineChart data={revenueSeries[revenuePeriod]} />
           </div>
@@ -135,22 +144,32 @@ export function DashboardTabs(props: DashboardTabsProps) {
       )}
 
       {activeSection === 'payments' && (
-        <div className="space-y-6 bg-card border border-border rounded-xl p-6 shadow-xl">
+        <div className="space-y-6 rounded-xl border border-border bg-card p-6 shadow-xl">
           <div className="flex items-center justify-between">
             <h2 className="text-xl font-semibold text-foreground">Payments</h2>
-            <button onClick={onOpenWalkInModal} className="px-3 py-2 text-sm rounded-md bg-primary text-primary-foreground">+ Walk‑in Booking/Payment</button>
+            <button onClick={onOpenWalkInModal} className="rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground">+ Walk‑in Booking/Payment</button>
           </div>
 
           <div className="space-y-3">
             {transactions.map(tx => (
-              <div key={tx.id} className="flex items-center justify-between p-3 bg-muted rounded-md">
+              <div key={tx.id} className="flex items-center justify-between rounded-md bg-muted p-3">
                 <div>
                   <div className="font-medium">{tx.title}</div>
                   <div className="text-sm text-muted-foreground">{tx.customer}</div>
                 </div>
                 <div className="text-right">
-                  <div className={`font-medium ${tx.type === 'payment' ? 'text-green-600' : 'text-amber-600'}`}>{tx.type === 'payment' ? '+' : '-'}${tx.amount.toFixed(2)}</div>
-                  <div className="text-sm text-muted-foreground">{tx.status} • {tx.method}</div>
+                  <div className={`font-medium ${tx.type === 'payment' ? 'text-green-600' : 'text-amber-600'}`}>
+                    {tx.type === 'payment' ? '+' : '-'}
+                    $
+                    {tx.amount.toFixed(2)}
+                  </div>
+                  <div className="text-sm text-muted-foreground">
+                    {tx.status}
+                    {' '}
+                    •
+                    {' '}
+                    {tx.method}
+                  </div>
                 </div>
               </div>
             ))}
@@ -159,11 +178,11 @@ export function DashboardTabs(props: DashboardTabsProps) {
       )}
 
       {activeSection === 'reports' && (
-        <div className="space-y-6 bg-card border border-border rounded-xl p-6 shadow-xl">
+        <div className="space-y-6 rounded-xl border border-border bg-card p-6 shadow-xl">
           <div className="flex items-center justify-between">
             <h2 className="text-xl font-semibold text-foreground">Reports</h2>
             <div className="flex items-center gap-2">
-              <select value={reportsFilter} onChange={e => setReportsFilter(e.target.value as ReportsFilter)} className="px-3 py-2 text-sm border border-input rounded-md bg-background">
+              <select value={reportsFilter} onChange={e => setReportsFilter(e.target.value as ReportsFilter)} className="rounded-md border border-input bg-background px-3 py-2 text-sm">
                 <option value="all">All</option>
                 <option value="payments">Payments</option>
                 <option value="refunds">Refunds</option>
@@ -175,26 +194,29 @@ export function DashboardTabs(props: DashboardTabsProps) {
           </div>
 
           <div className="flex gap-2">
-            <button onClick={() => setReportsPeriod('today')} className={`px-3 py-1 text-sm rounded-md ${reportsPeriod === 'today' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Today</button>
-            <button onClick={() => setReportsPeriod('last7days')} className={`px-3 py-1 text-sm rounded-md ${reportsPeriod === 'last7days' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Last 7 Days</button>
-            <button onClick={() => setReportsPeriod('last30days')} className={`px-3 py-1 text-sm rounded-md ${reportsPeriod === 'last30days' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Last 30 Days</button>
-            <button onClick={() => setReportsPeriod('custom')} className={`px-3 py-1 text-sm rounded-md ${reportsPeriod === 'custom' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Custom</button>
+            <button onClick={() => setReportsPeriod('today')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'today' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Today</button>
+            <button onClick={() => setReportsPeriod('last7days')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'last7days' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Last 7 Days</button>
+            <button onClick={() => setReportsPeriod('last30days')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'last30days' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Last 30 Days</button>
+            <button onClick={() => setReportsPeriod('custom')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'custom' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Custom</button>
           </div>
 
           {reportsPeriod === 'custom' && (
-            <div className="bg-muted/50 border border-border rounded-lg p-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <input type="date" value={customDateRange.startDate} onChange={e => handleCustomDateChange('startDate', e.target.value)} className="px-3 py-2 border border-input rounded-md bg-background" />
-                <input type="date" value={customDateRange.endDate} onChange={e => handleCustomDateChange('endDate', e.target.value)} className="px-3 py-2 border border-input rounded-md bg-background" />
+            <div className="rounded-lg border border-border bg-muted/50 p-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <input type="date" value={customDateRange.startDate} onChange={e => handleCustomDateChange('startDate', e.target.value)} className="rounded-md border border-input bg-background px-3 py-2" />
+                <input type="date" value={customDateRange.endDate} onChange={e => handleCustomDateChange('endDate', e.target.value)} className="rounded-md border border-input bg-background px-3 py-2" />
               </div>
               <div className="mt-3 text-sm text-muted-foreground">{customDateRange.startDate && customDateRange.endDate ? `Showing ${customDateRange.startDate} to ${customDateRange.endDate}` : 'Select range'}</div>
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
             <div className="rounded-lg border border-green-200 bg-green-50 p-5">
               <div className="text-sm font-medium text-green-700">Total Revenue</div>
-              <div className="text-3xl font-bold text-green-800">${totalRevenue.toLocaleString()}</div>
+              <div className="text-3xl font-bold text-green-800">
+                $
+                {totalRevenue.toLocaleString()}
+              </div>
             </div>
             <div className="rounded-lg border border-blue-200 bg-blue-50 p-5">
               <div className="text-sm font-medium text-blue-700">Appointments</div>
@@ -206,27 +228,31 @@ export function DashboardTabs(props: DashboardTabsProps) {
             </div>
           </div>
 
-          <div className="bg-card border border-border rounded-lg p-4">
+          <div className="rounded-lg border border-border bg-card p-4">
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border">
-                    <th className="text-left py-2 px-2">Date</th>
-                    <th className="text-left py-2 px-2">Service</th>
-                    <th className="text-left py-2 px-2">Method</th>
-                    <th className="text-left py-2 px-2">Amount</th>
-                    <th className="text-left py-2 px-2">Type</th>
+                    <th className="p-2 text-left">Date</th>
+                    <th className="p-2 text-left">Service</th>
+                    <th className="p-2 text-left">Method</th>
+                    <th className="p-2 text-left">Amount</th>
+                    <th className="p-2 text-left">Type</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {filtered.map((tx, i) => (
                     <tr key={i} className={i % 2 === 0 ? 'bg-muted/40' : 'bg-card'}>
-                      <td className="py-2 px-2">{tx.date}</td>
-                      <td className="py-2 px-2">{tx.service}</td>
-                      <td className="py-2 px-2">{tx.method}</td>
-                      <td className={`py-2 px-2 font-semibold ${tx.type === 'Payment' ? 'text-green-700' : 'text-amber-700'}`}>{tx.type === 'Payment' ? '+' : '-'}${tx.amount}</td>
-                      <td className="py-2 px-2">
-                        <span className={`px-2 py-1 text-xs rounded-full ${tx.type === 'Payment' ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'}`}>{tx.type}</span>
+                      <td className="p-2">{tx.date}</td>
+                      <td className="p-2">{tx.service}</td>
+                      <td className="p-2">{tx.method}</td>
+                      <td className={`p-2 font-semibold ${tx.type === 'Payment' ? 'text-green-700' : 'text-amber-700'}`}>
+                        {tx.type === 'Payment' ? '+' : '-'}
+                        $
+                        {tx.amount}
+                      </td>
+                      <td className="p-2">
+                        <span className={`rounded-full px-2 py-1 text-xs ${tx.type === 'Payment' ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'}`}>{tx.type}</span>
                       </td>
                     </tr>
                   ))}
@@ -238,17 +264,21 @@ export function DashboardTabs(props: DashboardTabsProps) {
       )}
 
       {activeSection === 'settings' && (
-        <div className="flex gap-6 bg-card border border-border rounded-xl p-6 shadow-xl">
-          <div className="w-64 bg-card border border-border rounded-lg p-4">
-            <h3 className="text-lg font-semibold text-foreground mb-4">Settings</h3>
+        <div className="flex gap-6 rounded-xl border border-border bg-card p-6 shadow-xl">
+          <div className="w-64 rounded-lg border border-border bg-card p-4">
+            <h3 className="mb-4 text-lg font-semibold text-foreground">Settings</h3>
             <nav className="space-y-2">
               {(['profile', 'services', 'staff', 'business-hours', 'holidays', 'payment-methods', 'faqs'] as SettingsTab[]).map(tab => (
-                <button key={tab} onClick={() => setActiveSettingsTab(tab)} className={`w-full text-left px-3 py-2 rounded-md text-sm ${activeSettingsTab === tab ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>{tab.replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())}</button>
+                <button key={tab} onClick={() => setActiveSettingsTab(tab)} className={`w-full rounded-md px-3 py-2 text-left text-sm ${activeSettingsTab === tab ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>{tab.replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())}</button>
               ))}
             </nav>
           </div>
-          <div className="flex-1 bg-card border border-border rounded-lg p-6">
-            <h3 className="text-lg font-semibold text-foreground mb-4">{activeSettingsTab.replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())} Settings</h3>
+          <div className="flex-1 rounded-lg border border-border bg-card p-6">
+            <h3 className="mb-4 text-lg font-semibold text-foreground">
+              {activeSettingsTab.replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())}
+              {' '}
+              Settings
+            </h3>
             <p className="text-muted-foreground">This area mirrors the onboarding forms for the selected section.</p>
           </div>
         </div>
@@ -264,5 +294,3 @@ export function DashboardTabs(props: DashboardTabsProps) {
     </>
   );
 }
-
-

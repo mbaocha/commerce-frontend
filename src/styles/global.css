@@ -73,12 +73,16 @@
 }
 
 /* Hide General tab in Clerk OrganizationProfile */
-.cl-organizationProfile > div > div:first-child > *:first-child:not([href*="members"]):not([href*="organization-members"]),
-.cl-organizationProfile [role="navigation"] > *:first-child:not([href*="members"]):not([href*="organization-members"]),
-.cl-organizationProfile nav > *:first-child:not([href*="members"]):not([href*="organization-members"]),
-.cl-organizationProfile a[href*="/organization-profile"]:not([href*="members"]):not([href*="organization-members"]),
-.cl-organizationProfile button[href*="/organization-profile"]:not([href*="members"]):not([href*="organization-members"]),
-.cl-organizationProfile [data-variant="general"],
+.cl-organizationProfile
+  > div
+  > div:first-child
+  > *:first-child:not([href*='members']):not([href*='organization-members']),
+.cl-organizationProfile [role='navigation'] > *:first-child:not([href*='members']):not([href*='organization-members']),
+.cl-organizationProfile nav > *:first-child:not([href*='members']):not([href*='organization-members']),
+.cl-organizationProfile a[href*='/organization-profile']:not([href*='members']):not([href*='organization-members']),
+.cl-organizationProfile
+  button[href*='/organization-profile']:not([href*='members']):not([href*='organization-members']),
+.cl-organizationProfile [data-variant='general'],
 .cl-organizationProfile > div > div:first-child > div:first-child,
 .cl-organizationProfile > div > div:first-child > button:first-child,
 .cl-organizationProfile > div > div:first-child > a:first-child {
@@ -96,26 +100,26 @@
 }
 
 /* Hide General page content - target the actual page content */
-.cl-organizationProfile [data-page="general"],
-.cl-organizationProfile > div > div > div:has(h2:contains("General")),
-.cl-organizationProfile > div > div > div:has([aria-label*="Organization Profile"]),
-.cl-organizationProfile > div > div > div:has([aria-label*="Leave organization"]),
-.cl-organizationProfile > div > div > div:has([aria-label*="Delete organization"]) {
+.cl-organizationProfile [data-page='general'],
+.cl-organizationProfile > div > div > div:has(h2:contains('General')),
+.cl-organizationProfile > div > div > div:has([aria-label*='Organization Profile']),
+.cl-organizationProfile > div > div > div:has([aria-label*='Leave organization']),
+.cl-organizationProfile > div > div > div:has([aria-label*='Delete organization']) {
   display: none !important;
   visibility: hidden !important;
 }
 
 /* Show only Members page content */
-.cl-organizationProfile > div > div > div:has([data-page="members"]),
-.cl-organizationProfile > div > div > div:has([aria-label*="Members"]) {
+.cl-organizationProfile > div > div > div:has([data-page='members']),
+.cl-organizationProfile > div > div > div:has([aria-label*='Members']) {
   display: block !important;
 }
 
 /* Hide "Create organization" option and "Manage" button in OrganizationSwitcher */
 .cl-organizationSwitcher [data-create-organization],
-.cl-organizationSwitcher button[aria-label*="Create"],
-.cl-organizationSwitcher button[aria-label*="create"],
-.cl-organizationSwitcher [data-testid="create-organization-button"],
+.cl-organizationSwitcher button[aria-label*='Create'],
+.cl-organizationSwitcher button[aria-label*='create'],
+.cl-organizationSwitcher [data-testid='create-organization-button'],
 .cl-organizationSwitcherPopoverCard button:has(svg),
 .cl-organizationSwitcherPopoverCard [data-create-organization],
 .cl-organizationSwitcherPopoverCard > div:has([data-create-organization]) {
@@ -124,18 +128,18 @@
 }
 
 /* Hide Manage button in OrganizationSwitcher - target by aria-label or structure */
-.cl-organizationSwitcher button[aria-label*="Manage"],
-.cl-organizationSwitcher button[aria-label*="manage"],
-.cl-organizationSwitcher [data-testid="manage-organization-button"],
-.cl-organizationSwitcherPopoverCard button[aria-label*="Manage"],
-.cl-organizationSwitcherPopoverCard button[aria-label*="manage"] {
+.cl-organizationSwitcher button[aria-label*='Manage'],
+.cl-organizationSwitcher button[aria-label*='manage'],
+.cl-organizationSwitcher [data-testid='manage-organization-button'],
+.cl-organizationSwitcherPopoverCard button[aria-label*='Manage'],
+.cl-organizationSwitcherPopoverCard button[aria-label*='manage'] {
   display: none !important;
   visibility: hidden !important;
 }
 
 /* Hide the separator and create organization section entirely */
-.cl-organizationSwitcherPopoverCard > div:has(button[aria-label*="Create"]),
-.cl-organizationSwitcherPopoverCard > div:has(button[aria-label*="create"]),
+.cl-organizationSwitcherPopoverCard > div:has(button[aria-label*='Create']),
+.cl-organizationSwitcherPopoverCard > div:has(button[aria-label*='create']),
 .cl-organizationSwitcherPopoverCard hr + div {
   display: none !important;
   visibility: hidden !important;

@@ -15,7 +15,7 @@ export async function generateMetadata(props: { params: Promise<{ locale: string
   };
 }
 
-export default async function DashboardLayout(props: { 
+export default async function DashboardLayout(props: {
   children: React.ReactNode;
   params: Promise<{ locale: string }>;
 }) {
@@ -26,7 +26,7 @@ export default async function DashboardLayout(props: {
       <div className="shadow-md">
         <div className="mx-auto flex max-w-screen-xl items-center justify-between px-3 py-4">
           <DashboardHeader
-            menu={[]}  // Empty menu - navigation handled by Clerk sidebar and page-specific tabs
+            menu={[]} // Empty menu - navigation handled by Clerk sidebar and page-specific tabs
           />
         </div>
       </div>

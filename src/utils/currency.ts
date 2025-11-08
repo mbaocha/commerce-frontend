@@ -1,6 +1,7 @@
-import { STRIPE_PRICE_IDS, STRIPE_PRICE_AMOUNTS } from './stripe-prices';
-import { getCurrencyFromCountry as getCurrencyFromCountryConfig, countryToCurrency as countryToCurrencyConfig, getCurrencySymbol as getCurrencySymbolConfig, type Currency } from '@/config/countries';
-import { type PlanId } from '@/config/plans';
+import { countryToCurrency as countryToCurrencyConfig, type Currency, getCurrencyFromCountry as getCurrencyFromCountryConfig, getCurrencySymbol as getCurrencySymbolConfig } from '@/config/countries';
+import type { PlanId } from '@/config/plans';
+
+import { STRIPE_PRICE_AMOUNTS, STRIPE_PRICE_IDS } from './stripe-prices';
 
 // Map country codes (ISO 3166-1 alpha-2) to currency codes
 // Using centralized country configuration
@@ -13,12 +14,14 @@ export function getCurrencyFromCountry(countryCode: string | null | undefined): 
 export function getPriceId(plan: string, currency: string): string | null {
   const planLower = plan.toLowerCase() as PlanId;
   const currencyLower = currency.toLowerCase() as Currency;
-  
+
   // Try static config first (works for client-side and when bundled)
   // Use type assertion since we know currency is valid from config
   const fromConfig = (STRIPE_PRICE_IDS[planLower] as Record<string, string | null> | undefined)?.[currencyLower];
-  if (fromConfig) return fromConfig;
-  
+  if (fromConfig) {
+    return fromConfig;
+  }
+
   // Fallback to dynamic access for server-side (works at runtime)
   if (typeof process !== 'undefined' && process.env) {
     const planUpper = plan.toUpperCase();
@@ -26,19 +29,21 @@ export function getPriceId(plan: string, currency: string): string | null {
     const envVar = `NEXT_PUBLIC_STRIPE_${planUpper}_MONTHLY_PRICE_ID_${currencyUpper}`;
     return process.env[envVar] || null;
   }
-  
+
   return null;
 }
 
 export function getPriceAmount(plan: string, currency: string): string | null {
   const planLower = plan.toLowerCase() as PlanId;
   const currencyLower = currency.toLowerCase() as Currency;
-  
+
   // Try static config first (works for client-side and when bundled)
   // Use type assertion since we know currency is valid from config
   const fromConfig = (STRIPE_PRICE_AMOUNTS[planLower] as Record<string, string | null> | undefined)?.[currencyLower];
-  if (fromConfig) return fromConfig;
-  
+  if (fromConfig) {
+    return fromConfig;
+  }
+
   // Fallback to dynamic access for server-side (works at runtime)
   if (typeof process !== 'undefined' && process.env) {
     const planUpper = plan.toUpperCase();
@@ -46,7 +51,7 @@ export function getPriceAmount(plan: string, currency: string): string | null {
     const envVar = `NEXT_PUBLIC_STRIPE_${planUpper}_MONTHLY_PRICE_AMOUNT_${currencyUpper}`;
     return process.env[envVar] || null;
   }
-  
+
   return null;
 }
 
@@ -58,7 +63,7 @@ export function getCurrencySymbol(currency: string): string {
 export function formatPrice(amount: number, currency: string): string {
   const symbol = getCurrencySymbol(currency);
   const major = amount / 100; // Convert from cents/pence
-  
+
   return `${symbol}${major.toFixed(2)}`;
 }
 
@@ -70,18 +75,17 @@ export function getPlanPriceConfig(plan: string, currency: string): {
 } {
   const priceId = getPriceId(plan, currency);
   const amount = getPriceAmount(plan, currency);
-  
+
   // Fallback to GBP if currency-specific price not found
   const finalPriceId = priceId || getPriceId(plan, 'gbp');
   const finalAmount = amount || getPriceAmount(plan, 'gbp');
-  
-  const amountNum = finalAmount ? parseInt(finalAmount, 10) : 0;
+
+  const amountNum = finalAmount ? Number.parseInt(finalAmount, 10) : 0;
   const displayPrice = formatPrice(amountNum, currency);
-  
+
   return {
     priceId: finalPriceId,
     amount: finalAmount,
     displayPrice,
   };
 }
-

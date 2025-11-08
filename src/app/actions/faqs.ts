@@ -1,11 +1,11 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { and, eq, or, isNull } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 
-import { db } from '@/libs/DB';
-import { organizationsSchema, faqTemplatesSchema, faqAnswersSchema } from '@/models/Schema';
 import { defaultConfig } from '@/config/defaults';
+import { db } from '@/libs/DB';
+import { faqAnswersSchema, faqTemplatesSchema, organizationsSchema } from '@/models/Schema';
 
 // Initialize FAQ templates in database (run this once during setup)
 export async function initializeFAQTemplates() {
@@ -19,7 +19,7 @@ export async function initializeFAQTemplates() {
     if (existingTemplates.length > 0) {
       return {
         success: true,
-        message: 'FAQ templates already exist'
+        message: 'FAQ templates already exist',
       };
     }
 
@@ -38,13 +38,13 @@ export async function initializeFAQTemplates() {
 
     return {
       success: true,
-      message: `Initialized ${templatesToInsert.length} FAQ templates`
+      message: `Initialized ${templatesToInsert.length} FAQ templates`,
     };
   } catch (error) {
     console.error('Error initializing FAQ templates:', error);
     return {
       success: false,
-      error: 'Failed to initialize FAQ templates'
+      error: 'Failed to initialize FAQ templates',
     };
   }
 }
@@ -62,23 +62,23 @@ export async function loadFAQTemplates(businessCategory: string) {
             eq(faqTemplatesSchema.scope, 'global'),
             and(
               eq(faqTemplatesSchema.scope, 'category'),
-              eq(faqTemplatesSchema.businessCategory, businessCategory)
-            )
-          )
-        )
+              eq(faqTemplatesSchema.businessCategory, businessCategory),
+            ),
+          ),
+        ),
       )
       .orderBy(faqTemplatesSchema.category, faqTemplatesSchema.displayOrder);
 
     return {
       success: true,
-      data: templates
+      data: templates,
     };
   } catch (error) {
     console.error('Error loading FAQ templates:', error);
     return {
       success: false,
       error: 'Failed to load FAQ templates',
-      data: []
+      data: [],
     };
   }
 }
@@ -101,7 +101,7 @@ export async function loadFAQAnswers() {
     if (!organization) {
       return {
         success: true,
-        data: []
+        data: [],
       };
     }
 
@@ -112,14 +112,14 @@ export async function loadFAQAnswers() {
 
     return {
       success: true,
-      data: answers
+      data: answers,
     };
   } catch (error) {
     console.error('Error loading FAQ answers:', error);
     return {
       success: false,
       error: 'Failed to load FAQ answers',
-      data: []
+      data: [],
     };
   }
 }
@@ -167,13 +167,13 @@ export async function saveFAQAnswers(answers: any[]) {
 
     return {
       success: true,
-      message: 'FAQ answers saved successfully'
+      message: 'FAQ answers saved successfully',
     };
   } catch (error) {
     console.error('Error saving FAQ answers:', error);
     return {
       success: false,
-      error: 'Failed to save FAQ answers'
+      error: 'Failed to save FAQ answers',
     };
   }
 }
@@ -203,19 +203,19 @@ export async function deleteFAQAnswer(answerId: number) {
       .where(
         and(
           eq(faqAnswersSchema.id, answerId),
-          eq(faqAnswersSchema.organizationId, organization.id)
-        )
+          eq(faqAnswersSchema.organizationId, organization.id),
+        ),
       );
 
     return {
       success: true,
-      message: 'FAQ answer deleted successfully'
+      message: 'FAQ answer deleted successfully',
     };
   } catch (error) {
     console.error('Error deleting FAQ answer:', error);
     return {
       success: false,
-      error: 'Failed to delete FAQ answer'
+      error: 'Failed to delete FAQ answer',
     };
   }
 }
@@ -240,8 +240,8 @@ export async function getMergedFAQs(businessCategory: string) {
         success: true,
         data: {
           templateBased: [],
-          custom: []
-        }
+          custom: [],
+        },
       };
     }
 
@@ -256,10 +256,10 @@ export async function getMergedFAQs(businessCategory: string) {
             eq(faqTemplatesSchema.scope, 'global'),
             and(
               eq(faqTemplatesSchema.scope, 'category'),
-              eq(faqTemplatesSchema.businessCategory, businessCategory)
-            )
-          )
-        )
+              eq(faqTemplatesSchema.businessCategory, businessCategory),
+            ),
+          ),
+        ),
       )
       .orderBy(faqTemplatesSchema.category, faqTemplatesSchema.displayOrder);
 
@@ -270,12 +270,12 @@ export async function getMergedFAQs(businessCategory: string) {
       .where(
         and(
           eq(faqAnswersSchema.organizationId, organization.id),
-          eq(faqAnswersSchema.isVisible, true)
-        )
+          eq(faqAnswersSchema.isVisible, true),
+        ),
       );
 
     // Merge: templates with their answers
-    const mergedFAQs = templates.map(template => {
+    const mergedFAQs = templates.map((template) => {
       const answer = answers.find(a => a.faqTemplateId === template.id);
       return {
         templateId: template.id,
@@ -284,7 +284,7 @@ export async function getMergedFAQs(businessCategory: string) {
         answerId: answer?.id || null,
         category: template.category,
         placeholderHint: template.placeholderHint,
-        isAnswered: !!answer
+        isAnswered: !!answer,
       };
     });
 
@@ -299,15 +299,15 @@ export async function getMergedFAQs(businessCategory: string) {
         category: a.category,
         placeholderHint: null,
         isAnswered: true,
-        isCustom: true
+        isCustom: true,
       }));
 
     return {
       success: true,
       data: {
         templateBased: mergedFAQs,
-        custom: customFAQs
-      }
+        custom: customFAQs,
+      },
     };
   } catch (error) {
     console.error('Error getting merged FAQs:', error);
@@ -316,9 +316,8 @@ export async function getMergedFAQs(businessCategory: string) {
       error: 'Failed to get FAQs',
       data: {
         templateBased: [],
-        custom: []
-      }
+        custom: [],
+      },
     };
   }
 }
-

@@ -1,5 +1,5 @@
-import { NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
+import { NextResponse } from 'next/server';
 
 export async function GET() {
   try {
@@ -20,14 +20,14 @@ export async function GET() {
       faqTemplatesResult,
       faqAnswersResult,
     ] = await Promise.all([
-      import('@/app/actions/organization').then((m) => m.loadOrganization()),
-      import('@/app/actions/availability-settings').then((m) => m.loadAvailabilitySettingsAction()),
-      import('@/app/actions/holidays').then((m) => m.loadHolidays()),
-      import('@/app/actions/staff').then((m) => m.loadStaff()),
-      import('@/app/actions/services').then((m) => m.loadServices()),
-      import('@/app/actions/payments').then((m) => m.loadPayments()),
-      import('@/app/actions/faqs').then((m) => m.loadFAQTemplates('general')),
-      import('@/app/actions/faqs').then((m) => m.loadFAQAnswers()),
+      import('@/app/actions/organization').then(m => m.loadOrganization()),
+      import('@/app/actions/availability-settings').then(m => m.loadAvailabilitySettingsAction()),
+      import('@/app/actions/holidays').then(m => m.loadHolidays()),
+      import('@/app/actions/staff').then(m => m.loadStaff()),
+      import('@/app/actions/services').then(m => m.loadServices()),
+      import('@/app/actions/payments').then(m => m.loadPayments()),
+      import('@/app/actions/faqs').then(m => m.loadFAQTemplates('general')),
+      import('@/app/actions/faqs').then(m => m.loadFAQAnswers()),
     ]);
     const orgId = (orgResult?.data as any)?.id;
     const availabilityData = availabilityResult?.success && availabilityResult?.data ? availabilityResult.data : null;
@@ -52,5 +52,3 @@ export async function GET() {
     return NextResponse.json({ success: false, error: 'Failed to load onboarding data' }, { status: 500 });
   }
 }
-
-

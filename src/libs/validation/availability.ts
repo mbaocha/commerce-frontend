@@ -1,0 +1,96 @@
+import { z } from 'zod';
+
+const lodgingAvailabilitySchema = z
+  .object({
+    organization_id: z.coerce
+      .number({
+        invalid_type_error: 'organization_id must be a number',
+        required_error: 'organization_id is required',
+      })
+      .int('organization_id must be an integer')
+      .positive('organization_id must be positive'),
+    check_in: z
+      .string({
+        required_error: 'check_in is required',
+      })
+      .datetime({
+        offset: true,
+        message: 'check_in must be an ISO-8601 timestamp',
+      })
+      .transform(value => new Date(value)),
+    check_out: z
+      .string({
+        required_error: 'check_out is required',
+      })
+      .datetime({
+        offset: true,
+        message: 'check_out must be an ISO-8601 timestamp',
+      })
+      .transform(value => new Date(value)),
+    guests: z
+      .coerce
+      .number({
+        invalid_type_error: 'guests must be a number',
+      })
+      .int('guests must be an integer')
+      .min(1, 'guests must be at least 1')
+      .optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.check_in >= data.check_out) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'check_in must be before check_out',
+        path: ['check_in'],
+      });
+    }
+  })
+  .transform(data => ({
+    organizationId: data.organization_id,
+    checkIn: data.check_in,
+    checkOut: data.check_out,
+    guests: data.guests ?? 1,
+  }));
+
+export type LodgingAvailabilityInput = z.infer<typeof lodgingAvailabilitySchema>;
+
+export function validateLodgingAvailabilityParams(data: unknown) {
+  return lodgingAvailabilitySchema.safeParse(data);
+}
+
+const serviceAvailabilitySchema = z
+  .object({
+    organization_id: z.coerce
+      .number({
+        invalid_type_error: 'organization_id must be a number',
+        required_error: 'organization_id is required',
+      })
+      .int('organization_id must be an integer')
+      .positive('organization_id must be positive'),
+    service_id: z.coerce
+      .number({
+        invalid_type_error: 'service_id must be a number',
+        required_error: 'service_id is required',
+      })
+      .int('service_id must be an integer')
+      .positive('service_id must be positive'),
+    date: z
+      .string({
+        required_error: 'date is required',
+      })
+      .refine(value => /^\d{4}-\d{2}-\d{2}$/.test(value), {
+        message: 'date must be an ISO date string (YYYY-MM-DD)',
+      }),
+  })
+  .transform(data => ({
+    organizationId: data.organization_id,
+    serviceId: data.service_id,
+    date: new Date(`${data.date}T00:00:00.000Z`),
+    dateString: data.date,
+  }));
+
+export type ServiceAvailabilityInput = z.infer<typeof serviceAvailabilitySchema>;
+
+export function validateServiceAvailabilityParams(data: unknown) {
+  return serviceAvailabilitySchema.safeParse(data);
+}

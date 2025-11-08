@@ -1,9 +1,11 @@
-import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
-import Stripe from 'stripe';
-import { db } from '@/libs/DB';
-import { organizationsSchema, paymentSettingsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
 import { eq } from 'drizzle-orm';
+import type { NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
+import Stripe from 'stripe';
+
+import { db } from '@/libs/DB';
+import { billingSubscriptionsSchema, organizationsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
   apiVersion: '2024-06-20',
@@ -15,7 +17,7 @@ export async function POST(request: NextRequest) {
     if (!userId) {
       return NextResponse.json(
         { error: 'Unauthorized' },
-        { status: 401 }
+        { status: 401 },
       );
     }
 
@@ -73,18 +75,16 @@ export async function POST(request: NextRequest) {
 
     // Mark plan inactive
     await db
-      .update(paymentSettingsSchema)
+      .update(billingSubscriptionsSchema)
       .set({ isActive: false, updatedAt: new Date() })
-      .where(eq(paymentSettingsSchema.organizationId, org.id));
+      .where(eq(billingSubscriptionsSchema.organizationId, org.id));
 
     return NextResponse.json({ success: true, cancelledSubscriptions: cancelledIds });
-
   } catch (error: any) {
     console.error('Error canceling subscription:', error);
     return NextResponse.json(
       { error: error.message || 'Failed to cancel subscription' },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }
-

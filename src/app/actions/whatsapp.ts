@@ -44,13 +44,13 @@ export async function saveWhatsApp(phoneNumber: string, integrationType: string)
 
     return {
       success: true,
-      message: 'WhatsApp integration saved successfully'
+      message: 'WhatsApp integration saved successfully',
     };
   } catch (error) {
     console.error('Error saving WhatsApp integration:', error);
     return {
       success: false,
-      error: 'Failed to save WhatsApp integration'
+      error: 'Failed to save WhatsApp integration',
     };
   }
 }
@@ -67,13 +67,13 @@ export async function loadWhatsApp() {
 
     return {
       success: true,
-      data: whatsappIntegration || null
+      data: whatsappIntegration || null,
     };
   } catch (error) {
     console.error('Error loading WhatsApp integration:', error);
     return {
       success: false,
-      error: 'Failed to load WhatsApp integration'
+      error: 'Failed to load WhatsApp integration',
     };
   }
 }

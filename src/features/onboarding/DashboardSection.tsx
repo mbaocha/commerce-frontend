@@ -7,7 +7,7 @@ export const DashboardSection = (props: {
     <div className="max-w-3xl">
       <div className="text-lg font-semibold">{props.title}</div>
 
-      <div className="mb-4 text-sm font_medium text-muted-foreground">
+      <div className="font_medium mb-4 text-sm text-muted-foreground">
         {props.description}
       </div>
 
@@ -15,5 +15,3 @@ export const DashboardSection = (props: {
     </div>
   </div>
 );
-
-

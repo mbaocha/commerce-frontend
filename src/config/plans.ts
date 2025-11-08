@@ -1,20 +1,20 @@
 /**
  * Central Subscription Plan Configuration
- * 
+ *
  * To enable/disable a plan, set the `enabled` property to true/false.
  * Plans are used throughout the application for subscription management.
  */
 
 export type PlanId = 'basic' | 'professional' | 'premium';
 
-export interface PlanConfig {
+export type PlanConfig = {
   id: PlanId;
   name: string;
   tagline: string;
   features: string[];
   enabled: boolean;
   recommended?: boolean; // For highlighting "Recommended" badge in UI
-}
+};
 
 export const PLANS: PlanConfig[] = [
   {
@@ -25,7 +25,7 @@ export const PLANS: PlanConfig[] = [
       'Up to 50 bookings/month',
       'Basic support',
       'Standard features',
-      'Email notifications'
+      'Email notifications',
     ],
     enabled: true,
   },
@@ -39,7 +39,7 @@ export const PLANS: PlanConfig[] = [
       'Advanced features',
       'SMS + Email notifications',
       'No platform fee',
-      'Automations & integrations'
+      'Automations & integrations',
     ],
     enabled: true,
     recommended: true, // Shows "Recommended" badge
@@ -52,7 +52,7 @@ export const PLANS: PlanConfig[] = [
       'Unlimited bookings',
       'White-label solution',
       'Custom features',
-      'Dedicated support'
+      'Dedicated support',
     ],
     enabled: true,
   },
@@ -75,4 +75,3 @@ export const isValidPlan = (plan: string): plan is PlanId => {
 export const getEnabledPlanIds = (): PlanId[] => {
   return ENABLED_PLANS.map(p => p.id);
 };
-

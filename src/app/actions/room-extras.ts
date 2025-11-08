@@ -8,7 +8,7 @@ import { getOrganization } from '@/utils/organization';
 
 type ChargeType = 'per_night' | 'per_person' | 'one_time';
 
-interface RoomExtraInput {
+type RoomExtraInput = {
   id?: number | null;
   name?: string;
   description?: string | null;
@@ -22,7 +22,7 @@ interface RoomExtraInput {
   is_active?: boolean;
   isActive?: boolean;
   meta?: Record<string, unknown> | null;
-}
+};
 
 const normaliseChargeType = (value: any): ChargeType | null => {
   if (value === 'per_night' || value === 'per_person' || value === 'one_time') {
@@ -44,35 +44,41 @@ export async function saveRoomExtras(extras: RoomExtraInput[]) {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'extra')
-        )
+          eq(catalogItemsSchema.type, 'extra'),
+        ),
       );
 
     const normalisedExtras = (extras || [])
       .map((extra) => {
         const name = String(extra?.name ?? '').trim();
-        if (!name) return null;
+        if (!name) {
+          return null;
+        }
 
         const description = extra?.description ? String(extra.description).trim() : null;
         const rawPrice = extra?.price ?? 0;
         const numericPrice = Number(rawPrice);
-        if (Number.isNaN(numericPrice)) return null;
+        if (Number.isNaN(numericPrice)) {
+          return null;
+        }
 
         const chargeType = normaliseChargeType(extra?.charge_type ?? extra?.chargeType);
-        if (!chargeType) return null;
+        if (!chargeType) {
+          return null;
+        }
 
         const appliesToAll = Boolean(extra?.applies_to_all ?? extra?.appliesToAll);
         const applicableSource = extra?.applicable_rooms ?? extra?.applicableRooms ?? [];
         const applicableRooms = appliesToAll
           ? []
           : (Array.isArray(applicableSource)
-            ? applicableSource
+              ? applicableSource
                 .map((value) => {
                   const parsed = Number(value);
                   return Number.isFinite(parsed) ? parsed : null;
                 })
                 .filter((value): value is number => value !== null)
-            : []);
+              : []);
 
         const isActive = extra?.is_active ?? extra?.isActive;
 
@@ -92,8 +98,8 @@ export async function saveRoomExtras(extras: RoomExtraInput[]) {
 
     // Insert new extras
     const extrasToInsert = normalisedExtras
-      .filter((extra) => !extra.id)
-      .map((extra) => ({
+      .filter(extra => !extra.id)
+      .map(extra => ({
         organizationId: organization.id,
         name: extra.name,
         type: 'extra' as const,
@@ -112,7 +118,7 @@ export async function saveRoomExtras(extras: RoomExtraInput[]) {
       await db.insert(catalogItemsSchema).values(extrasToInsert);
     }
 
-    const extrasToUpdate = normalisedExtras.filter((extra) => extra.id);
+    const extrasToUpdate = normalisedExtras.filter(extra => extra.id);
 
     for (const extra of extrasToUpdate) {
       await db
@@ -133,20 +139,20 @@ export async function saveRoomExtras(extras: RoomExtraInput[]) {
           and(
             eq(catalogItemsSchema.id, extra.id!),
             eq(catalogItemsSchema.organizationId, organization.id),
-            eq(catalogItemsSchema.type, 'extra')
-          )
+            eq(catalogItemsSchema.type, 'extra'),
+          ),
         );
     }
 
     const incomingIds = new Set(
-      normalisedExtras.map((extra) => extra.id).filter((id): id is number => Boolean(id))
+      normalisedExtras.map(extra => extra.id).filter((id): id is number => Boolean(id)),
     );
 
-    const extrasToDelete = existingExtras.filter((extra) => !incomingIds.has(extra.id));
+    const extrasToDelete = existingExtras.filter(extra => !incomingIds.has(extra.id));
     if (extrasToDelete.length > 0) {
       await db
         .delete(catalogItemsSchema)
-        .where(inArray(catalogItemsSchema.id, extrasToDelete.map((extra) => extra.id)));
+        .where(inArray(catalogItemsSchema.id, extrasToDelete.map(extra => extra.id)));
     }
 
     return { success: true };
@@ -169,8 +175,8 @@ export async function loadRoomExtras() {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'extra')
-        )
+          eq(catalogItemsSchema.type, 'extra'),
+        ),
       );
 
     const transformed = extras.map((extra) => {
@@ -180,7 +186,7 @@ export async function loadRoomExtras() {
         id: extra.id,
         name: extra.name,
         description: config.description ?? '',
-        price: typeof config.price === 'number' ? config.price : parseFloat(String(config.price ?? '0')) || 0,
+        price: typeof config.price === 'number' ? config.price : Number.parseFloat(String(config.price ?? '0')) || 0,
         chargeType: (config.chargeType ?? 'per_night') as ChargeType,
         appliesToAll,
         applicableRooms: appliesToAll
@@ -217,8 +223,8 @@ export async function loadRoomTypesForExtras() {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'room_type')
-        )
+          eq(catalogItemsSchema.type, 'room_type'),
+        ),
       );
 
     return { success: true, data: rooms };
@@ -227,4 +233,3 @@ export async function loadRoomTypesForExtras() {
     return { success: false, error: 'Failed to load room types' };
   }
 }
-

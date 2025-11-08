@@ -1,12 +1,12 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { eq, and } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
-  organizationsSchema,
   organizationMembersSchema,
+  organizationsSchema,
 } from '@/models/Schema';
 
 /**
@@ -35,8 +35,8 @@ export async function getOrganization() {
         .where(
           and(
             eq(organizationMembersSchema.organizationId, organization.id),
-            eq(organizationMembersSchema.clerkUserId, userId)
-          )
+            eq(organizationMembersSchema.clerkUserId, userId),
+          ),
         )
         .limit(1);
 
@@ -77,7 +77,7 @@ export async function createOrganizationForClerkOrg(
     businessPhone?: string;
     businessAbout?: string;
     country?: string;
-  }
+  },
 ) {
   // Check if organization already exists
   const [existing] = await db
@@ -123,4 +123,3 @@ export async function createOrganizationForClerkOrg(
 
   return fullOrg!;
 }
-

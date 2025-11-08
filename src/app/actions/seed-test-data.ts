@@ -5,12 +5,12 @@ import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
-  organizationsSchema,
-  customersSchema,
-  catalogItemsSchema,
-  staffSchema,
   appointmentsSchema,
+  catalogItemsSchema,
+  customersSchema,
+  organizationsSchema,
   paymentsSchema,
+  staffSchema,
 } from '@/models/Schema';
 
 async function getOrganization() {
@@ -43,8 +43,8 @@ export async function seedTestAppointmentData() {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service')
-        )
+          eq(catalogItemsSchema.type, 'service'),
+        ),
       )
       .limit(1);
 
@@ -81,7 +81,7 @@ export async function seedTestAppointmentData() {
     const customers = [];
     for (const testCustomer of testCustomers) {
       const exists = allCustomers.find(c => c.name === testCustomer.name);
-      
+
       if (exists) {
         customers.push(exists);
       } else {
@@ -126,14 +126,14 @@ export async function seedTestAppointmentData() {
       .where(eq(customersSchema.organizationId, organization.id));
 
     // Use the customers we have, or reuse existing ones
-    const customersToUse = customers.length >= 6 
+    const customersToUse = customers.length >= 6
       ? customers.slice(0, 6)
       : finalCustomers.slice(0, 6);
 
     // Get today's date and create appointments for today
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    
+
     // Create test appointments with different payment statuses
     const testAppointments = [
       {
@@ -213,9 +213,9 @@ export async function seedTestAppointmentData() {
         .where(eq(appointmentsSchema.organizationId, organization.id));
 
       const exists = existingAppointments.find(
-        (a) =>
-          a.appointmentTime === apt.time &&
-          a.appointmentDate.toISOString().split('T')[0] === today.toISOString().split('T')[0]
+        a =>
+          a.appointmentTime === apt.time
+          && a.appointmentDate.toISOString().split('T')[0] === today.toISOString().split('T')[0],
       );
 
       if (!exists && customersToUse[apt.customerIndex]) {
@@ -252,8 +252,9 @@ export async function seedTestAppointmentData() {
           createdAppointments.push(newAppointment);
 
           // Create payment record if paidAmount > 0
-          if (parseFloat(apt.paidAmount) > 0) {
+          if (Number.parseFloat(apt.paidAmount) > 0) {
             await db.insert(paymentsSchema).values({
+              organizationId: organization.id,
               bookingType: 'appointment',
               bookingId: newAppointment.id,
               amount: apt.paidAmount,
@@ -268,11 +269,11 @@ export async function seedTestAppointmentData() {
     // Calculate expected values
     const completedPaid = testAppointments
       .filter(apt => apt.status === 'completed')
-      .reduce((sum, apt) => sum + parseFloat(apt.paidAmount), 0);
+      .reduce((sum, apt) => sum + Number.parseFloat(apt.paidAmount), 0);
 
     const outstanding = testAppointments
-      .filter(apt => parseFloat(apt.balanceDue) > 0)
-      .reduce((sum, apt) => sum + parseFloat(apt.balanceDue), 0);
+      .filter(apt => Number.parseFloat(apt.balanceDue) > 0)
+      .reduce((sum, apt) => sum + Number.parseFloat(apt.balanceDue), 0);
 
     return {
       success: true,
@@ -292,4 +293,3 @@ export async function seedTestAppointmentData() {
     };
   }
 }
-

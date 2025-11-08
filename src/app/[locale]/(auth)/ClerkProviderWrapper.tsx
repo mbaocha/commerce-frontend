@@ -1,9 +1,9 @@
 'use client';
 
-import { type LocalizationResource } from '@clerk/localizations';
+import type { LocalizationResource } from '@clerk/localizations';
 import dynamic from 'next/dynamic';
 
-interface ClerkProviderWrapperProps {
+type ClerkProviderWrapperProps = {
   localization: LocalizationResource;
   signInUrl: string;
   signUpUrl: string;
@@ -11,7 +11,7 @@ interface ClerkProviderWrapperProps {
   signUpFallbackRedirectUrl: string;
   afterSignOutUrl: string;
   children: React.ReactNode;
-}
+};
 
 // Dynamically import ClerkProvider with SSR disabled to avoid "document is not defined" error
 // This will return null during SSR and load the component only on the client
@@ -50,4 +50,3 @@ export function ClerkProviderWrapper({
     </ClerkProvider>
   );
 }
-

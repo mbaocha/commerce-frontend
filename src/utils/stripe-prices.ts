@@ -1,6 +1,6 @@
 /**
  * Stripe Price Configuration
- * 
+ *
  * This file explicitly references all NEXT_PUBLIC_STRIPE price environment variables
  * so that Next.js includes them in the client bundle. Dynamic process.env access
  * doesn't work in client components.
@@ -67,4 +67,3 @@ export const STRIPE_PRICE_AMOUNTS = {
     usd: process.env.NEXT_PUBLIC_STRIPE_PREMIUM_MONTHLY_PRICE_AMOUNT_USD || null,
   },
 } as const;
-

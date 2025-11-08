@@ -20,8 +20,8 @@ export async function saveServices(services: any[]) {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service')
-        )
+          eq(catalogItemsSchema.type, 'service'),
+        ),
       );
 
     // Get services that are referenced by appointments (cannot be deleted)
@@ -33,12 +33,12 @@ export async function saveServices(services: any[]) {
         and(
           eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id),
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service')
-        )
+          eq(catalogItemsSchema.type, 'service'),
+        ),
       );
 
     const referencedIds = new Set(
-      referencedServiceIds.map((r) => r.catalogItemId).filter((id): id is number => id !== null)
+      referencedServiceIds.map(r => r.catalogItemId).filter((id): id is number => id !== null),
     );
 
     // Normalize and filter incoming services
@@ -52,7 +52,7 @@ export async function saveServices(services: any[]) {
         const reservationFeeStr = String(service?.reservationFee ?? '').trim();
 
         return {
-          id: service?.id ? parseInt(String(service.id)) : null,
+          id: service?.id ? Number.parseInt(String(service.id)) : null,
           name,
           role,
           priceStr,
@@ -61,25 +61,25 @@ export async function saveServices(services: any[]) {
           reservationFeeStr,
         };
       })
-      .filter((s) => s.name !== '' && s.role !== '' && s.priceStr !== '' && s.durationStr !== '');
+      .filter(s => s.name !== '' && s.role !== '' && s.priceStr !== '' && s.durationStr !== '');
 
     const servicesToInsert = servicesToSave
-      .filter((s) => !s.id) // New services without ID
-      .map((s) => ({
+      .filter(s => !s.id) // New services without ID
+      .map(s => ({
         organizationId: organization.id,
         name: s.name,
         type: 'service' as const,
         config: {
           role: s.role,
-          price: parseFloat(s.priceStr) || 0,
-          durationMinutes: parseInt(s.durationStr, 10) || 0,
+          price: Number.parseFloat(s.priceStr) || 0,
+          durationMinutes: Number.parseInt(s.durationStr, 10) || 0,
           details: s.details,
-          reservationFee: parseFloat(s.reservationFeeStr) || 0,
+          reservationFee: Number.parseFloat(s.reservationFeeStr) || 0,
         },
         isActive: true,
       }));
 
-    const servicesToUpdate = servicesToSave.filter((s) => s.id); // Existing services with ID
+    const servicesToUpdate = servicesToSave.filter(s => s.id); // Existing services with ID
 
     // Update existing services
     for (const service of servicesToUpdate) {
@@ -89,18 +89,18 @@ export async function saveServices(services: any[]) {
           name: service.name,
           config: {
             role: service.role,
-            price: parseFloat(service.priceStr) || 0,
-            durationMinutes: parseInt(service.durationStr, 10) || 0,
+            price: Number.parseFloat(service.priceStr) || 0,
+            durationMinutes: Number.parseInt(service.durationStr, 10) || 0,
             details: service.details,
-            reservationFee: parseFloat(service.reservationFeeStr) || 0,
+            reservationFee: Number.parseFloat(service.reservationFeeStr) || 0,
           },
         })
         .where(
           and(
             eq(catalogItemsSchema.id, service.id!),
             eq(catalogItemsSchema.organizationId, organization.id),
-            eq(catalogItemsSchema.type, 'service')
-          )
+            eq(catalogItemsSchema.type, 'service'),
+          ),
         );
     }
 
@@ -111,14 +111,14 @@ export async function saveServices(services: any[]) {
 
     // Delete services that are no longer in the list, BUT only if they're not referenced by appointments
     const incomingIds = new Set(
-      servicesToSave.map((s) => s.id).filter((id): id is number => id !== null)
+      servicesToSave.map(s => s.id).filter((id): id is number => id !== null),
     );
     const servicesToDelete = existingServices
-      .filter((existing) => !incomingIds.has(existing.id))
-      .filter((existing) => !referencedIds.has(existing.id));
+      .filter(existing => !incomingIds.has(existing.id))
+      .filter(existing => !referencedIds.has(existing.id));
 
     if (servicesToDelete.length > 0) {
-      const idsToDelete = servicesToDelete.map((s) => s.id);
+      const idsToDelete = servicesToDelete.map(s => s.id);
       await db
         .delete(catalogItemsSchema)
         .where(inArray(catalogItemsSchema.id, idsToDelete));
@@ -126,13 +126,13 @@ export async function saveServices(services: any[]) {
 
     return {
       success: true,
-      message: 'Services saved successfully'
+      message: 'Services saved successfully',
     };
   } catch (error) {
     console.error('Error saving services:', error);
     return {
       success: false,
-      error: 'Failed to save services'
+      error: 'Failed to save services',
     };
   }
 }
@@ -151,8 +151,8 @@ export async function loadServices() {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service')
-        )
+          eq(catalogItemsSchema.type, 'service'),
+        ),
       );
     console.log('[services.load] rows=', services.length);
     return {
@@ -169,13 +169,13 @@ export async function loadServices() {
           details: config.details ?? '',
           reservationFee: config.reservationFee ?? '',
         };
-      })
+      }),
     };
   } catch (error) {
     console.error('Error loading services:', error);
     return {
       success: false,
-      error: 'Failed to load services'
+      error: 'Failed to load services',
     };
   }
 }

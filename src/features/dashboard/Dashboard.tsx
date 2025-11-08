@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useState } from 'react';
-import type { Appointment, Transaction, WalkInForm } from './dashboard.types';
+
 import { DashboardTabs } from './components/DashboardTabs';
+import type { Appointment, Transaction, WalkInForm } from './dashboard.types';
 
 export function Dashboard() {
   const [activeSection, setActiveSection] = useState<'dashboard' | 'payments' | 'reports' | 'settings'>('dashboard');
@@ -46,9 +47,9 @@ export function Dashboard() {
   });
 
   const markAsNoShow = (appointmentId: number) => {
-    const appointment = upcomingAppointments.find((apt) => apt.id === appointmentId);
+    const appointment = upcomingAppointments.find(apt => apt.id === appointmentId);
     if (appointment) {
-      const updatedUpcoming = upcomingAppointments.filter((apt) => apt.id !== appointmentId);
+      const updatedUpcoming = upcomingAppointments.filter(apt => apt.id !== appointmentId);
       setUpcomingAppointments(updatedUpcoming);
       const noShowAppointment: Appointment = {
         id: appointment.id,
@@ -64,14 +65,14 @@ export function Dashboard() {
         reason: 'Customer didn\'t arrive',
         status: 'no-show',
       };
-      setCancelledAppointments((prev) => [...prev, noShowAppointment]);
+      setCancelledAppointments(prev => [...prev, noShowAppointment]);
     }
   };
 
   const revertNoShow = (appointmentId: number) => {
-    const appointment = cancelledAppointments.find((apt) => apt.id === appointmentId);
+    const appointment = cancelledAppointments.find(apt => apt.id === appointmentId);
     if (appointment && appointment.status === 'no-show') {
-      const updatedCancelled = cancelledAppointments.filter((apt) => apt.id !== appointmentId);
+      const updatedCancelled = cancelledAppointments.filter(apt => apt.id !== appointmentId);
       setCancelledAppointments(updatedCancelled);
       const revertedAppointment: Appointment = {
         id: appointment.id,
@@ -85,7 +86,7 @@ export function Dashboard() {
         paymentStatus: appointment.paymentStatus,
         status: 'upcoming',
       };
-      setUpcomingAppointments((prev) => [...prev, revertedAppointment]);
+      setUpcomingAppointments(prev => [...prev, revertedAppointment]);
     }
   };
 
@@ -99,13 +100,13 @@ export function Dashboard() {
   };
 
   const setWalkIn = (field: keyof WalkInForm, value: string) => {
-    setWalkInForm((prev) => ({ ...prev, [field]: value }));
+    setWalkInForm(prev => ({ ...prev, [field]: value }));
   };
 
   const saveWalkIn = () => {
     const id = Date.now();
-    const totalAmountNum = Math.max(0, parseFloat(walkInForm.totalPrice || '0'));
-    const reservationFeeNum = Math.max(0, parseFloat(walkInForm.reservationFee || '0'));
+    const totalAmountNum = Math.max(0, Number.parseFloat(walkInForm.totalPrice || '0'));
+    const reservationFeeNum = Math.max(0, Number.parseFloat(walkInForm.reservationFee || '0'));
     const balanceNum = Math.max(0, totalAmountNum - reservationFeeNum);
 
     const newAppt: Appointment = {
@@ -122,12 +123,12 @@ export function Dashboard() {
     };
 
     if (walkInForm.status === 'completed') {
-      setCompletedAppointments((prev) => [...prev, newAppt]);
+      setCompletedAppointments(prev => [...prev, newAppt]);
     } else {
-      setUpcomingAppointments((prev) => [...prev, newAppt]);
+      setUpcomingAppointments(prev => [...prev, newAppt]);
     }
 
-    setTransactions((prev) => [
+    setTransactions(prev => [
       {
         id,
         title: `Payment #${id.toString().slice(-4)}`,
@@ -144,14 +145,14 @@ export function Dashboard() {
   };
 
   return (
-    <div className="min-h-screen bg-background isolate">
-      <header className="border-b border-border bg-card sticky top-0 z-20">
-        <div className="container mx-auto px-4 py-4">
+    <div className="isolate min-h-screen bg-background">
+      <header className="sticky top-0 z-20 border-b border-border bg-card">
+        <div className="container mx-auto p-4">
           <div className="flex items-center justify-between">
             <h1 className="text-2xl font-bold text-foreground">Business Dashboard</h1>
             <div className="flex items-center space-x-4">
               <span className="text-sm text-muted-foreground">Welcome back!</span>
-              <button className="px-3 py-1 text-sm bg-primary text-primary-foreground rounded-md">Logout</button>
+              <button className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground">Logout</button>
             </div>
           </div>
         </div>
@@ -159,11 +160,11 @@ export function Dashboard() {
 
       <div className="container mx-auto px-4 py-6">
         <nav className="mb-8">
-          <div className="flex space-x-1 bg-muted p-1 rounded-lg w-fit">
-            <button onClick={() => setActiveSection('dashboard')} className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${activeSection === 'dashboard' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Dashboard</button>
-            <button onClick={() => setActiveSection('payments')} className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${activeSection === 'payments' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Payments</button>
-            <button onClick={() => setActiveSection('reports')} className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${activeSection === 'reports' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Reports</button>
-            <button onClick={() => setActiveSection('settings')} className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${activeSection === 'settings' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Settings</button>
+          <div className="flex w-fit space-x-1 rounded-lg bg-muted p-1">
+            <button onClick={() => setActiveSection('dashboard')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'dashboard' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Dashboard</button>
+            <button onClick={() => setActiveSection('payments')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'payments' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Payments</button>
+            <button onClick={() => setActiveSection('reports')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'reports' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Reports</button>
+            <button onClick={() => setActiveSection('settings')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'settings' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Settings</button>
           </div>
         </nav>
 
@@ -185,32 +186,35 @@ export function Dashboard() {
         />
       </div>
 
-      <footer className="border-t border-border bg-card mt-12">
+      <footer className="mt-12 border-t border-border bg-card">
         <div className="container mx-auto px-4 py-8">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+          <div className="grid grid-cols-1 gap-8 md:grid-cols-3">
             <div>
-              <h4 className="font-semibold text-foreground mb-3">Business Dashboard</h4>
-              <p className="text-sm text-muted-foreground mb-2">Manage your appointments, payments, and business operations in one place.</p>
+              <h4 className="mb-3 font-semibold text-foreground">Business Dashboard</h4>
+              <p className="mb-2 text-sm text-muted-foreground">Manage your appointments, payments, and business operations in one place.</p>
               <p className="text-xs text-muted-foreground">© 2024 Your Business Name. All rights reserved.</p>
             </div>
             <div>
-              <h4 className="font-semibold text-foreground mb-3">Support</h4>
+              <h4 className="mb-3 font-semibold text-foreground">Support</h4>
               <div className="space-y-2">
-                <a href="mailto:support@dialogcart.com" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">support@dialogcart.com</a>
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">Help Center</a>
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">Documentation</a>
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">FAQ</a>
+                <a href="mailto:support@dialogcart.com" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">support@dialogcart.com</a>
+                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Help Center</a>
+                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Documentation</a>
+                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">FAQ</a>
               </div>
             </div>
             <div>
-              <h4 className="font-semibold text-foreground mb-3">Legal & System</h4>
+              <h4 className="mb-3 font-semibold text-foreground">Legal & System</h4>
               <div className="space-y-2">
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">Privacy Policy</a>
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">Terms of Service</a>
-                <a href="#" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">Cookie Policy</a>
-                <div className="text-xs text-muted-foreground mt-3">
+                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Privacy Policy</a>
+                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Terms of Service</a>
+                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Cookie Policy</a>
+                <div className="mt-3 text-xs text-muted-foreground">
                   <p>Version 1.2.3</p>
-                  <p>Last updated: {new Date().toISOString().split('T')[0]}</p>
+                  <p>
+                    Last updated:
+                    {new Date().toISOString().split('T')[0]}
+                  </p>
                 </div>
               </div>
             </div>
@@ -220,5 +224,3 @@ export function Dashboard() {
     </div>
   );
 }
-
-

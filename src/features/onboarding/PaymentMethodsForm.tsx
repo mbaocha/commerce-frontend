@@ -1,40 +1,41 @@
 'use client';
 
-import React, { useEffect, useState, useRef } from 'react';
-import { getCurrencyFromCountry, getPlanPriceConfig, formatPrice } from '@/utils/currency';
-import { type PlanId, getPlanConfig, getEnabledPlanIds } from '@/config/plans';
+import React, { useEffect, useRef, useState } from 'react';
+
+import { getEnabledPlanIds, getPlanConfig, type PlanId } from '@/config/plans';
+import { formatPrice, getCurrencyFromCountry, getPlanPriceConfig } from '@/utils/currency';
 
 type Mode = 'onboarding' | 'settings';
 
-interface PaymentMethodsFormProps {
+type PaymentMethodsFormProps = {
   mode?: Mode;
   onSubmit?: (plan: string) => Promise<void> | void;
   onPlanChanged?: (plan: string) => void;
   onCanceled?: () => void;
-}
+};
 
 // Use PlanId type from centralized config
 type Plan = PlanId;
 
 // Sub-component: PlanSelector (for onboarding - choose plan)
-interface PlanSelectorProps {
+type PlanSelectorProps = {
   selectedPlan: Plan | '';
   onSelectPlan: (plan: Plan) => void;
   currency?: string;
-}
+};
 
 function PlanSelector({ selectedPlan, onSelectPlan, currency = 'gbp' }: PlanSelectorProps) {
   // Get currency-specific prices
   const basicPrice = getPlanPriceConfig('basic', currency);
   const professionalPrice = getPlanPriceConfig('professional', currency);
   const premiumPrice = getPlanPriceConfig('premium', currency);
-  
+
   const prices = {
     basic: basicPrice.displayPrice,
     professional: professionalPrice.displayPrice,
     premium: premiumPrice.displayPrice,
   };
-  
+
   // Convert hardcoded savings amounts to user's currency (rough estimate)
   const currencyRates: Record<string, number> = {
     gbp: 1.0,
@@ -49,33 +50,33 @@ function PlanSelector({ selectedPlan, onSelectPlan, currency = 'gbp' }: PlanSele
   const smsSavings = formatPrice(Math.round(1000 * rate), currency); // ~£10 converted
   const autoSavings = formatPrice(Math.round(1500 * rate), currency); // ~£15 converted
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+    <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
       {(getEnabledPlanIds() as Plan[]).map(plan => (
         <div
           key={plan}
           onClick={() => onSelectPlan(plan)}
-          className={`relative border-2 rounded-lg p-6 cursor-pointer transition-all ${
+          className={`relative cursor-pointer rounded-lg border-2 p-6 transition-all ${
             selectedPlan === plan
               ? 'border-primary bg-primary/5 shadow-[0_0_0_3px_rgba(59,130,246,0.15)]'
               : plan === 'basic'
-              ? 'border-border hover:border-primary/40 opacity-95'
-              : 'border-border hover:border-primary/50'
+                ? 'border-border opacity-95 hover:border-primary/40'
+                : 'border-border hover:border-primary/50'
           } ${plan === 'professional' ? 'md:scale-[1.03]' : ''}`}
         >
           <div className="text-center">
-          {getPlanConfig(plan)?.recommended && (
-            <span className="absolute -top-3 left-1/2 -translate-x-1/2 text-xs font-semibold bg-amber-100 text-amber-800 px-2 py-1 rounded-full border border-amber-200">Recommended</span>
-          )}
-            <h4 className="text-xl font-semibold text-foreground capitalize">{getPlanConfig(plan)?.name || plan}</h4>
-            <p className="text-xs text-muted-foreground mt-1">{getPlanConfig(plan)?.tagline || ''}</p>
+            {getPlanConfig(plan)?.recommended && (
+              <span className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full border border-amber-200 bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800">Recommended</span>
+            )}
+            <h4 className="text-xl font-semibold capitalize text-foreground">{getPlanConfig(plan)?.name || plan}</h4>
+            <p className="mt-1 text-xs text-muted-foreground">{getPlanConfig(plan)?.tagline || ''}</p>
             <div className="mt-2">
               <span className="text-3xl font-bold text-foreground">{prices[plan]}</span>
               <span className="text-muted-foreground">/month</span>
             </div>
-            <ul className="mt-4 space-y-2 text-sm text-muted-foreground text-left inline-block">
+            <ul className="mt-4 inline-block space-y-2 text-left text-sm text-muted-foreground">
               {(getPlanConfig(plan)?.features || []).map((feature, idx) => (
                 <li key={idx} className="flex items-center gap-2">
-                  <svg className={`w-4 h-4 ${plan === 'basic' ? 'text-muted-foreground' : 'text-green-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <svg className={`size-4 ${plan === 'basic' ? 'text-muted-foreground' : 'text-green-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                   </svg>
                   <span>{feature}</span>
@@ -85,15 +86,27 @@ function PlanSelector({ selectedPlan, onSelectPlan, currency = 'gbp' }: PlanSele
             {plan === 'professional' && (
               <div className="mt-3 text-xs text-muted-foreground">
                 <div>
-                  <span className="line-through mr-1">~{smsSavings}/mo</span> SMS add-on included
+                  <span className="mr-1 line-through">
+                    ~
+                    {smsSavings}
+                    /mo
+                  </span>
+                  {' '}
+                  SMS add-on included
                 </div>
                 <div>
-                  <span className="line-through mr-1">~{autoSavings}/mo</span> Automations included
+                  <span className="mr-1 line-through">
+                    ~
+                    {autoSavings}
+                    /mo
+                  </span>
+                  {' '}
+                  Automations included
                 </div>
               </div>
             )}
             <div
-              className={`mt-6 w-full py-2 px-4 rounded-md text-sm font-medium transition-colors ${
+              className={`mt-6 w-full rounded-md px-4 py-2 text-sm font-medium transition-colors ${
                 selectedPlan === plan
                   ? 'bg-primary text-primary-foreground'
                   : 'bg-muted text-muted-foreground'
@@ -109,28 +122,34 @@ function PlanSelector({ selectedPlan, onSelectPlan, currency = 'gbp' }: PlanSele
 }
 
 // Sub-component: CurrentPlanCard (for settings - show current plan)
-interface CurrentPlanCardProps {
+type CurrentPlanCardProps = {
   plan: Plan;
   currency?: string;
-}
+};
 
 function CurrentPlanCard({ plan, currency = 'gbp' }: CurrentPlanCardProps) {
   const priceConfig = getPlanPriceConfig(plan, currency);
   return (
-    <div className="bg-card border border-border rounded-lg p-6">
-      <div className="flex items-center justify-between mb-4">
+    <div className="rounded-lg border border-border bg-card p-6">
+      <div className="mb-4 flex items-center justify-between">
         <div>
-          <h4 className="text-lg font-semibold text-foreground capitalize">Current Plan: {plan}</h4>
-          <p className="text-muted-foreground mt-1">{priceConfig.displayPrice}/month</p>
+          <h4 className="text-lg font-semibold capitalize text-foreground">
+            Current Plan:
+            {plan}
+          </h4>
+          <p className="mt-1 text-muted-foreground">
+            {priceConfig.displayPrice}
+            /month
+          </p>
         </div>
         <div className="text-right">
-          <span className="inline-flex items-center px-3 py-1 rounded-full text-sm bg-green-100 text-green-800">Active</span>
+          <span className="inline-flex items-center rounded-full bg-green-100 px-3 py-1 text-sm text-green-800">Active</span>
         </div>
       </div>
       <ul className="space-y-2 text-sm text-muted-foreground">
         {(getPlanConfig(plan)?.features || []).map((feature, idx) => (
           <li key={idx} className="flex items-center">
-            <svg className="w-4 h-4 mr-2 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="mr-2 size-4 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
             {feature}
@@ -142,62 +161,65 @@ function CurrentPlanCard({ plan, currency = 'gbp' }: CurrentPlanCardProps) {
 }
 
 // Sub-component: ChangePlanGrid (for settings - change plan)
-interface ChangePlanGridProps {
+type ChangePlanGridProps = {
   currentPlan: Plan | '';
   selectedPlan: Plan | '';
   onSelectPlan: (plan: Plan) => void;
   currency?: string;
-}
+};
 
 function ChangePlanGrid({ currentPlan, selectedPlan, onSelectPlan, currency = 'gbp' }: ChangePlanGridProps) {
   // Get currency-specific prices
   const basicPrice = getPlanPriceConfig('basic', currency);
   const professionalPrice = getPlanPriceConfig('professional', currency);
   const premiumPrice = getPlanPriceConfig('premium', currency);
-  
+
   const prices = {
     basic: basicPrice.displayPrice,
     professional: professionalPrice.displayPrice,
     premium: premiumPrice.displayPrice,
   };
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+    <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
       {(getEnabledPlanIds() as Plan[]).map(plan => (
         <div
           key={plan}
           onClick={() => onSelectPlan(plan)}
-          className={`relative border-2 rounded-lg p-6 cursor-pointer transition-all ${
+          className={`relative cursor-pointer rounded-lg border-2 p-6 transition-all ${
             selectedPlan === plan
               ? 'border-primary bg-primary/5'
               : plan === currentPlan
-              ? 'border-green-500 bg-green-50'
-              : 'border-border hover:border-primary/50'
+                ? 'border-green-500 bg-green-50'
+                : 'border-border hover:border-primary/50'
           }`}
         >
           <div className="text-center">
-            <h5 className="text-xl font-semibold text-foreground capitalize mb-1">{plan}</h5>
+            <h5 className="mb-1 text-xl font-semibold capitalize text-foreground">{plan}</h5>
             <div className="mb-2">
               <span className="text-3xl font-bold text-foreground">{prices[plan]}</span>
               <span className="text-muted-foreground">/month</span>
             </div>
             {plan === currentPlan && (
-              <span className="inline-block mb-3 text-xs text-green-700 font-medium bg-green-100 px-2 py-1 rounded-full">Current</span>
+              <span className="mb-3 inline-block rounded-full bg-green-100 px-2 py-1 text-xs font-medium text-green-700">Current</span>
             )}
             {selectedPlan === plan && plan !== currentPlan && (
-              <span className="inline-block mb-3 text-xs text-blue-700 font-medium bg-blue-100 px-2 py-1 rounded-full">Selected</span>
+              <span className="mb-3 inline-block rounded-full bg-blue-100 px-2 py-1 text-xs font-medium text-blue-700">Selected</span>
             )}
-            <ul className="mt-4 space-y-2 text-sm text-muted-foreground text-left">
+            <ul className="mt-4 space-y-2 text-left text-sm text-muted-foreground">
               {(getPlanConfig(plan)?.features || []).map((feature, idx) => (
-                <li key={idx}>• {feature}</li>
+                <li key={idx}>
+                  •
+                  {feature}
+                </li>
               ))}
             </ul>
             <div
-              className={`mt-6 w-full py-2 px-4 rounded-md text-sm font-medium transition-colors ${
+              className={`mt-6 w-full rounded-md px-4 py-2 text-sm font-medium transition-colors ${
                 selectedPlan === plan
                   ? 'bg-primary text-primary-foreground'
                   : plan === currentPlan
-                  ? 'bg-green-100 text-green-800'
-                  : 'bg-muted text-muted-foreground'
+                    ? 'bg-green-100 text-green-800'
+                    : 'bg-muted text-muted-foreground'
               }`}
             >
               {selectedPlan === plan ? 'Selected' : plan === currentPlan ? 'Current Plan' : 'Select Plan'}
@@ -210,35 +232,35 @@ function ChangePlanGrid({ currentPlan, selectedPlan, onSelectPlan, currency = 'g
 }
 
 // Sub-component: CancelSubscriptionCard (for settings - cancel subscription)
-interface CancelSubscriptionCardProps {
+type CancelSubscriptionCardProps = {
   onCancel: () => void;
   isCanceling: boolean;
-}
+};
 
-    function CancelSubscriptionCard({ onCancel, isCanceling }: CancelSubscriptionCardProps) {
+function CancelSubscriptionCard({ onCancel, isCanceling }: CancelSubscriptionCardProps) {
   return (
-    <div className="bg-card border border-border rounded-lg p-6">
-      <h4 className="text-lg font-semibold text-foreground mb-2">Cancel Subscription</h4>
-      <p className="text-muted-foreground mb-4">
+    <div className="rounded-lg border border-border bg-card p-6">
+      <h4 className="mb-2 text-lg font-semibold text-foreground">Cancel Subscription</h4>
+      <p className="mb-4 text-muted-foreground">
         Cancel your subscription at any time. You'll retain access to premium features until the end of your billing period.
       </p>
-          <div className="grid gap-3 mb-4">
-            <label className="text-sm text-muted-foreground">Reason</label>
-            <select id="cancel-reason" className="border rounded-md px-3 py-2 text-sm">
-              <option value="">Select a reason</option>
-              <option value="too_expensive">Too expensive</option>
-              <option value="missing_features">Missing features</option>
-              <option value="temporary_use">Temporary use</option>
-              <option value="switching_provider">Switching provider</option>
-              <option value="other">Other</option>
-            </select>
-            <label className="text-sm text-muted-foreground">Comment (optional)</label>
-            <textarea id="cancel-comment" className="border rounded-md px-3 py-2 text-sm min-h-[80px]" placeholder="Tell us more..." />
-          </div>
-          <button
+      <div className="mb-4 grid gap-3">
+        <label className="text-sm text-muted-foreground">Reason</label>
+        <select id="cancel-reason" className="rounded-md border px-3 py-2 text-sm">
+          <option value="">Select a reason</option>
+          <option value="too_expensive">Too expensive</option>
+          <option value="missing_features">Missing features</option>
+          <option value="temporary_use">Temporary use</option>
+          <option value="switching_provider">Switching provider</option>
+          <option value="other">Other</option>
+        </select>
+        <label className="text-sm text-muted-foreground">Comment (optional)</label>
+        <textarea id="cancel-comment" className="min-h-[80px] rounded-md border px-3 py-2 text-sm" placeholder="Tell us more..." />
+      </div>
+      <button
         onClick={onCancel}
         disabled={isCanceling}
-        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-destructive text-destructive-foreground hover:bg-destructive/90 h-10 px-4 py-2"
+        className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground ring-offset-background transition-colors hover:bg-destructive/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
       >
         {isCanceling ? 'Canceling...' : 'Cancel Subscription'}
       </button>
@@ -278,7 +300,7 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
         }
         return;
       }
-      
+
       // Settings mode: prevent duplicate loads
       if (hasLoadedRef.current) {
         return;
@@ -288,9 +310,9 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
       if (mode === 'settings' && typeof window !== 'undefined') {
         const cachedData = sessionStorage.getItem(cacheKey);
         const cachedTimestamp = sessionStorage.getItem(cacheTimestampKey);
-        
+
         if (cachedData && cachedTimestamp) {
-          const age = Date.now() - parseInt(cachedTimestamp, 10);
+          const age = Date.now() - Number.parseInt(cachedTimestamp, 10);
           if (age < cacheTTL && !cancelled) {
             try {
               const parsed = JSON.parse(cachedData);
@@ -310,14 +332,14 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
           }
         }
       }
-      
+
       // Settings mode: load current plan and country
       try {
         const [paymentsResult, orgResult] = await Promise.all([
           import('@/app/actions/payments').then(m => m.loadPayments()),
-          import('@/app/actions/organization').then(m => m.loadOrganization())
+          import('@/app/actions/organization').then(m => m.loadOrganization()),
         ]);
-        
+
         if (!cancelled) {
           if (paymentsResult.success && paymentsResult.data) {
             const plan = paymentsResult.data.plan as Plan | undefined;
@@ -326,7 +348,7 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
               setSelectedPlan(plan);
             }
           }
-          
+
           if (orgResult?.success && orgResult.data?.country) {
             setUserCountry(orgResult.data.country);
           }
@@ -353,13 +375,15 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
       }
     }
     loadCurrentPlan();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [mode]);
 
   const createCheckoutSession = async (plan: Plan) => {
     const userCurrency = getCurrencyFromCountry(userCountry);
     const config = getPlanPriceConfig(plan, userCurrency);
-    
+
     if (!config.priceId) {
       throw new Error(`Price ID not configured for ${plan} plan in ${userCurrency.toUpperCase()} currency.`);
     }
@@ -372,7 +396,7 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        plan: plan,
+        plan,
         priceId: config.priceId,
       }),
     });
@@ -411,7 +435,7 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
     }
   };
 
-      const handleCancelSubscription = async () => {
+  const handleCancelSubscription = async () => {
     if (!confirm('Are you sure you want to cancel your subscription? You will lose access to premium features at the end of your billing period.')) {
       return;
     }
@@ -420,14 +444,14 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
     setMessage(null);
 
     try {
-          const reason = (document.getElementById('cancel-reason') as HTMLSelectElement | null)?.value || '';
-          const comment = (document.getElementById('cancel-comment') as HTMLTextAreaElement | null)?.value || '';
-          const response = await fetch('/api/stripe/cancel-subscription', {
+      const reason = (document.getElementById('cancel-reason') as HTMLSelectElement | null)?.value || '';
+      const comment = (document.getElementById('cancel-comment') as HTMLTextAreaElement | null)?.value || '';
+      const response = await fetch('/api/stripe/cancel-subscription', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-            body: JSON.stringify({ reason, comment }),
+        body: JSON.stringify({ reason, comment }),
       });
 
       if (!response.ok) {
@@ -466,20 +490,21 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
       {mode === 'onboarding' && (
         <header className="mb-6">
           <h1 className="text-xl font-semibold text-foreground">{title}</h1>
-          <p className="text-muted-foreground mt-1">Select a plan that best fits your business needs.</p>
+          <p className="mt-1 text-muted-foreground">Select a plan that best fits your business needs.</p>
         </header>
       )}
-      
+
       {mode === 'settings' && (
-        <h3 className="text-lg font-semibold text-foreground mb-4">{title}</h3>
+        <h3 className="mb-4 text-lg font-semibold text-foreground">{title}</h3>
       )}
-      
+
       {message && (
-        <div className={`mb-4 p-3 rounded-md text-sm ${
-          message.type === 'success' 
-            ? 'bg-green-50 text-green-800 border border-green-200' 
-            : 'bg-red-50 text-red-800 border border-red-200'
-        }`}>
+        <div className={`mb-4 rounded-md p-3 text-sm ${
+          message.type === 'success'
+            ? 'border border-green-200 bg-green-50 text-green-800'
+            : 'border border-red-200 bg-red-50 text-red-800'
+        }`}
+        >
           {message.text}
         </div>
       )}
@@ -496,12 +521,12 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
           )}
 
           {/* Change Plan */}
-          <div className="bg-card border border-border rounded-lg p-6">
-            <h4 className="text-lg font-semibold text-foreground mb-4">Change Plan</h4>
-            <p className="text-muted-foreground mb-4">Select a different plan that better suits your needs.</p>
-            <ChangePlanGrid 
-              currentPlan={currentPlan} 
-              selectedPlan={selectedPlan} 
+          <div className="rounded-lg border border-border bg-card p-6">
+            <h4 className="mb-4 text-lg font-semibold text-foreground">Change Plan</h4>
+            <p className="mb-4 text-muted-foreground">Select a different plan that better suits your needs.</p>
+            <ChangePlanGrid
+              currentPlan={currentPlan}
+              selectedPlan={selectedPlan}
               onSelectPlan={setSelectedPlan}
               currency={userCurrency}
             />
@@ -509,7 +534,7 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
               <button
                 onClick={handlePlanChange}
                 disabled={isLoading}
-                className="mt-4 inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                className="mt-4 inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
               >
                 {isLoading ? 'Processing...' : `Switch to ${selectedPlan.charAt(0).toUpperCase() + selectedPlan.slice(1)} Plan`}
               </button>
@@ -518,9 +543,9 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
 
           {/* Cancel Subscription */}
           {currentPlan && (
-            <CancelSubscriptionCard 
-              onCancel={handleCancelSubscription} 
-              isCanceling={isCanceling} 
+            <CancelSubscriptionCard
+              onCancel={handleCancelSubscription}
+              isCanceling={isCanceling}
             />
           )}
         </div>

@@ -30,13 +30,13 @@ export async function saveBusinessHours(businessHours: any[]) {
 
     return {
       success: true,
-      message: 'Business hours saved successfully'
+      message: 'Business hours saved successfully',
     };
   } catch (error) {
     console.error('Error saving business hours:', error);
     return {
       success: false,
-      error: 'Failed to save business hours'
+      error: 'Failed to save business hours',
     };
   }
 }
@@ -52,14 +52,13 @@ export async function loadBusinessHours() {
 
     return {
       success: true,
-      data: businessHours
+      data: businessHours,
     };
   } catch (error) {
     console.error('Error loading business hours:', error);
     return {
       success: false,
-      error: 'Failed to load business hours'
+      error: 'Failed to load business hours',
     };
   }
 }
-

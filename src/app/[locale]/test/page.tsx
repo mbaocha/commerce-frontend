@@ -20,17 +20,17 @@ export default function Test() {
   return (
     <div className="min-h-screen bg-background">
       <div className="container mx-auto px-4 py-8">
-        <div className="max-w-4xl mx-auto">
-          <h1 className="text-3xl font-bold mb-8 text-foreground">Dashboard Test Page</h1>
-          
+        <div className="mx-auto max-w-4xl">
+          <h1 className="mb-8 text-3xl font-bold text-foreground">Dashboard Test Page</h1>
+
           {/* Step Navigation */}
           <div className="mb-8">
-            <div className="flex flex-wrap gap-2 mb-4">
-              {steps.map((step) => (
+            <div className="mb-4 flex flex-wrap gap-2">
+              {steps.map(step => (
                 <button
                   key={step.id}
                   onClick={() => setCurrentStep(step.id)}
-                  className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  className={`rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
                     currentStep === step.id
                       ? 'bg-primary text-primary-foreground'
                       : 'bg-muted text-muted-foreground hover:bg-muted/80'
@@ -44,8 +44,11 @@ export default function Test() {
 
           {/* Test Content */}
           <div className="space-y-6">
-            <div className="bg-card rounded-lg border border-border p-6">
-              <h2 className="text-xl font-semibold mb-4 text-card-foreground">Current Step: {currentStep}</h2>
+            <div className="rounded-lg border border-border bg-card p-6">
+              <h2 className="mb-4 text-xl font-semibold text-card-foreground">
+                Current Step:
+                {currentStep}
+              </h2>
               <p className="text-muted-foreground">
                 This is a test page to preview the dashboard layout without authentication.
                 You can navigate between different steps to see how the dashboard will look.
@@ -53,15 +56,15 @@ export default function Test() {
             </div>
 
             {/* Sample Dashboard Content */}
-            <div className="bg-card rounded-lg border border-border p-6">
-              <h3 className="text-lg font-semibold mb-4 text-card-foreground">Sample Dashboard Content</h3>
-              
+            <div className="rounded-lg border border-border bg-card p-6">
+              <h3 className="mb-4 text-lg font-semibold text-card-foreground">Sample Dashboard Content</h3>
+
               {/* Business Hours Sample */}
               <div className="mb-6">
-                <h4 className="text-base font-medium mb-3 text-card-foreground">Business Hours</h4>
+                <h4 className="mb-3 text-base font-medium text-card-foreground">Business Hours</h4>
                 <div className="space-y-2">
-                  {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'].map((day) => (
-                    <div key={day} className="flex items-center justify-between py-2 px-3 bg-muted rounded">
+                  {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'].map(day => (
+                    <div key={day} className="flex items-center justify-between rounded bg-muted px-3 py-2">
                       <span className="text-sm font-medium">{day}</span>
                       <span className="text-sm text-muted-foreground">9:00 AM - 5:00 PM</span>
                     </div>
@@ -71,14 +74,14 @@ export default function Test() {
 
               {/* Holidays Sample */}
               <div className="mb-6">
-                <h4 className="text-base font-medium mb-3 text-card-foreground">Special Closures & Holidays</h4>
+                <h4 className="mb-3 text-base font-medium text-card-foreground">Special Closures & Holidays</h4>
                 <div className="space-y-2">
                   {[
                     { date: '2024-12-25', notes: 'Christmas Day' },
                     { date: '2025-01-01', notes: 'New Year\'s Day' },
-                    { date: '2025-07-04', notes: 'Independence Day' }
+                    { date: '2025-07-04', notes: 'Independence Day' },
                   ].map((holiday, index) => (
-                    <div key={index} className="flex items-center justify-between py-2 px-3 bg-muted rounded">
+                    <div key={index} className="flex items-center justify-between rounded bg-muted px-3 py-2">
                       <span className="text-sm font-medium">{holiday.date}</span>
                       <span className="text-sm text-muted-foreground">{holiday.notes}</span>
                     </div>
@@ -88,17 +91,21 @@ export default function Test() {
 
               {/* Services Sample */}
               <div>
-                <h4 className="text-base font-medium mb-3 text-card-foreground">Services</h4>
+                <h4 className="mb-3 text-base font-medium text-card-foreground">Services</h4>
                 <div className="space-y-2">
                   {[
                     { name: 'Haircut', price: '$25', duration: '30 min' },
                     { name: 'Hair Color', price: '$80', duration: '2 hours' },
-                    { name: 'Manicure', price: '$35', duration: '45 min' }
+                    { name: 'Manicure', price: '$35', duration: '45 min' },
                   ].map((service, index) => (
-                    <div key={index} className="flex items-center justify-between py-2 px-3 bg-muted rounded">
+                    <div key={index} className="flex items-center justify-between rounded bg-muted px-3 py-2">
                       <div>
                         <span className="text-sm font-medium">{service.name}</span>
-                        <span className="text-sm text-muted-foreground ml-2">({service.duration})</span>
+                        <span className="ml-2 text-sm text-muted-foreground">
+                          (
+                          {service.duration}
+                          )
+                        </span>
                       </div>
                       <span className="text-sm font-medium">{service.price}</span>
                     </div>
@@ -108,8 +115,8 @@ export default function Test() {
             </div>
 
             {/* Navigation Help */}
-            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-              <h4 className="text-sm font-medium text-blue-900 mb-2">Test Navigation</h4>
+            <div className="rounded-lg border border-blue-200 bg-blue-50 p-4">
+              <h4 className="mb-2 text-sm font-medium text-blue-900">Test Navigation</h4>
               <p className="text-sm text-blue-700">
                 Use the step buttons above to navigate between different sections of the dashboard.
                 This helps you preview how the actual dashboard will look and function.
@@ -121,4 +128,3 @@ export default function Test() {
     </div>
   );
 }
-

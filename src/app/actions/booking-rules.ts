@@ -4,7 +4,7 @@ import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { organizationsSchema, bookingRulesSchema } from '@/models/Schema';
+import { bookingRulesSchema, organizationsSchema } from '@/models/Schema';
 
 export async function saveBookingRules(bookingRules: any) {
   try {
@@ -57,13 +57,13 @@ export async function saveBookingRules(bookingRules: any) {
     console.log('Booking rules saved successfully');
     return {
       success: true,
-      message: 'Booking rules saved successfully'
+      message: 'Booking rules saved successfully',
     };
   } catch (error) {
     console.error('Error saving booking rules:', error);
     return {
       success: false,
-      error: 'Failed to save booking rules'
+      error: 'Failed to save booking rules',
     };
   }
 }
@@ -85,7 +85,7 @@ export async function loadBookingRules() {
     if (!organization) {
       return {
         success: true,
-        data: null
+        data: null,
       };
     }
 
@@ -97,14 +97,13 @@ export async function loadBookingRules() {
 
     return {
       success: true,
-      data: bookingRules || null
+      data: bookingRules || null,
     };
   } catch (error) {
     console.error('Error loading booking rules:', error);
     return {
       success: false,
-      error: 'Failed to load booking rules'
+      error: 'Failed to load booking rules',
     };
   }
 }
-

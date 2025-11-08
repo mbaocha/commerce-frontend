@@ -3,8 +3,6 @@
 import Link from 'next/link';
 import { useLocale } from 'next-intl';
 
-import { OrganizationSwitcher, UserButton } from './ClerkComponents';
-
 import { ActiveLink } from '@/components/ActiveLink';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { ToggleMenuButton } from '@/components/ToggleMenuButton';
@@ -17,6 +15,8 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { Logo } from '@/templates/Logo';
 import { getI18nPath } from '@/utils/Helpers';
+
+import { OrganizationSwitcher, UserButton } from './ClerkComponents';
 
 export const DashboardHeader = (props: {
   menu: {
@@ -63,7 +63,7 @@ export const DashboardHeader = (props: {
 
         {props.menu.length > 0 && (
           <nav className="ml-3 max-lg:hidden">
-            <ul className="flex flex_row items-center gap-x-3 text-lg font-medium [&_a:hover]:opacity-100 [&_a]:opacity-75">
+            <ul className="flex_row flex items-center gap-x-3 text-lg font-medium [&_a:hover]:opacity-100 [&_a]:opacity-75">
               {/* Show additional menu items if provided */}
               {props.menu.map(item => (
                 <li key={item.href}>
@@ -119,5 +119,3 @@ export const DashboardHeader = (props: {
     </>
   );
 };
-
-

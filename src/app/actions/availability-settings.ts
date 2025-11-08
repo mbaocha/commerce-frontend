@@ -1,11 +1,11 @@
 'use server';
 
-import { 
-  getAvailabilitySettings, 
-  saveAvailabilitySettings 
+import {
+  getAvailabilitySettings,
+  saveAvailabilitySettings,
 } from '@/services/availabilitySettings';
+import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
 import { getOrganization } from '@/utils/organization';
-import { AvailabilityConfig } from '@/types/AvailabilitySettings';
 
 /**
  * Transform form booking rules to availability settings format
@@ -17,8 +17,8 @@ function transformBookingRules(formRules: {
   latestBookingUnit: 'days' | 'weeks' | 'months';
 }): AvailabilityConfig['booking_rules'] {
   // Convert earliest booking to hours
-  const earliestBookingHours = formRules.earliestBookingUnit === 'hours' 
-    ? formRules.earliestBookingValue 
+  const earliestBookingHours = formRules.earliestBookingUnit === 'hours'
+    ? formRules.earliestBookingValue
     : formRules.earliestBookingValue * 24;
 
   // Convert latest booking to hours for consistency
@@ -277,24 +277,24 @@ export async function loadAvailabilitySettingsAction() {
 
     // Transform back to form format
     const config = settings.config;
-    
+
     // Transform booking rules back
     // Determine earliest booking unit
     const earliestBookingHours = config.booking_rules.earliestBookingHours;
-    const earliestBookingValue = earliestBookingHours >= 24 
+    const earliestBookingValue = earliestBookingHours >= 24
       ? Math.floor(earliestBookingHours / 24)
       : earliestBookingHours;
     const earliestBookingUnit = earliestBookingHours >= 24 ? 'days' : 'hours' as 'hours' | 'days';
-    
+
     // Determine latest booking unit from hours
     // Priority: months > weeks > days > hours (since months are larger units)
     const latestBookingHours = config.booking_rules.latestBookingHours;
     let latestBookingValue: number;
     let latestBookingUnit: 'hours' | 'days' | 'weeks' | 'months' = 'hours';
-    
+
     // Convert hours to days first for easier calculation
     const latestBookingDays = latestBookingHours / 24;
-    
+
     // Check if it's a multiple of 30 days (likely months) - prioritize months over weeks
     // This handles cases like 10,080 hours (420 days) which could be 14 months or 60 weeks
     if (latestBookingDays % 30 === 0 && latestBookingDays >= 30) {
@@ -316,7 +316,7 @@ export async function loadAvailabilitySettingsAction() {
           latestBookingUnit = 'hours';
         }
       }
-    } 
+    }
     // Check if it's a multiple of 7 days (likely weeks) - but only if not already handled as months
     else if (latestBookingDays % 7 === 0 && latestBookingDays >= 7) {
       latestBookingValue = latestBookingDays / 7;
@@ -332,7 +332,7 @@ export async function loadAvailabilitySettingsAction() {
       latestBookingValue = latestBookingHours;
       latestBookingUnit = 'hours';
     }
-    
+
     const bookingRules = {
       earliestBookingValue,
       earliestBookingUnit,
@@ -345,11 +345,11 @@ export async function loadAvailabilitySettingsAction() {
       policy: config.cancellation_rules.refundType as 'free' | 'partial' | 'none',
       timeLimit: config.cancellation_rules.cancelBeforeHours,
       refundPercentage: config.cancellation_rules.refundPercent,
-      reschedulingPolicy: config.rescheduling_policy.type === 'always' 
-        ? 'allowed' 
+      reschedulingPolicy: config.rescheduling_policy.type === 'always'
+        ? 'allowed'
         : config.rescheduling_policy.type === 'allowed_until'
-        ? 'timeLimit'
-        : 'notAllowed',
+          ? 'timeLimit'
+          : 'notAllowed',
       reschedulingTimeLimit: config.rescheduling_policy.rescheduleBeforeHours || 4,
     };
 
@@ -429,4 +429,3 @@ export async function loadHotelAvailabilityAction() {
     };
   }
 }
-

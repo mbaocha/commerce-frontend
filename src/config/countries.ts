@@ -1,19 +1,19 @@
 /**
  * Central Country Configuration
- * 
+ *
  * To enable/disable a country, set the `enabled` property to true/false.
  * All country-related mappings (currency, phone codes, etc.) are defined here.
  */
 
-export interface CountryConfig {
-  code: string;           // ISO 3166-1 alpha-2 country code (e.g., 'US', 'GB')
-  name: string;           // Full country name
-  flag: string;           // Flag emoji
-  currency: string;       // ISO 4217 currency code (lowercase, e.g., 'usd', 'gbp')
+export type CountryConfig = {
+  code: string; // ISO 3166-1 alpha-2 country code (e.g., 'US', 'GB')
+  name: string; // Full country name
+  flag: string; // Flag emoji
+  currency: string; // ISO 4217 currency code (lowercase, e.g., 'usd', 'gbp')
   currencySymbol: string; // Currency symbol for display (e.g., '$', '£', '€')
-  phoneCode: string;      // International dialing code (e.g., '1', '44', '61')
-  enabled: boolean;       // Enable/disable this country
-}
+  phoneCode: string; // International dialing code (e.g., '1', '44', '61')
+  enabled: boolean; // Enable/disable this country
+};
 
 export const COUNTRIES: CountryConfig[] = [
   {
@@ -127,13 +127,17 @@ export const countryToPhoneCode = (): Record<string, string> => {
 };
 
 export const getCurrencyFromCountry = (countryCode: string | null | undefined): string => {
-  if (!countryCode) return 'gbp'; // Default to GBP
+  if (!countryCode) {
+    return 'gbp';
+  } // Default to GBP
   const country = ENABLED_COUNTRIES.find(c => c.code.toUpperCase() === countryCode.toUpperCase());
   return country?.currency || 'gbp';
 };
 
 export const getPhoneCodeFromCountry = (countryCode: string | null | undefined): string => {
-  if (!countryCode) return '44'; // Default to GB
+  if (!countryCode) {
+    return '44';
+  } // Default to GB
   const country = ENABLED_COUNTRIES.find(c => c.code.toUpperCase() === countryCode.toUpperCase());
   return country?.phoneCode || '44';
 };
@@ -148,7 +152,7 @@ export const getEnabledCountriesForSelect = () => {
 // Get all unique currencies from enabled countries (runtime)
 export const getEnabledCurrencies = (): string[] => {
   const currencies = new Set<string>();
-  ENABLED_COUNTRIES.forEach(country => {
+  ENABLED_COUNTRIES.forEach((country) => {
     currencies.add(country.currency.toLowerCase());
   });
   return Array.from(currencies).sort();
@@ -168,4 +172,3 @@ export const getCurrencySymbol = (currency: string): string => {
   const country = ENABLED_COUNTRIES.find(c => c.currency.toLowerCase() === currency.toLowerCase());
   return country?.currencySymbol || currency.toUpperCase();
 };
-

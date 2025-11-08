@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
@@ -42,9 +43,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       accountId: account.id,
       onboardingUrl: accountLink.url,
-      embedded: true
+      embedded: true,
     });
-
   } catch (error: any) {
     console.error('❌ Stripe Connect error:', error);
 
@@ -55,13 +55,13 @@ export async function POST(request: NextRequest) {
           error: 'Stripe Connect is not enabled. Please enable it in your Stripe Dashboard.',
           connectNotEnabled: true,
         },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
     return NextResponse.json(
       { error: `Failed to create Stripe Connect account: ${error.message}` },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

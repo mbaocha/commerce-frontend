@@ -1,11 +1,11 @@
 'use server';
 
-import { getOrganization } from '@/utils/organization';
 import { getAvailabilitySettings, saveAvailabilitySettings } from '@/services/availabilitySettings';
-import { AvailabilityConfig } from '@/types/AvailabilitySettings';
+import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
+import { getOrganization } from '@/utils/organization';
 
 // HotelAvailabilityData is the form format (snake_case)
-interface HotelAvailabilityData {
+type HotelAvailabilityData = {
   check_in_time: string;
   check_out_time: string;
   booking_limits: {
@@ -22,7 +22,7 @@ interface HotelAvailabilityData {
     type: 'always' | 'allowed_until';
     reschedule_before_hours?: number;
   };
-}
+};
 
 /**
  * Save hotel availability settings
@@ -37,7 +37,7 @@ export async function saveHotelAvailability(payload: HotelAvailabilityData) {
 
     // Get existing settings or create defaults
     const existing = await getAvailabilitySettings(org.id);
-    
+
     // Build the availability config with hotel settings
     const availabilityConfig: AvailabilityConfig = {
       // Preserve existing common fields or use defaults
@@ -87,7 +87,7 @@ export async function loadHotelAvailability() {
     }
 
     const settings = await getAvailabilitySettings(org.id);
-    
+
     if (!settings || !settings.config.hotel_settings) {
       return { success: true, data: null };
     }
@@ -124,5 +124,3 @@ export async function loadHotelAvailability() {
     return { success: false, error: 'Failed to load hotel availability' };
   }
 }
-
-

@@ -1,6 +1,8 @@
+import { sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
+  check,
   date,
   index,
   integer,
@@ -13,10 +15,9 @@ import {
   time,
   timestamp,
   uniqueIndex,
-  varchar,
   uuid,
+  varchar,
 } from 'drizzle-orm/pg-core';
-import { sql } from 'drizzle-orm';
 
 // This file defines the structure of your database tables using the Drizzle ORM.
 
@@ -113,7 +114,7 @@ export const organizationsSchema = pgTable('organizations', {
   stripeConnectAccountStatus: varchar('stripe_connect_account_status', { length: 50 }), // e.g., 'active', 'pending', 'restricted'
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
-}, (table) => ({
+}, table => ({
   clerkOrgIdIdx: uniqueIndex('clerk_org_id_idx').on(table.clerkOrgId),
 }));
 
@@ -125,7 +126,7 @@ export const organizationMembersSchema = pgTable('organization_members', {
   role: varchar('role', { length: 50 }).default('member').notNull(), // 'owner', 'admin', 'member'
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
-}, (table) => ({
+}, table => ({
   uniqueMemberOrg: uniqueIndex('unique_member_org').on(table.organizationId, table.clerkUserId),
   orgIdx: index('org_members_org_idx').on(table.organizationId),
   userIdx: index('org_members_user_idx').on(table.clerkUserId),
@@ -142,7 +143,7 @@ export const catalogItemsSchema = pgTable('catalog_items', {
   isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
-}, (table) => ({
+}, table => ({
   organizationIdx: index('catalog_items_organization_idx').on(table.organizationId),
   organizationTypeIdx: index('catalog_items_organization_type_idx').on(table.organizationId, table.type),
 }));
@@ -235,12 +236,63 @@ export const staffLeaveSchema = pgTable('staff_leave', {
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 });
 
+export const reservationStatusEnum = pgEnum('reservation_status', ['pending', 'confirmed', 'checked_in', 'checked_out', 'cancelled']);
+
+export const roomReservationsSchema = pgTable('room_reservations', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  catalogItemId: integer('catalog_item_id').references(() => catalogItemsSchema.id, { onDelete: 'cascade' }).notNull(),
+  customerId: integer('customer_id').references(() => customersSchema.id, { onDelete: 'cascade' }).notNull(),
+  bookingCode: varchar('booking_code', { length: 64 }).notNull(),
+  checkIn: timestamp('check_in', { mode: 'date', withTimezone: true }).notNull(),
+  checkOut: timestamp('check_out', { mode: 'date', withTimezone: true }).notNull(),
+  totalPrice: numeric('total_price', { precision: 10, scale: 2 }),
+  status: reservationStatusEnum('status').default('pending').notNull(),
+  notes: text('notes'),
+  extras: jsonb('extras').$type<Array<Record<string, unknown>>>().default(sql`'[]'::jsonb`).notNull(),
+  holdExpiresAt: timestamp('hold_expires_at', { mode: 'date', withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow(),
+}, table => ({
+  organizationIdx: index('room_reservations_organization_idx').on(table.organizationId),
+  catalogItemIdx: index('room_reservations_catalog_item_idx').on(table.catalogItemId),
+  customerIdx: index('room_reservations_customer_idx').on(table.customerId),
+  checkInIdx: index('room_reservations_check_in_idx').on(table.checkIn),
+  statusIdx: index('room_reservations_status_idx').on(table.status),
+  bookingCodeUnique: uniqueIndex('room_reservations_booking_code_idx').on(table.bookingCode),
+}));
+
+export const serviceBookingStatusEnum = pgEnum('service_booking_status', ['pending', 'confirmed', 'completed', 'cancelled']);
+
+export const serviceBookingsSchema = pgTable('service_bookings', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  catalogItemId: integer('catalog_item_id').references(() => catalogItemsSchema.id, { onDelete: 'cascade' }).notNull(),
+  staffId: integer('staff_id').references(() => staffSchema.id, { onDelete: 'set null' }),
+  customerId: integer('customer_id').references(() => customersSchema.id, { onDelete: 'cascade' }).notNull(),
+  bookingCode: varchar('booking_code', { length: 64 }).notNull(),
+  startTime: timestamp('start_time', { mode: 'date' }).notNull(),
+  endTime: timestamp('end_time', { mode: 'date' }).notNull(),
+  status: serviceBookingStatusEnum('status').default('pending').notNull(),
+  notes: text('notes'),
+  addons: jsonb('addons').$type<Array<Record<string, unknown>>>().default(sql`'[]'::jsonb`).notNull(),
+  holdExpiresAt: timestamp('hold_expires_at', { mode: 'date', withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow(),
+}, table => ({
+  organizationIdx: index('service_bookings_organization_idx').on(table.organizationId),
+  catalogItemIdx: index('service_bookings_catalog_item_idx').on(table.catalogItemId),
+  staffIdx: index('service_bookings_staff_idx').on(table.staffId),
+  startTimeIdx: index('service_bookings_start_time_idx').on(table.startTime),
+  bookingCodeUnique: uniqueIndex('service_bookings_booking_code_idx').on(table.bookingCode),
+}));
+
 export const whatsappIntegrationsSchema = pgTable('whatsapp_integrations', {
   id: serial('id').primaryKey(),
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   phoneNumber: varchar('phone_number', { length: 50 }),
   integrationType: varchar('integration_type', { length: 50 }).notNull(), // 'demo' or 'twilio'
-  isActive: boolean('is_active').default(false).notNull(),
+  isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
@@ -251,7 +303,7 @@ export const whatsappIntegrationsSchema = pgTable('whatsapp_integrations', {
   };
 });
 
-export const paymentSettingsSchema = pgTable('payment_settings', {
+export const billingSubscriptionsSchema = pgTable('billing_subscriptions', {
   id: serial('id').primaryKey(),
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   provider: varchar('provider', { length: 50 }).notNull(), // 'stripe', 'paystack', 'flutterwave'
@@ -263,7 +315,7 @@ export const paymentSettingsSchema = pgTable('payment_settings', {
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
-    organizationUnique: uniqueIndex('organization_payment_unique').on(
+    organizationUnique: uniqueIndex('organization_billing_subscription_unique').on(
       table.organizationId,
     ),
   };
@@ -342,7 +394,7 @@ export const faqAnswersSchema = pgTable('faq_answers', {
   return {
     organizationTemplateUnique: uniqueIndex('organization_template_unique').on(
       table.organizationId,
-      table.faqTemplateId
+      table.faqTemplateId,
     ),
     organizationIdx: index('organization_idx').on(table.organizationId),
   };
@@ -360,6 +412,14 @@ export const customersSchema = pgTable('customers', {
 }, (table) => {
   return {
     organizationIdx: index('customers_organization_idx').on(table.organizationId),
+    organizationPhoneUnique: uniqueIndex('customers_org_phone_unique').on(
+      table.organizationId,
+      table.phone,
+    ),
+    organizationEmailUnique: uniqueIndex('customers_org_email_unique').on(
+      table.organizationId,
+      table.email,
+    ),
   };
 });
 
@@ -394,37 +454,75 @@ export const appointmentsSchema = pgTable('appointments', {
 // Payments - Unified payments table supporting multiple booking types
 export const paymentsSchema = pgTable('payments', {
   id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   bookingType: varchar('booking_type', { length: 20 }).default('appointment').notNull(),
   bookingId: integer('booking_id').notNull(),
   amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
+  amountMinor: bigint('amount_minor', { mode: 'number' }).notNull().default(0),
+  currency: varchar('currency', { length: 10 }),
   paymentMethod: varchar('payment_method', { length: 50 }), // 'cash', 'card', 'online', 'other'
   paymentDate: timestamp('payment_date', { mode: 'date' }).notNull(),
   reference: varchar('reference', { length: 255 }), // Payment reference/transaction ID
+  stripePaymentIntentId: varchar('stripe_payment_intent_id', { length: 255 }),
+  stripeChargeId: varchar('stripe_charge_id', { length: 255 }),
+  status: varchar('status', { length: 20 }).default('succeeded'),
+  raw: jsonb('raw').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
   notes: text('notes'),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
+    organizationIdx: index('payments_organization_idx').on(table.organizationId),
     bookingIdx: index('payments_booking_idx').on(table.bookingType, table.bookingId),
     paymentDateIdx: index('payments_date_idx').on(table.paymentDate),
+    uniqueStripe: uniqueIndex('payments_unique_stripe_intent').on(
+      table.organizationId,
+      table.bookingType,
+      table.bookingId,
+      table.stripePaymentIntentId,
+    ),
   };
 });
 
 // Cancellations - Unified cancellations table supporting multiple booking types
 export const cancellationsSchema = pgTable('cancellations', {
   id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   bookingType: varchar('booking_type', { length: 20 }).default('appointment').notNull(),
   bookingId: integer('booking_id').notNull(),
   cancellationType: varchar('cancellation_type', { length: 20 }).notNull(), // 'no_show', 'cancelled', 'rescheduled'
   reason: text('reason'), // Detailed reason for cancellation
   cancelledAt: timestamp('cancelled_at', { mode: 'date' }).notNull(),
   notes: text('notes'),
+  refundAmount: numeric('refund_amount', { precision: 10, scale: 2 }).default('0.00').notNull(),
+  refundAmountMinor: bigint('refund_amount_minor', { mode: 'number' }).notNull().default(0),
+  refundCurrency: varchar('refund_currency', { length: 10 }),
+  refundStatus: varchar('refund_status', { length: 20 }).default('not_applicable').notNull(),
+  processorRef: varchar('processor_ref', { length: 255 }),
+  processedAt: timestamp('processed_at', { mode: 'date' }),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
   return {
     bookingIdx: index('cancellations_booking_idx').on(table.bookingType, table.bookingId),
     cancelledAtIdx: index('cancellations_date_idx').on(table.cancelledAt),
+    refundStatusProcessedIdx: index('cancellations_refund_status_processed_idx').on(table.refundStatus, table.processedAt),
+    refundStatusCheck: check(
+      'cancellations_refund_status_check',
+      sql`${table.refundStatus} IN ('not_applicable','pending','processed','failed')`,
+    ),
+  };
+});
+
+export const webhookEventsSchema = pgTable('webhook_events', {
+  id: serial('id').primaryKey(),
+  stripeEventId: varchar('stripe_event_id', { length: 255 }).notNull(),
+  type: varchar('type', { length: 100 }),
+  receivedAt: timestamp('received_at', { mode: 'date' }).defaultNow().notNull(),
+  raw: jsonb('raw').$type<Record<string, unknown>>().notNull(),
+}, (table) => {
+  return {
+    stripeEventUnique: uniqueIndex('webhook_events_stripe_event_unique').on(table.stripeEventId),
   };
 });
 

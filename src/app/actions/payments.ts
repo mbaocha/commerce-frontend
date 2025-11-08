@@ -4,7 +4,7 @@ import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { organizationsSchema, paymentSettingsSchema } from '@/models/Schema';
+import { billingSubscriptionsSchema, organizationsSchema } from '@/models/Schema';
 
 export async function savePayments(plan: string, bankAccount: string, sortCode: string, provider?: string) {
   // Updated to remove provider parameter - only bank account needed
@@ -25,50 +25,52 @@ export async function savePayments(plan: string, bankAccount: string, sortCode: 
       throw new Error('Organization not found');
     }
 
-    // Check if payment settings already exist
-    const [existingSettings] = await db
+    // Check if billing subscription already exists
+    const [existingSubscription] = await db
       .select()
-      .from(paymentSettingsSchema)
-      .where(eq(paymentSettingsSchema.organizationId, organization.id))
+      .from(billingSubscriptionsSchema)
+      .where(eq(billingSubscriptionsSchema.organizationId, organization.id))
       .limit(1);
 
-    if (existingSettings) {
-      // Update existing settings
+    if (existingSubscription) {
+      // Update existing billing subscription
       await db
-        .update(paymentSettingsSchema)
+        .update(billingSubscriptionsSchema)
         .set({
           plan,
           bankAccount,
           sortCode,
+          isActive: true,
           updatedAt: new Date(),
         })
-        .where(eq(paymentSettingsSchema.organizationId, organization.id));
+        .where(eq(billingSubscriptionsSchema.organizationId, organization.id));
 
-      // updated payment settings
+      // updated billing subscription
     } else {
-      // Create new settings
+      // Create new billing subscription record
       await db
-        .insert(paymentSettingsSchema)
+        .insert(billingSubscriptionsSchema)
         .values({
           organizationId: organization.id,
           plan,
           bankAccount,
           sortCode,
           provider: 'stripe',
+          isActive: true,
         });
 
-      // created payment settings
+      // created billing subscription
     }
 
     return {
       success: true,
-      message: 'Payment settings saved successfully'
+      message: 'Billing subscription saved successfully',
     };
   } catch (error) {
-    console.error('Error saving payment settings:', error);
+    console.error('Error saving billing subscription:', error);
     return {
       success: false,
-      error: 'Failed to save payment settings'
+      error: 'Failed to save billing subscription',
     };
   }
 }
@@ -90,25 +92,25 @@ export async function loadPayments() {
     if (!organization) {
       return {
         success: true,
-        data: null
+        data: null,
       };
     }
 
-    const [paymentSettings] = await db
+    const [billingSubscription] = await db
       .select()
-      .from(paymentSettingsSchema)
-      .where(eq(paymentSettingsSchema.organizationId, organization.id))
+      .from(billingSubscriptionsSchema)
+      .where(eq(billingSubscriptionsSchema.organizationId, organization.id))
       .limit(1);
 
     return {
       success: true,
-      data: paymentSettings || null
+      data: billingSubscription || null,
     };
   } catch (error) {
-    console.error('Error loading payment settings:', error);
+    console.error('Error loading billing subscription:', error);
     return {
       success: false,
-      error: 'Failed to load payment settings'
+      error: 'Failed to load billing subscription',
     };
   }
 }
@@ -130,21 +132,21 @@ export async function savePlan(plan: string) {
       throw new Error('Organization not found');
     }
 
-    const [existingSettings] = await db
+    const [existingSubscription] = await db
       .select()
-      .from(paymentSettingsSchema)
-      .where(eq(paymentSettingsSchema.organizationId, organization.id))
+      .from(billingSubscriptionsSchema)
+      .where(eq(billingSubscriptionsSchema.organizationId, organization.id))
       .limit(1);
 
-    if (existingSettings) {
+    if (existingSubscription) {
       await db
-        .update(paymentSettingsSchema)
-        .set({ plan, updatedAt: new Date() })
-        .where(eq(paymentSettingsSchema.organizationId, organization.id));
+        .update(billingSubscriptionsSchema)
+        .set({ plan, isActive: true, updatedAt: new Date() })
+        .where(eq(billingSubscriptionsSchema.organizationId, organization.id));
     } else {
       await db
-        .insert(paymentSettingsSchema)
-        .values({ organizationId: organization.id, plan, provider: 'stripe' });
+        .insert(billingSubscriptionsSchema)
+        .values({ organizationId: organization.id, plan, provider: 'stripe', isActive: true });
     }
 
     return { success: true };

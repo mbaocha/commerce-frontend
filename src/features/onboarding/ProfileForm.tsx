@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useEffect, useMemo, useState, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+
 import { getEnabledCountriesForSelect } from '@/config/countries';
 
 type Mode = 'onboarding' | 'settings';
 
-export interface ProfileFormData {
+export type ProfileFormData = {
   businessType: 'individual' | 'company';
   businessName: string;
   firstName?: string;
@@ -14,14 +15,14 @@ export interface ProfileFormData {
   businessPhone: string;
   businessAbout: string;
   country: string;
-}
+};
 
-interface ProfileFormProps {
+type ProfileFormProps = {
   initialData?: ProfileFormData;
   mode?: Mode;
   onChange?: (data: ProfileFormData) => void;
   onSubmit?: (data: ProfileFormData) => Promise<void> | void;
-}
+};
 
 export default function ProfileForm(props: ProfileFormProps) {
   const { initialData, mode = 'settings', onChange, onSubmit } = props;
@@ -53,11 +54,11 @@ export default function ProfileForm(props: ProfileFormProps) {
     async function load() {
       // Check if initialData has meaningful values (not just empty defaults)
       const hasMeaningfulData = initialData && (
-        initialData.businessName?.trim() ||
-        initialData.businessCategory?.trim() ||
-        initialData.businessPhone?.trim() ||
-        initialData.businessAbout?.trim() ||
-        (initialData.firstName?.trim() && initialData.lastName?.trim())
+        initialData.businessName?.trim()
+        || initialData.businessCategory?.trim()
+        || initialData.businessPhone?.trim()
+        || initialData.businessAbout?.trim()
+        || (initialData.firstName?.trim() && initialData.lastName?.trim())
       );
 
       if (initialData !== undefined && hasMeaningfulData) {
@@ -66,16 +67,16 @@ export default function ProfileForm(props: ProfileFormProps) {
         if (lastInitialSerializedRef.current !== serialized) {
           lastInitialSerializedRef.current = serialized;
           // Only update if values differ
-          setFormData(prev => {
-            const hasChanged =
-              prev.businessType !== initialData.businessType ||
-              prev.businessName !== initialData.businessName ||
-              prev.firstName !== (initialData.firstName || '') ||
-              prev.lastName !== (initialData.lastName || '') ||
-              prev.businessCategory !== initialData.businessCategory ||
-              prev.businessPhone !== initialData.businessPhone ||
-              prev.businessAbout !== initialData.businessAbout ||
-              prev.country !== initialData.country;
+          setFormData((prev) => {
+            const hasChanged
+              = prev.businessType !== initialData.businessType
+              || prev.businessName !== initialData.businessName
+              || prev.firstName !== (initialData.firstName || '')
+              || prev.lastName !== (initialData.lastName || '')
+              || prev.businessCategory !== initialData.businessCategory
+              || prev.businessPhone !== initialData.businessPhone
+              || prev.businessAbout !== initialData.businessAbout
+              || prev.country !== initialData.country;
             if (hasChanged) {
               console.log('[ProfileForm] Updating formData from initialData, country:', initialData.country);
               return initialData as ProfileFormData;
@@ -93,9 +94,9 @@ export default function ProfileForm(props: ProfileFormProps) {
       if (mode === 'settings' && typeof window !== 'undefined') {
         const cachedData = sessionStorage.getItem(cacheKey);
         const cachedTimestamp = sessionStorage.getItem(cacheTimestampKey);
-        
+
         if (cachedData && cachedTimestamp) {
-          const age = Date.now() - parseInt(cachedTimestamp, 10);
+          const age = Date.now() - Number.parseInt(cachedTimestamp, 10);
           if (age < cacheTTL && !cancelled) {
             try {
               const parsed = JSON.parse(cachedData);
@@ -136,7 +137,7 @@ export default function ProfileForm(props: ProfileFormProps) {
             };
             setFormData(loadedData);
             hasLoadedRef.current = true;
-            
+
             // Cache the data
             if (mode === 'settings' && typeof window !== 'undefined') {
               try {
@@ -153,9 +154,13 @@ export default function ProfileForm(props: ProfileFormProps) {
         }
       } catch (e: any) {
         console.error('ProfileForm load error:', e);
-        if (!cancelled) setError(e?.message || 'Failed to load profile data');
+        if (!cancelled) {
+          setError(e?.message || 'Failed to load profile data');
+        }
       } finally {
-        if (!cancelled) setIsLoading(false);
+        if (!cancelled) {
+          setIsLoading(false);
+        }
       }
     }
     load();
@@ -204,7 +209,7 @@ export default function ProfileForm(props: ProfileFormProps) {
 
         const mod = await import('@/app/actions/organization');
         const result = await mod.saveOrganization(formDataToSend);
-        
+
         if (result.success) {
           setSaveStatus('saved');
           setTimeout(() => setSaveStatus('idle'), 2000);
@@ -221,11 +226,11 @@ export default function ProfileForm(props: ProfileFormProps) {
   };
 
   return (
-    <div className="bg-card border border-border rounded-lg p-6">
+    <div className="rounded-lg border border-border bg-card p-6">
       {mode === 'onboarding' && subtitle && (
         <header className="mb-6">
           <h1 className="text-xl font-semibold text-foreground">{title}</h1>
-          <p className="text-muted-foreground mt-1">{subtitle}</p>
+          <p className="mt-1 text-muted-foreground">{subtitle}</p>
           {saveStatus === 'saving' && (
             <div className="mt-2 text-sm text-blue-600">💾 Saving...</div>
           )}
@@ -237,13 +242,13 @@ export default function ProfileForm(props: ProfileFormProps) {
           )}
         </header>
       )}
-      {mode === 'settings' && <h3 className="text-lg font-semibold text-foreground mb-4">{title}</h3>}
+      {mode === 'settings' && <h3 className="mb-4 text-lg font-semibold text-foreground">{title}</h3>}
 
-      <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+      <div className="rounded-lg border border-border bg-card p-6 md:p-8">
         <div className="grid gap-5">
           {/* Business Type Selection */}
           <div>
-            <label className="block text-sm font-medium text-card-foreground mb-3">What best describes you?</label>
+            <label className="mb-3 block text-sm font-medium text-card-foreground">What best describes you?</label>
             <div className="space-y-3">
               <label className={`flex items-center space-x-3 ${mode === 'settings' ? 'cursor-default' : 'cursor-pointer'}`}>
                 <input
@@ -251,9 +256,9 @@ export default function ProfileForm(props: ProfileFormProps) {
                   name="businessType"
                   value="individual"
                   checked={formData.businessType === 'individual'}
-                  onChange={(e) => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
+                  onChange={e => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
                   disabled={mode === 'settings'}
-                  className="h-4 w-4 text-primary focus:ring-primary border-gray-300 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="size-4 border-gray-300 text-primary focus:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
                 />
                 <span className="text-sm text-card-foreground">Individual/Sole Trader</span>
               </label>
@@ -263,9 +268,9 @@ export default function ProfileForm(props: ProfileFormProps) {
                   name="businessType"
                   value="company"
                   checked={formData.businessType === 'company'}
-                  onChange={(e) => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
+                  onChange={e => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
                   disabled={mode === 'settings'}
-                  className="h-4 w-4 text-primary focus:ring-primary border-gray-300 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="size-4 border-gray-300 text-primary focus:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
                 />
                 <span className="text-sm text-card-foreground">Company/Business</span>
               </label>
@@ -273,57 +278,59 @@ export default function ProfileForm(props: ProfileFormProps) {
           </div>
 
           {/* Business/Individual Name */}
-          {formData.businessType === 'individual' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="firstName" className="block text-sm font-medium text-card-foreground">First Name</label>
-                <input
-                  id="firstName"
-                  type="text"
-                  placeholder="e.g. John"
-                  value={formData.firstName || ''}
-                  onChange={(e) => handleInputChange('firstName', e.target.value)}
-                  disabled={mode === 'settings'}
-                  readOnly={mode === 'settings'}
-                  className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                />
-              </div>
-              <div>
-                <label htmlFor="lastName" className="block text-sm font-medium text-card-foreground">Last Name</label>
-                <input
-                  id="lastName"
-                  type="text"
-                  placeholder="e.g. Smith"
-                  value={formData.lastName || ''}
-                  onChange={(e) => handleInputChange('lastName', e.target.value)}
-                  disabled={mode === 'settings'}
-                  readOnly={mode === 'settings'}
-                  className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                />
-              </div>
-            </div>
-          ) : (
-            <div>
-              <label htmlFor="bizName" className="block text-sm font-medium text-card-foreground">Business Name</label>
-              <input
-                id="bizName"
-                type="text"
-                placeholder="e.g. Glow & Go Hair Studio"
-                value={formData.businessName}
-                onChange={(e) => handleInputChange('businessName', e.target.value)}
-                disabled={mode === 'settings'}
-                readOnly={mode === 'settings'}
-                className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-              />
-            </div>
-          )}
+          {formData.businessType === 'individual'
+            ? (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div>
+                    <label htmlFor="firstName" className="block text-sm font-medium text-card-foreground">First Name</label>
+                    <input
+                      id="firstName"
+                      type="text"
+                      placeholder="e.g. John"
+                      value={formData.firstName || ''}
+                      onChange={e => handleInputChange('firstName', e.target.value)}
+                      disabled={mode === 'settings'}
+                      readOnly={mode === 'settings'}
+                      className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lastName" className="block text-sm font-medium text-card-foreground">Last Name</label>
+                    <input
+                      id="lastName"
+                      type="text"
+                      placeholder="e.g. Smith"
+                      value={formData.lastName || ''}
+                      onChange={e => handleInputChange('lastName', e.target.value)}
+                      disabled={mode === 'settings'}
+                      readOnly={mode === 'settings'}
+                      className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+              )
+            : (
+                <div>
+                  <label htmlFor="bizName" className="block text-sm font-medium text-card-foreground">Business Name</label>
+                  <input
+                    id="bizName"
+                    type="text"
+                    placeholder="e.g. Glow & Go Hair Studio"
+                    value={formData.businessName}
+                    onChange={e => handleInputChange('businessName', e.target.value)}
+                    disabled={mode === 'settings'}
+                    readOnly={mode === 'settings'}
+                    className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                </div>
+              )}
 
           <div>
             <label htmlFor="bizCategory" className="block text-sm font-medium text-card-foreground">Service Category</label>
             <select
               id="bizCategory"
               value={formData.businessCategory}
-              onChange={(e) => handleInputChange('businessCategory', e.target.value)}
+              onChange={e => handleInputChange('businessCategory', e.target.value)}
               disabled={mode === 'settings'}
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -343,11 +350,11 @@ export default function ProfileForm(props: ProfileFormProps) {
             <select
               id="country"
               value={formData.country}
-              onChange={(e) => handleInputChange('country', e.target.value)}
+              onChange={e => handleInputChange('country', e.target.value)}
               disabled={mode === 'settings'}
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {getEnabledCountriesForSelect().map((country) => (
+              {getEnabledCountriesForSelect().map(country => (
                 <option key={country.value} value={country.value}>
                   {country.label}
                 </option>
@@ -367,7 +374,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               type="text"
               placeholder="+44 7123 456 789"
               value={formData.businessPhone}
-              onChange={(e) => handleInputChange('businessPhone', e.target.value)}
+              onChange={e => handleInputChange('businessPhone', e.target.value)}
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             />
           </div>
@@ -379,7 +386,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               rows={4}
               placeholder="e.g. ABC Clinic is a primary healthcare provider focused on general medicine, pediatrics, and preventive care. We serve families in the local community with comprehensive medical services."
               value={formData.businessAbout}
-              onChange={(e) => handleInputChange('businessAbout', e.target.value)}
+              onChange={e => handleInputChange('businessAbout', e.target.value)}
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             />
             <p className="mt-1 text-xs text-muted-foreground">
@@ -395,7 +402,7 @@ export default function ProfileForm(props: ProfileFormProps) {
           <button
             onClick={save}
             disabled={isLoading}
-            className="px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="rounded-md bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isLoading ? 'Saving...' : 'Save Changes'}
           </button>
@@ -415,4 +422,3 @@ export default function ProfileForm(props: ProfileFormProps) {
     </div>
   );
 }
-

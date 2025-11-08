@@ -36,6 +36,41 @@
       "when": 1762495594297,
       "tag": "0004_cynical_silver_fox",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1762820000000,
+      "tag": "0005_billing_subscriptions",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1762820001000,
+      "tag": "0006_billing_subscriptions_active_default",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1762820002000,
+      "tag": "0007_extend_cancellations_refunds",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1762820003000,
+      "tag": "0008_payments_stripe_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1762820004000,
+      "tag": "0009_extend_cancellations_refund_columns",
+      "breakpoints": true
     }
   ]
 }

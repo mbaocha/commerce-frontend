@@ -1,9 +1,10 @@
-import Stripe from 'stripe';
-import { NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
+import { eq } from 'drizzle-orm';
+import { NextResponse } from 'next/server';
+import Stripe from 'stripe';
+
 import { db } from '@/libs/DB';
 import { organizationsSchema } from '@/models/Schema';
-import { eq } from 'drizzle-orm';
 import { getCurrencyFromCountry, getPriceId } from '@/utils/currency';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
@@ -15,17 +16,17 @@ export async function POST(req: Request) {
   let userCurrency = 'gbp'; // Default
   let existingSubscriptionCurrency: string | null = null;
   let priceCurrencyFromFrontend: string | null = null; // Track frontend price currency for error messages
-  
+
   try {
     // Check environment variables
     console.log('Environment check:', {
       STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY ? 'Set' : 'Missing',
-      NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL || 'Missing'
+      NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL || 'Missing',
     });
 
     const body = await req.json();
     console.log('Received request body:', body);
-    
+
     const { plan, priceId } = body;
 
     // Try to reuse Stripe customer if available and get user's country
@@ -40,12 +41,12 @@ export async function POST(req: Request) {
           .limit(1);
         // @ts-ignore optional column depending on migration
         stripeCustomerId = (org as any)?.stripeCustomerId || null;
-        
+
         // Get currency from user's country
         if (org?.country) {
           userCurrency = getCurrencyFromCountry(org.country);
         }
-        
+
         // Check if customer has an existing subscription and get its currency
         if (stripeCustomerId) {
           try {
@@ -54,7 +55,7 @@ export async function POST(req: Request) {
               status: 'active',
               limit: 1,
             });
-            
+
             if (subscriptions.data.length > 0) {
               const subscription = subscriptions.data[0];
               // Get currency from the first item's price
@@ -80,7 +81,7 @@ export async function POST(req: Request) {
       console.error('Missing required field:', { plan });
       return NextResponse.json(
         { error: 'Plan is required' },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
@@ -92,14 +93,14 @@ export async function POST(req: Request) {
 
     // Use the price ID provided by frontend, or fallback to currency-specific price
     let finalPriceId = priceId;
-    
+
     // If frontend provided a priceId, validate it and get its currency
     if (finalPriceId) {
       try {
         const price = await stripe.prices.retrieve(finalPriceId);
         priceCurrencyFromFrontend = price.currency.toLowerCase();
         console.log(`Frontend provided priceId ${finalPriceId} has currency ${priceCurrencyFromFrontend.toUpperCase()}`);
-        
+
         // Check for currency mismatch with existing subscription
         if (existingSubscriptionCurrency && priceCurrencyFromFrontend !== existingSubscriptionCurrency) {
           console.warn(`Currency mismatch detected: Frontend wants ${priceCurrencyFromFrontend.toUpperCase()}, but customer has existing subscription in ${existingSubscriptionCurrency.toUpperCase()}. Will attempt to use frontend priceId and let Stripe handle the error.`);
@@ -110,27 +111,27 @@ export async function POST(req: Request) {
         // If we can't validate, proceed anyway (might be a test mode issue)
       }
     }
-    
+
     if (!finalPriceId) {
       // No priceId from frontend - determine currency to use
       // If there's an existing subscription, we MUST use its currency (Stripe requirement)
       // Otherwise, use the user's country currency
       const currencyToUse = existingSubscriptionCurrency || userCurrency;
-      
+
       console.log(`No priceId provided, using currency: ${currencyToUse.toUpperCase()} (existing subscription: ${existingSubscriptionCurrency || 'none'}, user country: ${userCurrency})`);
-      
+
       // Get price ID based on the determined currency
       finalPriceId = getPriceId(plan, currencyToUse);
-      
+
       if (!finalPriceId) {
         // Last resort: use GBP
         finalPriceId = getPriceId(plan, 'gbp');
       }
-      
+
       if (!finalPriceId) {
         throw new Error(`Price ID is required for ${plan} plan. Please ensure NEXT_PUBLIC_STRIPE_${plan.toUpperCase()}_MONTHLY_PRICE_ID_${currencyToUse.toUpperCase()} is set in your environment variables.`);
       }
-      
+
       console.log(`Using ${currencyToUse.toUpperCase()} price ID: ${finalPriceId}`);
     }
 
@@ -155,7 +156,7 @@ export async function POST(req: Request) {
       success_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=onboard&session_id={CHECKOUT_SESSION_ID}&plan=${encodeURIComponent(plan)}`,
       cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=payments`,
       metadata: {
-        plan: plan,
+        plan,
         ...(userIdForMetadata ? { userId: userIdForMetadata } : {}),
       },
     });
@@ -163,46 +164,46 @@ export async function POST(req: Request) {
     console.log('Checkout session created successfully:', session.id);
     console.log('Session URL:', session.url);
 
-    return NextResponse.json({ 
+    return NextResponse.json({
       sessionId: session.id,
-      url: session.url 
+      url: session.url,
     });
   } catch (error) {
     console.error('Error creating checkout session:', error);
-    
+
     // Log more details about the error
     if (error instanceof Error) {
       console.error('Error message:', error.message);
       console.error('Error stack:', error.stack);
     }
-    
+
     // Return more specific error information
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    
+
     // Handle currency mismatch error specifically
     // Note: These variables are declared in the outer scope, so they're accessible here
     if (errorMessage.includes('cannot combine currencies') || errorMessage.toLowerCase().includes('currency')) {
       const existingCurrency = (existingSubscriptionCurrency || 'unknown').toUpperCase();
       const requestedCurrency = (priceCurrencyFromFrontend || userCurrency || 'unknown').toUpperCase();
-      
+
       return NextResponse.json(
-        { 
+        {
           error: 'Currency mismatch',
           details: `You have an existing subscription in ${existingCurrency}, but you're trying to use ${requestedCurrency}. Stripe doesn't allow mixing currencies on the same customer. Please cancel your current subscription before switching to a different currency.`,
           code: 'CURRENCY_MISMATCH',
           existingCurrency,
-          requestedCurrency
+          requestedCurrency,
         },
-        { status: 400 }
+        { status: 400 },
       );
     }
-    
+
     return NextResponse.json(
-      { 
+      {
         error: 'Failed to create checkout session',
-        details: errorMessage 
+        details: errorMessage,
       },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

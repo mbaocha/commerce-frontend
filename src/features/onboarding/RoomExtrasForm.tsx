@@ -9,13 +9,13 @@ type Mode = 'onboarding' | 'settings';
 
 type ChargeType = 'per_night' | 'per_person' | 'one_time';
 
-interface RoomTypeOption {
+type RoomTypeOption = {
   id?: number;
   name: string;
   is_active?: boolean;
-}
+};
 
-export interface RoomExtra {
+export type RoomExtra = {
   id?: number;
   name: string;
   description?: string;
@@ -25,15 +25,15 @@ export interface RoomExtra {
   applicable_rooms: number[];
   is_active: boolean;
   meta?: Record<string, unknown>;
-}
+};
 
-interface RoomExtrasFormProps {
+type RoomExtrasFormProps = {
   initialExtras?: RoomExtra[];
   availableRooms?: RoomTypeOption[];
   mode?: Mode;
   country?: string;
   onChange?: (extras: RoomExtra[]) => void;
-}
+};
 
 const defaultExtra: RoomExtra = {
   name: '',
@@ -47,7 +47,7 @@ const defaultExtra: RoomExtra = {
 };
 
 const cloneExtrasList = (list?: RoomExtra[]): RoomExtra[] =>
-  (list || []).map((extra) => ({
+  (list || []).map(extra => ({
     ...defaultExtra,
     ...extra,
     applicable_rooms: Array.isArray(extra.applicable_rooms)
@@ -61,7 +61,9 @@ const normaliseDescription = (value?: string) => (value ?? '').trim();
 const areNumberArraysEqual = (a?: number[], b?: number[]) => {
   const left = Array.isArray(a) ? a : [];
   const right = Array.isArray(b) ? b : [];
-  if (left.length !== right.length) return false;
+  if (left.length !== right.length) {
+    return false;
+  }
   return left.every((value, index) => value === right[index]);
 };
 
@@ -75,20 +77,24 @@ const areMetaEqual = (
 };
 
 const areExtrasEqual = (a: RoomExtra[], b: RoomExtra[]) => {
-  if (a.length !== b.length) return false;
+  if (a.length !== b.length) {
+    return false;
+  }
   return a.every((extra, index) => {
     const other = b[index];
-    if (!other) return false;
+    if (!other) {
+      return false;
+    }
     return (
-      extra.id === other.id &&
-      extra.name === other.name &&
-      normaliseDescription(extra.description) === normaliseDescription(other.description) &&
-      Number(extra.price ?? 0) === Number(other.price ?? 0) &&
-      extra.charge_type === other.charge_type &&
-      Boolean(extra.applies_to_all) === Boolean(other.applies_to_all) &&
-      Boolean(extra.is_active) === Boolean(other.is_active) &&
-      areNumberArraysEqual(extra.applicable_rooms, other.applicable_rooms) &&
-      areMetaEqual(extra.meta, other.meta)
+      extra.id === other.id
+      && extra.name === other.name
+      && normaliseDescription(extra.description) === normaliseDescription(other.description)
+      && Number(extra.price ?? 0) === Number(other.price ?? 0)
+      && extra.charge_type === other.charge_type
+      && Boolean(extra.applies_to_all) === Boolean(other.applies_to_all)
+      && Boolean(extra.is_active) === Boolean(other.is_active)
+      && areNumberArraysEqual(extra.applicable_rooms, other.applicable_rooms)
+      && areMetaEqual(extra.meta, other.meta)
     );
   });
 };
@@ -124,7 +130,7 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
 
   useEffect(() => {
     const incoming = cloneExtrasList(initialExtras);
-    setExtras((current) => (areExtrasEqual(current, incoming) ? current : incoming));
+    setExtras(current => (areExtrasEqual(current, incoming) ? current : incoming));
   }, [initialExtras]);
 
   useEffect(() => {
@@ -141,7 +147,9 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
     let cancelled = false;
 
     async function loadData() {
-      if (initialExtras) return;
+      if (initialExtras) {
+        return;
+      }
       try {
         const res = await loadRoomExtras();
         if (!cancelled && res?.success) {
@@ -149,7 +157,7 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
             id: extra.id,
             name: extra.name ?? '',
             description: extra.description ?? '',
-            price: parseFloat(extra.price ?? '0') || 0,
+            price: Number.parseFloat(extra.price ?? '0') || 0,
             charge_type: (extra.chargeType ?? 'per_night') as ChargeType,
             applies_to_all: Boolean(extra.appliesToAll),
             applicable_rooms: Array.isArray(extra.applicableRooms)
@@ -175,7 +183,9 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
     let cancelled = false;
 
     async function loadRoomOptions() {
-      if (availableRooms) return;
+      if (availableRooms) {
+        return;
+      }
       try {
         const res = await loadRoomTypesForExtras();
         if (!cancelled && res?.success) {
@@ -193,23 +203,23 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
   }, [availableRooms]);
 
   const roomsWithIds = useMemo(
-    () => rooms.filter((room) => Number.isFinite(room.id)),
-    [rooms]
+    () => rooms.filter(room => Number.isFinite(room.id)),
+    [rooms],
   );
 
   const unsavedRooms = useMemo(
-    () => rooms.filter((room) => !room.id),
-    [rooms]
+    () => rooms.filter(room => !room.id),
+    [rooms],
   );
 
   const title = useMemo(
     () => (mode === 'onboarding' ? 'Step 2: Configure Room Extras' : 'Room Extras'),
-    [mode]
+    [mode],
   );
 
   const subtitle = useMemo(
     () => 'Define optional add-ons like breakfast, parking, or late checkout that guests can include with their reservation.',
-    []
+    [],
   );
 
   const resetForm = () => {
@@ -225,7 +235,9 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
 
   const handleEdit = (index: number) => {
     const extra = extras[index];
-    if (!extra) return;
+    if (!extra) {
+      return;
+    }
     setEditingIndex(index);
     setForm({
       ...defaultExtra,
@@ -257,7 +269,7 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
 
   const persistExtras = async (payload: RoomExtra[]) => {
     try {
-      const formatted = payload.map((extra) => ({
+      const formatted = payload.map(extra => ({
         id: extra.id,
         name: extra.name,
         description: extra.description,
@@ -283,7 +295,9 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
   };
 
   const handleSave = async () => {
-    if (!validate()) return;
+    if (!validate()) {
+      return;
+    }
     setIsLoading(true);
     try {
       const payload: RoomExtra = {
@@ -295,7 +309,7 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
         applies_to_all: Boolean(form.applies_to_all),
         applicable_rooms: form.applies_to_all
           ? []
-          : (form.applicable_rooms || []).filter((value) => roomsWithIds.some((room) => room.id === value)),
+          : (form.applicable_rooms || []).filter(value => roomsWithIds.some(room => room.id === value)),
         is_active: Boolean(form.is_active),
         meta: form.meta || {},
       };
@@ -326,7 +340,7 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
       return {
         ...prev,
         applicable_rooms: exists
-          ? prev.applicable_rooms.filter((id) => id !== roomId)
+          ? prev.applicable_rooms.filter(id => id !== roomId)
           : [...prev.applicable_rooms, roomId],
       };
     });
@@ -335,24 +349,24 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
   const priceInMinorUnits = (price: number) => Math.round(Number(price || 0) * 100);
 
   return (
-    <div className="bg-card border border-border rounded-lg p-6">
+    <div className="rounded-lg border border-border bg-card p-6">
       {mode === 'onboarding' && (
         <header className="mb-6">
           <h1 className="text-xl font-semibold text-foreground">{title}</h1>
-          <p className="text-muted-foreground mt-1">{subtitle}</p>
+          <p className="mt-1 text-muted-foreground">{subtitle}</p>
         </header>
       )}
       {mode === 'settings' && (
-        <h3 className="text-lg font-semibold text-foreground mb-4">{title}</h3>
+        <h3 className="mb-4 text-lg font-semibold text-foreground">{title}</h3>
       )}
 
       {error && (
-        <div className="mb-4 rounded-md bg-red-50 border border-red-200 text-red-700 px-3 py-2 text-sm">
+        <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
           {error}
         </div>
       )}
       {success && (
-        <div className="mb-4 rounded-md bg-green-50 border border-green-200 text-green-700 px-3 py-2 text-sm">
+        <div className="mb-4 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">
           {success}
         </div>
       )}
@@ -361,12 +375,12 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
         <table className="w-full text-sm">
           <thead className="bg-muted">
             <tr className="border-b border-border">
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Extra</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Price</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Charge Type</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Applies To</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Status</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Actions</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Extra</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Price</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Charge Type</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Applies To</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Status</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -374,14 +388,14 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
               const appliesLabel = extra.applies_to_all
                 ? 'All room types'
                 : extra.applicable_rooms
-                    .map((roomId) => rooms.find((room) => room.id === roomId)?.name || `Room #${roomId}`)
-                    .join(', ') || 'Specific rooms';
+                  .map(roomId => rooms.find(room => room.id === roomId)?.name || `Room #${roomId}`)
+                  .join(', ') || 'Specific rooms';
               return (
                 <tr key={`${extra.name}-${index}`}>
                   <td className="px-3 py-2 text-card-foreground">
                     <div className="font-medium text-card-foreground">{extra.name || 'Extra name'}</div>
                     {extra.description && (
-                      <div className="text-xs text-muted-foreground mt-1 max-w-sm">{extra.description}</div>
+                      <div className="mt-1 max-w-sm text-xs text-muted-foreground">{extra.description}</div>
                     )}
                   </td>
                   <td className="px-3 py-2 text-card-foreground">
@@ -396,8 +410,8 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
                   <td className="px-3 py-2 text-card-foreground">{extra.is_active ? 'Active' : 'Inactive'}</td>
                   <td className="px-3 py-2">
                     <div className="flex gap-2">
-                      <button onClick={() => handleEdit(index)} className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50">Edit</button>
-                      <button onClick={() => handleDelete(index)} className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50">Delete</button>
+                      <button onClick={() => handleEdit(index)} className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800">Edit</button>
+                      <button onClick={() => handleDelete(index)} className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800">Delete</button>
                     </div>
                   </td>
                 </tr>
@@ -405,7 +419,7 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
             })}
             {extras.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-3 py-6 text-center text-muted-foreground text-sm">
+                <td colSpan={6} className="px-3 py-6 text-center text-sm text-muted-foreground">
                   No extras configured yet. Add your first extra to offer guests add-ons during booking.
                 </td>
               </tr>
@@ -417,44 +431,44 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
       <div className="mt-6">
         <button
           onClick={handleOpenForm}
-          className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+          className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
         >
           Add Extra
         </button>
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-background rounded-lg border border-border p-6 w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
-            <h3 className="text-lg font-semibold mb-4">{editingIndex !== null ? 'Edit Extra' : 'Add Extra'}</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+          <div className="mx-4 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-border bg-background p-6">
+            <h3 className="mb-4 text-lg font-semibold">{editingIndex !== null ? 'Edit Extra' : 'Add Extra'}</h3>
 
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-medium mb-1">Name</label>
+                <label className="mb-1 block text-sm font-medium">Name</label>
                 <input
                   type="text"
                   value={form.name}
-                  onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
-                  className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                  onChange={e => setForm(prev => ({ ...prev, name: e.target.value }))}
+                  className="w-full rounded-md border border-input bg-background px-3 py-2"
                   placeholder="e.g. Continental breakfast"
                 />
-                {formErrors.name && <p className="text-xs text-red-600 mt-1">{formErrors.name}</p>}
+                {formErrors.name && <p className="mt-1 text-xs text-red-600">{formErrors.name}</p>}
               </div>
 
               <div>
-                <label className="block text-sm font-medium mb-1">Description</label>
+                <label className="mb-1 block text-sm font-medium">Description</label>
                 <textarea
                   value={form.description ?? ''}
-                  onChange={(e) => setForm((prev) => ({ ...prev, description: e.target.value }))}
-                  className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                  onChange={e => setForm(prev => ({ ...prev, description: e.target.value }))}
+                  className="w-full rounded-md border border-input bg-background px-3 py-2"
                   placeholder="Add any notes customers should know"
                   rows={3}
                 />
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div>
-                  <label className="block text-sm font-medium mb-1">Price</label>
+                  <label className="mb-1 block text-sm font-medium">Price</label>
                   <div className="flex items-center gap-2">
                     <span className="text-sm text-muted-foreground">{currencySymbol}</span>
                     <input
@@ -462,26 +476,26 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
                       min="0"
                       step="0.01"
                       value={form.price ?? 0}
-                      onChange={(e) => setForm((prev) => ({ ...prev, price: Number(e.target.value) }))}
-                      className="flex-1 px-3 py-2 border border-input rounded-md bg-background"
+                      onChange={e => setForm(prev => ({ ...prev, price: Number(e.target.value) }))}
+                      className="flex-1 rounded-md border border-input bg-background px-3 py-2"
                       placeholder="0.00"
                     />
                   </div>
-                  {formErrors.price && <p className="text-xs text-red-600 mt-1">{formErrors.price}</p>}
+                  {formErrors.price && <p className="mt-1 text-xs text-red-600">{formErrors.price}</p>}
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium mb-1">Charge Type</label>
+                  <label className="mb-1 block text-sm font-medium">Charge Type</label>
                   <select
                     value={form.charge_type}
-                    onChange={(e) => setForm((prev) => ({ ...prev, charge_type: e.target.value as ChargeType }))}
-                    className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                    onChange={e => setForm(prev => ({ ...prev, charge_type: e.target.value as ChargeType }))}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2"
                   >
                     <option value="per_night">Per night</option>
                     <option value="per_person">Per person</option>
                     <option value="one_time">One-time fee</option>
                   </select>
-                  {formErrors.charge_type && <p className="text-xs text-red-600 mt-1">{formErrors.charge_type}</p>}
+                  {formErrors.charge_type && <p className="mt-1 text-xs text-red-600">{formErrors.charge_type}</p>}
                 </div>
               </div>
 
@@ -490,47 +504,52 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
                   <label className="text-sm font-medium">Applies to all room types</label>
                   <p className="text-xs text-muted-foreground">Toggle off to limit this extra to specific rooms.</p>
                 </div>
-                <label className="inline-flex items-center cursor-pointer">
+                <label className="inline-flex cursor-pointer items-center">
                   <input
                     type="checkbox"
                     className="sr-only"
                     checked={form.applies_to_all}
-                    onChange={(e) => setForm((prev) => ({ ...prev, applies_to_all: e.target.checked, applicable_rooms: e.target.checked ? [] : prev.applicable_rooms }))}
+                    onChange={e => setForm(prev => ({ ...prev, applies_to_all: e.target.checked, applicable_rooms: e.target.checked ? [] : prev.applicable_rooms }))}
                   />
-                  <span className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors ${form.applies_to_all ? 'bg-primary' : 'bg-muted'}`}>
-                    <span className={`bg-background w-4 h-4 rounded-full shadow transform transition-transform ${form.applies_to_all ? 'translate-x-5' : ''}`} />
+                  <span className={`flex h-6 w-11 items-center rounded-full p-1 transition-colors ${form.applies_to_all ? 'bg-primary' : 'bg-muted'}`}>
+                    <span className={`size-4 rounded-full bg-background shadow transition-transform${form.applies_to_all ? 'translate-x-5' : ''}`} />
                   </span>
                 </label>
               </div>
 
               <div className={`${form.applies_to_all ? 'opacity-50' : ''}`}>
-                <label className="block text-sm font-medium mb-2">Applies to room types</label>
-                {roomsWithIds.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">Save at least one room type to target specific rooms.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {roomsWithIds.map((room) => (
-                      <label key={room.id} className="flex items-center gap-2 text-sm">
-                        <input
-                          type="checkbox"
-                          disabled={form.applies_to_all}
-                          checked={form.applicable_rooms.includes(room.id!)}
-                          onChange={() => toggleApplicableRoom(room.id!)}
-                          className="h-4 w-4"
-                        />
-                        <span className="text-card-foreground">{room.name}{room.is_active === false ? ' (inactive)' : ''}</span>
-                      </label>
-                    ))}
-                    {formErrors.applicable_rooms && <p className="text-xs text-red-600 mt-1">{formErrors.applicable_rooms}</p>}
-                  </div>
-                )}
+                <label className="mb-2 block text-sm font-medium">Applies to room types</label>
+                {roomsWithIds.length === 0
+                  ? (
+                      <p className="text-sm text-muted-foreground">Save at least one room type to target specific rooms.</p>
+                    )
+                  : (
+                      <div className="space-y-2">
+                        {roomsWithIds.map(room => (
+                          <label key={room.id} className="flex items-center gap-2 text-sm">
+                            <input
+                              type="checkbox"
+                              disabled={form.applies_to_all}
+                              checked={form.applicable_rooms.includes(room.id!)}
+                              onChange={() => toggleApplicableRoom(room.id!)}
+                              className="size-4"
+                            />
+                            <span className="text-card-foreground">
+                              {room.name}
+                              {room.is_active === false ? ' (inactive)' : ''}
+                            </span>
+                          </label>
+                        ))}
+                        {formErrors.applicable_rooms && <p className="mt-1 text-xs text-red-600">{formErrors.applicable_rooms}</p>}
+                      </div>
+                    )}
                 {form.applies_to_all && (
-                  <p className="text-xs text-muted-foreground mt-1">Extras will apply to every room type when this toggle is on.</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Extras will apply to every room type when this toggle is on.</p>
                 )}
               </div>
 
               {unsavedRooms.length > 0 && (
-                <div className="text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-600">
                   Save your new room types first to target them individually. Unsaved room drafts are hidden from this list.
                 </div>
               )}
@@ -540,34 +559,34 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
                   <label className="text-sm font-medium">Active</label>
                   <p className="text-xs text-muted-foreground">Inactive extras stay hidden from booking flows.</p>
                 </div>
-                <label className="inline-flex items-center cursor-pointer">
+                <label className="inline-flex cursor-pointer items-center">
                   <input
                     type="checkbox"
                     className="sr-only"
                     checked={form.is_active}
-                    onChange={(e) => setForm((prev) => ({ ...prev, is_active: e.target.checked }))}
+                    onChange={e => setForm(prev => ({ ...prev, is_active: e.target.checked }))}
                   />
-                  <span className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors ${form.is_active ? 'bg-primary' : 'bg-muted'}`}>
-                    <span className={`bg-background w-4 h-4 rounded-full shadow transform transition-transform ${form.is_active ? 'translate-x-5' : ''}`} />
+                  <span className={`flex h-6 w-11 items-center rounded-full p-1 transition-colors ${form.is_active ? 'bg-primary' : 'bg-muted'}`}>
+                    <span className={`size-4 rounded-full bg-background shadow transition-transform${form.is_active ? 'translate-x-5' : ''}`} />
                   </span>
                 </label>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-3 mt-6">
+            <div className="mt-6 flex items-center justify-end gap-3">
               <button
                 onClick={() => {
                   resetForm();
                   setShowForm(false);
                 }}
-                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-muted text-muted-foreground hover:bg-muted/80 h-10 px-4 py-2"
+                className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted/80"
               >
                 Cancel
               </button>
               <button
                 onClick={handleSave}
                 disabled={isLoading}
-                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
               >
                 {isLoading ? 'Saving...' : editingIndex !== null ? 'Update Extra' : 'Add Extra'}
               </button>
@@ -578,4 +597,3 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
     </div>
   );
 }
-

@@ -1,31 +1,31 @@
-import Stripe from 'stripe';
 import { NextResponse } from 'next/server';
+import Stripe from 'stripe';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
 export async function POST(req: Request) {
   try {
     const { accountId } = await req.json();
-    
+
     if (!accountId) {
       return NextResponse.json(
         { error: 'Account ID is required' },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
     console.log('Checking account status for:', accountId);
-    
+
     // Retrieve the account details
     const account = await stripe.accounts.retrieve(accountId);
-    
+
     console.log('Account details:', {
       id: account.id,
       details_submitted: account.details_submitted,
       charges_enabled: account.charges_enabled,
       payouts_enabled: account.payouts_enabled,
       requirements: account.requirements,
-      capabilities: account.capabilities
+      capabilities: account.capabilities,
     });
 
     // Determine account status
@@ -61,15 +61,14 @@ export async function POST(req: Request) {
         charges_enabled: account.charges_enabled,
         payouts_enabled: account.payouts_enabled,
         requirements: account.requirements,
-        capabilities: account.capabilities
-      }
+        capabilities: account.capabilities,
+      },
     });
-
   } catch (error) {
     console.error('Error checking account status:', error);
     return NextResponse.json(
       { error: 'Failed to check account status' },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

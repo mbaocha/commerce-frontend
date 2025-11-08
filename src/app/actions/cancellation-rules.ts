@@ -4,7 +4,7 @@ import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { organizationsSchema, cancellationRulesSchema } from '@/models/Schema';
+import { cancellationRulesSchema, organizationsSchema } from '@/models/Schema';
 
 export async function saveCancellationRules(rules: {
   policy: string;
@@ -15,7 +15,7 @@ export async function saveCancellationRules(rules: {
 }) {
   try {
     console.log('Saving cancellation rules:', rules);
-    
+
     const { userId } = await auth();
     if (!userId) {
       throw new Error('Unauthorized');
@@ -31,7 +31,7 @@ export async function saveCancellationRules(rules: {
     if (!organization) {
       throw new Error('Organization not found');
     }
-    
+
     // Check if cancellation rules already exist
     const existingRules = await db
       .select()
@@ -49,7 +49,7 @@ export async function saveCancellationRules(rules: {
           refundPercentage: rules.refundPercentage,
           reschedulingPolicy: rules.reschedulingPolicy,
           reschedulingTimeLimit: rules.reschedulingTimeLimit,
-          updatedAt: new Date()
+          updatedAt: new Date(),
         })
         .where(eq(cancellationRulesSchema.organizationId, organization.id));
     } else {
@@ -62,21 +62,21 @@ export async function saveCancellationRules(rules: {
         reschedulingPolicy: rules.reschedulingPolicy,
         reschedulingTimeLimit: rules.reschedulingTimeLimit,
         createdAt: new Date(),
-        updatedAt: new Date()
+        updatedAt: new Date(),
       });
     }
-    
+
     console.log('Cancellation rules saved successfully');
-    return { 
-      success: true, 
+    return {
+      success: true,
       data: rules,
-      message: 'Cancellation rules saved successfully'
+      message: 'Cancellation rules saved successfully',
     };
   } catch (error) {
     console.error('Error saving cancellation rules:', error);
     return {
       success: false,
-      error: 'Failed to save cancellation rules'
+      error: 'Failed to save cancellation rules',
     };
   }
 }
@@ -104,17 +104,17 @@ export async function getCancellationRules() {
           timeLimit: 24,
           refundPercentage: 50,
           reschedulingPolicy: 'allowed',
-          reschedulingTimeLimit: 4
-        }
+          reschedulingTimeLimit: 4,
+        },
       };
     }
-    
+
     const [rules] = await db
       .select()
       .from(cancellationRulesSchema)
       .where(eq(cancellationRulesSchema.organizationId, organization.id))
       .limit(1);
-    
+
     if (rules) {
       return {
         success: true,
@@ -123,11 +123,11 @@ export async function getCancellationRules() {
           timeLimit: rules.timeLimit,
           refundPercentage: rules.refundPercentage,
           reschedulingPolicy: rules.reschedulingPolicy,
-          reschedulingTimeLimit: rules.reschedulingTimeLimit
-        }
+          reschedulingTimeLimit: rules.reschedulingTimeLimit,
+        },
       };
     }
-    
+
     // Return default values if no rules found
     return {
       success: true,
@@ -136,14 +136,14 @@ export async function getCancellationRules() {
         timeLimit: 24,
         refundPercentage: 50,
         reschedulingPolicy: 'allowed',
-        reschedulingTimeLimit: 4
-      }
+        reschedulingTimeLimit: 4,
+      },
     };
   } catch (error) {
     console.error('Error fetching cancellation rules:', error);
     return {
       success: false,
-      error: 'Failed to fetch cancellation rules'
+      error: 'Failed to fetch cancellation rules',
     };
   }
 }

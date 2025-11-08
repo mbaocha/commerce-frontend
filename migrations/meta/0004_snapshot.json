@@ -88,6 +88,26 @@
           "primaryKey": false,
           "notNull": false
         },
+        "refund_amount": {
+          "name": "refund_amount",
+          "type": "numeric(10,2)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0.00"
+        },
+        "refund_status": {
+          "name": "refund_status",
+          "type": "varchar(20)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'not_applicable'"
+        },
+        "processed_at": {
+          "name": "processed_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp",
@@ -388,6 +408,45 @@
           "primaryKey": false,
           "notNull": false
         },
+        "refund_amount": {
+          "name": "refund_amount",
+          "type": "numeric(10, 2)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0.00"
+        },
+        "refund_amount_minor": {
+          "name": "refund_amount_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        },
+        "refund_currency": {
+          "name": "refund_currency",
+          "type": "varchar(10)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "refund_status": {
+          "name": "refund_status",
+          "type": "varchar(20)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'not_applicable'"
+        },
+        "processor_ref": {
+          "name": "processor_ref",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "processed_at": {
+          "name": "processed_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp",
@@ -439,12 +498,38 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "cancellations_refund_status_processed_idx": {
+          "name": "cancellations_refund_status_processed_idx",
+          "columns": [
+            {
+              "expression": "refund_status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "processed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "cancellations_refund_status_check": {
+          "name": "cancellations_refund_status_check",
+          "expression": "(refund_status IN ('not_applicable','pending','processed','failed'))"
+        }
+      }
     },
     "public.catalog_items": {
       "name": "catalog_items",
@@ -1237,8 +1322,8 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "public.payment_settings": {
-      "name": "payment_settings",
+    "public.billing_subscriptions": {
+      "name": "billing_subscriptions",
       "schema": "",
       "columns": {
         "id": {
@@ -1282,7 +1367,7 @@
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,
-          "default": false
+          "default": true
         },
         "created_at": {
           "name": "created_at",
@@ -1300,8 +1385,8 @@
         }
       },
       "indexes": {
-        "organization_payment_unique": {
-          "name": "organization_payment_unique",
+        "organization_billing_subscription_unique": {
+          "name": "organization_billing_subscription_unique",
           "columns": [
             {
               "expression": "organization_id",
@@ -1317,9 +1402,9 @@
         }
       },
       "foreignKeys": {
-        "payment_settings_organization_id_organizations_id_fk": {
-          "name": "payment_settings_organization_id_organizations_id_fk",
-          "tableFrom": "payment_settings",
+        "billing_subscriptions_organization_id_organizations_id_fk": {
+          "name": "billing_subscriptions_organization_id_organizations_id_fk",
+          "tableFrom": "billing_subscriptions",
           "tableTo": "organizations",
           "columnsFrom": [
             "organization_id"
@@ -1382,6 +1467,45 @@
           "primaryKey": false,
           "notNull": false
         },
+        "amount_minor": {
+          "name": "amount_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        },
+        "currency": {
+          "name": "currency",
+          "type": "varchar(10)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "stripe_payment_intent_id": {
+          "name": "stripe_payment_intent_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "stripe_charge_id": {
+          "name": "stripe_charge_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "varchar(20)",
+          "primaryKey": false,
+          "notNull": false,
+          "default": "'succeeded'"
+        },
+        "raw": {
+          "name": "raw",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
         "notes": {
           "name": "notes",
           "type": "text",
@@ -1443,7 +1567,66 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "payments_unique_stripe_intent": {
+          "name": "payments_unique_stripe_intent",
+          "columns": [
+            "organization_id",
+            "booking_type",
+            "booking_id",
+            "stripe_payment_intent_id"
+          ]
+        }
+      },
+      "checkConstraints": {}
+    },
+    "public.webhook_events": {
+      "name": "webhook_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "serial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "stripe_event_id": {
+          "name": "stripe_event_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "type": {
+          "name": "type",
+          "type": "varchar(100)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "received_at": {
+          "name": "received_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "raw": {
+          "name": "raw",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "webhook_events_stripe_event_unique": {
+          "name": "webhook_events_stripe_event_unique",
+          "columns": [
+            "stripe_event_id"
+          ]
+        }
+      },
       "checkConstraints": {}
     },
     "public.staff_leave": {

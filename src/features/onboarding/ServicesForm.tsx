@@ -1,26 +1,27 @@
 'use client';
 
-import React, { useEffect, useMemo, useState, useRef } from 'react';
-import { getCurrencyFromCountry, formatPrice, getCurrencySymbol } from '@/utils/currency';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+
+import { formatPrice, getCurrencyFromCountry, getCurrencySymbol } from '@/utils/currency';
 
 type Mode = 'onboarding' | 'settings';
 
-export interface Service {
+export type Service = {
   name: string;
   role: string;
   price: string;
   duration: string;
   details: string;
   reservationFee: string;
-}
+};
 
-interface ServicesFormProps {
+type ServicesFormProps = {
   initialServices?: Service[];
   mode?: Mode;
   onChange?: (services: Service[]) => void;
   onSubmit?: (services: Service[]) => Promise<void> | void;
   country?: string; // Country from parent component (e.g., dashboard formData.country)
-}
+};
 
 export default function ServicesForm(props: ServicesFormProps) {
   const { initialServices, mode = 'settings', onChange, onSubmit, country: countryProp } = props;
@@ -115,7 +116,7 @@ export default function ServicesForm(props: ServicesFormProps) {
           }
         }
       }
-      
+
       if (initialServices) {
         hasLoadedRef.current = true;
         return;
@@ -125,9 +126,9 @@ export default function ServicesForm(props: ServicesFormProps) {
       if (mode === 'settings' && typeof window !== 'undefined') {
         const cachedData = sessionStorage.getItem(cacheKey);
         const cachedTimestamp = sessionStorage.getItem(cacheTimestampKey);
-        
+
         if (cachedData && cachedTimestamp) {
-          const age = Date.now() - parseInt(cachedTimestamp, 10);
+          const age = Date.now() - Number.parseInt(cachedTimestamp, 10);
           if (age < cacheTTL && !cancelled) {
             try {
               const parsed = JSON.parse(cachedData);
@@ -168,7 +169,7 @@ export default function ServicesForm(props: ServicesFormProps) {
           onChange?.(mappedServices);
           hasLoadedRef.current = true;
           console.log('[ServicesForm] state set; services len=', mappedServices.length);
-          
+
           // Cache the data
           if (mode === 'settings' && typeof window !== 'undefined') {
             try {
@@ -180,9 +181,13 @@ export default function ServicesForm(props: ServicesFormProps) {
           }
         }
       } catch (e: any) {
-        if (!cancelled) setError('Failed to load services');
+        if (!cancelled) {
+          setError('Failed to load services');
+        }
       } finally {
-        if (!cancelled) setIsLoading(false);
+        if (!cancelled) {
+          setIsLoading(false);
+        }
       }
     }
     load();
@@ -285,59 +290,68 @@ export default function ServicesForm(props: ServicesFormProps) {
     }
   };
 
-  const price = parseFloat(form.price || '0');
-  const reserve = parseFloat(form.reservationFee || '0');
+  const price = Number.parseFloat(form.price || '0');
+  const reserve = Number.parseFloat(form.reservationFee || '0');
   const balance = price - reserve;
   const userCurrency = getCurrencyFromCountry(userCountry);
 
   return (
-    <div className="bg-card border border-border rounded-lg p-6">
+    <div className="rounded-lg border border-border bg-card p-6">
       {mode === 'onboarding' && subtitle && (
         <header className="mb-6">
           <h1 className="text-xl font-semibold text-foreground">{title}</h1>
-          <p className="text-muted-foreground mt-1">{subtitle}</p>
+          <p className="mt-1 text-muted-foreground">{subtitle}</p>
         </header>
       )}
-      {mode === 'settings' && <h3 className="text-lg font-semibold text-foreground mb-4">{title}</h3>}
+      {mode === 'settings' && <h3 className="mb-4 text-lg font-semibold text-foreground">{title}</h3>}
 
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-muted">
             <tr className="border-b border-border">
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Service</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Role</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Price</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Duration (mins)</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Payment</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Details</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Actions</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Service</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Role</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Price</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Duration (mins)</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Payment</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Details</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
             {services.map((s, i) => {
-              const sPrice = parseFloat(s.price || '0');
-              const sReserve = parseFloat(s.reservationFee || '0');
+              const sPrice = Number.parseFloat(s.price || '0');
+              const sReserve = Number.parseFloat(s.reservationFee || '0');
               const sBalance = sPrice - sReserve;
               return (
                 <tr key={`${s.name}-${i}`}>
                   <td className="px-3 py-2 text-card-foreground">{s.name || 'Service name'}</td>
                   <td className="px-3 py-2 text-card-foreground">{s.role || 'Role'}</td>
-                  <td className="px-3 py-2 text-card-foreground">{s.price ? formatPrice(parseFloat(s.price) * 100, userCurrency) : 'Price'}</td>
+                  <td className="px-3 py-2 text-card-foreground">{s.price ? formatPrice(Number.parseFloat(s.price) * 100, userCurrency) : 'Price'}</td>
                   <td className="px-3 py-2 text-card-foreground">{s.duration ? `${s.duration} mins` : 'Duration'}</td>
                   <td className="px-3 py-2 text-card-foreground">
                     <div className="flex flex-col gap-1">
-                      <div className="text-sm font-medium">Total: {formatPrice(sPrice * 100, userCurrency)}</div>
-                      <div className="text-xs text-muted-foreground">Reserve: {formatPrice(sReserve * 100, userCurrency)}</div>
+                      <div className="text-sm font-medium">
+                        Total:
+                        {formatPrice(sPrice * 100, userCurrency)}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        Reserve:
+                        {formatPrice(sReserve * 100, userCurrency)}
+                      </div>
                       {sBalance > 0 && (
-                        <div className="text-xs text-muted-foreground">Balance: {formatPrice(sBalance * 100, userCurrency)}</div>
+                        <div className="text-xs text-muted-foreground">
+                          Balance:
+                          {formatPrice(sBalance * 100, userCurrency)}
+                        </div>
                       )}
                     </div>
                   </td>
                   <td className="px-3 py-2 text-card-foreground">{s.details || 'Details'}</td>
                   <td className="px-3 py-2">
                     <div className="flex gap-2">
-                      <button onClick={() => editService(i)} className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50">Edit</button>
-                      <button onClick={() => deleteService(i)} className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50">Delete</button>
+                      <button onClick={() => editService(i)} className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800">Edit</button>
+                      <button onClick={() => deleteService(i)} className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800">Delete</button>
                     </div>
                   </td>
                 </tr>
@@ -348,66 +362,74 @@ export default function ServicesForm(props: ServicesFormProps) {
       </div>
 
       <div className="mt-6 flex gap-3">
-        <button onClick={openForm} className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2">
+        <button onClick={openForm} className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50">
           Add Service
         </button>
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-background rounded-lg border border-border p-6 w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto">
-            <h3 className="text-lg font-semibold mb-4">{editingIndex !== null ? 'Edit Service' : 'Add New Service'}</h3>
-            
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+          <div className="mx-4 max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border border-border bg-background p-6">
+            <h3 className="mb-4 text-lg font-semibold">{editingIndex !== null ? 'Edit Service' : 'Add New Service'}</h3>
+
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-medium mb-1">Service Name</label>
-                <input type="text" value={form.name} onChange={(e) => setField('name', e.target.value)} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="Enter service name" />
+                <label className="mb-1 block text-sm font-medium">Service Name</label>
+                <input type="text" value={form.name} onChange={e => setField('name', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter service name" />
               </div>
-              
+
               <div>
-                <label className="block text-sm font-medium mb-1">Role</label>
-                <input type="text" value={form.role} onChange={(e) => setField('role', e.target.value)} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="Enter role" />
+                <label className="mb-1 block text-sm font-medium">Role</label>
+                <input type="text" value={form.role} onChange={e => setField('role', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter role" />
               </div>
-              
+
               <div>
-                <label className="block text-sm font-medium mb-1">Price</label>
-                <input type="number" value={form.price} onChange={(e) => setField('price', e.target.value)} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="Enter price" />
+                <label className="mb-1 block text-sm font-medium">Price</label>
+                <input type="number" value={form.price} onChange={e => setField('price', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter price" />
               </div>
-              
+
               <div>
-                <label className="block text-sm font-medium mb-1">Duration (minutes)</label>
-                <input type="number" value={form.duration} onChange={(e) => setField('duration', e.target.value)} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="Enter duration" />
+                <label className="mb-1 block text-sm font-medium">Duration (minutes)</label>
+                <input type="number" value={form.duration} onChange={e => setField('duration', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter duration" />
               </div>
-              
+
               <div>
-                <label className="block text-sm font-medium mb-1">Details</label>
-                <textarea value={form.details} onChange={(e) => setField('details', e.target.value)} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="Enter details" rows={3} />
+                <label className="mb-1 block text-sm font-medium">Details</label>
+                <textarea value={form.details} onChange={e => setField('details', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter details" rows={3} />
               </div>
             </div>
 
-            <div className="border-t pt-4 mt-4">
-              <h4 className="text-sm font-medium mb-3 text-card-foreground">Payment Configuration</h4>
-              
+            <div className="mt-4 border-t pt-4">
+              <h4 className="mb-3 text-sm font-medium text-card-foreground">Payment Configuration</h4>
+
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium mb-1 text-card-foreground">Reservation Fee</label>
+                  <label className="mb-1 block text-sm font-medium text-card-foreground">Reservation Fee</label>
                   <div className="flex items-center gap-2">
                     <span className="text-sm text-muted-foreground">{getCurrencySymbol(userCurrency)}</span>
-                    <input type="number" min="0" step="0.01" value={form.reservationFee || ''} onChange={(e) => setField('reservationFee', e.target.value)} className="w-32 px-3 py-2 border border-input rounded-md bg-background" placeholder="0.00" />
+                    <input type="number" min="0" step="0.01" value={form.reservationFee || ''} onChange={e => setField('reservationFee', e.target.value)} className="w-32 rounded-md border border-input bg-background px-3 py-2" placeholder="0.00" />
                     <span className="text-sm text-muted-foreground">to secure booking</span>
                   </div>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Customer pays {formatPrice(reserve * 100, userCurrency)} reservation fee, remaining {formatPrice(balance * 100, userCurrency)} due on service day
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Customer pays
+                    {' '}
+                    {formatPrice(reserve * 100, userCurrency)}
+                    {' '}
+                    reservation fee, remaining
+                    {' '}
+                    {formatPrice(balance * 100, userCurrency)}
+                    {' '}
+                    due on service day
                   </p>
                 </div>
               </div>
             </div>
-            
-            <div className="flex gap-3 mt-6">
-              <button onClick={saveService} disabled={isLoading} className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+
+            <div className="mt-6 flex gap-3">
+              <button onClick={saveService} disabled={isLoading} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
                 {isLoading ? 'Saving...' : (editingIndex !== null ? 'Update Service' : 'Add Service')}
               </button>
-              <button onClick={() => setShowForm(false)} disabled={isLoading} className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+              <button onClick={() => setShowForm(false)} disabled={isLoading} className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50">
                 Cancel
               </button>
             </div>
@@ -417,7 +439,7 @@ export default function ServicesForm(props: ServicesFormProps) {
 
       <div className={`mt-6 ${mode === 'onboarding' ? '' : 'flex gap-3'}`}>
         {mode === 'settings' && (
-          <button onClick={save} disabled={isLoading} className="px-4 py-2 text-sm rounded-md bg-secondary text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50">
+          <button onClick={save} disabled={isLoading} className="rounded-md bg-secondary px-4 py-2 text-sm text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50">
             {isLoading ? 'Saving…' : 'Save Services'}
           </button>
         )}
@@ -428,5 +450,3 @@ export default function ServicesForm(props: ServicesFormProps) {
     </div>
   );
 }
-
-

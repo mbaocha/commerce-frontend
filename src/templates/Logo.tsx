@@ -1,5 +1,3 @@
-import { AppConfig } from '@/utils/AppConfig';
-
 export const Logo = (props: {
   isTextHidden?: boolean;
 }) => (
@@ -16,14 +14,14 @@ export const Logo = (props: {
         fill="currentColor"
         className="text-green-600 dark:text-green-400"
       />
-      
+
       {/* Three dots for typing indicator (solid white) */}
       <g fill="white">
         <circle cx="22" cy="12" r="1.5" />
         <circle cx="28" cy="12" r="1.5" />
         <circle cx="34" cy="12" r="1.5" />
       </g>
-      
+
       {/* Shopping cart icon inside speech bubble (white outline) */}
       <g stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none">
         {/* Cart basket (outline) */}
@@ -31,7 +29,7 @@ export const Logo = (props: {
         {/* Cart handle */}
         <path d="M22 20 L22 14 L30 14 L30 20" />
       </g>
-      
+
       {/* Cart wheels (solid white) */}
       <g fill="white">
         <circle cx="20" cy="32" r="1.5" />

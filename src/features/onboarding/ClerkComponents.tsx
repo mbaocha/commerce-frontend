@@ -23,4 +23,3 @@ export const UserButton = dynamic(
     ssr: false,
   },
 );
-

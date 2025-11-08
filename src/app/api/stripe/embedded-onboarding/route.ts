@@ -1,10 +1,11 @@
-import Stripe from 'stripe';
-import { NextResponse } from 'next/server';
 import { auth, currentUser } from '@clerk/nextjs/server';
+import { eq } from 'drizzle-orm';
+import { NextResponse } from 'next/server';
+import Stripe from 'stripe';
+
+import { getPhoneCodeFromCountry } from '@/config/countries';
 import { db } from '@/libs/DB';
 import { organizationsSchema } from '@/models/Schema';
-import { eq } from 'drizzle-orm';
-import { getPhoneCodeFromCountry } from '@/config/countries';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_ENV !== 'production';
@@ -12,50 +13,52 @@ const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_E
 // Helper function to format phone number to E.164 format
 // Stripe requires phone numbers in E.164 format (e.g., +14155552671)
 function formatPhoneForStripe(phone: string | null | undefined, country: string = 'GB'): string | undefined {
-  if (!phone) return undefined;
-  
+  if (!phone) {
+    return undefined;
+  }
+
   const cleanPhone = phone.trim();
-  
+
   // If already starts with +, validate it's a proper E.164 format
   if (cleanPhone.startsWith('+')) {
     // Remove + to get digits
     const digitsWithPlus = cleanPhone.replace(/[^\d+]/g, '');
     const digitsOnly = digitsWithPlus.replace('+', '');
-    
+
     // Basic E.164 validation: should be 7-15 digits after +
     if (digitsOnly.length >= 7 && digitsOnly.length <= 15) {
       // Check if it starts with a valid country code (1-9)
-      const firstDigit = digitsOnly[0] ? parseInt(digitsOnly[0]) : 0;
+      const firstDigit = digitsOnly[0] ? Number.parseInt(digitsOnly[0]) : 0;
       if (firstDigit >= 1 && firstDigit <= 9) {
         return `+${digitsOnly}`;
       }
     }
-    
+
     // If invalid format starting with +, log warning and try to reformat
     console.warn('⚠️ Invalid E.164 format, attempting to reformat:', cleanPhone);
     // Fall through to reformat logic below
   }
-  
+
   // Remove all non-digit characters
   let digitsOnly = cleanPhone.replace(/\D/g, '');
-  
+
   // Strip leading zeros (common in UK/local formats like 07440066887)
   digitsOnly = digitsOnly.replace(/^0+/, '');
-  
+
   // If empty after cleaning, return undefined
   if (!digitsOnly || digitsOnly.length < 7) {
     console.warn('⚠️ Phone number too short or invalid after cleaning:', phone);
     return undefined;
   }
-  
+
   // Get phone country code from centralized config
   const countryCode = getPhoneCodeFromCountry(country);
-  
+
   if (!countryCode) {
     console.warn('⚠️ No country code mapping for:', country, '- skipping phone number');
     return undefined;
   }
-  
+
   // If phone already starts with country code, don't add it again
   if (digitsOnly.startsWith(countryCode)) {
     const formatted = `+${digitsOnly}`;
@@ -66,7 +69,7 @@ function formatPhoneForStripe(phone: string | null | undefined, country: string 
     console.warn('⚠️ Formatted phone number invalid length:', formatted);
     return undefined;
   }
-  
+
   // Add country code
   const formatted = `+${countryCode}${digitsOnly}`;
   // Final validation: E.164 should be 7-15 digits after +
@@ -79,9 +82,13 @@ function formatPhoneForStripe(phone: string | null | undefined, country: string 
 
 export async function POST(req: Request) {
   try {
-    if (DEBUG) console.log('Stripe embedded onboarding API called');
+    if (DEBUG) {
+      console.log('Stripe embedded onboarding API called');
+    }
     const { accountId, country: requestCountry } = await req.json();
-    if (DEBUG) console.log('Request data:', { accountId, country: requestCountry });
+    if (DEBUG) {
+      console.log('Request data:', { accountId, country: requestCountry });
+    }
 
     // Load organization profile information and user email
     let organizationData = null;
@@ -89,7 +96,9 @@ export async function POST(req: Request) {
     let organizationCountry = null;
     try {
       const { userId } = await auth();
-      if (DEBUG) console.log('Auth userId:', userId);
+      if (DEBUG) {
+        console.log('Auth userId:', userId);
+      }
       if (userId) {
         // Get organization data
         const [org] = await db
@@ -101,15 +110,17 @@ export async function POST(req: Request) {
           organizationData = org;
           organizationCountry = org.country;
           const formattedPhone = formatPhoneForStripe(org.businessPhone, org.country || 'GB');
-          if (DEBUG) console.log('✅ Loaded organization data for Stripe:', {
-            businessName: org.businessName,
-            businessType: org.businessType,
-            businessPhone: org.businessPhone || '(empty)',
-            formattedPhone: formattedPhone || '(invalid/too short)',
-            firstName: org.firstName || '(empty)',
-            lastName: org.lastName || '(empty)',
-            businessAddress: org.businessAddress || '(empty)',
-          });
+          if (DEBUG) {
+            console.log('✅ Loaded organization data for Stripe:', {
+              businessName: org.businessName,
+              businessType: org.businessType,
+              businessPhone: org.businessPhone || '(empty)',
+              formattedPhone: formattedPhone || '(invalid/too short)',
+              firstName: org.firstName || '(empty)',
+              lastName: org.lastName || '(empty)',
+              businessAddress: org.businessAddress || '(empty)',
+            });
+          }
         } else {
           console.warn('⚠️ No organization found for userId:', userId);
         }
@@ -119,7 +130,9 @@ export async function POST(req: Request) {
         if (user?.emailAddresses && user.emailAddresses.length > 0) {
           userEmail = user.emailAddresses[0]?.emailAddress || null;
           if (userEmail) {
-          if (DEBUG) console.log('✅ Loaded user email from Clerk:', userEmail);
+            if (DEBUG) {
+              console.log('✅ Loaded user email from Clerk:', userEmail);
+            }
           }
         } else {
           console.warn('⚠️ No email found in Clerk user:', user?.id);
@@ -128,7 +141,9 @@ export async function POST(req: Request) {
         console.warn('⚠️ No userId from auth()');
       }
     } catch (error) {
-      if (DEBUG) console.warn('❌ Could not load organization data or user');
+      if (DEBUG) {
+        console.warn('❌ Could not load organization data or user');
+      }
       // Continue without profile data - not critical
     }
 
@@ -144,12 +159,14 @@ export async function POST(req: Request) {
         console.log('No country provided');
         return NextResponse.json(
           { error: 'Country is required when creating a new account' },
-          { status: 400 }
+          { status: 400 },
         );
       }
 
-      if (DEBUG) console.log('🆕 Creating NEW Stripe account for onboarding (first time)');
-      
+      if (DEBUG) {
+        console.log('🆕 Creating NEW Stripe account for onboarding (first time)');
+      }
+
       // Build account creation params with profile information
       const accountParams: Stripe.AccountCreateParams = {
         type: 'express',
@@ -173,39 +190,45 @@ export async function POST(req: Request) {
           accountParams.business_profile = {
             name: organizationData.businessName,
           };
-          
+
           // Add product_description (business about) if available
           if (organizationData.businessAbout) {
             accountParams.business_profile.product_description = organizationData.businessAbout;
-            if (DEBUG) console.log('Setting business_profile.product_description');
+            if (DEBUG) {
+              console.log('Setting business_profile.product_description');
+            }
           }
-          
+
           const formattedSupportPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
           if (formattedSupportPhone) {
             accountParams.business_profile.support_phone = formattedSupportPhone;
-            if (DEBUG) console.log('Setting business_profile.support_phone');
+            if (DEBUG) {
+              console.log('Setting business_profile.support_phone');
+            }
           }
         }
-        
+
         // Add MCC (Merchant Category Code) based on business category
         if (organizationData.businessCategory) {
           // Map categories to Stripe MCC codes
           const mccMap: Record<string, string> = {
-            'Healthcare': '8011',         // Doctors and Physicians
-            'Beauty & Wellness': '7230',  // Beauty and Barber Shops
+            'Healthcare': '8011', // Doctors and Physicians
+            'Beauty & Wellness': '7230', // Beauty and Barber Shops
             'Professional Services': '7375', // Information Retrieval Services
-            'Education & Training': '8241',  // Schools - Correspondence
-            'Consulting': '7375',         // Information Retrieval Services
-            'Other': '7375',              // Information Retrieval Services
+            'Education & Training': '8241', // Schools - Correspondence
+            'Consulting': '7375', // Information Retrieval Services
+            'Other': '7375', // Information Retrieval Services
           };
-          
+
           const mcc = mccMap[organizationData.businessCategory];
           if (mcc) {
             if (!accountParams.business_profile) {
               accountParams.business_profile = {};
             }
             accountParams.business_profile.mcc = mcc;
-            if (DEBUG) console.log(`Setting business_profile.mcc: ${mcc} for category: ${organizationData.businessCategory}`);
+            if (DEBUG) {
+              console.log(`Setting business_profile.mcc: ${mcc} for category: ${organizationData.businessCategory}`);
+            }
           }
         }
 
@@ -217,7 +240,9 @@ export async function POST(req: Request) {
           const formattedCompanyPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
           if (formattedCompanyPhone) {
             accountParams.company.phone = formattedCompanyPhone;
-            if (DEBUG) console.log('Setting company.phone');
+            if (DEBUG) {
+              console.log('Setting company.phone');
+            }
           }
           if (organizationData.businessAddress) {
             // Parse address if needed - Stripe expects structured address
@@ -233,31 +258,39 @@ export async function POST(req: Request) {
         } else {
           // Individual account
           accountParams.individual = {};
-          
+
           // Set first name - check for non-empty string
           const firstName = organizationData.firstName?.trim();
           if (firstName && firstName.length > 0) {
             accountParams.individual.first_name = firstName;
-            if (DEBUG) console.log('Setting individual first_name');
+            if (DEBUG) {
+              console.log('Setting individual first_name');
+            }
           }
-          
+
           // Set last name - check for non-empty string
           const lastName = organizationData.lastName?.trim();
           if (lastName && lastName.length > 0) {
             accountParams.individual.last_name = lastName;
-            if (DEBUG) console.log('Setting individual last_name');
+            if (DEBUG) {
+              console.log('Setting individual last_name');
+            }
           }
-          
+
           // Set email from Clerk if available
           if (userEmail) {
             accountParams.individual.email = userEmail;
-            if (DEBUG) console.log('Setting individual email');
+            if (DEBUG) {
+              console.log('Setting individual email');
+            }
           }
-          
+
           const formattedIndividualPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
           if (formattedIndividualPhone) {
             accountParams.individual.phone = formattedIndividualPhone;
-            if (DEBUG) console.log('Setting individual.phone');
+            if (DEBUG) {
+              console.log('Setting individual.phone');
+            }
           }
           if (organizationData.businessAddress) {
             const addressLines = organizationData.businessAddress.split('\n');
@@ -269,33 +302,39 @@ export async function POST(req: Request) {
             };
           }
 
-          if (DEBUG) console.log('Individual account params:', {
-            first_name: accountParams.individual.first_name,
-            last_name: accountParams.individual.last_name,
-            email: accountParams.individual.email,
-            phone: accountParams.individual.phone ? 'set' : 'not set',
-            address: accountParams.individual.address ? 'set' : 'not set',
-          });
+          if (DEBUG) {
+            console.log('Individual account params:', {
+              first_name: accountParams.individual.first_name,
+              last_name: accountParams.individual.last_name,
+              email: accountParams.individual.email,
+              phone: accountParams.individual.phone ? 'set' : 'not set',
+              address: accountParams.individual.address ? 'set' : 'not set',
+            });
+          }
         }
       }
 
       const newAccount = await stripe.accounts.create(accountParams);
 
       finalAccountId = newAccount.id;
-      if (DEBUG) console.log('✅ Created NEW account:', finalAccountId);
-      
+      if (DEBUG) {
+        console.log('✅ Created NEW account:', finalAccountId);
+      }
+
       // Verify the account was created with individual data
       if (organizationData && organizationData.businessType !== 'company') {
         const firstName = organizationData.firstName?.trim();
         const lastName = organizationData.lastName?.trim();
         const formattedPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
-        if (DEBUG) console.log('📋 Account created with individual data:', {
-          first_name: firstName || '(not provided)',
-          last_name: lastName || '(not provided)',
-          email: userEmail || '(not provided)',
-          phone: formattedPhone || '(not provided/invalid)',
-          raw_phone_from_db: organizationData.businessPhone || '(empty)',
-        });
+        if (DEBUG) {
+          console.log('📋 Account created with individual data:', {
+            first_name: firstName || '(not provided)',
+            last_name: lastName || '(not provided)',
+            email: userEmail || '(not provided)',
+            phone: formattedPhone || '(not provided/invalid)',
+            raw_phone_from_db: organizationData.businessPhone || '(empty)',
+          });
+        }
       }
     } else {
       // Account already exists - this happens when the embedded form requests a fresh session
@@ -306,7 +345,7 @@ export async function POST(req: Request) {
         console.log('📋 Creating new session for existing account');
         console.log('⚠️ Note: If phone number was updated in DB, it will NOT update in Stripe for existing accounts');
       }
-      
+
       // For EXISTING accounts, we may safely update business_profile and company.* only
       if (organizationData) {
         try {
@@ -325,7 +364,7 @@ export async function POST(req: Request) {
               (updateParams.business_profile as any).support_phone = formattedSupportPhone;
             }
           }
-          
+
           // Add MCC for existing accounts if business category is available
           if (organizationData.businessCategory) {
             const mccMap: Record<string, string> = {
@@ -336,7 +375,7 @@ export async function POST(req: Request) {
               'Consulting': '7375',
               'Other': '7375',
             };
-            
+
             const mcc = mccMap[organizationData.businessCategory];
             if (mcc) {
               if (!updateParams.business_profile) {
@@ -370,10 +409,14 @@ export async function POST(req: Request) {
           // Do not attempt to update individual.* on existing Express accounts
           if (Object.keys(updateParams).length > 0) {
             await stripe.accounts.update(finalAccountId, updateParams);
-            if (DEBUG) console.log('✅ Updated existing account with business_profile/company where applicable');
+            if (DEBUG) {
+              console.log('✅ Updated existing account with business_profile/company where applicable');
+            }
           }
         } catch (updateErr) {
-          if (DEBUG) console.warn('⚠️ Skipped updating existing account fields');
+          if (DEBUG) {
+            console.warn('⚠️ Skipped updating existing account fields');
+          }
         }
       }
 
@@ -384,16 +427,22 @@ export async function POST(req: Request) {
           console.log('📋 Stripe account has phone (masked)');
         }
       } catch (err) {
-        if (DEBUG) console.warn('Could not retrieve account to check phone');
+        if (DEBUG) {
+          console.warn('Could not retrieve account to check phone');
+        }
       }
     }
 
-    if (DEBUG) console.log('Creating fresh account session for account:', finalAccountId);
-    
+    if (DEBUG) {
+      console.log('Creating fresh account session for account:', finalAccountId);
+    }
+
     // First, let's check the account status
     const retrievedAccount = await stripe.accounts.retrieve(finalAccountId);
-    if (DEBUG) console.log('Account status:', retrievedAccount.details_submitted, retrievedAccount.charges_enabled, retrievedAccount.payouts_enabled);
-    
+    if (DEBUG) {
+      console.log('Account status:', retrievedAccount.details_submitted, retrievedAccount.charges_enabled, retrievedAccount.payouts_enabled);
+    }
+
     // Log current account data for debugging
     if (DEBUG && retrievedAccount.individual) {
       console.log('📋 Current account individual data:', {
@@ -402,29 +451,29 @@ export async function POST(req: Request) {
         email: retrievedAccount.individual.email || '(empty)',
       });
     }
-    
+
     const accountSession = await stripe.accountSessions.create({
       account: finalAccountId,
-      components: { account_onboarding: { enabled: true } }
+      components: { account_onboarding: { enabled: true } },
     });
 
     if (DEBUG) {
       console.log('Fresh account session created successfully');
-      console.log('Session client secret:', accountSession.client_secret.substring(0, 20) + '...');
+      console.log('Session client secret:', `${accountSession.client_secret.substring(0, 20)}...`);
     }
-    
-    return NextResponse.json({ 
+
+    return NextResponse.json({
       accountId: finalAccountId,
       clientSecret: accountSession.client_secret,
       accountStatus: {
         details_submitted: retrievedAccount.details_submitted,
         charges_enabled: retrievedAccount.charges_enabled,
-        payouts_enabled: retrievedAccount.payouts_enabled
-      }
+        payouts_enabled: retrievedAccount.payouts_enabled,
+      },
     });
   } catch (error) {
     console.error('Stripe embedded onboarding error:', error instanceof Error ? error.message : error);
-    
+
     // Provide more specific error information
     let errorMessage = 'Failed to create embedded onboarding session';
     if (error instanceof Error) {
@@ -436,10 +485,10 @@ export async function POST(req: Request) {
         errorMessage = error.message;
       }
     }
-    
+
     return NextResponse.json(
       { error: errorMessage },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

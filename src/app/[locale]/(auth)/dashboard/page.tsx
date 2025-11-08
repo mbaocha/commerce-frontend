@@ -1,15 +1,15 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import OnboardFlow from '@/features/onboarding/OnboardFlow';
-import { defaultConfig } from '@/config/defaults';
-import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
+import { useCallback, useEffect, useRef, useState } from 'react';
+
 import { saveOnboardingStep } from '@/app/actions/organization';
-import { getCurrencyFromCountry, getPlanPriceConfig, formatPrice, getCurrencySymbol } from '@/utils/currency';
+import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
+import { defaultConfig } from '@/config/defaults';
+import { formatPrice, getCurrencyFromCountry, getCurrencySymbol, getPlanPriceConfig } from '@/utils/currency';
 
 // TypeScript interfaces
-interface FormData {
+type FormData = {
   businessType: 'individual' | 'company';
   businessName: string;
   firstName?: string; // For individuals
@@ -18,9 +18,9 @@ interface FormData {
   businessPhone: string;
   businessAbout: string;
   country: string;
-}
+};
 
-interface Service {
+type Service = {
   name: string;
   role: string;
   price: string;
@@ -28,14 +28,14 @@ interface Service {
   details: string;
   // Payment configuration fields
   reservationFee: string;
-}
+};
 
-interface Holiday {
+type Holiday = {
   date: string;
   notes: string;
-}
+};
 
-interface Staff {
+type Staff = {
   name: string;
   role: string;
   workStart: string;
@@ -43,43 +43,45 @@ interface Staff {
   breakStart: string;
   breakEnd: string;
   available: boolean;
-}
+};
 
-interface Leave {
+type Leave = {
   staff: string;
   startDate: string;
   endDate: string;
   notes: string;
-}
+};
 
 const USE_BATCH_LOAD = true;
 
-interface DashboardIndexPageProps { initialStep?: string | null }
+type DashboardIndexPageProps = {
+  initialStep?: string | null;
+};
 
 const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPageProps) => {
   console.log('DashboardIndexPage component function called');
   const router = useRouter();
-  
+
   // Test if useEffect works at all
   useEffect(() => {
     console.log('SIMPLE useEffect test - this should run immediately');
   }, []);
-  
+
   // Unique component instance ID for debugging
   const componentId = useRef(Math.random().toString(36).substr(2, 9));
-  
+
   // Request cache to prevent duplicate calls (persist across dev StrictMode remounts)
-  const requestCache: Map<string, Promise<any>> =
-    typeof window !== 'undefined'
+  const requestCache: Map<string, Promise<any>>
+    = typeof window !== 'undefined'
       ? ((window as any).__onboardingRequestCache ||= new Map<string, Promise<any>>())
       : new Map<string, Promise<any>>();
-  
+
   // Refs to prevent multiple concurrent operations
   const isSavingRef = useRef(false);
   const isLoadingDataRef = useRef(false);
   // Prevent duplicate payment return handling in dev/StrictMode
   const handledPaymentReturnRef = useRef(false);
-  
+
   // State management
   // Check URL params first for payment return, then server-provided initialStepProp
   const getInitialStep = () => {
@@ -95,23 +97,23 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     return initialStepProp || 'profile';
   };
   const [currentStep, setCurrentStep] = useState<string>(getInitialStep());
-  
+
   // Auto-redirect state for success tab
   const [redirectCountdown, setRedirectCountdown] = useState<number | null>(null);
   const [redirecting, setRedirecting] = useState(false);
-  
+
   // Auto-redirect from success tab to FAQ setup
   useEffect(() => {
     if (currentStep === 'success' && !redirecting && redirectCountdown === null) {
       setRedirectCountdown(7); // Start with 7 seconds
     }
   }, [currentStep, redirecting, redirectCountdown]);
-  
+
   // Countdown timer for auto-redirect
   useEffect(() => {
     if (redirectCountdown !== null && redirectCountdown > 0 && !redirecting) {
       const timer = setTimeout(() => {
-        setRedirectCountdown(prev => {
+        setRedirectCountdown((prev) => {
           if (prev !== null && prev <= 1) {
             setRedirecting(true);
             router.push('/business-dashboard?section=settings&tab=faqs');
@@ -120,11 +122,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           return prev !== null ? prev - 1 : null;
         });
       }, 1000);
-      
+
       return () => clearTimeout(timer);
     }
   }, [redirectCountdown, redirecting, router]);
-  
+
   // Authoritative step from server; used to enforce back-navigation rule
   const [serverOnboardingStep, setServerOnboardingStep] = useState<string>('');
   const [formData, setFormData] = useState<FormData>({
@@ -145,7 +147,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       businessName: formData.businessName,
       businessCategory: formData.businessCategory,
       businessPhone: formData.businessPhone,
-      businessAbout: formData.businessAbout
+      businessAbout: formData.businessAbout,
     });
   }, [formData]);
 
@@ -183,7 +185,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   useEffect(() => {
     let cancelled = false;
     async function loadRooms() {
-      if (formData.businessCategory !== 'Hospitality & Accommodation') return;
+      if (formData.businessCategory !== 'Hospitality & Accommodation') {
+        return;
+      }
       try {
         const { loadRoomTypes } = await import('@/app/actions/room-types');
         const res = await loadRoomTypes();
@@ -195,7 +199,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       }
     }
     loadRooms();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [formData.businessCategory]);
 
   useEffect(() => {
@@ -216,7 +222,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       }
     }
     void loadExtras();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [formData.businessCategory]);
 
   const normaliseRoomExtras = useCallback((rows: any[]) => {
@@ -238,8 +246,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       const rawRooms = extra?.applicable_rooms ?? extra?.applicableRooms ?? [];
       const applicableRooms = Array.isArray(rawRooms)
         ? rawRooms
-            .map((value: any) => Number(value))
-            .filter((value: number) => Number.isFinite(value))
+          .map((value: any) => Number(value))
+          .filter((value: number) => Number.isFinite(value))
         : [];
       const isActive = extra?.is_active ?? extra?.isActive ?? true;
       const meta = typeof extra?.meta === 'object' && extra?.meta !== null ? extra.meta : {};
@@ -260,7 +268,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
   const mapRoomExtrasForSave = useCallback((extrasList: any[]) => {
     const normalised = normaliseRoomExtras(extrasList);
-    return normalised.map((extra) => ({
+    return normalised.map(extra => ({
       id: extra.id,
       name: extra.name,
       description: extra.description,
@@ -291,10 +299,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       }
     }
     loadAvail();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [formData.businessCategory]);
-
-  
 
   const [services, setServices] = useState<Service[]>([]);
 
@@ -365,7 +373,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     timeLimit: 24, // hours
     refundPercentage: 50, // percentage for partial refund
     reschedulingPolicy: 'allowed', // 'allowed', 'timeLimit', 'notAllowed'
-    reschedulingTimeLimit: 4 // hours before appointment
+    reschedulingTimeLimit: 4, // hours before appointment
   });
 
   // Cancellation rules are now loaded from availability_settings (see useEffect above)
@@ -384,10 +392,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const paymentsIndex = steps.findIndex(s => s.id === 'payments');
   const onboardIndex = steps.findIndex(s => s.id === 'onboard');
   const successIndex = steps.findIndex(s => s.id === 'success');
-  
+
   const [minAllowedIndex, setMinAllowedIndex] = useState<number>(() => {
     const local = (typeof window !== 'undefined') ? window.localStorage.getItem('onboardingMinAllowedIndex') : null;
-    const parsed = local ? parseInt(local, 10) : 0;
+    const parsed = local ? Number.parseInt(local, 10) : 0;
     // If loaded current step is already beyond/on onboard, lock back navigation
     const initialIndex = steps.findIndex(s => s.id === (initialStepProp || 'profile'));
     if (initialIndex !== -1 && initialIndex >= successIndex) {
@@ -399,12 +407,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   // Handle successful payment return from Stripe
   useEffect(() => {
     const handlePaymentSuccess = async () => {
-      if (handledPaymentReturnRef.current) return;
+      if (handledPaymentReturnRef.current) {
+        return;
+      }
       const urlParams = new URLSearchParams(window.location.search);
       const sessionId = urlParams.get('session_id');
       const step = urlParams.get('step');
       const selectedPlan = urlParams.get('plan');
-      
+
       if (sessionId && step === 'onboard') {
         handledPaymentReturnRef.current = true;
         console.log('[onboarding] payment return detected', { sessionId, step, selectedPlan });
@@ -414,7 +424,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             void fetch('/api/payments/save-plan', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ plan: selectedPlan })
+              body: JSON.stringify({ plan: selectedPlan }),
             }).then(async (res) => {
               const data = await res.json().catch(() => ({}));
               if (!res.ok) {
@@ -435,7 +445,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         // Clear the URL parameters to avoid sticky onboarding step on refresh
         const newUrl = window.location.pathname;
         window.history.replaceState({}, '', newUrl);
-        
+
         // Persist and set the current step to onboard (not success)
         try {
           await saveOnboardingStep('onboard');
@@ -445,10 +455,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         } catch (e) {
           console.error('[onboarding] failed to persist onboard step after payment return', e);
         }
-        if (currentStep !== 'onboard') setCurrentStep('onboard');
+        if (currentStep !== 'onboard') {
+          setCurrentStep('onboard');
+        }
         setServerOnboardingStep('onboard');
         // Lock back navigation at least to onboard once payment completed
-        setMinAllowedIndex((prev) => Math.max(prev, onboardIndex));
+        setMinAllowedIndex(prev => Math.max(prev, onboardIndex));
       }
     };
 
@@ -458,14 +470,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
   // FAQ state - template-based system
   const [faqTemplates, setFaqTemplates] = useState<any[]>([]);
-  const [faqAnswers, setFaqAnswers] = useState<{[key: number]: string}>({}); // templateId -> answer
-  const [customFAQs, setCustomFAQs] = useState<Array<{question: string, answer: string, category: string}>>([]);
-  
+  const [faqAnswers, setFaqAnswers] = useState<{ [key: number]: string }>({}); // templateId -> answer
+  const [customFAQs, setCustomFAQs] = useState<Array<{ question: string; answer: string; category: string }>>([]);
+
   // FAQ accordion state
-  const [expandedFAQs, setExpandedFAQs] = useState<{[key: string]: boolean}>({});
+  const [expandedFAQs, setExpandedFAQs] = useState<{ [key: string]: boolean }>({});
   const [isLoading, setIsLoading] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  
+
   // Plan selection and payment state
   const [selectedPlan, setSelectedPlan] = useState<string>('');
   const [planError, setPlanError] = useState<string>('');
@@ -475,15 +487,15 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     if (requestCache.has(key)) {
       return requestCache.get(key)!;
     }
-    
+
     const promise = requestFn();
     requestCache.set(key, promise);
-    
+
     // Clear cache after request completes
     promise.finally(() => {
       requestCache.delete(key);
     });
-    
+
     return promise;
   };
 
@@ -498,17 +510,17 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       setIsBootstrapping(false);
       return;
     }
-    
+
     const loadData = async () => {
       console.log(`loadData: Starting data loading [${componentId.current}]`);
       console.log('Current loading states:', { isLoadingData, isLoadingDataRef: isLoadingDataRef.current });
-      
+
       // Prevent multiple concurrent loads
       if (isLoadingData || isLoadingDataRef.current) {
         console.log('loadData: Skipping due to concurrent load');
         return;
       }
-      
+
       isLoadingDataRef.current = true;
       try {
         setIsLoadingData(true);
@@ -557,8 +569,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   }
                 } catch {}
               }
-              if (Array.isArray(d.businessHours)) setBusinessHours(d.businessHours);
-              if (d.bookingRules) setBookingRules(d.bookingRules);
+              if (Array.isArray(d.businessHours)) {
+                setBusinessHours(d.businessHours);
+              }
+              if (d.bookingRules) {
+                setBookingRules(d.bookingRules);
+              }
               if (Array.isArray(d.holidays)) {
                 // Deduplicate holidays by date and notes
                 const seen = new Set<string>();
@@ -572,7 +588,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 });
                 setHolidays(uniqueHolidays);
               }
-              if (Array.isArray(d.staff)) setStaff(d.staff);
+              if (Array.isArray(d.staff)) {
+                setStaff(d.staff);
+              }
               if (Array.isArray(d.services)) {
                 console.log('[onboarding.load] services from API len=', d.services.length);
                 const loadedServices = d.services.map((service: any) => ({
@@ -587,7 +605,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 setServices(loadedServices);
                 console.log('[onboarding.load] state services set');
               }
-              if (d.cancellationRules) setCancellationRules(d.cancellationRules);
+              if (d.cancellationRules) {
+                setCancellationRules(d.cancellationRules);
+              }
               // FAQ data kept as is in forms
             }
           } finally {
@@ -600,18 +620,18 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           }
           return; // Skip legacy per-action loads
         }
-        
+
         // Load organization data
         const orgResult = await cachedRequest('loadOrganization', async () => {
           const { loadOrganization } = await import('@/app/actions/organization');
           return loadOrganization();
         });
-        
+
         if (!isMounted) {
           console.log('Component unmounted, skipping form data update');
           return; // Check if component is still mounted
         }
-        
+
         if (orgResult.success && orgResult.data) {
           console.log('Setting form data from organization:', orgResult.data);
           const newFormData = {
@@ -627,7 +647,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           console.log('New form data:', newFormData);
           setFormData(newFormData);
           console.log('Form data set, triggering re-render');
-          
+
           // Load saved Stripe Connect account ID if available
           if (orgResult.data.stripeConnectAccountId) {
             console.log('Found saved Stripe Connect account ID:', orgResult.data.stripeConnectAccountId);
@@ -654,10 +674,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           cachedRequest('loadServices', async () => {
             const { loadServices } = await import('@/app/actions/services');
             return loadServices();
-          })
+          }),
         ]);
 
-        if (!isMounted) return; // Check if component is still mounted
+        if (!isMounted) {
+          return;
+        } // Check if component is still mounted
 
         console.log('Availability settings result:', availabilityResult);
         console.log('Holidays result:', holidaysResult);
@@ -665,7 +687,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         console.log('Holidays result success:', holidaysResult?.success);
         console.log('Staff result:', staffResult);
         console.log('Services result:', servicesResult);
-        
+
         // Set data from consolidated availability_settings
         if (availabilityResult.success && availabilityResult.data) {
           setBusinessHours(availabilityResult.data.businessHours || []);
@@ -678,7 +700,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             reschedulingTimeLimit: 4,
           });
         }
-        
+
         if (holidaysResult.success) {
           console.log('Setting holidays data:', holidaysResult.data);
           // If server returns empty array, keep the default holidays
@@ -701,11 +723,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         } else {
           console.log('Holidays result failed:', holidaysResult);
         }
-        
+
         if (staffResult.success) {
           setStaff(staffResult.data || []);
         }
-        
+
         if (servicesResult.success && servicesResult.data) {
           // Transform database format to component format
           const loadedServices = servicesResult.data.map((service: any) => ({
@@ -729,10 +751,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           cachedRequest('loadFAQAnswers', async () => {
             const { loadFAQAnswers } = await import('@/app/actions/faqs');
             return loadFAQAnswers();
-          })
+          }),
         ]);
 
-        if (!isMounted) return; // Check if component is still mounted
+        if (!isMounted) {
+          return;
+        } // Check if component is still mounted
 
         if (faqTemplatesResult.success) {
           setFaqTemplates(faqTemplatesResult.data || []);
@@ -740,9 +764,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
         if (faqAnswersResult.success && faqAnswersResult.data) {
           // Convert answers array to map for easy lookup
-          const answersMap: {[key: number]: string} = {};
-          const customFAQsList: Array<{question: string, answer: string, category: string}> = [];
-          
+          const answersMap: { [key: number]: string } = {};
+          const customFAQsList: Array<{ question: string; answer: string; category: string }> = [];
+
           faqAnswersResult.data.forEach((answer: any) => {
             if (answer.faqTemplateId) {
               // Template-based answer
@@ -752,7 +776,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               customFAQsList.push({
                 question: answer.question,
                 answer: answer.answer,
-                category: answer.category || 'general'
+                category: answer.category || 'general',
               });
             }
           });
@@ -764,7 +788,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         }
       } catch (error) {
         console.error('Error loading data:', error);
-        if (!isMounted) return; // Check if component is still mounted
+        if (!isMounted) {
+          return;
+        } // Check if component is still mounted
         // On error, set empty arrays (data should exist in DB after organization save)
         setBusinessHours([]);
         setBookingRules(defaultConfig.bookingRules);
@@ -776,6 +802,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         if (isMounted) {
           console.log('Setting isLoadingData to false');
           setIsLoadingData(false);
+          setIsBootstrapping(false);
         }
         isLoadingDataRef.current = false;
       }
@@ -798,7 +825,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       console.log('saveOrganization: Skipping due to concurrent save');
       return;
     }
-    
+
     console.log(`saveOrganization: Starting save operation [${componentId.current}]`);
     console.log('saveOrganization: Current formData.country:', formData.country);
     console.log('saveOrganization: Current formData.businessCategory:', formData.businessCategory);
@@ -806,12 +833,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     try {
       setIsLoading(true);
       setSaveStatus('saving');
-      
+
       // Use a ref to get the latest formData value to avoid stale closure issues
       const currentFormData = formData;
       console.log('saveOrganization: Saving with country:', currentFormData.country || 'GB');
       console.log('saveOrganization: Saving with businessCategory:', currentFormData.businessCategory);
-      
+
       const formDataToSend = new FormData();
       formDataToSend.append('businessType', currentFormData.businessType);
       formDataToSend.append('businessName', currentFormData.businessName);
@@ -825,7 +852,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       console.log('[saveOrganization] Sending businessCategory to server:', formDataToSend.get('businessCategory'));
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       const result = await saveOrgAction(formDataToSend);
-      
+
       console.log('saveOrganization result:', result);
 
       if (result.success) {
@@ -839,7 +866,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             country: result.data.country || prev.country || 'GB',
           }));
         }
-        
+
         setSaveStatus('saved');
         setTimeout(() => {
           setSaveStatus('idle');
@@ -863,14 +890,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       console.log('saveServices: Skipping due to concurrent save');
       return;
     }
-    
+
     console.log('saveServices: Starting save operation');
     console.log('saveServices: Current services state:', services);
     console.log('saveServices: Services count:', services.length);
     try {
       setIsLoading(true);
       setSaveStatus('saving');
-      
+
       // First, ensure organization exists (in case user jumped directly to this step)
       console.log('saveServices: Ensuring organization exists first');
       console.log('[saveServices] formData.businessCategory before save:', formData.businessCategory);
@@ -888,11 +915,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       const orgResult = await saveOrgAction(formDataToSend);
       console.log('saveServices: Organization save result:', orgResult);
-      
+
       if (!orgResult.success) {
-        throw new Error('Failed to save organization: ' + orgResult.error);
+        throw new Error(`Failed to save organization: ${orgResult.error}`);
       }
-      
+
       const { saveServices: saveServicesAction } = await import('@/app/actions/services');
       console.log('saveServices: Calling server action with services:', services);
       const result = await saveServicesAction(services);
@@ -915,9 +942,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     }
   };
 
-
-
-
   // Payment form handlers
 
   const handlePaymentSubmit = async () => {
@@ -925,7 +949,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     if (isLoading || saveStatus === 'saving') {
       return;
     }
-    
+
     try {
       if (!selectedPlan) {
         setPlanError('Select a plan to continue');
@@ -935,7 +959,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       }
       setIsLoading(true);
       setSaveStatus('saving');
-      
+
       console.log('Creating Stripe checkout session for plan:', selectedPlan);
 
       // Get user's country from profile data
@@ -950,7 +974,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       };
 
       const selectedPlanConfig = planConfig[selectedPlan as keyof typeof planConfig];
-      
+
       if (!selectedPlanConfig) {
         throw new Error('Invalid plan selected');
       }
@@ -983,7 +1007,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
       const { url } = await response.json();
       console.log('Received checkout URL:', url);
-      
+
       if (url) {
         console.log('Redirecting to Stripe checkout:', url);
         // Redirect to Stripe checkout
@@ -991,7 +1015,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       } else {
         throw new Error('No checkout URL received');
       }
-      
     } catch (error) {
       console.error('Payment submission error:', error);
       setSaveStatus('error');
@@ -1008,7 +1031,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const handleStripeConnect = async () => {
     try {
       setIsLoading(true);
-      
+
       // Call the Stripe Embedded Onboarding API
       const response = await fetch('/api/stripe/embedded-onboarding', {
         method: 'POST',
@@ -1016,7 +1039,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          country: 'GB' // UK country code - change this based on your needs
+          country: 'GB', // UK country code - change this based on your needs
         }),
       });
 
@@ -1027,12 +1050,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         } catch (jsonError) {
           throw new Error(`Server error: ${response.status} ${response.statusText}`);
         }
-        
+
         if (errorData.connectNotEnabled) {
           alert('Stripe Connect is not enabled on your account. Please enable Connect in your Stripe Dashboard at https://dashboard.stripe.com/connect');
           return;
         }
-        
+
         throw new Error(errorData.error || 'Failed to start embedded onboarding');
       }
 
@@ -1042,7 +1065,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       } catch (jsonError) {
         throw new Error('Invalid JSON response from server');
       }
-      
+
       if (data.accountId) {
         if (data.clientSecret) {
           // Show embedded onboarding component
@@ -1061,10 +1084,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
-              accountId: data.accountId
+              accountId: data.accountId,
             }),
           });
-          
+
           if (response.ok) {
             const linkData = await response.json();
             if (linkData.onboardingUrl) {
@@ -1090,20 +1113,20 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
   const handleOnboardingComplete = async () => {
     console.log('Onboarding completed! Redirecting to success step...');
-    
+
     // Save Stripe Connect account ID before clearing state
     const accountIdToSave = stripeAccountId;
     if (accountIdToSave) {
       // Save account ID in background (non-blocking, doesn't delay redirect)
       import('@/app/actions/organization').then(({ saveStripeConnectAccount }) => {
-        saveStripeConnectAccount(accountIdToSave, 'active').catch(e => {
+        saveStripeConnectAccount(accountIdToSave, 'active').catch((e) => {
           console.error('[onboarding] failed to save Stripe Connect account ID', e);
         });
-      }).catch(e => {
+      }).catch((e) => {
         console.error('[onboarding] failed to import saveStripeConnectAccount', e);
       });
     }
-    
+
     // IMMEDIATELY hide the embedded onboarding and navigate to success (synchronous, no delays)
     setShowEmbeddedOnboarding(false);
     setStripeAccountId(null);
@@ -1111,13 +1134,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     setCurrentStep('success');
     setServerOnboardingStep('success');
     setMinAllowedIndex(prev => Math.max(prev, successIndex));
-    
+
     // Persist step in background (non-blocking, doesn't delay redirect)
     saveOnboardingStep('success').then(() => {
       if (typeof window !== 'undefined') {
         window.localStorage.setItem('currentOnboardingStep', 'success');
       }
-    }).catch(e => {
+    }).catch((e) => {
       console.error('[onboarding] failed to persist success step', e);
     });
   };
@@ -1135,10 +1158,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             },
             body: JSON.stringify({
               accountId: stripeAccountId,
-              country: 'GB'
+              country: 'GB',
             }),
           });
-          
+
           if (response.ok) {
             const data = await response.json();
             if (data.accountStatus?.details_submitted && data.accountStatus?.charges_enabled) {
@@ -1146,7 +1169,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               // Ensure account ID is saved before redirecting
               if (stripeAccountId) {
                 import('@/app/actions/organization').then(({ saveStripeConnectAccount }) => {
-                  saveStripeConnectAccount(stripeAccountId, 'active').catch(e => {
+                  saveStripeConnectAccount(stripeAccountId, 'active').catch((e) => {
                     console.error('[onboarding] failed to save Stripe Connect account ID during status check', e);
                   });
                 });
@@ -1158,7 +1181,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           console.error('Error checking account status:', error);
         }
       };
-      
+
       checkAccountStatus();
     }
   }, [stripeAccountId, stripeClientSecret]);
@@ -1166,8 +1189,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   // Pre-check Stripe status when entering onboard step; skip iframe if already complete
   useEffect(() => {
     (async () => {
-      if (currentStep !== 'onboard') return;
-      if (!stripeAccountId) { setStripePrechecked(true); return; }
+      if (currentStep !== 'onboard') {
+        return;
+      }
+      if (!stripeAccountId) {
+        setStripePrechecked(true); return;
+      }
       try {
         const res = await fetch('/api/stripe/embedded-onboarding', {
           method: 'POST',
@@ -1205,9 +1232,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
   const handleStepClick = (stepId: string) => {
     const targetIndex = steps.findIndex(s => s.id === stepId);
-    if (targetIndex === -1) return;
+    if (targetIndex === -1) {
+      return;
+    }
     // Allow navigation freely until success; after success, disallow going below success index
-    if (targetIndex < minAllowedIndex) return;
+    if (targetIndex < minAllowedIndex) {
+      return;
+    }
     setCurrentStep(stepId);
   };
 
@@ -1260,10 +1291,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const goToPrevStep = () => {
     const currentIndex = steps.findIndex(step => step.id === currentStep);
     const prev = steps[currentIndex - 1];
-    if (!prev) return;
+    if (!prev) {
+      return;
+    }
     // Only enforce minAllowedIndex when we're at/after onboard or success lock
     const lockIndex = (currentStep === 'onboard' || currentStep === 'success') ? minAllowedIndex : 0;
-    if (currentIndex - 1 < lockIndex) return;
+    if (currentIndex - 1 < lockIndex) {
+      return;
+    }
     setCurrentStep(prev.id);
   };
 
@@ -1284,14 +1319,20 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       const orgResult = await saveOrgAction(fd);
-      if (!orgResult.success) throw new Error(orgResult.error);
+      if (!orgResult.success) {
+        throw new Error(orgResult.error);
+      }
 
       const { saveServices: saveServicesAction } = await import('@/app/actions/services');
       const result = await saveServicesAction(services);
-      if (!result.success) throw new Error(result.error);
+      if (!result.success) {
+        throw new Error(result.error);
+      }
 
       setSaveStatus('saved');
-      setTimeout(() => { setSaveStatus('idle'); void goToNextStep(); }, 600);
+      setTimeout(() => {
+        setSaveStatus('idle'); void goToNextStep();
+      }, 600);
     } catch (e) {
       console.error('Onboarding services save error:', e);
       setSaveStatus('error');
@@ -1307,13 +1348,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
   // Service management functions
   const openServiceForm = () => {
-    setServiceForm({ 
-      name: '', 
-      role: '', 
-      price: '', 
-      duration: '', 
-      details: '', 
-      reservationFee: ''
+    setServiceForm({
+      name: '',
+      role: '',
+      price: '',
+      duration: '',
+      details: '',
+      reservationFee: '',
     });
     setEditingServiceIndex(null);
     setShowServiceForm(true);
@@ -1331,21 +1372,21 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const saveService = async () => {
     try {
       setIsLoading(true);
-      
+
       // Update local state first
       let updatedServices: Service[];
       if (editingServiceIndex !== null) {
         // Update existing service
-        updatedServices = services.map((service, index) => 
-          index === editingServiceIndex ? serviceForm : service
+        updatedServices = services.map((service, index) =>
+          index === editingServiceIndex ? serviceForm : service,
         );
       } else {
         // Add new service
         updatedServices = [...services, serviceForm];
       }
-      
+
       setServices(updatedServices);
-      
+
       // Persist to database immediately
       // First ensure organization exists
       const formDataToSend = new FormData();
@@ -1360,26 +1401,26 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       await saveOrgAction(formDataToSend);
-      
+
       // Now save services to database
       const { saveServices: saveServicesAction } = await import('@/app/actions/services');
       const result = await saveServicesAction(updatedServices);
-      
+
       if (result.success) {
         console.log('Service saved successfully to database');
       } else {
         throw new Error(result.error);
       }
-      
+
       // Close the form
       setShowServiceForm(false);
-      setServiceForm({ 
-        name: '', 
-        role: '', 
-        price: '', 
-        duration: '', 
-        details: '', 
-        reservationFee: ''
+      setServiceForm({
+        name: '',
+        role: '',
+        price: '',
+        duration: '',
+        details: '',
+        reservationFee: '',
       });
       setEditingServiceIndex(null);
     } catch (error) {
@@ -1393,15 +1434,15 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const deleteService = async (index: number) => {
     try {
       setIsLoading(true);
-      
+
       // Update local state
       const updatedServices = services.filter((_, i) => i !== index);
       setServices(updatedServices);
-      
+
       // Persist to database immediately
       const { saveServices: saveServicesAction } = await import('@/app/actions/services');
       const result = await saveServicesAction(updatedServices);
-      
+
       if (result.success) {
         console.log('Service deleted successfully from database');
       } else {
@@ -1416,47 +1457,46 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   };
 
   const handleServiceFormChange = (field: keyof Service, value: string) => {
-    setServiceForm(prev => {
+    setServiceForm((prev) => {
       const updated = { ...prev, [field]: value };
-      
+
       // Auto-set reservation fee to price when price changes (if reservation fee is empty)
       if (field === 'price' && !updated.reservationFee) {
         updated.reservationFee = value;
       }
-      
+
       // Validation: Ensure reservation fee doesn't exceed service price
       if (field === 'reservationFee' && updated.price) {
-        const reservationFee = parseFloat(value) || 0;
-        const servicePrice = parseFloat(updated.price) || 0;
+        const reservationFee = Number.parseFloat(value) || 0;
+        const servicePrice = Number.parseFloat(updated.price) || 0;
         if (reservationFee > servicePrice) {
           updated.reservationFee = servicePrice.toString();
         }
       }
-      
+
       // Validation: Ensure reservation fee doesn't exceed service price when price changes
       if (field === 'price' && updated.reservationFee) {
-        const reservationFee = parseFloat(updated.reservationFee) || 0;
-        const servicePrice = parseFloat(value) || 0;
+        const reservationFee = Number.parseFloat(updated.reservationFee) || 0;
+        const servicePrice = Number.parseFloat(value) || 0;
         if (reservationFee > servicePrice) {
           updated.reservationFee = servicePrice.toString();
         }
       }
-      
+
       return updated;
     });
   };
 
-
   // Staff management functions
   const openStaffForm = () => {
-    setStaffForm({ 
-      name: '', 
-      role: '', 
-      workStart: '08:00', 
-      workEnd: '17:00', 
-      breakStart: '12:00', 
-      breakEnd: '13:00', 
-      available: true 
+    setStaffForm({
+      name: '',
+      role: '',
+      workStart: '08:00',
+      workEnd: '17:00',
+      breakStart: '12:00',
+      breakEnd: '13:00',
+      available: true,
     });
     setEditingStaffIndex(null);
     setShowStaffForm(true);
@@ -1475,8 +1515,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     try {
       if (editingStaffIndex !== null) {
         // Update existing staff
-        setStaff(prev => prev.map((member, index) => 
-          index === editingStaffIndex ? staffForm : member
+        setStaff(prev => prev.map((member, index) =>
+          index === editingStaffIndex ? staffForm : member,
         ));
       } else {
         // Add new staff
@@ -1484,13 +1524,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       }
 
       // Persist to database immediately
-      const updatedStaff = editingStaffIndex !== null 
+      const updatedStaff = editingStaffIndex !== null
         ? staff.map((member, index) => index === editingStaffIndex ? staffForm : member)
         : [...staff, staffForm];
 
       const { saveStaff: saveStaffAction } = await import('@/app/actions/staff');
       const result = await saveStaffAction(updatedStaff);
-      
+
       if (!result.success) {
         console.error('Error saving staff:', result.error);
         // Revert the local state change if save failed
@@ -1500,14 +1540,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       }
 
       setShowStaffForm(false);
-      setStaffForm({ 
-        name: '', 
-        role: '', 
-        workStart: '08:00', 
-        workEnd: '17:00', 
-        breakStart: '12:00', 
-        breakEnd: '13:00', 
-        available: true 
+      setStaffForm({
+        name: '',
+        role: '',
+        workStart: '08:00',
+        workEnd: '17:00',
+        breakStart: '12:00',
+        breakEnd: '13:00',
+        available: true,
       });
       setEditingStaffIndex(null);
     } catch (error) {
@@ -1542,13 +1582,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const saveHoliday = () => {
     if (editingHolidayIndex !== null) {
       // Update existing holiday
-      setHolidays(prev => prev.map((holiday, index) => 
-        index === editingHolidayIndex ? holidayForm : holiday
+      setHolidays(prev => prev.map((holiday, index) =>
+        index === editingHolidayIndex ? holidayForm : holiday,
       ));
     } else {
       // Add new holiday (check for duplicates first)
       const holidayKey = `${holidayForm.date}-${holidayForm.notes || ''}`;
-      setHolidays(prev => {
+      setHolidays((prev) => {
         const isDuplicate = prev.some(h => `${h.date}-${h.notes || ''}` === holidayKey);
         if (isDuplicate) {
           console.warn('Duplicate holiday detected, not adding:', holidayForm);
@@ -1589,8 +1629,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const saveLeaveForm = () => {
     if (editingLeaveIndex !== null) {
       // Update existing leave
-      setLeaves(prev => prev.map((leave, index) => 
-        index === editingLeaveIndex ? leaveForm : leave
+      setLeaves(prev => prev.map((leave, index) =>
+        index === editingLeaveIndex ? leaveForm : leave,
       ));
     } else {
       // Add new leave
@@ -1616,7 +1656,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       console.log('saveAvailability: Skipping due to concurrent save');
       return;
     }
-    
+
     console.log('saveAvailability: Starting save operation');
     try {
       setIsLoading(true);
@@ -1624,7 +1664,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
       // Save availability settings using new consolidated table
       const { saveAvailabilitySettingsAction } = await import('@/app/actions/availability-settings');
-      
+
       // Transform businessHours and bookingRules to match the form format
       const availabilityResult = await saveAvailabilitySettingsAction({
         businessHours: businessHours.map(h => ({
@@ -1655,10 +1695,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       // Still save holidays and staff to their separate tables (not part of availability_settings)
       const [
         { saveHolidays },
-        { saveStaff: saveStaffAction }
+        { saveStaff: saveStaffAction },
       ] = await Promise.all([
         import('@/app/actions/holidays'),
-        import('@/app/actions/staff')
+        import('@/app/actions/staff'),
       ]);
 
       await Promise.all([
@@ -1683,7 +1723,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     const newFAQ = {
       question: '',
       answer: '',
-      category: 'general'
+      category: 'general',
     };
     setCustomFAQs(prev => [...prev, newFAQ]);
   };
@@ -1691,7 +1731,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const toggleFAQ = (category: string) => {
     setExpandedFAQs(prev => ({
       ...prev,
-      [category]: !prev[category]
+      [category]: !prev[category],
     }));
   };
 
@@ -1700,15 +1740,15 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     if (isLoading || saveStatus === 'saving' || isSavingRef.current) {
       return;
     }
-    
+
     isSavingRef.current = true;
     try {
       setIsLoading(true);
       setSaveStatus('saving');
-      
+
       // Prepare answers for saving
       const answers: any[] = [];
-      
+
       // Add template-based answers
       faqTemplates.forEach((template: any) => {
         const answer = faqAnswers[template.id];
@@ -1716,9 +1756,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           answers.push({
             faqTemplateId: template.id,
             question: template.question,
-            answer: answer,
+            answer,
             category: template.category,
-            displayOrder: template.displayOrder
+            displayOrder: template.displayOrder,
           });
         }
       });
@@ -1731,14 +1771,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             question: faq.question,
             answer: faq.answer,
             category: faq.category || 'general',
-            displayOrder: 100 + index // Custom FAQs come after template FAQs
+            displayOrder: 100 + index, // Custom FAQs come after template FAQs
           });
         }
       });
-      
+
       const { saveFAQAnswers } = await import('@/app/actions/faqs');
       const result = await saveFAQAnswers(answers);
-      
+
       if (result.success) {
         setSaveStatus('saved');
         setTimeout(() => setSaveStatus('idle'), 2000);
@@ -1771,11 +1811,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     }
   };
 
-  if (isLoadingData) {
+  if (isBootstrapping || isLoadingData) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center p-6">
+      <div className="flex min-h-screen items-center justify-center bg-background p-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin" aria-hidden="true" />
+          <div className="size-10 animate-spin rounded-full border-4 border-primary border-t-transparent" aria-hidden="true" />
           <div className="space-y-1">
             <p className="text-sm font-medium text-foreground">Loading your setup</p>
             <p className="text-xs text-muted-foreground">Please wait while we fetch your latest onboarding data.</p>
@@ -1788,8 +1828,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   return (
     <div className="grid min-h-screen grid-cols-1 lg:grid-cols-[260px_1fr]">
       {/* Sidebar */}
-      <aside className="bg-card border-b lg:border-b-0 lg:border-r border-border p-6 lg:sticky lg:top-0 lg:h-screen">
-        <h2 className="text-base font-semibold mb-4 text-card-foreground">Organization Setup</h2>
+      <aside className="border-b border-border bg-card p-6 lg:sticky lg:top-0 lg:h-screen lg:border-b-0 lg:border-r">
+        <h2 className="mb-4 text-base font-semibold text-card-foreground">Organization Setup</h2>
         <nav className="flex flex-col gap-1" aria-label="Onboarding steps">
           {steps.map((step, idx) => {
             const currentIndex = steps.findIndex(s => s.id === currentStep);
@@ -1803,9 +1843,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 aria-disabled={isDisabled}
                 className={`step-item flex items-center gap-2 rounded-md px-3 py-2 text-left transition-colors ${
                   isActive ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
-                } ${isDisabled ? 'opacity-50 cursor-not-allowed hover:bg-transparent hover:text-muted-foreground' : ''}`}
+                } ${isDisabled ? 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground' : ''}`}
                 onClick={() => {
-                  if (!isDisabled) handleStepClick(step.id);
+                  if (!isDisabled) {
+                    handleStepClick(step.id);
+                  }
                 }}
               >
                 {step.label}
@@ -1816,7 +1858,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       </aside>
 
       {/* Main Content */}
-      <main className="p-6 md:p-10 overflow-y-auto">
+      <main className="overflow-y-auto p-6 md:p-10">
         {/* Profile Section (kept mounted) */}
         <section className={`content max-w-4xl ${currentStep === 'profile' ? '' : 'hidden'}`}>
           <ProfileForm
@@ -1860,9 +1902,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 fd.append('country', data.country || 'GB');
                 const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                 const result = await saveOrgAction(fd);
-                if (!result.success) throw new Error(result.error);
+                if (!result.success) {
+                  throw new Error(result.error);
+                }
                 setSaveStatus('saved');
-                setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
+                setTimeout(() => {
+                  setSaveStatus('idle'); goToNextStep();
+                }, 600);
               } catch (e) {
                 console.error('Onboarding profile save error:', e);
                 setSaveStatus('error');
@@ -1873,10 +1919,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           />
           {/* Bottom controls for Profile Step (outside white card) */}
           <div className="mt-6 flex items-center gap-3">
-            <button 
+            <button
               onClick={saveOrganization}
               disabled={isLoading}
-              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+              className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
             >
               {isLoading ? 'Saving...' : 'Save & Continue'}
             </button>
@@ -1897,7 +1943,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             })()}
             <header className="mb-6">
               <h1 className="text-xl font-semibold text-foreground">Step 1: Tell Us About Your Business</h1>
-              <p className="text-muted-foreground mt-1">Help us understand your business so we can set up the right features for you.</p>
+              <p className="mt-1 text-muted-foreground">Help us understand your business so we can set up the right features for you.</p>
               {saveStatus === 'saving' && (
                 <div className="mt-2 text-sm text-blue-600">💾 Saving...</div>
               )}
@@ -1909,31 +1955,31 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               )}
             </header>
 
-            <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+            <div className="rounded-lg border border-border bg-card p-6 md:p-8">
               <div className="grid gap-5">
                 {/* Business Type Selection */}
                 <div>
-                  <label className="block text-sm font-medium text-card-foreground mb-3">What best describes you?</label>
+                  <label className="mb-3 block text-sm font-medium text-card-foreground">What best describes you?</label>
                   <div className="space-y-3">
-                    <label className="flex items-center space-x-3 cursor-pointer">
+                    <label className="flex cursor-pointer items-center space-x-3">
                       <input
                         type="radio"
                         name="businessType"
                         value="individual"
                         checked={formData.businessType === 'individual'}
-                        onChange={(e) => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
-                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                        onChange={e => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
+                        className="size-4 border-gray-300 text-primary focus:ring-primary"
                       />
                       <span className="text-sm text-card-foreground">Individual/Sole Trader</span>
                     </label>
-                    <label className="flex items-center space-x-3 cursor-pointer">
+                    <label className="flex cursor-pointer items-center space-x-3">
                       <input
                         type="radio"
                         name="businessType"
                         value="company"
                         checked={formData.businessType === 'company'}
-                        onChange={(e) => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
-                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                        onChange={e => handleInputChange('businessType', e.target.value as 'individual' | 'company')}
+                        className="size-4 border-gray-300 text-primary focus:ring-primary"
                       />
                       <span className="text-sm text-card-foreground">Company/Business</span>
                     </label>
@@ -1941,50 +1987,52 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 </div>
 
                 {/* Business/Individual Name */}
-                {formData.businessType === 'individual' ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label htmlFor="firstName" className="block text-sm font-medium text-card-foreground">First Name</label>
-                      <input
-                        id="firstName"
-                        type="text"
-                        placeholder="e.g. John"
-                        value={formData.firstName || ''}
-                        onChange={(e) => handleInputChange('firstName', e.target.value)}
-                        className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="lastName" className="block text-sm font-medium text-card-foreground">Last Name</label>
-                      <input
-                        id="lastName"
-                        type="text"
-                        placeholder="e.g. Smith"
-                        value={formData.lastName || ''}
-                        onChange={(e) => handleInputChange('lastName', e.target.value)}
-                        className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <label htmlFor="bizName" className="block text-sm font-medium text-card-foreground">Business Name</label>
-                    <input
-                      id="bizName"
-                      type="text"
-                      placeholder="e.g. Glow & Go Hair Studio"
-                      value={formData.businessName}
-                      onChange={(e) => handleInputChange('businessName', e.target.value)}
-                      className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                    />
-                  </div>
-                )}
+                {formData.businessType === 'individual'
+                  ? (
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                        <div>
+                          <label htmlFor="firstName" className="block text-sm font-medium text-card-foreground">First Name</label>
+                          <input
+                            id="firstName"
+                            type="text"
+                            placeholder="e.g. John"
+                            value={formData.firstName || ''}
+                            onChange={e => handleInputChange('firstName', e.target.value)}
+                            className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="lastName" className="block text-sm font-medium text-card-foreground">Last Name</label>
+                          <input
+                            id="lastName"
+                            type="text"
+                            placeholder="e.g. Smith"
+                            value={formData.lastName || ''}
+                            onChange={e => handleInputChange('lastName', e.target.value)}
+                            className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                          />
+                        </div>
+                      </div>
+                    )
+                  : (
+                      <div>
+                        <label htmlFor="bizName" className="block text-sm font-medium text-card-foreground">Business Name</label>
+                        <input
+                          id="bizName"
+                          type="text"
+                          placeholder="e.g. Glow & Go Hair Studio"
+                          value={formData.businessName}
+                          onChange={e => handleInputChange('businessName', e.target.value)}
+                          className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                        />
+                      </div>
+                    )}
                 <div>
                   <label htmlFor="bizCategory" className="block text-sm font-medium text-card-foreground">Service Category</label>
                   <select
                     id="bizCategory"
                     value={formData.businessCategory}
-                    onChange={(e) => handleInputChange('businessCategory', e.target.value)}
+                    onChange={e => handleInputChange('businessCategory', e.target.value)}
                     className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <option value="">Select Category</option>
@@ -2006,7 +2054,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     type="text"
                     placeholder="+44 7123 456 789"
                     value={formData.businessPhone}
-                    onChange={(e) => handleInputChange('businessPhone', e.target.value)}
+                    onChange={e => handleInputChange('businessPhone', e.target.value)}
                     className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                   />
                 </div>
@@ -2017,7 +2065,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     rows={4}
                     placeholder="e.g. ABC Clinic is a primary healthcare provider focused on general medicine, pediatrics, and preventive care. We serve families in the local community with comprehensive medical services."
                     value={formData.businessAbout}
-                    onChange={(e) => handleInputChange('businessAbout', e.target.value)}
+                    onChange={e => handleInputChange('businessAbout', e.target.value)}
                     className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                   />
                   <p className="mt-1 text-xs text-muted-foreground">
@@ -2032,14 +2080,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <button
                 onClick={goToPrevStep}
                 disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
-                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Previous
               </button>
-              <button 
+              <button
                 onClick={saveOrganization}
                 disabled={isLoading}
-                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
               >
                 {isLoading ? 'Saving...' : 'Save & Continue'}
               </button>
@@ -2079,7 +2127,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     console.log('[RoomTypeForm onSubmit] Sending businessCategory to server:', fd.get('businessCategory'));
                     const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                     const orgResult = await saveOrgAction(fd);
-                    if (!orgResult.success) throw new Error(orgResult.error);
+                    if (!orgResult.success) {
+                      throw new Error(orgResult.error);
+                    }
                     const { saveRoomTypes: saveRoomTypesAction } = await import('@/app/actions/room-types');
                     const { saveRoomExtras: saveRoomExtrasAction } = await import('@/app/actions/room-extras');
                     // Ensure currency is derived from country for each room
@@ -2090,12 +2140,18 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       currency: r.currency || orgCurrency,
                     }));
                     const roomsResult = await saveRoomTypesAction(roomsWithCurrency);
-                    if (!roomsResult.success) throw new Error(roomsResult.error || 'Failed to save room types');
+                    if (!roomsResult.success) {
+                      throw new Error(roomsResult.error || 'Failed to save room types');
+                    }
                     const extrasPayload = mapRoomExtrasForSave(roomExtras);
                     const extrasResult = await saveRoomExtrasAction(extrasPayload);
-                    if (!extrasResult.success) throw new Error(extrasResult.error || 'Failed to save room extras');
+                    if (!extrasResult.success) {
+                      throw new Error(extrasResult.error || 'Failed to save room extras');
+                    }
                     setSaveStatus('saved');
-                    setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
+                    setTimeout(() => {
+                      setSaveStatus('idle'); goToNextStep();
+                    }, 600);
                   } catch (e) {
                     console.error('Onboarding room types save error:', e);
                     setSaveStatus('error');
@@ -2117,7 +2173,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 <button
                   onClick={goToPrevStep}
                   disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
-                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Previous
                 </button>
@@ -2137,7 +2193,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       fd.append('country', formData.country || 'GB');
                       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                       const orgResult = await saveOrgAction(fd);
-                      if (!orgResult.success) throw new Error(orgResult.error);
+                      if (!orgResult.success) {
+                        throw new Error(orgResult.error);
+                      }
                       const { saveRoomTypes: saveRoomTypesAction } = await import('@/app/actions/room-types');
                       const { saveRoomExtras: saveRoomExtrasAction } = await import('@/app/actions/room-extras');
                       const { getCurrencyFromCountry } = await import('@/utils/currency');
@@ -2147,12 +2205,18 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                         currency: r.currency || orgCurrency,
                       }));
                       const roomsResult = await saveRoomTypesAction(roomsWithCurrency);
-                      if (!roomsResult.success) throw new Error(roomsResult.error || 'Failed to save room types');
+                      if (!roomsResult.success) {
+                        throw new Error(roomsResult.error || 'Failed to save room types');
+                      }
                       const extrasPayload = mapRoomExtrasForSave(roomExtras);
                       const extrasResult = await saveRoomExtrasAction(extrasPayload);
-                      if (!extrasResult.success) throw new Error(extrasResult.error || 'Failed to save room extras');
+                      if (!extrasResult.success) {
+                        throw new Error(extrasResult.error || 'Failed to save room extras');
+                      }
                       setSaveStatus('saved');
-                      setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
+                      setTimeout(() => {
+                        setSaveStatus('idle'); goToNextStep();
+                      }, 600);
                     } catch (e) {
                       console.error('Onboarding room types save error:', e);
                       setSaveStatus('error');
@@ -2161,7 +2225,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     }
                   }}
                   disabled={isLoading}
-                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
                 >
                   {isLoading ? 'Saving...' : 'Save & Continue'}
                 </button>
@@ -2194,12 +2258,18 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     fd.append('country', formData.country || 'GB');
                     const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                     const orgResult = await saveOrgAction(fd);
-                    if (!orgResult.success) throw new Error(orgResult.error);
+                    if (!orgResult.success) {
+                      throw new Error(orgResult.error);
+                    }
                     const { saveServices: saveServicesAction } = await import('@/app/actions/services');
                     const result = await saveServicesAction(services);
-                    if (!result.success) throw new Error(result.error);
+                    if (!result.success) {
+                      throw new Error(result.error);
+                    }
                     setSaveStatus('saved');
-                    setTimeout(() => { setSaveStatus('idle'); goToNextStep(); }, 600);
+                    setTimeout(() => {
+                      setSaveStatus('idle'); goToNextStep();
+                    }, 600);
                   } catch (e) {
                     console.error('Onboarding services save error:', e);
                     setSaveStatus('error');
@@ -2213,14 +2283,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 <button
                   onClick={goToPrevStep}
                   disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
-                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Previous
                 </button>
                 <button
                   onClick={saveServicesAndContinue}
                   disabled={isLoading}
-                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
                 >
                   {isLoading ? 'Saving...' : 'Save & Continue'}
                 </button>
@@ -2239,22 +2309,22 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           <section className="content max-w-5xl">
             <header className="mb-6">
               <h1 className="text-xl font-semibold text-foreground">Step 2: Add Your Services</h1>
-              <p className="text-muted-foreground mt-1">List services you offer with pricing and estimated duration.</p>
+              <p className="mt-1 text-muted-foreground">List services you offer with pricing and estimated duration.</p>
             </header>
 
-            <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+            <div className="rounded-lg border border-border bg-card p-6 md:p-8">
               {/* Services Table with Inline Editing */}
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted">
                     <tr className="border-b border-border">
-                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Service</th>
-                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Role</th>
-                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Price</th>
-                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Duration (mins)</th>
-                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Payment</th>
-                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Details</th>
-                      <th className="text-left font-medium px-3 py-2 text-muted-foreground">Actions</th>
+                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">Service</th>
+                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">Role</th>
+                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">Price</th>
+                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">Duration (mins)</th>
+                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">Payment</th>
+                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">Details</th>
+                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
@@ -2267,7 +2337,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                           {service.role || 'Role'}
                         </td>
                         <td className="px-3 py-2 text-card-foreground">
-                          {service.price ? formatPrice(parseFloat(service.price) * 100, getCurrencyFromCountry(formData.country)) : 'Price'}
+                          {service.price ? formatPrice(Number.parseFloat(service.price) * 100, getCurrencyFromCountry(formData.country)) : 'Price'}
                         </td>
                         <td className="px-3 py-2 text-card-foreground">
                           {service.duration ? `${service.duration} mins` : 'Duration'}
@@ -2276,20 +2346,26 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                           <div className="flex flex-col gap-1">
                             {(() => {
                               const currency = getCurrencyFromCountry(formData.country);
-                              const price = parseFloat(service.price || '0');
-                              const reserve = parseFloat(service.reservationFee || '0');
+                              const price = Number.parseFloat(service.price || '0');
+                              const reserve = Number.parseFloat(service.reservationFee || '0');
                               const balance = price - reserve;
                               return (
                                 <>
                                   <div className="text-sm font-medium">
-                                    Total: {formatPrice(price * 100, currency)}
+                                    Total:
+                                    {' '}
+                                    {formatPrice(price * 100, currency)}
                                   </div>
                                   <div className="text-xs text-muted-foreground">
-                                    Reserve: {formatPrice(reserve * 100, currency)}
+                                    Reserve:
+                                    {' '}
+                                    {formatPrice(reserve * 100, currency)}
                                   </div>
                                   {reserve < price && (
                                     <div className="text-xs text-muted-foreground">
-                                      Balance: {formatPrice(balance * 100, currency)}
+                                      Balance:
+                                      {' '}
+                                      {formatPrice(balance * 100, currency)}
                                     </div>
                                   )}
                                 </>
@@ -2304,13 +2380,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                           <div className="flex gap-2">
                             <button
                               onClick={() => editService(index)}
-                              className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50"
+                              className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800"
                             >
                               Edit
                             </button>
                             <button
                               onClick={() => deleteService(index)}
-                              className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50"
+                              className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800"
                             >
                               Delete
                             </button>
@@ -2324,63 +2400,63 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
               {/* Add Service Form Modal */}
               {showServiceForm && (
-                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-                  <div className="bg-background rounded-lg border border-border p-6 w-full max-w-md mx-4">
-                    <h3 className="text-lg font-semibold mb-4">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+                  <div className="mx-4 w-full max-w-md rounded-lg border border-border bg-background p-6">
+                    <h3 className="mb-4 text-lg font-semibold">
                       {editingServiceIndex !== null ? 'Edit Service' : 'Add New Service'}
                     </h3>
-                    
+
                     <div className="space-y-4">
                       <div>
-                        <label className="block text-sm font-medium mb-1">Service Name</label>
+                        <label className="mb-1 block text-sm font-medium">Service Name</label>
                         <input
                           type="text"
                           value={serviceForm.name}
-                          onChange={(e) => handleServiceFormChange('name', e.target.value)}
-                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          onChange={e => handleServiceFormChange('name', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2"
                           placeholder="Enter service name"
                         />
                       </div>
-                      
+
                       <div>
-                        <label className="block text-sm font-medium mb-1">Role</label>
+                        <label className="mb-1 block text-sm font-medium">Role</label>
                         <input
                           type="text"
                           value={serviceForm.role}
-                          onChange={(e) => handleServiceFormChange('role', e.target.value)}
-                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          onChange={e => handleServiceFormChange('role', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2"
                           placeholder="Enter role"
                         />
                       </div>
-                      
+
                       <div>
-                        <label className="block text-sm font-medium mb-1">Price</label>
+                        <label className="mb-1 block text-sm font-medium">Price</label>
                         <input
                           type="number"
                           value={serviceForm.price}
-                          onChange={(e) => handleServiceFormChange('price', e.target.value)}
-                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          onChange={e => handleServiceFormChange('price', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2"
                           placeholder="Enter price"
                         />
                       </div>
-                      
+
                       <div>
-                        <label className="block text-sm font-medium mb-1">Duration (minutes)</label>
+                        <label className="mb-1 block text-sm font-medium">Duration (minutes)</label>
                         <input
                           type="number"
                           value={serviceForm.duration}
-                          onChange={(e) => handleServiceFormChange('duration', e.target.value)}
-                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          onChange={e => handleServiceFormChange('duration', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2"
                           placeholder="Enter duration"
                         />
                       </div>
-                      
+
                       <div>
-                        <label className="block text-sm font-medium mb-1">Details</label>
+                        <label className="mb-1 block text-sm font-medium">Details</label>
                         <textarea
                           value={serviceForm.details}
-                          onChange={(e) => handleServiceFormChange('details', e.target.value)}
-                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          onChange={e => handleServiceFormChange('details', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2"
                           placeholder="Enter details"
                           rows={3}
                         />
@@ -2389,11 +2465,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
                     {/* Payment Configuration Section */}
                     <div className="border-t pt-4">
-                      <h4 className="text-sm font-medium mb-3 text-card-foreground">Payment Configuration</h4>
-                      
+                      <h4 className="mb-3 text-sm font-medium text-card-foreground">Payment Configuration</h4>
+
                       <div className="space-y-4">
                         <div>
-                          <label className="block text-sm font-medium mb-1 text-card-foreground">Reservation Fee</label>
+                          <label className="mb-1 block text-sm font-medium text-card-foreground">Reservation Fee</label>
                           <div className="flex items-center gap-2">
                             <span className="text-sm text-muted-foreground">{getCurrencySymbol(getCurrencyFromCountry(formData.country))}</span>
                             <input
@@ -2401,17 +2477,17 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                               min="0"
                               step="0.01"
                               value={serviceForm.reservationFee || ''}
-                              onChange={(e) => handleServiceFormChange('reservationFee', e.target.value)}
-                              className="w-32 px-3 py-2 border border-input rounded-md bg-background"
+                              onChange={e => handleServiceFormChange('reservationFee', e.target.value)}
+                              className="w-32 rounded-md border border-input bg-background px-3 py-2"
                               placeholder="0.00"
                             />
                             <span className="text-sm text-muted-foreground">to secure booking</span>
                           </div>
-                          <p className="text-xs text-muted-foreground mt-1">
+                          <p className="mt-1 text-xs text-muted-foreground">
                             {(() => {
                               const currency = getCurrencyFromCountry(formData.country);
-                              const price = parseFloat(serviceForm.price || '0');
-                              const reserve = parseFloat(serviceForm.reservationFee || '0');
+                              const price = Number.parseFloat(serviceForm.price || '0');
+                              const reserve = Number.parseFloat(serviceForm.reservationFee || '0');
                               const balance = price - reserve;
                               return `Customer pays ${formatPrice(reserve * 100, currency)} reservation fee, remaining ${formatPrice(balance * 100, currency)} due on service day`;
                             })()}
@@ -2419,19 +2495,19 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                         </div>
                       </div>
                     </div>
-                    
-                    <div className="flex gap-3 mt-6">
+
+                    <div className="mt-6 flex gap-3">
                       <button
                         onClick={saveService}
                         disabled={isLoading}
-                        className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {isLoading ? 'Saving...' : (editingServiceIndex !== null ? 'Update Service' : 'Add Service')}
                       </button>
                       <button
                         onClick={() => setShowServiceForm(false)}
                         disabled={isLoading}
-                        className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         Cancel
                       </button>
@@ -2443,7 +2519,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <div className="mt-6 flex gap-3">
                 <button
                   onClick={openServiceForm}
-                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
                 >
                   Add Service
                 </button>
@@ -2458,81 +2534,87 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         <section className={`content max-w-6xl ${currentStep === 'availability' ? '' : 'hidden'}`}>
           {formData.businessCategory === 'Hospitality & Accommodation' ? (
             <>
-            <HotelAvailabilityForm
-              mode="onboarding"
-              initial={hotelAvailability || undefined}
-              onRegisterSubmit={registerHotelSave}
-              onSubmit={async (payload: any) => {
-                try {
-                  setIsLoading(true);
-                  setSaveStatus('saving');
-                  console.log('[HotelAvailabilityForm onSubmit] formData.businessCategory:', formData.businessCategory);
-                  const fd = new FormData();
-                  fd.append('businessType', formData.businessType);
-                  fd.append('businessName', formData.businessName);
-                  fd.append('firstName', formData.firstName || '');
-                  fd.append('lastName', formData.lastName || '');
-                  fd.append('businessCategory', formData.businessCategory || '');
-                  fd.append('businessPhone', formData.businessPhone || '');
-                  fd.append('businessAbout', formData.businessAbout || '');
-                  fd.append('country', formData.country || 'GB');
-                  console.log('[HotelAvailabilityForm onSubmit] Sending businessCategory to server:', fd.get('businessCategory'));
-                  const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
-                  const orgResult = await saveOrgAction(fd);
-                  if (!orgResult.success) throw new Error(orgResult.error);
-                  
-                  // Save hotel availability using new consolidated availability_settings table
-                  const { saveHotelAvailabilityAction } = await import('@/app/actions/availability-settings');
-                  const result = await saveHotelAvailabilityAction({
-                    checkInTime: payload.check_in_time,
-                    checkOutTime: payload.check_out_time,
-                    bookingLimits: {
-                      earliestBookingHours: payload.booking_limits.earliest_booking_hours,
-                      latestBookingDays: payload.booking_limits.latest_booking_days,
-                    },
-                    blackoutDates: payload.blackout_dates.map((bd: any) => ({
-                      dateFrom: bd.date_from,
-                      dateTo: bd.date_to || null,
-                      notes: bd.notes,
-                    })),
-                    cancellationPolicy: {
-                      refundType: payload.cancellation_policy.refund_type,
-                      cancelBeforeHours: payload.cancellation_policy.cancel_before_hours,
-                      refundPercent: payload.cancellation_policy.refund_percent,
-                    },
-                    reschedulingPolicy: {
-                      type: payload.rescheduling_policy.type,
-                      rescheduleBeforeHours: payload.rescheduling_policy.reschedule_before_hours,
-                    },
-                  });
-                  if (!result.success) throw new Error(result.error || 'Failed to save hotel availability');
-                  setSaveStatus('saved');
-                  setTimeout(() => { setSaveStatus('idle'); void goToNextStep(); }, 600);
-                } catch (e) {
-                  console.error('Onboarding hotel availability save error:', e);
-                  setSaveStatus('error');
-                } finally {
-                  setIsLoading(false);
-                }
-              }}
-            />
-            {/* Bottom controls for Availability Step (hospitality) */}
-            <div className="mt-6 flex items-center gap-3">
-              <button
-                onClick={goToPrevStep}
-                disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
-                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                Previous
-              </button>
-              <button
-                onClick={() => triggerHotelSave?.()}
-                disabled={isLoading}
-                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
-              >
-                {isLoading ? 'Saving...' : 'Save & Continue'}
-              </button>
-            </div>
+              <HotelAvailabilityForm
+                mode="onboarding"
+                initial={hotelAvailability || undefined}
+                onRegisterSubmit={registerHotelSave}
+                onSubmit={async (payload: any) => {
+                  try {
+                    setIsLoading(true);
+                    setSaveStatus('saving');
+                    console.log('[HotelAvailabilityForm onSubmit] formData.businessCategory:', formData.businessCategory);
+                    const fd = new FormData();
+                    fd.append('businessType', formData.businessType);
+                    fd.append('businessName', formData.businessName);
+                    fd.append('firstName', formData.firstName || '');
+                    fd.append('lastName', formData.lastName || '');
+                    fd.append('businessCategory', formData.businessCategory || '');
+                    fd.append('businessPhone', formData.businessPhone || '');
+                    fd.append('businessAbout', formData.businessAbout || '');
+                    fd.append('country', formData.country || 'GB');
+                    console.log('[HotelAvailabilityForm onSubmit] Sending businessCategory to server:', fd.get('businessCategory'));
+                    const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
+                    const orgResult = await saveOrgAction(fd);
+                    if (!orgResult.success) {
+                      throw new Error(orgResult.error);
+                    }
+
+                    // Save hotel availability using new consolidated availability_settings table
+                    const { saveHotelAvailabilityAction } = await import('@/app/actions/availability-settings');
+                    const result = await saveHotelAvailabilityAction({
+                      checkInTime: payload.check_in_time,
+                      checkOutTime: payload.check_out_time,
+                      bookingLimits: {
+                        earliestBookingHours: payload.booking_limits.earliest_booking_hours,
+                        latestBookingDays: payload.booking_limits.latest_booking_days,
+                      },
+                      blackoutDates: payload.blackout_dates.map((bd: any) => ({
+                        dateFrom: bd.date_from,
+                        dateTo: bd.date_to || null,
+                        notes: bd.notes,
+                      })),
+                      cancellationPolicy: {
+                        refundType: payload.cancellation_policy.refund_type,
+                        cancelBeforeHours: payload.cancellation_policy.cancel_before_hours,
+                        refundPercent: payload.cancellation_policy.refund_percent,
+                      },
+                      reschedulingPolicy: {
+                        type: payload.rescheduling_policy.type,
+                        rescheduleBeforeHours: payload.rescheduling_policy.reschedule_before_hours,
+                      },
+                    });
+                    if (!result.success) {
+                      throw new Error(result.error || 'Failed to save hotel availability');
+                    }
+                    setSaveStatus('saved');
+                    setTimeout(() => {
+                      setSaveStatus('idle'); void goToNextStep();
+                    }, 600);
+                  } catch (e) {
+                    console.error('Onboarding hotel availability save error:', e);
+                    setSaveStatus('error');
+                  } finally {
+                    setIsLoading(false);
+                  }
+                }}
+              />
+              {/* Bottom controls for Availability Step (hospitality) */}
+              <div className="mt-6 flex items-center gap-3">
+                <button
+                  onClick={goToPrevStep}
+                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Previous
+                </button>
+                <button
+                  onClick={() => triggerHotelSave?.()}
+                  disabled={isLoading}
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+                >
+                  {isLoading ? 'Saving...' : 'Save & Continue'}
+                </button>
+              </div>
             </>
           ) : (
             <>
@@ -2556,8 +2638,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     console.log('[GeneralAvailabilityForm onSubmit] Sending businessCategory to server:', fd.get('businessCategory'));
                     const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                     const orgResult = await saveOrgAction(fd);
-                    if (!orgResult.success) throw new Error(orgResult.error);
-                    
+                    if (!orgResult.success) {
+                      throw new Error(orgResult.error);
+                    }
+
                     // Save availability settings using new consolidated table
                     const { saveAvailabilitySettingsAction } = await import('@/app/actions/availability-settings');
                     const availabilityResult = await saveAvailabilitySettingsAction({
@@ -2573,19 +2657,21 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     // Still save holidays and staff to their separate tables (not part of availability_settings)
                     const [
                       { saveHolidays },
-                      { saveStaff }
+                      { saveStaff },
                     ] = await Promise.all([
                       import('@/app/actions/holidays'),
-                      import('@/app/actions/staff')
+                      import('@/app/actions/staff'),
                     ]);
 
                     await Promise.all([
                       saveHolidays(payload.holidays),
                       saveStaff(payload.staff),
                     ]);
-                    
+
                     setSaveStatus('saved');
-                    setTimeout(() => { setSaveStatus('idle'); void goToNextStep(); }, 600);
+                    setTimeout(() => {
+                      setSaveStatus('idle'); void goToNextStep();
+                    }, 600);
                   } catch (error: any) {
                     console.error('Error saving general availability:', error);
                     setSaveStatus('error');
@@ -2600,14 +2686,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 <button
                   onClick={goToPrevStep}
                   disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
-                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Previous
                 </button>
                 <button
                   onClick={() => triggerGeneralAvailabilitySave?.()}
                   disabled={isLoading}
-                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
                 >
                   {isLoading ? 'Saving...' : 'Save & Continue'}
                 </button>
@@ -2626,20 +2712,20 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           <section className="content max-w-6xl">
             <header className="mb-6">
               <h1 className="text-xl font-semibold">Step 3: Configure Availability & Booking Rules</h1>
-              <p className="text-muted-foreground mt-1">Set business hours, booking limits, holidays, staff schedules, and leaves.</p>
+              <p className="mt-1 text-muted-foreground">Set business hours, booking limits, holidays, staff schedules, and leaves.</p>
             </header>
 
             {/* Business Hours */}
-            <div className="bg-card rounded-lg border border-border p-6 md:p-8 mb-6">
-              <h3 className="text-base font-semibold mb-4 text-card-foreground">Business Hours</h3>
+            <div className="mb-6 rounded-lg border border-border bg-card p-6 md:p-8">
+              <h3 className="mb-4 text-base font-semibold text-card-foreground">Business Hours</h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted text-muted-foreground">
                     <tr className="border-b border-border">
-                      <th className="text-left font-medium px-3 py-2">Day</th>
-                      <th className="text-left font-medium px-3 py-2">Open</th>
-                      <th className="text-left font-medium px-3 py-2">Start</th>
-                      <th className="text-left font-medium px-3 py-2">End</th>
+                      <th className="px-3 py-2 text-left font-medium">Day</th>
+                      <th className="px-3 py-2 text-left font-medium">Open</th>
+                      <th className="px-3 py-2 text-left font-medium">Start</th>
+                      <th className="px-3 py-2 text-left font-medium">End</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
@@ -2647,89 +2733,93 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       console.log('Rendering business hours:', { isLoadingData, businessHoursLength: businessHours.length, businessHours });
                       return null;
                     })()}
-                    {isLoadingData ? (
-                      <tr>
-                        <td colSpan={4} className="px-3 py-2 text-center text-muted-foreground">
-                          Loading business hours...
-                        </td>
-                      </tr>
-                    ) : businessHours.length > 0 ? (
-                      businessHours.map((hours, index) => (
-                        <tr key={hours.dayOfWeek}>
-                          <td className="px-3 py-2">{['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][hours.dayOfWeek]}</td>
-                          <td className="px-3 py-2">
-                            <input 
-                              type="checkbox" 
-                              checked={hours.isOpen} 
-                              onChange={(e) => {
-                                const updatedHours = [...businessHours];
-                                if (updatedHours[index]) {
-                                  updatedHours[index].isOpen = e.target.checked;
-                                  setBusinessHours(updatedHours);
-                                }
-                              }}
-                              className="h-4 w-4" 
-                            />
-                          </td>
-                          <td className="px-3 py-2">
-                            <input 
-                              type="time" 
-                              value={hours.startTime || ''} 
-                              onChange={(e) => {
-                                const updatedHours = [...businessHours];
-                                if (updatedHours[index]) {
-                                  updatedHours[index].startTime = e.target.value;
-                                  setBusinessHours(updatedHours);
-                                }
-                              }}
-                              className="rounded-lg border border-slate-300 px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500" 
-                            />
-                          </td>
-                          <td className="px-3 py-2">
-                            <input 
-                              type="time" 
-                              value={hours.endTime || ''} 
-                              onChange={(e) => {
-                                const updatedHours = [...businessHours];
-                                if (updatedHours[index]) {
-                                  updatedHours[index].endTime = e.target.value;
-                                  setBusinessHours(updatedHours);
-                                }
-                              }}
-                              className="rounded-lg border border-slate-300 px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500" 
-                            />
-                          </td>
-                        </tr>
-                      ))
-                    ) : (
-                      <tr>
-                        <td colSpan={4} className="px-3 py-2 text-center text-muted-foreground">
-                          No business hours configured
-                        </td>
-                      </tr>
-                    )}
+                    {isLoadingData
+                      ? (
+                          <tr>
+                            <td colSpan={4} className="px-3 py-2 text-center text-muted-foreground">
+                              Loading business hours...
+                            </td>
+                          </tr>
+                        )
+                      : businessHours.length > 0
+                        ? (
+                            businessHours.map((hours, index) => (
+                              <tr key={hours.dayOfWeek}>
+                                <td className="px-3 py-2">{['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][hours.dayOfWeek]}</td>
+                                <td className="px-3 py-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={hours.isOpen}
+                                    onChange={(e) => {
+                                      const updatedHours = [...businessHours];
+                                      if (updatedHours[index]) {
+                                        updatedHours[index].isOpen = e.target.checked;
+                                        setBusinessHours(updatedHours);
+                                      }
+                                    }}
+                                    className="size-4"
+                                  />
+                                </td>
+                                <td className="px-3 py-2">
+                                  <input
+                                    type="time"
+                                    value={hours.startTime || ''}
+                                    onChange={(e) => {
+                                      const updatedHours = [...businessHours];
+                                      if (updatedHours[index]) {
+                                        updatedHours[index].startTime = e.target.value;
+                                        setBusinessHours(updatedHours);
+                                      }
+                                    }}
+                                    className="rounded-lg border border-slate-300 px-2 py-1 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                  />
+                                </td>
+                                <td className="px-3 py-2">
+                                  <input
+                                    type="time"
+                                    value={hours.endTime || ''}
+                                    onChange={(e) => {
+                                      const updatedHours = [...businessHours];
+                                      if (updatedHours[index]) {
+                                        updatedHours[index].endTime = e.target.value;
+                                        setBusinessHours(updatedHours);
+                                      }
+                                    }}
+                                    className="rounded-lg border border-slate-300 px-2 py-1 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                  />
+                                </td>
+                              </tr>
+                            ))
+                          )
+                        : (
+                            <tr>
+                              <td colSpan={4} className="px-3 py-2 text-center text-muted-foreground">
+                                No business hours configured
+                              </td>
+                            </tr>
+                          )}
                   </tbody>
                 </table>
-            </div>
+              </div>
             </div>
 
             {/* Booking Limits */}
-            <div className="bg-card rounded-lg border border-border p-6 md:p-8 mb-6">
-              <h3 className="text-base font-semibold mb-4 text-card-foreground">Booking Limits</h3>
-              <div className="grid md:grid-cols-2 gap-5">
+            <div className="mb-6 rounded-lg border border-border bg-card p-6 md:p-8">
+              <h3 className="mb-4 text-base font-semibold text-card-foreground">Booking Limits</h3>
+              <div className="grid gap-5 md:grid-cols-2">
                 <div>
                   <label className="block text-sm font-medium text-card-foreground">Earliest booking allowed</label>
                   <div className="mt-2 flex items-center gap-2">
-                    <input 
-                      type="number" 
-                      value={bookingRules?.earliestBookingValue || 2} 
-                      min={0} 
-                      onChange={(e) => setBookingRules((prev: any) => ({ ...prev, earliestBookingValue: parseInt(e.target.value) || 0 }))}
-                      className="w-24 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" 
+                    <input
+                      type="number"
+                      value={bookingRules?.earliestBookingValue || 2}
+                      min={0}
+                      onChange={e => setBookingRules((prev: any) => ({ ...prev, earliestBookingValue: Number.parseInt(e.target.value) || 0 }))}
+                      className="w-24 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                     />
-                    <select 
+                    <select
                       value={bookingRules?.earliestBookingUnit || 'hours'}
-                      onChange={(e) => setBookingRules((prev: any) => ({ ...prev, earliestBookingUnit: e.target.value }))}
+                      onChange={e => setBookingRules((prev: any) => ({ ...prev, earliestBookingUnit: e.target.value }))}
                       className="rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                     >
                       <option value="hours">hours</option>
@@ -2741,16 +2831,16 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 <div>
                   <label className="block text-sm font-medium text-card-foreground">Latest booking allowed</label>
                   <div className="mt-2 flex items-center gap-2">
-                    <input 
-                      type="number" 
-                      value={bookingRules?.latestBookingValue || 30} 
-                      min={1} 
-                      onChange={(e) => setBookingRules((prev: any) => ({ ...prev, latestBookingValue: parseInt(e.target.value) || 0 }))}
-                      className="w-24 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" 
+                    <input
+                      type="number"
+                      value={bookingRules?.latestBookingValue || 30}
+                      min={1}
+                      onChange={e => setBookingRules((prev: any) => ({ ...prev, latestBookingValue: Number.parseInt(e.target.value) || 0 }))}
+                      className="w-24 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                     />
-                    <select 
+                    <select
                       value={bookingRules?.latestBookingUnit || 'days'}
-                      onChange={(e) => setBookingRules((prev: any) => ({ ...prev, latestBookingUnit: e.target.value }))}
+                      onChange={e => setBookingRules((prev: any) => ({ ...prev, latestBookingUnit: e.target.value }))}
                       className="rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                     >
                       <option value="days">days</option>
@@ -2764,15 +2854,15 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             </div>
 
             {/* Special Closures & Holidays */}
-            <div className="bg-card rounded-lg border border-border p-6 md:p-8 mb-6">
-              <h3 className="text-base font-semibold mb-4 text-card-foreground">Special Closures & Holidays</h3>
+            <div className="mb-6 rounded-lg border border-border bg-card p-6 md:p-8">
+              <h3 className="mb-4 text-base font-semibold text-card-foreground">Special Closures & Holidays</h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted text-muted-foreground">
                     <tr className="border-b border-border">
-                      <th className="text-left font-medium px-3 py-2">Date</th>
-                      <th className="text-left font-medium px-3 py-2">Notes</th>
-                      <th className="text-left font-medium px-3 py-2">Actions</th>
+                      <th className="px-3 py-2 text-left font-medium">Date</th>
+                      <th className="px-3 py-2 text-left font-medium">Notes</th>
+                      <th className="px-3 py-2 text-left font-medium">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
@@ -2787,14 +2877,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       const today = new Date();
                       today.setHours(0, 0, 0, 0);
                       const upcomingHolidays = holidays
-                        .filter(h => {
+                        .filter((h) => {
                           const holidayDate = new Date(h.date);
                           holidayDate.setHours(0, 0, 0, 0);
                           return holidayDate >= today;
                         })
                         .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
                         .slice(0, 5);
-                      
+
                       return upcomingHolidays.length > 0 ? (
                         upcomingHolidays.map((holiday, i) => {
                           // Find original index for edit/delete operations
@@ -2809,13 +2899,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                                 <div className="flex gap-2">
                                   <button
                                     onClick={() => editHoliday(originalIndex)}
-                                    className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50"
+                                    className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800"
                                   >
                                     Edit
                                   </button>
                                   <button
                                     onClick={() => deleteHoliday(originalIndex)}
-                                    className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50"
+                                    className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800"
                                   >
                                     Delete
                                   </button>
@@ -2835,16 +2925,20 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   </tbody>
                 </table>
                 {holidays.length > 5 && (
-                  <p className="text-xs text-muted-foreground mt-2 px-3">
-                    Showing next 5 holidays. Total: {holidays.length} holidays configured.
+                  <p className="mt-2 px-3 text-xs text-muted-foreground">
+                    Showing next 5 holidays. Total:
+                    {' '}
+                    {holidays.length}
+                    {' '}
+                    holidays configured.
                   </p>
                 )}
               </div>
-              
+
               <div className="mt-6">
                 <button
                   onClick={openHolidayForm}
-                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
                 >
                   + Add Holiday
                 </button>
@@ -2852,45 +2946,45 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
               {/* Holiday Form Modal */}
               {showHolidayForm && (
-                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-                  <div className="bg-background rounded-lg border border-border p-6 w-full max-w-md mx-4">
-                    <h3 className="text-lg font-semibold mb-4">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+                  <div className="mx-4 w-full max-w-md rounded-lg border border-border bg-background p-6">
+                    <h3 className="mb-4 text-lg font-semibold">
                       {editingHolidayIndex !== null ? 'Edit Holiday' : 'Add New Holiday'}
                     </h3>
-                    
+
                     <div className="space-y-4">
                       <div>
-                        <label className="block text-sm font-medium mb-1">Date</label>
+                        <label className="mb-1 block text-sm font-medium">Date</label>
                         <input
                           type="date"
                           value={holidayForm.date}
-                          onChange={(e) => handleHolidayFormChange('date', e.target.value)}
-                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          onChange={e => handleHolidayFormChange('date', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2"
                         />
                       </div>
-                      
+
                       <div>
-                        <label className="block text-sm font-medium mb-1">Notes</label>
+                        <label className="mb-1 block text-sm font-medium">Notes</label>
                         <textarea
                           value={holidayForm.notes}
-                          onChange={(e) => handleHolidayFormChange('notes', e.target.value)}
-                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          onChange={e => handleHolidayFormChange('notes', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2"
                           placeholder="Enter holiday description"
                           rows={3}
                         />
                       </div>
                     </div>
-                    
-                    <div className="flex gap-3 mt-6">
+
+                    <div className="mt-6 flex gap-3">
                       <button
                         onClick={saveHoliday}
-                        className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium"
+                        className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
                       >
                         {editingHolidayIndex !== null ? 'Update Holiday' : 'Add Holiday'}
                       </button>
                       <button
                         onClick={() => setShowHolidayForm(false)}
-                        className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium"
+                        className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80"
                       >
                         Cancel
                       </button>
@@ -2901,18 +2995,18 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             </div>
 
             {/* Staff Availability */}
-            <div className="bg-card rounded-lg border border-border p-6 md:p-8 mb-6">
-              <h3 className="text-base font-semibold mb-4 text-card-foreground">Staff Availability</h3>
+            <div className="mb-6 rounded-lg border border-border bg-card p-6 md:p-8">
+              <h3 className="mb-4 text-base font-semibold text-card-foreground">Staff Availability</h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted text-muted-foreground">
                     <tr className="border-b border-border">
-                      <th className="text-left font-medium px-3 py-2">Name</th>
-                      <th className="text-left font-medium px-3 py-2">Role</th>
-                      <th className="text-left font-medium px-3 py-2">Working Hours</th>
-                      <th className="text-left font-medium px-3 py-2">Breaks</th>
-                      <th className="text-left font-medium px-3 py-2">Available</th>
-                      <th className="text-left font-medium px-3 py-2">Actions</th>
+                      <th className="px-3 py-2 text-left font-medium">Name</th>
+                      <th className="px-3 py-2 text-left font-medium">Role</th>
+                      <th className="px-3 py-2 text-left font-medium">Working Hours</th>
+                      <th className="px-3 py-2 text-left font-medium">Breaks</th>
+                      <th className="px-3 py-2 text-left font-medium">Available</th>
+                      <th className="px-3 py-2 text-left font-medium">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
@@ -2920,14 +3014,19 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       <tr key={index}>
                         <td className="px-3 py-2 text-card-foreground">{member.name}</td>
                         <td className="px-3 py-2 text-card-foreground">{member.role}</td>
-                        <td className="px-3 py-2 text-card-foreground">{member.workStart}–{member.workEnd}</td>
+                        <td className="px-3 py-2 text-card-foreground">
+                          {member.workStart}
+                          –
+                          {member.workEnd}
+                        </td>
                         <td className="px-3 py-2 text-card-foreground">{member.breakStart && member.breakEnd ? `${member.breakStart}–${member.breakEnd}` : ''}</td>
                         <td className="px-3 py-2">
-                          <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${
-                            member.available 
-                              ? 'bg-green-100 text-green-800' 
+                          <span className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${
+                            member.available
+                              ? 'bg-green-100 text-green-800'
                               : 'bg-red-100 text-red-800'
-                          }`}>
+                          }`}
+                          >
                             {member.available ? 'Available' : 'Unavailable'}
                           </span>
                         </td>
@@ -2935,13 +3034,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                           <div className="flex gap-2">
                             <button
                               onClick={() => editStaff(index)}
-                              className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50"
+                              className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800"
                             >
                               Edit
                             </button>
                             <button
                               onClick={() => deleteStaff(index)}
-                              className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50"
+                              className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800"
                             >
                               Delete
                             </button>
@@ -2956,7 +3055,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <div className="mt-6">
                 <button
                   onClick={openStaffForm}
-                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
                 >
                   + Add Staff
                 </button>
@@ -2964,31 +3063,31 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
               {/* Staff Form Modal */}
               {showStaffForm && (
-                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-                  <div className="bg-background rounded-lg border border-border p-6 w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
-                    <h3 className="text-lg font-semibold mb-4">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+                  <div className="mx-4 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-border bg-background p-6">
+                    <h3 className="mb-4 text-lg font-semibold">
                       {editingStaffIndex !== null ? 'Edit Staff Member' : 'Add New Staff Member'}
                     </h3>
-                    
+
                     <div className="space-y-4">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                         <div>
-                          <label className="block text-sm font-medium mb-1">Name</label>
+                          <label className="mb-1 block text-sm font-medium">Name</label>
                           <input
                             type="text"
                             value={staffForm.name}
-                            onChange={(e) => handleStaffFormChange('name', e.target.value)}
-                            className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                            onChange={e => handleStaffFormChange('name', e.target.value)}
+                            className="w-full rounded-md border border-input bg-background px-3 py-2"
                             placeholder="Enter staff name"
                           />
                         </div>
-                        
+
                         <div>
-                          <label className="block text-sm font-medium mb-1">Role</label>
+                          <label className="mb-1 block text-sm font-medium">Role</label>
                           <select
                             value={staffForm.role}
-                            onChange={(e) => handleStaffFormChange('role', e.target.value)}
-                            className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                            onChange={e => handleStaffFormChange('role', e.target.value)}
+                            className="w-full rounded-md border border-input bg-background px-3 py-2"
                           >
                             <option value="">Select Role</option>
                             <option value="Hairdresser">Hairdresser</option>
@@ -2999,68 +3098,68 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                           </select>
                         </div>
                       </div>
-                      
+
                       <div>
-                        <label className="block text-sm font-medium mb-1">Working Hours</label>
+                        <label className="mb-1 block text-sm font-medium">Working Hours</label>
                         <div className="flex items-center gap-2">
                           <input
                             type="time"
                             value={staffForm.workStart}
-                            onChange={(e) => handleStaffFormChange('workStart', e.target.value)}
-                            className="flex-1 px-3 py-2 border border-input rounded-md bg-background"
+                            onChange={e => handleStaffFormChange('workStart', e.target.value)}
+                            className="flex-1 rounded-md border border-input bg-background px-3 py-2"
                           />
                           <span className="text-muted-foreground">to</span>
                           <input
                             type="time"
                             value={staffForm.workEnd}
-                            onChange={(e) => handleStaffFormChange('workEnd', e.target.value)}
-                            className="flex-1 px-3 py-2 border border-input rounded-md bg-background"
+                            onChange={e => handleStaffFormChange('workEnd', e.target.value)}
+                            className="flex-1 rounded-md border border-input bg-background px-3 py-2"
                           />
                         </div>
                       </div>
-                      
+
                       <div>
-                        <label className="block text-sm font-medium mb-1">Break Hours</label>
+                        <label className="mb-1 block text-sm font-medium">Break Hours</label>
                         <div className="flex items-center gap-2">
                           <input
                             type="time"
                             value={staffForm.breakStart}
-                            onChange={(e) => handleStaffFormChange('breakStart', e.target.value)}
-                            className="flex-1 px-3 py-2 border border-input rounded-md bg-background"
+                            onChange={e => handleStaffFormChange('breakStart', e.target.value)}
+                            className="flex-1 rounded-md border border-input bg-background px-3 py-2"
                           />
                           <span className="text-muted-foreground">to</span>
                           <input
                             type="time"
                             value={staffForm.breakEnd}
-                            onChange={(e) => handleStaffFormChange('breakEnd', e.target.value)}
-                            className="flex-1 px-3 py-2 border border-input rounded-md bg-background"
+                            onChange={e => handleStaffFormChange('breakEnd', e.target.value)}
+                            className="flex-1 rounded-md border border-input bg-background px-3 py-2"
                           />
                         </div>
                       </div>
-                      
+
                       <div>
                         <label className="flex items-center gap-2 text-sm font-medium">
                           <input
                             type="checkbox"
                             checked={staffForm.available}
-                            onChange={(e) => handleStaffFormChange('available', e.target.checked)}
-                            className="h-4 w-4 rounded border-input"
+                            onChange={e => handleStaffFormChange('available', e.target.checked)}
+                            className="size-4 rounded border-input"
                           />
                           Available for bookings
                         </label>
                       </div>
                     </div>
-                    
-                    <div className="flex gap-3 mt-6">
+
+                    <div className="mt-6 flex gap-3">
                       <button
                         onClick={saveStaffForm}
-                        className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium"
+                        className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
                       >
                         {editingStaffIndex !== null ? 'Update Staff' : 'Add Staff'}
                       </button>
                       <button
                         onClick={() => setShowStaffForm(false)}
-                        className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium"
+                        className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80"
                       >
                         Cancel
                       </button>
@@ -3071,17 +3170,17 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             </div>
 
             {/* Staff Leave & Time Off */}
-            <div className="bg-card rounded-lg border border-border p-6 md:p-8">
-              <h3 className="text-base font-semibold mb-4 text-card-foreground">Staff Leave & Time Off</h3>
+            <div className="rounded-lg border border-border bg-card p-6 md:p-8">
+              <h3 className="mb-4 text-base font-semibold text-card-foreground">Staff Leave & Time Off</h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted text-muted-foreground">
                     <tr className="border-b border-border">
-                      <th className="text-left font-medium px-3 py-2">Staff</th>
-                      <th className="text-left font-medium px-3 py-2">Start Date</th>
-                      <th className="text-left font-medium px-3 py-2">End Date</th>
-                      <th className="text-left font-medium px-3 py-2">Notes</th>
-                      <th className="text-left font-medium px-3 py-2">Actions</th>
+                      <th className="px-3 py-2 text-left font-medium">Staff</th>
+                      <th className="px-3 py-2 text-left font-medium">Start Date</th>
+                      <th className="px-3 py-2 text-left font-medium">End Date</th>
+                      <th className="px-3 py-2 text-left font-medium">Notes</th>
+                      <th className="px-3 py-2 text-left font-medium">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
@@ -3095,13 +3194,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                           <div className="flex gap-2">
                             <button
                               onClick={() => editLeave(index)}
-                              className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50"
+                              className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800"
                             >
                               Edit
                             </button>
                             <button
                               onClick={() => deleteLeave(index)}
-                              className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50"
+                              className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800"
                             >
                               Delete
                             </button>
@@ -3116,7 +3215,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <div className="mt-6">
                 <button
                   onClick={openLeaveForm}
-                  className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
                 >
                   + Add Leave
                 </button>
@@ -3124,73 +3223,77 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
               {/* Leave Form Modal */}
               {showLeaveForm && (
-                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-                  <div className="bg-background rounded-lg border border-border p-6 w-full max-w-md mx-4">
-                    <h3 className="text-lg font-semibold mb-4">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+                  <div className="mx-4 w-full max-w-md rounded-lg border border-border bg-background p-6">
+                    <h3 className="mb-4 text-lg font-semibold">
                       {editingLeaveIndex !== null ? 'Edit Leave' : 'Add New Leave'}
                     </h3>
-                    
+
                     <div className="space-y-4">
                       <div>
-                        <label className="block text-sm font-medium mb-1">Staff Member</label>
+                        <label className="mb-1 block text-sm font-medium">Staff Member</label>
                         <select
                           value={leaveForm.staff}
-                          onChange={(e) => handleLeaveFormChange('staff', e.target.value)}
-                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          onChange={e => handleLeaveFormChange('staff', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2"
                         >
                           <option value="">Select Staff Member</option>
                           {staff.map((member, index) => (
                             <option key={index} value={member.name}>
-                              {member.name} ({member.role})
+                              {member.name}
+                              {' '}
+                              (
+                              {member.role}
+                              )
                             </option>
                           ))}
                         </select>
                       </div>
-                      
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                         <div>
-                          <label className="block text-sm font-medium mb-1">Start Date</label>
+                          <label className="mb-1 block text-sm font-medium">Start Date</label>
                           <input
                             type="date"
                             value={leaveForm.startDate}
-                            onChange={(e) => handleLeaveFormChange('startDate', e.target.value)}
-                            className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                            onChange={e => handleLeaveFormChange('startDate', e.target.value)}
+                            className="w-full rounded-md border border-input bg-background px-3 py-2"
                           />
                         </div>
-                        
+
                         <div>
-                          <label className="block text-sm font-medium mb-1">End Date</label>
+                          <label className="mb-1 block text-sm font-medium">End Date</label>
                           <input
                             type="date"
                             value={leaveForm.endDate}
-                            onChange={(e) => handleLeaveFormChange('endDate', e.target.value)}
-                            className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                            onChange={e => handleLeaveFormChange('endDate', e.target.value)}
+                            className="w-full rounded-md border border-input bg-background px-3 py-2"
                           />
                         </div>
                       </div>
-                      
+
                       <div>
-                        <label className="block text-sm font-medium mb-1">Notes</label>
+                        <label className="mb-1 block text-sm font-medium">Notes</label>
                         <textarea
                           value={leaveForm.notes}
-                          onChange={(e) => handleLeaveFormChange('notes', e.target.value)}
-                          className="w-full px-3 py-2 border border-input rounded-md bg-background"
+                          onChange={e => handleLeaveFormChange('notes', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2"
                           placeholder="Enter leave reason or notes"
                           rows={3}
                         />
                       </div>
                     </div>
-                    
-                    <div className="flex gap-3 mt-6">
+
+                    <div className="mt-6 flex gap-3">
                       <button
                         onClick={saveLeaveForm}
-                        className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium"
+                        className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
                       >
                         {editingLeaveIndex !== null ? 'Update Leave' : 'Add Leave'}
                       </button>
                       <button
                         onClick={() => setShowLeaveForm(false)}
-                        className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium"
+                        className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80"
                       >
                         Cancel
                       </button>
@@ -3201,44 +3304,44 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             </div>
 
             {/* Cancellation Rules */}
-            <div className="bg-card rounded-lg border border-border p-6 md:p-8 mb-6">
-              <h3 className="text-base font-semibold mb-2 text-card-foreground">📅 Cancellation Rules</h3>
-              <p className="text-sm text-muted-foreground mb-4">Define how and when customers can cancel appointments.</p>
+            <div className="mb-6 rounded-lg border border-border bg-card p-6 md:p-8">
+              <h3 className="mb-2 text-base font-semibold text-card-foreground">📅 Cancellation Rules</h3>
+              <p className="mb-4 text-sm text-muted-foreground">Define how and when customers can cancel appointments.</p>
               <div className="space-y-6">
                 {/* Policy Type */}
                 <div>
-                  <label className="block text-sm font-medium text-card-foreground mb-3">Default Policy</label>
+                  <label className="mb-3 block text-sm font-medium text-card-foreground">Default Policy</label>
                   <div className="space-y-3">
-                    <label className="flex items-center space-x-3 cursor-pointer">
+                    <label className="flex cursor-pointer items-center space-x-3">
                       <input
                         type="radio"
                         name="cancellationPolicy"
                         value="free"
                         checked={cancellationRules?.policy === 'free'}
-                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, policy: e.target.value }))}
-                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                        onChange={e => setCancellationRules((prev: any) => ({ ...prev, policy: e.target.value }))}
+                        className="size-4 border-gray-300 text-primary focus:ring-primary"
                       />
                       <span className="text-sm text-card-foreground">Free cancellation</span>
                     </label>
-                    <label className="flex items-center space-x-3 cursor-pointer">
+                    <label className="flex cursor-pointer items-center space-x-3">
                       <input
                         type="radio"
                         name="cancellationPolicy"
                         value="partial"
                         checked={cancellationRules?.policy === 'partial'}
-                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, policy: e.target.value }))}
-                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                        onChange={e => setCancellationRules((prev: any) => ({ ...prev, policy: e.target.value }))}
+                        className="size-4 border-gray-300 text-primary focus:ring-primary"
                       />
                       <span className="text-sm text-card-foreground">Partial refund</span>
                     </label>
-                    <label className="flex items-center space-x-3 cursor-pointer">
+                    <label className="flex cursor-pointer items-center space-x-3">
                       <input
                         type="radio"
                         name="cancellationPolicy"
                         value="none"
                         checked={cancellationRules?.policy === 'none'}
-                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, policy: e.target.value }))}
-                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                        onChange={e => setCancellationRules((prev: any) => ({ ...prev, policy: e.target.value }))}
+                        className="size-4 border-gray-300 text-primary focus:ring-primary"
                       />
                       <span className="text-sm text-card-foreground">No refund</span>
                     </label>
@@ -3247,14 +3350,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
                 {/* Time Limit */}
                 <div>
-                  <label className="block text-sm font-medium text-card-foreground mb-2">🕒 Time Limits</label>
+                  <label className="mb-2 block text-sm font-medium text-card-foreground">🕒 Time Limits</label>
                   <div className="flex items-center gap-2">
                     <input
                       type="number"
                       value={cancellationRules?.timeLimit || 24}
                       min={0}
                       max={168}
-                      onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, timeLimit: parseInt(e.target.value) || 0 }))}
+                      onChange={e => setCancellationRules((prev: any) => ({ ...prev, timeLimit: Number.parseInt(e.target.value) || 0 }))}
                       className="w-20 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                     />
                     <span className="text-sm text-muted-foreground">hours before appointment</span>
@@ -3264,21 +3367,22 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 {/* Refund Percentage - Only show if partial refund is selected */}
                 {cancellationRules?.policy === 'partial' && (
                   <div>
-                    <label className="block text-sm font-medium text-card-foreground mb-2">💸 Refund Amount</label>
+                    <label className="mb-2 block text-sm font-medium text-card-foreground">💸 Refund Amount</label>
                     <div className="flex items-center gap-3">
                       <input
                         type="range"
                         min="0"
                         max="100"
                         value={cancellationRules?.refundPercentage || 50}
-                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, refundPercentage: parseInt(e.target.value) }))}
-                        className="flex-1 h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
+                        onChange={e => setCancellationRules((prev: any) => ({ ...prev, refundPercentage: Number.parseInt(e.target.value) }))}
+                        className="h-2 flex-1 cursor-pointer appearance-none rounded-lg bg-gray-200"
                       />
-                      <span className="text-sm font-medium text-card-foreground min-w-[3rem]">
-                        {cancellationRules?.refundPercentage || 50}%
+                      <span className="min-w-12 text-sm font-medium text-card-foreground">
+                        {cancellationRules?.refundPercentage || 50}
+                        %
                       </span>
                     </div>
-                    <p className="text-xs text-muted-foreground mt-1">
+                    <p className="mt-1 text-xs text-muted-foreground">
                       of reservation fee will be refunded
                     </p>
                   </div>
@@ -3286,39 +3390,39 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
                 {/* Rescheduling Rules */}
                 <div>
-                  <label className="block text-sm font-medium text-card-foreground mb-2">🔁 Rescheduling Policy</label>
-                  <p className="text-sm text-muted-foreground mb-3">Set how close to the appointment customers can change their time.</p>
+                  <label className="mb-2 block text-sm font-medium text-card-foreground">🔁 Rescheduling Policy</label>
+                  <p className="mb-3 text-sm text-muted-foreground">Set how close to the appointment customers can change their time.</p>
                   <div className="space-y-3">
-                    <label className="flex items-center space-x-3 cursor-pointer">
+                    <label className="flex cursor-pointer items-center space-x-3">
                       <input
                         type="radio"
                         name="reschedulingPolicy"
                         value="allowed"
                         checked={cancellationRules?.reschedulingPolicy === 'allowed'}
-                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, reschedulingPolicy: e.target.value }))}
-                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                        onChange={e => setCancellationRules((prev: any) => ({ ...prev, reschedulingPolicy: e.target.value }))}
+                        className="size-4 border-gray-300 text-primary focus:ring-primary"
                       />
                       <span className="text-sm text-card-foreground">Always allowed</span>
                     </label>
-                    <label className="flex items-center space-x-3 cursor-pointer">
+                    <label className="flex cursor-pointer items-center space-x-3">
                       <input
                         type="radio"
                         name="reschedulingPolicy"
                         value="timeLimit"
                         checked={cancellationRules?.reschedulingPolicy === 'timeLimit'}
-                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, reschedulingPolicy: e.target.value }))}
-                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                        onChange={e => setCancellationRules((prev: any) => ({ ...prev, reschedulingPolicy: e.target.value }))}
+                        className="size-4 border-gray-300 text-primary focus:ring-primary"
                       />
                       <span className="text-sm text-card-foreground">Allowed until X hours before appointment</span>
                     </label>
-                    <label className="flex items-center space-x-3 cursor-pointer">
+                    <label className="flex cursor-pointer items-center space-x-3">
                       <input
                         type="radio"
                         name="reschedulingPolicy"
                         value="notAllowed"
                         checked={cancellationRules?.reschedulingPolicy === 'notAllowed'}
-                        onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, reschedulingPolicy: e.target.value }))}
-                        className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
+                        onChange={e => setCancellationRules((prev: any) => ({ ...prev, reschedulingPolicy: e.target.value }))}
+                        className="size-4 border-gray-300 text-primary focus:ring-primary"
                       />
                       <span className="text-sm text-card-foreground">Disallowed within X hours of appointment</span>
                     </label>
@@ -3327,14 +3431,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   {/* Rescheduling Time Limit - Only show if timeLimit or notAllowed is selected */}
                   {(cancellationRules?.reschedulingPolicy === 'timeLimit' || cancellationRules?.reschedulingPolicy === 'notAllowed') && (
                     <div className="mt-4">
-                      <label className="block text-sm font-medium text-card-foreground mb-2">🕒 Time Limits</label>
+                      <label className="mb-2 block text-sm font-medium text-card-foreground">🕒 Time Limits</label>
                       <div className="flex items-center gap-2">
                         <input
                           type="number"
                           value={cancellationRules?.reschedulingTimeLimit || 4}
                           min={1}
                           max={168}
-                          onChange={(e) => setCancellationRules((prev: any) => ({ ...prev, reschedulingTimeLimit: parseInt(e.target.value) || 1 }))}
+                          onChange={e => setCancellationRules((prev: any) => ({ ...prev, reschedulingTimeLimit: Number.parseInt(e.target.value) || 1 }))}
                           className="w-20 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                         />
                         <span className="text-sm text-muted-foreground">hours before appointment</span>
@@ -3344,18 +3448,22 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 </div>
 
                 {/* Policy Summary */}
-                <div className="bg-muted/50 rounded-lg p-4">
-                  <h4 className="text-sm font-medium text-card-foreground mb-2">Policy Summary</h4>
+                <div className="rounded-lg bg-muted/50 p-4">
+                  <h4 className="mb-2 text-sm font-medium text-card-foreground">Policy Summary</h4>
                   <div className="space-y-2">
                     <p className="text-sm text-muted-foreground">
-                      <strong>Cancellation:</strong> {
+                      <strong>Cancellation:</strong>
+                      {' '}
+                      {
                         cancellationRules?.policy === 'free' && `Customers can cancel for free up to ${cancellationRules?.timeLimit || 24} hours before the appointment.`
                       }
                       {cancellationRules?.policy === 'partial' && `Customers will receive ${cancellationRules?.refundPercentage || 50}% refund of their reservation fee if they cancel within ${cancellationRules?.timeLimit || 24} hours of the appointment.`}
                       {cancellationRules?.policy === 'none' && `No refunds will be given for cancellations within ${cancellationRules?.timeLimit || 24} hours of the appointment.`}
                     </p>
                     <p className="text-sm text-muted-foreground">
-                      <strong>Rescheduling:</strong> {
+                      <strong>Rescheduling:</strong>
+                      {' '}
+                      {
                         cancellationRules?.reschedulingPolicy === 'allowed' && 'Customers can change their appointment time anytime.'
                       }
                       {cancellationRules?.reschedulingPolicy === 'timeLimit' && `Customers can change their appointment time up to ${cancellationRules?.reschedulingTimeLimit || 4} hours before it starts.`}
@@ -3371,7 +3479,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <button
                 onClick={saveAvailability}
                 disabled={isLoading}
-                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+                className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
               >
                 {isLoading ? 'Saving...' : 'Save & Continue'}
               </button>
@@ -3385,29 +3493,35 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           </section>
         )}
 
-
         {/* Payments Section (kept mounted) */}
         <section className={`content max-w-4xl ${currentStep === 'payments' ? '' : 'hidden'}`}>
-          <PaymentMethodsForm 
+          <PaymentMethodsForm
             mode="onboarding"
             onPlanChanged={(plan: string) => {
               setSelectedPlan(plan);
-              if (plan) setPlanError('');
+              if (plan) {
+                setPlanError('');
+              }
             }}
           />
           {/* Bottom controls for Billing (payments): Previous + Proceed, outside white card */}
           <div className="mt-6 flex items-center gap-3">
             <button
               onClick={goToPrevStep}
-              disabled={steps.findIndex(s => s.id === currentStep) === 0 || (steps.findIndex(s => s.id === currentStep) - 1) < minAllowedIndex}
-              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              disabled={
+                currentStep === 'payments'
+                  ? false
+                  : steps.findIndex(s => s.id === currentStep) === 0
+                    || (steps.findIndex(s => s.id === currentStep) - 1) < minAllowedIndex
+              }
+              className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Previous
             </button>
             <button
               onClick={handlePaymentSubmit}
               disabled={isLoading || !selectedPlan}
-              className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
+              className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
               aria-disabled={!selectedPlan}
             >
               {isLoading ? 'Processing…' : 'Proceed to Checkout'}
@@ -3425,63 +3539,67 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           <section className="content max-w-4xl">
             <header className="mb-6">
               <h1 className="text-xl font-semibold text-foreground">Step 5: Complete Account Setup</h1>
-              <p className="text-muted-foreground mt-1">Finish setting up your payment processing to start accepting payments from customers.</p>
+              <p className="mt-1 text-muted-foreground">Finish setting up your payment processing to start accepting payments from customers.</p>
             </header>
 
-            {showEmbeddedOnboarding && stripeAccountId && stripePrechecked ? (
-              <div className="bg-card rounded-lg border border-border p-6 md:p-8">
-                <div className="mb-4">
-                  <h2 className="text-xl font-semibold text-foreground mb-2">Complete Your Account Setup</h2>
-                  <p className="text-muted-foreground">Please fill in your business details to start accepting payments.</p>
-                </div>
-                
-                <StripeEmbeddedOnboarding
-                  clientSecret={stripeClientSecret}
-                  accountId={stripeAccountId}
-                  onComplete={handleOnboardingComplete}
-                  onError={handleOnboardingError}
-                />
-              </div>
-            ) : (
-              <div className="bg-card rounded-lg border border-border p-6 md:p-8">
-                <div className="text-center">
-                  <div className="mb-6">
-                    <div className="inline-flex items-center justify-center w-16 h-16 bg-green-100 rounded-full mb-4">
-                      <svg className="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                      </svg>
+            {showEmbeddedOnboarding && stripeAccountId && stripePrechecked
+              ? (
+                  <div className="rounded-lg border border-border bg-card p-6 md:p-8">
+                    <div className="mb-4">
+                      <h2 className="mb-2 text-xl font-semibold text-foreground">Complete Your Account Setup</h2>
+                      <p className="text-muted-foreground">Please fill in your business details to start accepting payments.</p>
                     </div>
-                    <h2 className="text-2xl font-bold text-foreground mb-2">Payment Successful 🎉</h2>
-                    <p className="text-muted-foreground">Your subscription has been activated. Now let's complete your account setup to start accepting payments.</p>
-                  </div>
 
-                  <div className="bg-muted/50 rounded-lg p-4 mb-6">
-                    <h3 className="font-semibold text-foreground mb-2">Next Steps:</h3>
-                    <ul className="text-sm text-muted-foreground space-y-1">
-                      <li>• Complete Stripe Connect onboarding</li>
-                      <li>• Verify your business information</li>
-                      <li>• Set up your payout schedule</li>
-                      <li>• Start accepting payments from customers</li>
-                    </ul>
+                    <StripeEmbeddedOnboarding
+                      clientSecret={stripeClientSecret}
+                      accountId={stripeAccountId}
+                      onComplete={handleOnboardingComplete}
+                      onError={handleOnboardingError}
+                    />
                   </div>
-
-                  <button 
-                    onClick={handleStripeConnect}
-                    disabled={isLoading}
-                    className="w-full md:w-auto px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                  >
-                    {isLoading ? (
-                      <div className="flex items-center justify-center space-x-2">
-                        <div className="w-4 h-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin"></div>
-                        <span>Starting Setup...</span>
+                )
+              : (
+                  <div className="rounded-lg border border-border bg-card p-6 md:p-8">
+                    <div className="text-center">
+                      <div className="mb-6">
+                        <div className="mb-4 inline-flex size-16 items-center justify-center rounded-full bg-green-100">
+                          <svg className="size-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                          </svg>
+                        </div>
+                        <h2 className="mb-2 text-2xl font-bold text-foreground">Payment Successful 🎉</h2>
+                        <p className="text-muted-foreground">Your subscription has been activated. Now let's complete your account setup to start accepting payments.</p>
                       </div>
-                    ) : (
-                      'Finish Account Setup'
-                    )}
-                  </button>
-                </div>
-              </div>
-            )}
+
+                      <div className="mb-6 rounded-lg bg-muted/50 p-4">
+                        <h3 className="mb-2 font-semibold text-foreground">Next Steps:</h3>
+                        <ul className="space-y-1 text-sm text-muted-foreground">
+                          <li>• Complete Stripe Connect onboarding</li>
+                          <li>• Verify your business information</li>
+                          <li>• Set up your payout schedule</li>
+                          <li>• Start accepting payments from customers</li>
+                        </ul>
+                      </div>
+
+                      <button
+                        onClick={handleStripeConnect}
+                        disabled={isLoading}
+                        className="w-full rounded-md bg-primary px-6 py-3 text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 md:w-auto"
+                      >
+                        {isLoading
+                          ? (
+                              <div className="flex items-center justify-center space-x-2">
+                                <div className="size-4 animate-spin rounded-full border-2 border-primary-foreground border-t-transparent"></div>
+                                <span>Starting Setup...</span>
+                              </div>
+                            )
+                          : (
+                              'Finish Account Setup'
+                            )}
+                      </button>
+                    </div>
+                  </div>
+                )}
           </section>
         )}
 
@@ -3490,76 +3608,76 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           <section className="content max-w-4xl">
             <header className="mb-6">
               <h1 className="text-xl font-semibold text-foreground">Step 6: Account Setup Complete! 🎉</h1>
-              <p className="text-muted-foreground mt-1">Congratulations! Your account is fully set up and ready to start accepting payments.</p>
+              <p className="mt-1 text-muted-foreground">Congratulations! Your account is fully set up and ready to start accepting payments.</p>
             </header>
 
             {/* Check for successful payment */}
             {typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('session_id') && (
-              <div className="bg-green-50 border border-green-200 rounded-lg p-4 mb-6">
+              <div className="mb-6 rounded-lg border border-green-200 bg-green-50 p-4">
                 <div className="flex items-center">
-                  <svg className="w-5 h-5 text-green-600 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <svg className="mr-2 size-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                   </svg>
                   <h3 className="font-semibold text-green-800">Payment Successful!</h3>
                 </div>
-                <p className="text-green-700 mt-1">Your subscription has been activated. You can now start using all premium features.</p>
+                <p className="mt-1 text-green-700">Your subscription has been activated. You can now start using all premium features.</p>
               </div>
             )}
 
-            <div className="bg-card rounded-lg border border-border p-6 md:p-8">
+            <div className="rounded-lg border border-border bg-card p-6 md:p-8">
               <div className="text-center">
                 <div className="mb-6">
-                  <div className="inline-flex items-center justify-center w-20 h-20 bg-green-100 rounded-full mb-4 relative">
-                    <div className="absolute inset-0 rounded-full bg-green-400 opacity-10 animate-pulse"></div>
-                    <svg className="w-10 h-10 text-green-600 relative z-10" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <div className="relative mb-4 inline-flex size-20 items-center justify-center rounded-full bg-green-100">
+                    <div className="absolute inset-0 animate-pulse rounded-full bg-green-400 opacity-10"></div>
+                    <svg className="relative z-10 size-10 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
                     </svg>
                   </div>
-                  <h2 className="text-3xl font-bold text-foreground mb-2">All Set! 🚀</h2>
-                  <p className="text-muted-foreground text-lg">Your payment processing is now active and ready to accept customer payments.</p>
+                  <h2 className="mb-2 text-3xl font-bold text-foreground">All Set! 🚀</h2>
+                  <p className="text-lg text-muted-foreground">Your payment processing is now active and ready to accept customer payments.</p>
                 </div>
 
-                <div className="bg-muted/50 rounded-lg p-6 mb-6 border border-border/50">
-                  <h3 className="font-semibold text-foreground mb-4">What's Next?</h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm text-muted-foreground">
-                    <div className="flex items-center space-x-2 p-2 rounded hover:bg-background/50 transition-colors">
-                      <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                <div className="mb-6 rounded-lg border border-border/50 bg-muted/50 p-6">
+                  <h3 className="mb-4 font-semibold text-foreground">What's Next?</h3>
+                  <div className="grid grid-cols-1 gap-3 text-sm text-muted-foreground md:grid-cols-2">
+                    <div className="flex items-center space-x-2 rounded p-2 transition-colors hover:bg-background/50">
+                      <div className="size-2 animate-pulse rounded-full bg-green-500"></div>
                       <span>Payment processing enabled</span>
                     </div>
-                    <div className="flex items-center space-x-2 p-2 rounded hover:bg-background/50 transition-colors">
-                      <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                    <div className="flex items-center space-x-2 rounded p-2 transition-colors hover:bg-background/50">
+                      <div className="size-2 animate-pulse rounded-full bg-green-500"></div>
                       <span>Stripe Connect activated</span>
                     </div>
-                    <div className="flex items-center space-x-2 p-2 rounded hover:bg-background/50 transition-colors">
-                      <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                    <div className="flex items-center space-x-2 rounded p-2 transition-colors hover:bg-background/50">
+                      <div className="size-2 animate-pulse rounded-full bg-green-500"></div>
                       <span>Bank account verified</span>
                     </div>
-                    <div className="flex items-center space-x-2 p-2 rounded hover:bg-background/50 transition-colors">
-                      <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                    <div className="flex items-center space-x-2 rounded p-2 transition-colors hover:bg-background/50">
+                      <div className="size-2 animate-pulse rounded-full bg-green-500"></div>
                       <span>Ready to accept payments</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="space-y-4">
-                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-4 shadow-sm">
+                  <div className="mb-4 rounded-lg border border-blue-200 bg-blue-50 p-4 shadow-sm">
                     <div className="flex items-start space-x-3">
-                      <div className="flex-shrink-0">
-                        <div className="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center">
-                          <svg className="w-5 h-5 text-blue-600" fill="currentColor" viewBox="0 0 20 20">
+                      <div className="shrink-0">
+                        <div className="flex size-8 items-center justify-center rounded-full bg-blue-100">
+                          <svg className="size-5 text-blue-600" fill="currentColor" viewBox="0 0 20 20">
                             <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd" />
                           </svg>
                         </div>
                       </div>
                       <div className="flex-1">
-                        <h4 className="text-sm font-semibold text-blue-900 mb-1">One Final Step</h4>
-                        <p className="text-sm text-blue-800 leading-relaxed">
+                        <h4 className="mb-1 text-sm font-semibold text-blue-900">One Final Step</h4>
+                        <p className="text-sm leading-relaxed text-blue-800">
                           Complete your business profile by setting up your FAQ responses. This helps customers understand your services and policies.
                         </p>
                         {redirectCountdown !== null && redirectCountdown > 0 && !redirecting && (
-                          <div className="mt-3 flex items-center space-x-2 p-2 bg-white/70 rounded-md border border-blue-200">
+                          <div className="mt-3 flex items-center space-x-2 rounded-md border border-blue-200 bg-white/70 p-2">
                             <div className="relative flex items-center justify-center">
-                              <svg className="w-6 h-6 transform -rotate-90" viewBox="0 0 24 24">
+                              <svg className="size-6 -rotate-90" viewBox="0 0 24 24">
                                 <circle
                                   cx="12"
                                   cy="12"
@@ -3574,13 +3692,19 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                               <span className="absolute text-xs font-bold text-blue-700">{redirectCountdown}</span>
                             </div>
                             <p className="text-sm font-medium text-blue-700">
-                              Redirecting to FAQ Setup in {redirectCountdown} second{redirectCountdown !== 1 ? 's' : ''}...
+                              Redirecting to FAQ Setup in
+                              {' '}
+                              {redirectCountdown}
+                              {' '}
+                              second
+                              {redirectCountdown !== 1 ? 's' : ''}
+                              ...
                             </p>
                           </div>
                         )}
                         {redirecting && (
                           <div className="mt-3 flex items-center space-x-2 text-blue-700">
-                            <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+                            <div className="size-4 animate-spin rounded-full border-2 border-blue-600 border-t-transparent"></div>
                             <p className="text-sm font-medium">Redirecting...</p>
                           </div>
                         )}
@@ -3588,22 +3712,22 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     </div>
                   </div>
 
-                  <a 
+                  <a
                     href="/business-dashboard?section=settings&tab=faqs"
                     onClick={(e) => {
                       e.preventDefault();
                       setRedirecting(true);
                       router.push('/business-dashboard?section=settings&tab=faqs');
                     }}
-                    className="group inline-flex items-center justify-center w-full md:w-auto px-6 py-3 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-all duration-200 shadow-md hover:shadow-lg font-medium"
+                    className="group inline-flex w-full items-center justify-center rounded-md bg-primary px-6 py-3 font-medium text-primary-foreground shadow-md transition-all duration-200 hover:bg-primary/90 hover:shadow-lg md:w-auto"
                   >
                     <span>Complete FAQ Setup</span>
-                    <svg className="w-4 h-4 ml-2 group-hover:translate-x-1 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg className="ml-2 size-4 transition-transform group-hover:translate-x-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
                     </svg>
                   </a>
-                    
-                  <div className="text-sm text-muted-foreground text-center">
+
+                  <div className="text-center text-sm text-muted-foreground">
                     <p className="flex items-center justify-center space-x-1">
                       <span>✨</span>
                       <span>You can now start accepting payments from your customers!</span>

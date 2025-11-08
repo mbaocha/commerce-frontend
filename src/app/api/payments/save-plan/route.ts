@@ -1,8 +1,9 @@
-import { NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
-import { db } from '@/libs/DB';
-import { organizationsSchema, paymentSettingsSchema } from '@/models/Schema';
 import { eq } from 'drizzle-orm';
+import { NextResponse } from 'next/server';
+
+import { db } from '@/libs/DB';
+import { billingSubscriptionsSchema, organizationsSchema } from '@/models/Schema';
 
 export async function POST(req: Request) {
   try {
@@ -34,21 +35,21 @@ export async function POST(req: Request) {
 
     const [existing] = await db
       .select()
-      .from(paymentSettingsSchema)
-      .where(eq(paymentSettingsSchema.organizationId, organization.id))
+      .from(billingSubscriptionsSchema)
+      .where(eq(billingSubscriptionsSchema.organizationId, organization.id))
       .limit(1);
 
     if (existing) {
-      console.log('[save-plan] updating existing payment_settings id:', existing.id);
+      console.log('[save-plan] updating existing billing_subscriptions id:', existing.id);
       await db
-        .update(paymentSettingsSchema)
-        .set({ plan, updatedAt: new Date() })
-        .where(eq(paymentSettingsSchema.organizationId, organization.id));
+        .update(billingSubscriptionsSchema)
+        .set({ plan, isActive: true, updatedAt: new Date() })
+        .where(eq(billingSubscriptionsSchema.organizationId, organization.id));
     } else {
-      console.log('[save-plan] inserting new payment_settings');
+      console.log('[save-plan] inserting new billing_subscriptions record');
       await db
-        .insert(paymentSettingsSchema)
-        .values({ organizationId: organization.id, plan, provider: 'stripe' });
+        .insert(billingSubscriptionsSchema)
+        .values({ organizationId: organization.id, plan, provider: 'stripe', isActive: true });
     }
 
     return NextResponse.json({ success: true, organizationId: organization.id, plan });
@@ -57,5 +58,3 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Failed to save plan' }, { status: 500 });
   }
 }
-
-

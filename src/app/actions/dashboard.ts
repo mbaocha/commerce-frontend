@@ -1,16 +1,15 @@
 'use server';
 
-import { eq, and, gte, lte, sql, desc, or } from 'drizzle-orm';
+import { and, desc, eq, gte, lte, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
-  organizationsSchema,
   appointmentsSchema,
-  customersSchema,
-  catalogItemsSchema,
-  staffSchema,
-  paymentsSchema,
   cancellationsSchema,
+  catalogItemsSchema,
+  customersSchema,
+  paymentsSchema,
+  staffSchema,
 } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
 
@@ -83,8 +82,8 @@ export async function getDashboardData() {
           eq(catalogItemsSchema.organizationId, organization.id),
           eq(catalogItemsSchema.type, 'service'),
           gte(appointmentsSchema.appointmentDatetime, today),
-          lte(appointmentsSchema.appointmentDatetime, tomorrow)
-        )
+          lte(appointmentsSchema.appointmentDatetime, tomorrow),
+        ),
       )
       .orderBy(appointmentsSchema.appointmentDatetime);
 
@@ -100,7 +99,7 @@ export async function getDashboardData() {
 
     // Count staff where isAvailable is true (handles both boolean true and 1)
     const activeStaffCount = allStaff.filter(
-      staff => staff.isAvailable === true || staff.isAvailable === 1
+      staff => staff.isAvailable === true || staff.isAvailable === 1,
     ).length;
 
     // Calculate today's revenue (from completed appointments)
@@ -114,8 +113,8 @@ export async function getDashboardData() {
           eq(appointmentsSchema.organizationId, organization.id),
           eq(appointmentsSchema.status, 'completed'),
           gte(appointmentsSchema.appointmentDatetime, today),
-          lte(appointmentsSchema.appointmentDatetime, tomorrow)
-        )
+          lte(appointmentsSchema.appointmentDatetime, tomorrow),
+        ),
       );
 
     const revenueAmount = Number(todayRevenue[0]?.total || '0');
@@ -133,8 +132,8 @@ export async function getDashboardData() {
           eq(appointmentsSchema.organizationId, organization.id),
           eq(appointmentsSchema.status, 'completed'),
           gte(appointmentsSchema.appointmentDatetime, yesterday),
-          lte(appointmentsSchema.appointmentDatetime, today)
-        )
+          lte(appointmentsSchema.appointmentDatetime, today),
+        ),
       );
 
     const yesterdayAmount = Number(yesterdayRevenue[0]?.total || '0');
@@ -144,7 +143,7 @@ export async function getDashboardData() {
 
     // Get outstanding balances
     const outstandingBalances = todayAppointments.filter(
-      apt => Number(apt.balanceDue) > 0
+      apt => Number(apt.balanceDue) > 0,
     );
 
     // Get cancellations
@@ -187,15 +186,15 @@ export async function getDashboardData() {
           eq(catalogItemsSchema.organizationId, organization.id),
           eq(catalogItemsSchema.type, 'service'),
           gte(cancellationsSchema.cancelledAt, today),
-          lte(cancellationsSchema.cancelledAt, tomorrow)
-        )
+          lte(cancellationsSchema.cancelledAt, tomorrow),
+        ),
       )
       .orderBy(desc(cancellationsSchema.cancelledAt));
 
     // Separate completed and upcoming appointments
     const completed = todayAppointments.filter(apt => apt.status === 'completed');
     const upcoming = todayAppointments.filter(
-      apt => apt.status === 'scheduled' || apt.status === 'upcoming'
+      apt => apt.status === 'scheduled' || apt.status === 'upcoming',
     );
 
     return {
@@ -210,7 +209,7 @@ export async function getDashboardData() {
           upcomingCount: upcoming.length,
           outstandingBalancesAmount: outstandingBalances.reduce(
             (sum, apt) => sum + Number(apt.balanceDue),
-            0
+            0,
           ),
           outstandingBalancesCount: outstandingBalances.length,
           cancellationsCount: cancellations.length,
@@ -219,7 +218,7 @@ export async function getDashboardData() {
         },
         completedAppointments: completed,
         upcomingAppointments: upcoming,
-        outstandingBalances: outstandingBalances,
+        outstandingBalances,
         cancellations,
       },
     };
@@ -249,12 +248,13 @@ export async function markAppointmentNoShow(appointmentId: number) {
       .where(
         and(
           eq(appointmentsSchema.id, appointmentId),
-          eq(appointmentsSchema.organizationId, organization.id)
-        )
+          eq(appointmentsSchema.organizationId, organization.id),
+        ),
       );
 
     // Create cancellation record
     await db.insert(cancellationsSchema).values({
+      organizationId: organization.id,
       bookingType: 'appointment',
       bookingId: appointmentId,
       cancellationType: 'no_show',
@@ -283,8 +283,8 @@ export async function collectBalance(appointmentId: number, amount: number, paym
       .where(
         and(
           eq(appointmentsSchema.id, appointmentId),
-          eq(appointmentsSchema.organizationId, organization.id)
-        )
+          eq(appointmentsSchema.organizationId, organization.id),
+        ),
       )
       .limit(1);
 
@@ -307,6 +307,7 @@ export async function collectBalance(appointmentId: number, amount: number, paym
 
     // Create payment record
     await db.insert(paymentsSchema).values({
+      organizationId: organization.id,
       bookingType: 'appointment',
       bookingId: appointmentId,
       amount: String(amount),
@@ -338,8 +339,8 @@ export async function revertNoShow(appointmentId: number) {
       .where(
         and(
           eq(appointmentsSchema.id, appointmentId),
-          eq(appointmentsSchema.organizationId, organization.id)
-        )
+          eq(appointmentsSchema.organizationId, organization.id),
+        ),
       );
 
     // Remove cancellation record
@@ -349,8 +350,8 @@ export async function revertNoShow(appointmentId: number) {
         and(
           eq(cancellationsSchema.bookingType, 'appointment'),
           eq(cancellationsSchema.bookingId, appointmentId),
-          eq(cancellationsSchema.cancellationType, 'no_show')
-        )
+          eq(cancellationsSchema.cancellationType, 'no_show'),
+        ),
       );
 
     return { success: true };
@@ -389,22 +390,22 @@ export async function getPaymentStatistics() {
     today.setHours(0, 0, 0, 0);
     const tomorrow = new Date(today);
     tomorrow.setDate(tomorrow.getDate() + 1);
-    
+
     // Last 7 days
     const last7Days = new Date(today);
     last7Days.setDate(last7Days.getDate() - 7);
-    
+
     // Last 7 days previous period (for comparison)
     const last7DaysPrevious = new Date(last7Days);
     last7DaysPrevious.setDate(last7DaysPrevious.getDate() - 7);
-    
+
     // This month
     const thisMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-    
+
     // Last month
     const lastMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
     const lastMonthEnd = new Date(today.getFullYear(), today.getMonth(), 0);
-    
+
     // Yesterday
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
@@ -420,8 +421,8 @@ export async function getPaymentStatistics() {
           eq(appointmentsSchema.organizationId, organization.id),
           eq(appointmentsSchema.status, 'completed'),
           gte(appointmentsSchema.appointmentDatetime, today),
-          lte(appointmentsSchema.appointmentDatetime, tomorrow)
-        )
+          lte(appointmentsSchema.appointmentDatetime, tomorrow),
+        ),
       );
 
     const todayRevenueAmount = Number(todayRevenue[0]?.total || '0');
@@ -437,8 +438,8 @@ export async function getPaymentStatistics() {
           eq(appointmentsSchema.organizationId, organization.id),
           eq(appointmentsSchema.status, 'completed'),
           gte(appointmentsSchema.appointmentDatetime, yesterday),
-          lte(appointmentsSchema.appointmentDatetime, today)
-        )
+          lte(appointmentsSchema.appointmentDatetime, today),
+        ),
       );
 
     const yesterdayRevenueAmount = Number(yesterdayRevenue[0]?.total || '0');
@@ -457,8 +458,8 @@ export async function getPaymentStatistics() {
           eq(appointmentsSchema.organizationId, organization.id),
           eq(appointmentsSchema.status, 'completed'),
           gte(appointmentsSchema.appointmentDatetime, last7Days),
-          lte(appointmentsSchema.appointmentDatetime, tomorrow)
-        )
+          lte(appointmentsSchema.appointmentDatetime, tomorrow),
+        ),
       );
 
     const last7DaysAmount = Number(last7DaysRevenue[0]?.total || '0');
@@ -474,8 +475,8 @@ export async function getPaymentStatistics() {
           eq(appointmentsSchema.organizationId, organization.id),
           eq(appointmentsSchema.status, 'completed'),
           gte(appointmentsSchema.appointmentDatetime, last7DaysPrevious),
-          lte(appointmentsSchema.appointmentDatetime, last7Days)
-        )
+          lte(appointmentsSchema.appointmentDatetime, last7Days),
+        ),
       );
 
     const previous7DaysAmount = Number(previous7DaysRevenue[0]?.total || '0');
@@ -494,8 +495,8 @@ export async function getPaymentStatistics() {
           eq(appointmentsSchema.organizationId, organization.id),
           eq(appointmentsSchema.status, 'completed'),
           gte(appointmentsSchema.appointmentDatetime, thisMonthStart),
-          lte(appointmentsSchema.appointmentDatetime, tomorrow)
-        )
+          lte(appointmentsSchema.appointmentDatetime, tomorrow),
+        ),
       );
 
     const thisMonthAmount = Number(thisMonthRevenue[0]?.total || '0');
@@ -511,8 +512,8 @@ export async function getPaymentStatistics() {
           eq(appointmentsSchema.organizationId, organization.id),
           eq(appointmentsSchema.status, 'completed'),
           gte(appointmentsSchema.appointmentDatetime, lastMonthStart),
-          lte(appointmentsSchema.appointmentDatetime, lastMonthEnd)
-        )
+          lte(appointmentsSchema.appointmentDatetime, lastMonthEnd),
+        ),
       );
 
     const lastMonthAmount = Number(lastMonthRevenue[0]?.total || '0');
@@ -531,8 +532,8 @@ export async function getPaymentStatistics() {
         and(
           eq(appointmentsSchema.organizationId, organization.id),
           eq(appointmentsSchema.status, 'scheduled'),
-          sql`${appointmentsSchema.balanceDue} > 0`
-        )
+          sql`${appointmentsSchema.balanceDue} > 0`,
+        ),
       );
 
     const pendingAmount = Number(pendingPayments[0]?.total || '0');
@@ -552,8 +553,8 @@ export async function getPaymentStatistics() {
           eq(appointmentsSchema.organizationId, organization.id),
           gte(cancellationsSchema.cancelledAt, today),
           lte(cancellationsSchema.cancelledAt, tomorrow),
-          eq(cancellationsSchema.cancellationType, 'cancelled')
-        )
+          eq(cancellationsSchema.cancellationType, 'cancelled'),
+        ),
       );
 
     const todayRefundsAmount = Number(todayRefunds[0]?.total || '0');
@@ -571,8 +572,8 @@ export async function getPaymentStatistics() {
         and(
           eq(cancellationsSchema.bookingType, 'appointment'),
           eq(appointmentsSchema.organizationId, organization.id),
-          sql`${appointmentsSchema.paidAmount} > 0`
-        )
+          sql`${appointmentsSchema.paidAmount} > 0`,
+        ),
       );
 
     const pendingRefundsAmount = Number(pendingRefunds[0]?.total || '0');
@@ -591,8 +592,8 @@ export async function getPaymentStatistics() {
           eq(appointmentsSchema.organizationId, organization.id),
           eq(catalogItemsSchema.organizationId, organization.id),
           eq(catalogItemsSchema.type, 'service'),
-          eq(appointmentsSchema.status, 'completed')
-        )
+          eq(appointmentsSchema.status, 'completed'),
+        ),
       )
       .groupBy(catalogItemsSchema.id, catalogItemsSchema.name)
       .orderBy(desc(sql`SUM(${appointmentsSchema.paidAmount})`));
@@ -610,8 +611,8 @@ export async function getPaymentStatistics() {
         appointmentsSchema,
         and(
           eq(paymentsSchema.bookingId, appointmentsSchema.id),
-          eq(paymentsSchema.bookingType, 'appointment')
-        )
+          eq(paymentsSchema.bookingType, 'appointment'),
+        ),
       )
       .where(eq(appointmentsSchema.organizationId, organization.id))
       .groupBy(paymentsSchema.paymentMethod);
@@ -638,8 +639,8 @@ export async function getPaymentStatistics() {
             eq(appointmentsSchema.organizationId, organization.id),
             eq(appointmentsSchema.status, 'completed'),
             gte(appointmentsSchema.appointmentDatetime, dateStart),
-            lte(appointmentsSchema.appointmentDatetime, dateEnd)
-          )
+            lte(appointmentsSchema.appointmentDatetime, dateEnd),
+          ),
         );
 
       dailyRevenueData.push(Number(dayRevenue[0]?.total || '0'));
@@ -664,8 +665,8 @@ export async function getPaymentStatistics() {
             eq(appointmentsSchema.organizationId, organization.id),
             eq(appointmentsSchema.status, 'completed'),
             gte(appointmentsSchema.appointmentDatetime, weekStart),
-            lte(appointmentsSchema.appointmentDatetime, weekEnd)
-          )
+            lte(appointmentsSchema.appointmentDatetime, weekEnd),
+          ),
         );
 
       weeklyRevenueData.push(Number(weekRevenue[0]?.total || '0'));
@@ -688,8 +689,8 @@ export async function getPaymentStatistics() {
             eq(appointmentsSchema.organizationId, organization.id),
             eq(appointmentsSchema.status, 'completed'),
             gte(appointmentsSchema.appointmentDatetime, monthStart),
-            lte(appointmentsSchema.appointmentDatetime, monthEnd)
-          )
+            lte(appointmentsSchema.appointmentDatetime, monthEnd),
+          ),
         );
 
       monthlyRevenueData.push(Number(monthRevenue[0]?.total || '0'));
@@ -707,9 +708,9 @@ export async function getPaymentStatistics() {
         pendingPayments: pendingAmount,
         pendingPaymentsCount: pendingCount,
         todayRefunds: todayRefundsAmount,
-        todayRefundsCount: todayRefundsCount,
+        todayRefundsCount,
         pendingRefunds: pendingRefundsAmount,
-        pendingRefundsCount: pendingRefundsCount,
+        pendingRefundsCount,
         revenueByService: revenueByService.map(s => ({
           service: s.serviceName,
           amount: Number(s.total),
@@ -739,7 +740,7 @@ export async function getPaymentStatistics() {
 export async function getReportsData(
   period: 'today' | 'last7days' | 'last30days' | 'custom',
   customStartDate?: string,
-  customEndDate?: string
+  customEndDate?: string,
 ) {
   try {
     const organization = await getOrganization();
@@ -752,7 +753,7 @@ export async function getReportsData(
         },
       };
     }
-    
+
     // Calculate date range based on period
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -802,12 +803,12 @@ export async function getReportsData(
         appointmentsSchema,
         and(
           eq(paymentsSchema.bookingId, appointmentsSchema.id),
-          eq(paymentsSchema.bookingType, 'appointment')
-        )
+          eq(paymentsSchema.bookingType, 'appointment'),
+        ),
       )
       .innerJoin(
         catalogItemsSchema,
-        eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id)
+        eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id),
       )
       .where(
         and(
@@ -815,17 +816,17 @@ export async function getReportsData(
           eq(catalogItemsSchema.organizationId, organization.id),
           eq(catalogItemsSchema.type, 'service'),
           gte(paymentsSchema.paymentDate, startDate),
-          lte(paymentsSchema.paymentDate, endDate)
-        )
+          lte(paymentsSchema.paymentDate, endDate),
+        ),
       )
       .orderBy(desc(paymentsSchema.paymentDate));
 
     // Add payment transactions
-    payments.forEach(payment => {
-      const paymentDate = payment.paymentDate instanceof Date 
-        ? payment.paymentDate 
+    payments.forEach((payment) => {
+      const paymentDate = payment.paymentDate instanceof Date
+        ? payment.paymentDate
         : new Date(payment.paymentDate);
-      
+
       // Map payment method to display format
       let method = 'cash';
       const methodLower = (payment.paymentMethod || '').toLowerCase();
@@ -861,11 +862,11 @@ export async function getReportsData(
       .from(cancellationsSchema)
       .innerJoin(
         appointmentsSchema,
-        eq(cancellationsSchema.bookingId, appointmentsSchema.id)
+        eq(cancellationsSchema.bookingId, appointmentsSchema.id),
       )
       .innerJoin(
         catalogItemsSchema,
-        eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id)
+        eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id),
       )
       .where(
         and(
@@ -875,8 +876,8 @@ export async function getReportsData(
           eq(catalogItemsSchema.type, 'service'),
           gte(cancellationsSchema.cancelledAt, startDate),
           lte(cancellationsSchema.cancelledAt, endDate),
-          sql`${appointmentsSchema.paidAmount} > 0`
-        )
+          sql`${appointmentsSchema.paidAmount} > 0`,
+        ),
       )
       .orderBy(desc(cancellationsSchema.cancelledAt));
 
@@ -891,8 +892,8 @@ export async function getReportsData(
           .where(
             and(
               eq(paymentsSchema.bookingType, 'appointment'),
-              eq(paymentsSchema.bookingId, cancelled.appointmentId)
-            )
+              eq(paymentsSchema.bookingId, cancelled.appointmentId),
+            ),
           )
           .orderBy(desc(paymentsSchema.paymentDate))
           .limit(1);
@@ -901,15 +902,15 @@ export async function getReportsData(
           ...cancelled,
           paymentMethod: paymentRecord[0]?.paymentMethod || null,
         };
-      })
+      }),
     );
 
     // Add refund transactions
-    refunds.forEach(refund => {
-      const cancelledDate = refund.cancelledAt instanceof Date 
-        ? refund.cancelledAt 
+    refunds.forEach((refund) => {
+      const cancelledDate = refund.cancelledAt instanceof Date
+        ? refund.cancelledAt
         : new Date(refund.cancelledAt);
-      
+
       // Map payment method to display format
       let method = 'cash';
       const methodLower = (refund.paymentMethod || '').toLowerCase();
@@ -972,4 +973,3 @@ export async function getReportsData(
     };
   }
 }
-

@@ -1,13 +1,14 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+
 import { getCurrencyFromCountry, getCurrencySymbol } from '@/utils/currency';
 
 type Mode = 'onboarding' | 'settings';
 
 export type RoomCategory = 'Single' | 'Double' | 'Family' | 'Apartment' | 'Suite';
 
-export interface RoomType {
+export type RoomType = {
   id?: number;
   name: string;
   category?: RoomCategory | string;
@@ -20,15 +21,15 @@ export interface RoomType {
   max_stay_nights?: number;
   images?: string[];
   is_active: boolean;
-}
+};
 
-interface RoomTypeFormProps {
+type RoomTypeFormProps = {
   initialRooms?: RoomType[];
   mode?: Mode; // controls title/subtitle behavior when embedded in onboarding vs settings
   country?: string; // if not provided, will attempt loading from organization
   onChange?: (rooms: RoomType[]) => void;
   onSubmit?: (rooms: RoomType[]) => void | Promise<void>;
-}
+};
 
 const defaultRoom: RoomType = {
   name: '',
@@ -89,7 +90,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
 
   const [userCountry, setUserCountry] = useState<string>('GB');
   const [rooms, setRooms] = useState<RoomType[]>(() =>
-    initialRooms && Array.isArray(initialRooms) ? initialRooms.map(mapRoomFromSource) : []
+    initialRooms && Array.isArray(initialRooms) ? initialRooms.map(mapRoomFromSource) : [],
   );
   const [showForm, setShowForm] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
@@ -133,9 +134,9 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
       if (mode === 'settings' && typeof window !== 'undefined') {
         const cachedData = sessionStorage.getItem(cacheKey);
         const cachedTimestamp = sessionStorage.getItem(cacheTimestampKey);
-        
+
         if (cachedData && cachedTimestamp) {
-          const age = Date.now() - parseInt(cachedTimestamp, 10);
+          const age = Date.now() - Number.parseInt(cachedTimestamp, 10);
           if (age < cacheTTL && !cancelled) {
             try {
               const parsed = JSON.parse(cachedData);
@@ -163,7 +164,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
           console.log('[RoomTypeForm] Loaded room types from DB:', result.data.length);
           setRooms(result.data.map(mapRoomFromSource));
           hasLoadedRoomsRef.current = true;
-          
+
           // Cache the data
           if (mode === 'settings' && typeof window !== 'undefined') {
             try {
@@ -179,7 +180,9 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
       }
     }
     void loadRooms();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [mode, initialRooms]);
 
   // Attempt to load user's country from organization when not provided
@@ -187,7 +190,9 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      if (countryProp || hasLoadedRef.current) return;
+      if (countryProp || hasLoadedRef.current) {
+        return;
+      }
       try {
         const orgMod = await import('@/app/actions/organization');
         const orgResult = await orgMod.loadOrganization();
@@ -204,7 +209,9 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
       }
     }
     void load();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [countryProp]);
 
   // Ensure currency defaults from country if not set
@@ -223,7 +230,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
   const title = useMemo(() => (mode === 'onboarding' ? 'Step 2: Add Your Rooms' : 'Room Types'), [mode]);
   const subtitle = useMemo(
     () => 'Define a room type guests can book, including price, capacity, and stay limits.',
-    []
+    [],
   );
 
   const setField = <K extends keyof RoomType>(key: K, value: RoomType[K]) => {
@@ -232,9 +239,11 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
   };
 
   const onImagesSelected = (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0) {
+      return;
+    }
     const newUrls: string[] = [];
-    Array.from(files).forEach(file => {
+    Array.from(files).forEach((file) => {
       const url = URL.createObjectURL(file);
       objectUrlsRef.current.push(url);
       newUrls.push(url);
@@ -245,7 +254,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
   };
 
   const removeImageAt = (idx: number) => {
-    setPreviewUrls(prev => {
+    setPreviewUrls((prev) => {
       const next = prev.filter((_, i) => i !== idx);
       setField('images', next);
       return next;
@@ -254,7 +263,9 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
 
   const validate = (): boolean => {
     const next: Record<string, string> = {};
-    if (!form.name || form.name.trim().length === 0) next.name = 'Room name is required';
+    if (!form.name || form.name.trim().length === 0) {
+      next.name = 'Room name is required';
+    }
     if (form.price_per_night === undefined || form.price_per_night === null || isNaN(Number(form.price_per_night)) || Number(form.price_per_night) < 0) {
       next.price_per_night = 'Price per night must be 0 or more';
     }
@@ -274,7 +285,9 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
   };
 
   const saveRow = async () => {
-    if (!validate()) return;
+    if (!validate()) {
+      return;
+    }
     setIsSaving(true);
     try {
       const payload: RoomType = {
@@ -297,7 +310,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
         : [...rooms, payload];
       setRooms(updated);
       onChange?.(updated);
-      
+
       // Immediately persist to database
       try {
         const { saveRoomTypes: saveRoomTypesAction } = await import('@/app/actions/room-types');
@@ -310,7 +323,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
         console.error('Error saving room type to database:', dbError);
         // Don't throw - still update UI, but log error
       }
-      
+
       setForm({ ...defaultRoom, currency: payload.currency });
       setPreviewUrls([]);
       setEditingIndex(null);
@@ -353,7 +366,7 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
     const updated = rooms.filter((_, i) => i !== index);
     setRooms(updated);
     onChange?.(updated);
-    
+
     // Immediately persist deletion to database
     try {
       const { saveRoomTypes: saveRoomTypesAction } = await import('@/app/actions/room-types');
@@ -371,26 +384,26 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
   const currencySymbol = getCurrencySymbol(userCurrency);
 
   return (
-    <div className="bg-card border border-border rounded-lg p-6">
+    <div className="rounded-lg border border-border bg-card p-6">
       {mode === 'onboarding' && (
         <header className="mb-6">
           <h1 className="text-xl font-semibold text-foreground">{title}</h1>
-          <p className="text-muted-foreground mt-1">{subtitle}</p>
+          <p className="mt-1 text-muted-foreground">{subtitle}</p>
         </header>
       )}
-      {mode === 'settings' && <h3 className="text-lg font-semibold text-foreground mb-4">{title}</h3>}
+      {mode === 'settings' && <h3 className="mb-4 text-lg font-semibold text-foreground">{title}</h3>}
 
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-muted">
             <tr className="border-b border-border">
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Room</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Category</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Price/Night</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Max Guests</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Inventory</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Status</th>
-              <th className="text-left font-medium px-3 py-2 text-muted-foreground">Actions</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Room</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Category</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Price/Night</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Max Guests</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Inventory</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Status</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -398,14 +411,17 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
               <tr key={`${r.name}-${i}`}>
                 <td className="px-3 py-2 text-card-foreground">{r.name || 'Room name'}</td>
                 <td className="px-3 py-2 text-card-foreground">{r.category || '-'}</td>
-                <td className="px-3 py-2 text-card-foreground">{currencySymbol}{Number(r.price_per_night || 0).toFixed(2)}</td>
+                <td className="px-3 py-2 text-card-foreground">
+                  {currencySymbol}
+                  {Number(r.price_per_night || 0).toFixed(2)}
+                </td>
                 <td className="px-3 py-2 text-card-foreground">{r.max_guests || '-'}</td>
                 <td className="px-3 py-2 text-card-foreground">{r.inventory_count || '-'}</td>
                 <td className="px-3 py-2 text-card-foreground">{r.is_active ? 'Active' : 'Inactive'}</td>
                 <td className="px-3 py-2">
                   <div className="flex gap-2">
-                    <button onClick={() => editRoom(i)} className="text-blue-600 hover:text-blue-800 text-sm px-2 py-1 rounded hover:bg-blue-50">Edit</button>
-                    <button onClick={() => deleteRoom(i)} className="text-red-600 hover:text-red-800 text-sm px-2 py-1 rounded hover:bg-red-50">Delete</button>
+                    <button onClick={() => editRoom(i)} className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800">Edit</button>
+                    <button onClick={() => deleteRoom(i)} className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800">Delete</button>
                   </div>
                 </td>
               </tr>
@@ -420,33 +436,41 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
       </div>
 
       <div className="mt-6 flex gap-3">
-        <button onClick={openForm} className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2">
+        <button onClick={openForm} className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50">
           + Add Room Type
         </button>
         {mode === 'settings' && (
-          <button onClick={async () => { await onSubmit?.(rooms); }} className="px-4 py-2 text-sm rounded-md bg-secondary text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50">
+          <button
+            onClick={async () => {
+              await onSubmit?.(rooms);
+            }}
+            className="rounded-md bg-secondary px-4 py-2 text-sm text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50"
+          >
             Save Room Types
           </button>
         )}
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-background rounded-lg border border-border p-6 w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto">
-            <h3 className="text-lg font-semibold mb-4">{editingIndex !== null ? 'Edit Room Type' : 'Add New Room Type'}</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+          <div className="mx-4 max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-border bg-background p-6">
+            <h3 className="mb-4 text-lg font-semibold">{editingIndex !== null ? 'Edit Room Type' : 'Add New Room Type'}</h3>
 
             <div className="grid grid-cols-1 gap-6">
               <div>
-                <h4 className="text-sm font-medium mb-3 text-card-foreground">🏷️ Basic Info</h4>
-                <div className="grid md:grid-cols-2 gap-4">
+                <h4 className="mb-3 text-sm font-medium text-card-foreground">🏷️ Basic Info</h4>
+                <div className="grid gap-4 md:grid-cols-2">
                   <div>
-                    <label className="block text-sm font-medium mb-1">🏷️ Room Name / Type<span className="text-red-500">*</span></label>
-                    <input type="text" value={form.name} onChange={(e) => setField('name', e.target.value)} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="e.g., Deluxe Room" />
+                    <label className="mb-1 block text-sm font-medium">
+                      🏷️ Room Name / Type
+                      <span className="text-red-500">*</span>
+                    </label>
+                    <input type="text" value={form.name} onChange={e => setField('name', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="e.g., Deluxe Room" />
                     {errors.name && <p className="mt-1 text-xs text-red-600">{errors.name}</p>}
                   </div>
                   <div>
-                    <label className="block text-sm font-medium mb-1">Category</label>
-                    <select value={form.category || ''} onChange={(e) => setField('category', e.target.value as RoomCategory)} className="w-full px-3 py-2 border border-input rounded-md bg-background">
+                    <label className="mb-1 block text-sm font-medium">Category</label>
+                    <select value={form.category || ''} onChange={e => setField('category', e.target.value as RoomCategory)} className="w-full rounded-md border border-input bg-background px-3 py-2">
                       <option value="">Select category (optional)</option>
                       <option value="Single">Single</option>
                       <option value="Double">Double</option>
@@ -459,91 +483,106 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
               </div>
 
               <div>
-                <label className="block text-sm font-medium mb-1">Description / Amenities</label>
-                <textarea value={form.description || ''} onChange={(e) => setField('description', e.target.value)} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="e.g., Balcony, WiFi, Air Conditioning, Breakfast included" rows={3} />
+                <label className="mb-1 block text-sm font-medium">Description / Amenities</label>
+                <textarea value={form.description || ''} onChange={e => setField('description', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="e.g., Balcony, WiFi, Air Conditioning, Breakfast included" rows={3} />
               </div>
 
-              <div className="border-t pt-4 mt-2">
-                <h4 className="text-sm font-medium mb-3 text-card-foreground">💵 Pricing</h4>
-                <div className="grid md:grid-cols-2 gap-4">
+              <div className="mt-2 border-t pt-4">
+                <h4 className="mb-3 text-sm font-medium text-card-foreground">💵 Pricing</h4>
+                <div className="grid gap-4 md:grid-cols-2">
                   <div>
-                    <label className="block text-sm font-medium mb-1">💵 Price per Night<span className="text-red-500">*</span></label>
+                    <label className="mb-1 block text-sm font-medium">
+                      💵 Price per Night
+                      <span className="text-red-500">*</span>
+                    </label>
                     <div className="flex items-center gap-2">
                       <span className="text-sm text-muted-foreground">{currencySymbol}</span>
-                      <input type="number" min={0} step="0.01" value={form.price_per_night} onChange={(e) => setField('price_per_night', Number(e.target.value))} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="0.00" />
+                      <input type="number" min={0} step="0.01" value={form.price_per_night} onChange={e => setField('price_per_night', Number(e.target.value))} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="0.00" />
                     </div>
                     {errors.price_per_night && <p className="mt-1 text-xs text-red-600">{errors.price_per_night}</p>}
                   </div>
                   <div>
-                    <label className="block text-sm font-medium mb-1">Status</label>
-                    <div className="flex items-center gap-2 h-10">
-                      <input id="is_active" type="checkbox" checked={form.is_active} onChange={(e) => setField('is_active', e.target.checked)} className="h-4 w-4" />
-                      <label htmlFor="is_active" className="text-sm text-card-foreground select-none">Active / Available</label>
+                    <label className="mb-1 block text-sm font-medium">Status</label>
+                    <div className="flex h-10 items-center gap-2">
+                      <input id="is_active" type="checkbox" checked={form.is_active} onChange={e => setField('is_active', e.target.checked)} className="size-4" />
+                      <label htmlFor="is_active" className="select-none text-sm text-card-foreground">Active / Available</label>
                     </div>
                   </div>
                 </div>
               </div>
 
               <div className="border-t pt-4">
-                <h4 className="text-sm font-medium mb-3 text-card-foreground">👥 Capacity & Bedding</h4>
-                <div className="grid md:grid-cols-2 gap-4">
+                <h4 className="mb-3 text-sm font-medium text-card-foreground">👥 Capacity & Bedding</h4>
+                <div className="grid gap-4 md:grid-cols-2">
                   <div>
-                    <label className="block text-sm font-medium mb-1">👥 Max Guests<span className="text-red-500">*</span></label>
-                    <input type="number" min={1} step={1} value={form.max_guests} onChange={(e) => setField('max_guests', Number(e.target.value))} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="e.g., 2" />
+                    <label className="mb-1 block text-sm font-medium">
+                      👥 Max Guests
+                      <span className="text-red-500">*</span>
+                    </label>
+                    <input type="number" min={1} step={1} value={form.max_guests} onChange={e => setField('max_guests', Number(e.target.value))} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="e.g., 2" />
                     {errors.max_guests && <p className="mt-1 text-xs text-red-600">{errors.max_guests}</p>}
                   </div>
                   <div>
-                    <label className="block text-sm font-medium mb-1">Total Rooms Available<span className="text-red-500">*</span></label>
-                    <input type="number" min={1} step={1} value={form.inventory_count} onChange={(e) => setField('inventory_count', Number(e.target.value))} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="e.g., 5" />
+                    <label className="mb-1 block text-sm font-medium">
+                      Total Rooms Available
+                      <span className="text-red-500">*</span>
+                    </label>
+                    <input type="number" min={1} step={1} value={form.inventory_count} onChange={e => setField('inventory_count', Number(e.target.value))} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="e.g., 5" />
                     {errors.inventory_count && <p className="mt-1 text-xs text-red-600">{errors.inventory_count}</p>}
                   </div>
                 </div>
               </div>
 
               <div className="border-t pt-4">
-                <h4 className="text-sm font-medium mb-3 text-card-foreground">⏳ Stay Rules</h4>
-                <div className="grid md:grid-cols-2 gap-4">
+                <h4 className="mb-3 text-sm font-medium text-card-foreground">⏳ Stay Rules</h4>
+                <div className="grid gap-4 md:grid-cols-2">
                   <div>
-                    <label className="block text-sm font-medium mb-1">⏳ Min Stay Nights</label>
-                    <input type="number" min={1} step={1} value={form.min_stay_nights ?? ''} onChange={(e) => setField('min_stay_nights', e.target.value === '' ? undefined : Number(e.target.value))} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="Default 1" />
+                    <label className="mb-1 block text-sm font-medium">⏳ Min Stay Nights</label>
+                    <input type="number" min={1} step={1} value={form.min_stay_nights ?? ''} onChange={e => setField('min_stay_nights', e.target.value === '' ? undefined : Number(e.target.value))} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Default 1" />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium mb-1">⏳ Max Stay Nights</label>
-                    <input type="number" min={1} step={1} value={form.max_stay_nights ?? ''} onChange={(e) => setField('max_stay_nights', e.target.value === '' ? undefined : Number(e.target.value))} className="w-full px-3 py-2 border border-input rounded-md bg-background" placeholder="Optional" />
+                    <label className="mb-1 block text-sm font-medium">⏳ Max Stay Nights</label>
+                    <input type="number" min={1} step={1} value={form.max_stay_nights ?? ''} onChange={e => setField('max_stay_nights', e.target.value === '' ? undefined : Number(e.target.value))} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Optional" />
                     {errors.max_stay_nights && <p className="mt-1 text-xs text-red-600">{errors.max_stay_nights}</p>}
                   </div>
                 </div>
               </div>
 
               <div className="border-t pt-4">
-                <h4 className="text-sm font-medium mb-3 text-card-foreground">🖼️ Images</h4>
-                <label className="block text-sm font-medium mb-1">Upload Room Images</label>
-                <input type="file" accept="image/*" multiple onChange={(e) => onImagesSelected(e.target.files)} className="block w-full text-sm text-muted-foreground file:mr-4 file:rounded-md file:border-0 file:bg-secondary file:px-3 file:py-2 file:text-sm file:font-medium file:text-secondary-foreground hover:file:bg-secondary/80" />
+                <h4 className="mb-3 text-sm font-medium text-card-foreground">🖼️ Images</h4>
+                <label className="mb-1 block text-sm font-medium">Upload Room Images</label>
+                <input type="file" accept="image/*" multiple onChange={e => onImagesSelected(e.target.files)} className="block w-full text-sm text-muted-foreground file:mr-4 file:rounded-md file:border-0 file:bg-secondary file:px-3 file:py-2 file:text-sm file:font-medium file:text-secondary-foreground hover:file:bg-secondary/80" />
                 {previewUrls.length > 0 && (
-                  <div className="mt-3 grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3">
-                {previewUrls.map((url, idx) => (
-                  <div key={`${url}-${idx}`} className="relative w-full aspect-square overflow-hidden rounded-md border border-border group">
-                    <img src={url} alt={`room-${idx}`} className="h-full w-full object-cover" />
-                    <button
-                      type="button"
-                      aria-label="Remove image"
-                      onClick={() => removeImageAt(idx)}
-                      className="absolute top-1 right-1 hidden group-hover:flex items-center justify-center h-7 w-7 rounded-full bg-black/60 text-white text-xs"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
+                  <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6">
+                    {previewUrls.map((url, idx) => (
+                      <div key={`${url}-${idx}`} className="group relative aspect-square w-full overflow-hidden rounded-md border border-border">
+                        <img src={url} alt={`room-${idx}`} className="size-full object-cover" />
+                        <button
+                          type="button"
+                          aria-label="Remove image"
+                          onClick={() => removeImageAt(idx)}
+                          className="absolute right-1 top-1 hidden size-7 items-center justify-center rounded-full bg-black/60 text-xs text-white group-hover:flex"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
             </div>
 
-            <div className="flex gap-3 mt-6">
-              <button onClick={saveRow} disabled={isSaving} className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+            <div className="mt-6 flex gap-3">
+              <button onClick={saveRow} disabled={isSaving} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
                 {isSaving ? 'Saving…' : (editingIndex !== null ? 'Update Room Type' : 'Add Room Type')}
               </button>
-              <button onClick={() => { setShowForm(false); setEditingIndex(null); }} disabled={isSaving} className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+              <button
+                onClick={() => {
+                  setShowForm(false); setEditingIndex(null);
+                }}
+                disabled={isSaving}
+                className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
+              >
                 Cancel
               </button>
             </div>
@@ -553,5 +592,3 @@ export default function RoomTypeForm(props: RoomTypeFormProps) {
     </div>
   );
 }
-
-

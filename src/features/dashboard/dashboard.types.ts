@@ -8,7 +8,7 @@ export type TransactionStatus = 'Completed' | 'Pending' | 'Failed';
 export type TransactionType = 'payment' | 'refund';
 export type SettingsTab = 'profile' | 'services' | 'staff' | 'business-hours' | 'holidays' | 'payment-methods' | 'faqs';
 
-export interface Appointment {
+export type Appointment = {
   id: number;
   time: string;
   customer: string;
@@ -21,9 +21,9 @@ export interface Appointment {
   status: AppointmentStatus;
   issue?: string;
   reason?: string;
-}
+};
 
-export interface WalkInForm {
+export type WalkInForm = {
   customer: string;
   service: string;
   staff: string;
@@ -32,9 +32,9 @@ export interface WalkInForm {
   reservationFee: string;
   status: 'completed' | 'upcoming';
   method: PaymentMethod;
-}
+};
 
-export interface Transaction {
+export type Transaction = {
   id: number;
   title: string;
   customer: string;
@@ -44,9 +44,9 @@ export interface Transaction {
   type: TransactionType;
   reason?: string;
   originalTransactionId?: number;
-}
+};
 
-export interface ReportData {
+export type ReportData = {
   totalRevenue: number;
   appointments: number;
   refunds: number;
@@ -57,11 +57,9 @@ export interface ReportData {
     amount: number;
     type: string;
   }>;
-}
+};
 
-export interface CustomDateRange {
+export type CustomDateRange = {
   startDate: string;
   endDate: string;
-}
-
-
+};

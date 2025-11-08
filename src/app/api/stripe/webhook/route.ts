@@ -1,10 +1,12 @@
 'use server';
 
-import Stripe from 'stripe';
-import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
+import type { NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
+import Stripe from 'stripe';
+
 import { db } from '@/libs/DB';
-import { organizationsSchema, paymentSettingsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
+import { billingSubscriptionsSchema, organizationsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2024-06-20' });
 const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET!;
@@ -16,7 +18,9 @@ export async function POST(req: NextRequest) {
   let event: Stripe.Event;
 
   try {
-    if (!signature) throw new Error('Missing stripe-signature header');
+    if (!signature) {
+      throw new Error('Missing stripe-signature header');
+    }
     event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
   } catch (err) {
     console.error('Webhook signature verification failed:', err);
@@ -53,7 +57,7 @@ export async function POST(req: NextRequest) {
         // Get the subscription from the session
         if (session.subscription) {
           const subscription = await stripe.subscriptions.retrieve(session.subscription as string);
-          
+
           // Update organization with subscription details
           const customerId = session.customer as string;
           const metaUserId = (session.metadata as any)?.userId as string | undefined;
@@ -101,7 +105,7 @@ export async function POST(req: NextRequest) {
           console.log('Updated organization with subscription:', subscription.id);
         }
 
-        // Persist selected plan from metadata to payment_settings using userId
+        // Persist selected plan from metadata to billing_subscriptions using userId
         try {
           const plan = (session.metadata as any)?.plan as string | undefined;
           const userId = (session.metadata as any)?.userId as string | undefined;
@@ -116,21 +120,21 @@ export async function POST(req: NextRequest) {
             if (organization) {
               const [existing] = await db
                 .select()
-                .from(paymentSettingsSchema)
-                .where(eq(paymentSettingsSchema.organizationId, organization.id))
+                .from(billingSubscriptionsSchema)
+                .where(eq(billingSubscriptionsSchema.organizationId, organization.id))
                 .limit(1);
 
               if (existing) {
                 await db
-                  .update(paymentSettingsSchema)
+                  .update(billingSubscriptionsSchema)
                   .set({ plan, isActive: true, updatedAt: new Date() })
-                  .where(eq(paymentSettingsSchema.organizationId, organization.id));
+                  .where(eq(billingSubscriptionsSchema.organizationId, organization.id));
               } else {
                 await db
-                  .insert(paymentSettingsSchema)
+                  .insert(billingSubscriptionsSchema)
                   .values({ organizationId: organization.id, plan, provider: 'stripe', isActive: true });
               }
-              console.log('Plan persisted to payment_settings via webhook');
+              console.log('Plan persisted to billing_subscriptions via webhook');
             } else {
               console.warn('No organization found for userId from webhook metadata');
             }
@@ -175,7 +179,7 @@ export async function POST(req: NextRequest) {
       case 'customer.subscription.updated': {
         const subscription = event.data.object as Stripe.Subscription;
         console.log('Subscription updated:', subscription.id);
-        
+
         // Update subscription status
         await db
           .update(organizationsSchema)
@@ -191,7 +195,7 @@ export async function POST(req: NextRequest) {
       case 'customer.subscription.deleted': {
         const subscription = event.data.object as Stripe.Subscription;
         console.log('Subscription cancelled:', subscription.id);
-        
+
         // Update subscription status to cancelled
         await db
           .update(organizationsSchema)
@@ -230,10 +234,10 @@ export async function POST(req: NextRequest) {
                   organizationId: org.id,
                   stripeSubscriptionId: subscription.id,
                   reason: feedback,
-                  comment: comment,
+                  comment,
                 })
                 .onDuplicateKeyUpdate({
-                  set: { reason: feedback, comment: comment },
+                  set: { reason: feedback, comment },
                 });
               console.log('Recorded cancellation reason for org:', org.id);
             } catch (e) {

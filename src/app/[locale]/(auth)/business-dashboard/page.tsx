@@ -5,5 +5,3 @@ import { BusinessDashboard } from '@/features/business-dashboard/BusinessDashboa
 export default function BusinessDashboardPage() {
   return <BusinessDashboard />;
 }
-
-

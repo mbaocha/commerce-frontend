@@ -21,5 +21,3 @@ export const MessageState = (props: {
     </div>
   </div>
 );
-
-
