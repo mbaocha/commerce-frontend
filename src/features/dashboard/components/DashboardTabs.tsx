@@ -116,7 +116,7 @@ export function DashboardTabs(props: DashboardTabsProps) {
               </div>
             </div>
             <div className="rounded-lg border border-blue-200 bg-blue-50 p-5">
-              <div className="text-sm font-medium text-blue-700">Today's Appointments</div>
+              <div className="text-sm font-medium text-blue-700">Today's Bookings</div>
               <div className="text-3xl font-bold text-blue-800">{completedAppointments.length + upcomingAppointments.length + cancelledAppointments.length}</div>
             </div>
             <div className="rounded-lg border border-orange-200 bg-orange-50 p-5">

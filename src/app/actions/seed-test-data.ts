@@ -5,7 +5,7 @@ import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
-  appointmentsSchema,
+  bookingsSchema,
   catalogItemsSchema,
   customersSchema,
   organizationsSchema,
@@ -204,64 +204,82 @@ export async function seedTestAppointmentData() {
       },
     ];
 
-    const createdAppointments = [];
+    const createdBookings: Array<typeof bookingsSchema.$inferSelect> = [];
     for (const apt of testAppointments) {
-      // Check if appointment already exists for this time today
-      const existingAppointments = await db
-        .select()
-        .from(appointmentsSchema)
-        .where(eq(appointmentsSchema.organizationId, organization.id));
+      const customer = customersToUse[apt.customerIndex];
+      if (!customer) {
+        continue;
+      }
 
-      const exists = existingAppointments.find(
-        a =>
-          a.appointmentTime === apt.time
-          && a.appointmentDate.toISOString().split('T')[0] === today.toISOString().split('T')[0],
-      );
+      const [existingBooking] = await db
+        .select({ id: bookingsSchema.id })
+        .from(bookingsSchema)
+        .where(
+          and(
+            eq(bookingsSchema.organizationId, organization.id),
+            eq(bookingsSchema.bookingType, 'service'),
+            eq(bookingsSchema.startsAt, apt.datetime),
+            eq(bookingsSchema.staffId, firstStaff.id),
+          ),
+        )
+        .limit(1);
 
-      if (!exists && customersToUse[apt.customerIndex]) {
-        const appointmentDate = new Date(today);
-        appointmentDate.setHours(0, 0, 0, 0);
+      if (existingBooking) {
+        continue;
+      }
 
-        // Insert appointment
-        await db
-          .insert(appointmentsSchema)
-          .values({
+      const durationMinutes = 60;
+      const endsAt = new Date(apt.datetime.getTime() + durationMinutes * 60 * 1000);
+      const totalAmountNum = Number.parseFloat(apt.totalAmount);
+      const paidAmountNum = Number.parseFloat(apt.paidAmount);
+      const computedBalance = Math.max(totalAmountNum - paidAmountNum, 0);
+
+      const bookingCode = `SEED-${apt.time.replace(/:/g, '')}`;
+      const meta = {
+        booking_code: bookingCode,
+        seed_source: 'seedTestAppointmentData',
+        service_time: apt.time,
+        duration_minutes: durationMinutes,
+      } as Record<string, unknown>;
+
+      const [newBooking] = await db
+        .insert(bookingsSchema)
+        .values({
+          organizationId: organization.id,
+          customerId: customer.id,
+          catalogItemId: apt.catalogItemId,
+          bookingType: 'service',
+          status: apt.status,
+          startsAt: apt.datetime,
+          endsAt,
+          totalAmount: totalAmountNum.toFixed(2),
+          paidAmount: paidAmountNum.toFixed(2),
+          balanceDue: computedBalance.toFixed(2),
+          notes: null,
+          meta,
+          staffId: firstStaff.id,
+          roomId: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .returning();
+
+      if (newBooking) {
+        createdBookings.push(newBooking);
+
+        if (paidAmountNum > 0) {
+          await db.insert(paymentsSchema).values({
             organizationId: organization.id,
-            customerId: customersToUse[apt.customerIndex].id,
-            catalogItemId: apt.catalogItemId,
-            staffId: firstStaff.id,
-            appointmentDate,
-            appointmentTime: apt.time as any,
-            appointmentDatetime: apt.datetime,
-            totalAmount: apt.totalAmount,
-            paidAmount: apt.paidAmount,
-            balanceDue: apt.balanceDue,
-            status: apt.status as any,
+            bookingType: 'service',
+            bookingId: newBooking.id,
+            amount: paidAmountNum.toFixed(2),
+            amountMinor: Math.round(paidAmountNum * 100),
+            currency: 'GBP',
+            paymentMethod: 'cash',
+            paymentDate: apt.datetime,
+            reference: bookingCode,
+            status: 'succeeded',
           });
-
-        // Get the inserted appointment
-        const insertedAppointments = await db
-          .select()
-          .from(appointmentsSchema)
-          .where(eq(appointmentsSchema.organizationId, organization.id))
-          .orderBy(appointmentsSchema.id);
-
-        const newAppointment = insertedAppointments[insertedAppointments.length - 1];
-
-        if (newAppointment) {
-          createdAppointments.push(newAppointment);
-
-          // Create payment record if paidAmount > 0
-          if (Number.parseFloat(apt.paidAmount) > 0) {
-            await db.insert(paymentsSchema).values({
-              organizationId: organization.id,
-              bookingType: 'appointment',
-              bookingId: newAppointment.id,
-              amount: apt.paidAmount,
-              paymentMethod: 'cash',
-              paymentDate: apt.datetime,
-            });
-          }
         }
       }
     }
@@ -277,10 +295,10 @@ export async function seedTestAppointmentData() {
 
     return {
       success: true,
-      message: `Created ${createdAppointments.length} test appointments`,
+      message: `Created ${createdBookings.length} test bookings`,
       data: {
         customersCreated: customersToUse.length,
-        appointmentsCreated: createdAppointments.length,
+        bookingsCreated: createdBookings.length,
         expectedRevenue: completedPaid,
         expectedOutstanding: outstanding,
       },

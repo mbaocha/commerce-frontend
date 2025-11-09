@@ -236,55 +236,30 @@ export const staffLeaveSchema = pgTable('staff_leave', {
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 });
 
-export const reservationStatusEnum = pgEnum('reservation_status', ['pending', 'confirmed', 'checked_in', 'checked_out', 'cancelled']);
-
-export const roomReservationsSchema = pgTable('room_reservations', {
+export const bookingsSchema = pgTable('bookings', {
   id: serial('id').primaryKey(),
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  catalogItemId: integer('catalog_item_id').references(() => catalogItemsSchema.id, { onDelete: 'cascade' }).notNull(),
   customerId: integer('customer_id').references(() => customersSchema.id, { onDelete: 'cascade' }).notNull(),
-  bookingCode: varchar('booking_code', { length: 64 }).notNull(),
-  checkIn: timestamp('check_in', { mode: 'date', withTimezone: true }).notNull(),
-  checkOut: timestamp('check_out', { mode: 'date', withTimezone: true }).notNull(),
-  totalPrice: numeric('total_price', { precision: 10, scale: 2 }),
-  status: reservationStatusEnum('status').default('pending').notNull(),
-  notes: text('notes'),
-  extras: jsonb('extras').$type<Array<Record<string, unknown>>>().default(sql`'[]'::jsonb`).notNull(),
-  holdExpiresAt: timestamp('hold_expires_at', { mode: 'date', withTimezone: true }).notNull(),
-  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow(),
-  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow(),
-}, table => ({
-  organizationIdx: index('room_reservations_organization_idx').on(table.organizationId),
-  catalogItemIdx: index('room_reservations_catalog_item_idx').on(table.catalogItemId),
-  customerIdx: index('room_reservations_customer_idx').on(table.customerId),
-  checkInIdx: index('room_reservations_check_in_idx').on(table.checkIn),
-  statusIdx: index('room_reservations_status_idx').on(table.status),
-  bookingCodeUnique: uniqueIndex('room_reservations_booking_code_idx').on(table.bookingCode),
-}));
-
-export const serviceBookingStatusEnum = pgEnum('service_booking_status', ['pending', 'confirmed', 'completed', 'cancelled']);
-
-export const serviceBookingsSchema = pgTable('service_bookings', {
-  id: serial('id').primaryKey(),
-  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   catalogItemId: integer('catalog_item_id').references(() => catalogItemsSchema.id, { onDelete: 'cascade' }).notNull(),
-  staffId: integer('staff_id').references(() => staffSchema.id, { onDelete: 'set null' }),
-  customerId: integer('customer_id').references(() => customersSchema.id, { onDelete: 'cascade' }).notNull(),
-  bookingCode: varchar('booking_code', { length: 64 }).notNull(),
-  startTime: timestamp('start_time', { mode: 'date' }).notNull(),
-  endTime: timestamp('end_time', { mode: 'date' }).notNull(),
-  status: serviceBookingStatusEnum('status').default('pending').notNull(),
+  bookingType: varchar('booking_type', { length: 20 }).$type<'service' | 'room'>().notNull(),
+  status: varchar('status', { length: 20 }).notNull(),
+  startsAt: timestamp('starts_at', { mode: 'date', withTimezone: true }).notNull(),
+  endsAt: timestamp('ends_at', { mode: 'date', withTimezone: true }).notNull(),
+  totalAmount: numeric('total_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
+  paidAmount: numeric('paid_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
+  balanceDue: numeric('balance_due', { precision: 12, scale: 2 }).default('0.00').notNull(),
   notes: text('notes'),
-  addons: jsonb('addons').$type<Array<Record<string, unknown>>>().default(sql`'[]'::jsonb`).notNull(),
-  holdExpiresAt: timestamp('hold_expires_at', { mode: 'date', withTimezone: true }).notNull(),
-  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow(),
-  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow(),
+  meta: jsonb('meta').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
+  staffId: integer('staff_id')
+    .references(() => staffSchema.id, { onDelete: 'set null' }),
+  roomId: integer('room_id'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, table => ({
-  organizationIdx: index('service_bookings_organization_idx').on(table.organizationId),
-  catalogItemIdx: index('service_bookings_catalog_item_idx').on(table.catalogItemId),
-  staffIdx: index('service_bookings_staff_idx').on(table.staffId),
-  startTimeIdx: index('service_bookings_start_time_idx').on(table.startTime),
-  bookingCodeUnique: uniqueIndex('service_bookings_booking_code_idx').on(table.bookingCode),
+  organizationIdx: index('bookings_organization_id_idx').on(table.organizationId),
+  bookingTypeIdx: index('bookings_booking_type_idx').on(table.bookingType),
+  statusIdx: index('bookings_status_idx').on(table.status),
+  timeWindowIdx: index('bookings_time_window_idx').on(table.startsAt, table.endsAt),
 }));
 
 export const whatsappIntegrationsSchema = pgTable('whatsapp_integrations', {
@@ -423,39 +398,11 @@ export const customersSchema = pgTable('customers', {
   };
 });
 
-// Appointments - Main appointment booking table
-export const appointmentsSchema = pgTable('appointments', {
-  id: serial('id').primaryKey(),
-  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  customerId: integer('customer_id').references(() => customersSchema.id, { onDelete: 'restrict' }).notNull(),
-  catalogItemId: integer('catalog_item_id').references(() => catalogItemsSchema.id, { onDelete: 'restrict' }).notNull(),
-  staffId: integer('staff_id').references(() => staffSchema.id, { onDelete: 'restrict' }).notNull(),
-  appointmentDate: date('appointment_date').notNull(), // Date only
-  appointmentTime: time('appointment_time').notNull(), // Time only
-  appointmentDatetime: timestamp('appointment_datetime', { mode: 'date' }).notNull(), // Full datetime for querying
-  totalAmount: numeric('total_amount', { precision: 10, scale: 2 }).notNull(),
-  paidAmount: numeric('paid_amount', { precision: 10, scale: 2 }).default('0.00').notNull(),
-  balanceDue: numeric('balance_due', { precision: 10, scale: 2 }).default('0.00').notNull(),
-  status: varchar('status', { length: 20 }).notNull(), // 'scheduled', 'completed', 'cancelled', 'no_show'
-  notes: text('notes'),
-  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
-}, (table) => {
-  return {
-    organizationIdx: index('appointments_organization_idx').on(table.organizationId),
-    customerIdx: index('appointments_customer_idx').on(table.customerId),
-    catalogItemIdx: index('appointments_catalog_item_idx').on(table.catalogItemId),
-    staffIdx: index('appointments_staff_idx').on(table.staffId),
-    appointmentDatetimeIdx: index('appointments_datetime_idx').on(table.appointmentDatetime),
-    statusIdx: index('appointments_status_idx').on(table.status),
-  };
-});
-
 // Payments - Unified payments table supporting multiple booking types
 export const paymentsSchema = pgTable('payments', {
   id: serial('id').primaryKey(),
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  bookingType: varchar('booking_type', { length: 20 }).default('appointment').notNull(),
+  bookingType: varchar('booking_type', { length: 20 }).default('service').notNull(),
   bookingId: integer('booking_id').notNull(),
   amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
   amountMinor: bigint('amount_minor', { mode: 'number' }).notNull().default(0),
@@ -488,7 +435,7 @@ export const paymentsSchema = pgTable('payments', {
 export const cancellationsSchema = pgTable('cancellations', {
   id: serial('id').primaryKey(),
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  bookingType: varchar('booking_type', { length: 20 }).default('appointment').notNull(),
+  bookingType: varchar('booking_type', { length: 20 }).default('service').notNull(),
   bookingId: integer('booking_id').notNull(),
   cancellationType: varchar('cancellation_type', { length: 20 }).notNull(), // 'no_show', 'cancelled', 'rescheduled'
   reason: text('reason'), // Detailed reason for cancellation

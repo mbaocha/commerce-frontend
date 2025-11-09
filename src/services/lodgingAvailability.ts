@@ -8,7 +8,6 @@ import {
   holidaysSchema,
 } from '@/models/Schema';
 
-const ACTIVE_RESERVATION_STATUSES = ['pending', 'confirmed', 'checked_in'] as const;
 const HOUR_IN_MS = 1000 * 60 * 60;
 
 type RoomCatalogRecord = typeof catalogItemsSchema.$inferSelect;
@@ -245,10 +244,11 @@ async function getActiveExtras(organizationId: number) {
 async function getBookedRoomIds(params: LodgingAvailabilityInput) {
   const result = await db.execute(sql`
     SELECT DISTINCT catalog_item_id
-    FROM room_reservations
+    FROM bookings
     WHERE organization_id = ${params.organizationId}
-      AND status = ANY(ARRAY['pending','confirmed','checked_in']::reservation_status[])
-      AND tstzrange(check_in, check_out, '[)') && tstzrange(${params.checkIn}, ${params.checkOut}, '[)')
+      AND booking_type = 'room'
+      AND status = ANY(ARRAY['pending','confirmed','checked_in']::text[])
+      AND tstzrange(starts_at, ends_at, '[)') && tstzrange(${params.checkIn}, ${params.checkOut}, '[)')
   `);
 
   return new Set<number>(

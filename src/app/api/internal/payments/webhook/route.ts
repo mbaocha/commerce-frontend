@@ -6,8 +6,7 @@ import { fail, ok } from '@/libs/http/responses';
 import {
   cancellationsSchema,
   paymentsSchema,
-  roomReservationsSchema,
-  serviceBookingsSchema,
+  bookingsSchema,
   webhookEventsSchema,
 } from '@/models/Schema';
 
@@ -24,7 +23,7 @@ if (!webhookSecret) {
 
 const stripe = new Stripe(stripeSecret);
 
-type BookingType = 'lodging' | 'service';
+type BookingType = 'room' | 'service';
 
 export async function POST(request: Request) {
   const signature = request.headers.get('stripe-signature');
@@ -89,7 +88,7 @@ async function handlePaymentIntentSucceeded(intent: Stripe.PaymentIntent) {
   const bookingId = Number(bookingIdRaw);
   const bookingType = bookingTypeRaw as BookingType;
 
-  if (!Number.isFinite(bookingId) || !['lodging', 'service'].includes(bookingType)) {
+  if (!Number.isFinite(bookingId) || !['room', 'service'].includes(bookingType)) {
     console.warn('payment_intent.succeeded missing metadata; skipping.', metadata);
     return;
   }
@@ -98,99 +97,55 @@ async function handlePaymentIntentSucceeded(intent: Stripe.PaymentIntent) {
     return;
   }
 
-  if (bookingType === 'lodging') {
-    await confirmLodgingBooking(bookingId, intent);
-  } else {
-    await confirmServiceBooking(bookingId, intent);
-  }
+  await confirmBooking(bookingId, bookingType, intent);
 }
 
-async function confirmLodgingBooking(bookingId: number, intent: Stripe.PaymentIntent) {
-  await db.transaction(async (tx) => {
-    const reservationResult = await tx.execute(sql`
-      SELECT id, organization_id, status
-      FROM room_reservations
-      WHERE id = ${bookingId}
-      FOR UPDATE
-    `);
-    const reservation = reservationResult.rows?.[0] as
-      | { id: number; organization_id: number; status: string }
-      | undefined;
-
-    if (!reservation) {
-      console.warn('Lodging booking not found for payment intent', bookingId);
-      return;
-    }
-
-    if (reservation.status !== 'pending' && reservation.status !== 'confirmed') {
-      console.warn('Lodging booking not pending; skipping confirmation', bookingId);
-      return;
-    }
-
-    const amountMinor = typeof intent.amount_received === 'number'
-      ? intent.amount_received
-      : typeof intent.amount === 'number'
-        ? intent.amount
-        : 0;
-    const currency = intent.currency ?? 'usd';
-    const chargeId = extractChargeId(intent);
-
-    if (reservation.status === 'confirmed') {
-      await ensurePaymentRecorded(tx, {
-        organizationId: reservation.organization_id,
-        bookingType: 'room',
-        bookingId,
-        intentId: intent.id ?? null,
-        chargeId,
-        amountMinor,
-        currency,
-        notes: buildPaymentNotes(intent),
-        raw: serializeStripeObject(intent),
-      });
-      return;
-    }
-
-    await tx
-      .update(roomReservationsSchema)
-      .set({
-        status: 'confirmed',
-        updatedAt: new Date(),
-      })
-      .where(eq(roomReservationsSchema.id, bookingId));
-
-    await ensurePaymentRecorded(tx, {
-      organizationId: reservation.organization_id,
-      bookingType: 'room',
-      bookingId,
-      intentId: intent.id ?? null,
-      chargeId,
-      amountMinor,
-      currency,
-      notes: buildPaymentNotes(intent),
-      raw: serializeStripeObject(intent),
-    });
-  });
-}
-
-async function confirmServiceBooking(bookingId: number, intent: Stripe.PaymentIntent) {
+async function confirmBooking(bookingId: number, bookingType: BookingType, intent: Stripe.PaymentIntent) {
   await db.transaction(async (tx) => {
     const bookingResult = await tx.execute(sql`
-      SELECT id, organization_id, status
-      FROM service_bookings
+      SELECT
+        id,
+        organization_id,
+        status,
+        booking_type,
+        total_amount,
+        paid_amount,
+        balance_due,
+        meta
+      FROM bookings
       WHERE id = ${bookingId}
       FOR UPDATE
     `);
     const booking = bookingResult.rows?.[0] as
-      | { id: number; organization_id: number; status: string }
+      | {
+        id: number;
+        organization_id: number;
+        status: string;
+        booking_type: string;
+        total_amount: string | null;
+        paid_amount: string | null;
+        balance_due: string | null;
+        meta: unknown;
+      }
       | undefined;
 
     if (!booking) {
-      console.warn('Service booking not found for payment intent', bookingId);
+      console.warn('Booking not found for payment intent', bookingId);
+      return;
+    }
+
+    if (booking.booking_type !== bookingType) {
+      console.warn(
+        'Booking type mismatch for payment intent',
+        bookingId,
+        booking.booking_type,
+        bookingType,
+      );
       return;
     }
 
     if (booking.status !== 'pending' && booking.status !== 'confirmed') {
-      console.warn('Service booking not pending; skipping confirmation', bookingId);
+      console.warn('Booking not pending; skipping confirmation', bookingId);
       return;
     }
 
@@ -202,32 +157,44 @@ async function confirmServiceBooking(bookingId: number, intent: Stripe.PaymentIn
     const currency = intent.currency ?? 'usd';
     const chargeId = extractChargeId(intent);
 
-    if (booking.status === 'confirmed') {
-      await ensurePaymentRecorded(tx, {
-        organizationId: booking.organization_id,
-        bookingType: 'service',
-        bookingId,
-        intentId: intent.id ?? null,
-        chargeId,
-        amountMinor,
-        currency,
-        notes: buildPaymentNotes(intent),
-        raw: serializeStripeObject(intent),
-      });
-      return;
-    }
+    const amountMajor = Number((amountMinor / 100).toFixed(2));
+    const currentPaid = parseNumeric(booking.paid_amount);
+    const totalAmount = parseNumeric(booking.total_amount);
+    const newPaid = Number((currentPaid + amountMajor).toFixed(2));
+    const newBalance = Math.max(Number((totalAmount - newPaid).toFixed(2)), 0);
+
+    const meta = normalizeMeta(booking.meta);
+    const paymentEntry = {
+      recorded_at: new Date().toISOString(),
+      amount: amountMajor,
+      amount_minor: amountMinor,
+      currency: currency?.toUpperCase() ?? 'USD',
+      intent_id: intent.id ?? null,
+      charge_id: chargeId,
+      status: intent.status,
+    };
+
+    const existingPayments = Array.isArray(meta.payment_events) ? meta.payment_events as Array<unknown> : [];
+    const updatedMeta = {
+      ...meta,
+      payment_events: [...existingPayments, paymentEntry],
+      last_payment_event: paymentEntry,
+    };
 
     await tx
-      .update(serviceBookingsSchema)
+      .update(bookingsSchema)
       .set({
         status: 'confirmed',
+        paidAmount: newPaid.toFixed(2),
+        balanceDue: newBalance.toFixed(2),
+        meta: updatedMeta as Record<string, unknown>,
         updatedAt: new Date(),
       })
-      .where(eq(serviceBookingsSchema.id, bookingId));
+      .where(eq(bookingsSchema.id, bookingId));
 
     await ensurePaymentRecorded(tx, {
       organizationId: booking.organization_id,
-      bookingType: 'service',
+      bookingType,
       bookingId,
       intentId: intent.id ?? null,
       chargeId,
@@ -299,53 +266,41 @@ async function handlePaymentFailed(intent: Stripe.PaymentIntent) {
   const bookingId = Number(metadata.booking_id);
   const bookingType = metadata.booking_type as BookingType;
 
-  if (!Number.isFinite(bookingId) || !['lodging', 'service'].includes(bookingType)) {
+  if (!Number.isFinite(bookingId) || !['room', 'service'].includes(bookingType)) {
     return;
   }
 
   const failureNote = buildFailureNotes(intent);
 
-  if (bookingType === 'lodging') {
-    const [reservation] = await db
-      .select({ notes: roomReservationsSchema.notes })
-      .from(roomReservationsSchema)
-      .where(eq(roomReservationsSchema.id, bookingId))
-      .limit(1);
+  const [booking] = await db
+    .select({
+      notes: bookingsSchema.notes,
+      meta: bookingsSchema.meta,
+      bookingType: bookingsSchema.bookingType,
+    })
+    .from(bookingsSchema)
+    .where(eq(bookingsSchema.id, bookingId))
+    .limit(1);
 
-    if (!reservation) {
-      return;
-    }
-
-    const merged = mergeNotes(reservation.notes, failureNote);
-
-    await db
-      .update(roomReservationsSchema)
-      .set({
-        notes: merged,
-        updatedAt: new Date(),
-      })
-      .where(eq(roomReservationsSchema.id, bookingId));
-  } else {
-    const [booking] = await db
-      .select({ notes: serviceBookingsSchema.notes })
-      .from(serviceBookingsSchema)
-      .where(eq(serviceBookingsSchema.id, bookingId))
-      .limit(1);
-
-    if (!booking) {
-      return;
-    }
-
-    const merged = mergeNotes(booking.notes, failureNote);
-
-    await db
-      .update(serviceBookingsSchema)
-      .set({
-        notes: merged,
-        updatedAt: new Date(),
-      })
-      .where(eq(serviceBookingsSchema.id, bookingId));
+  if (!booking || booking.bookingType !== bookingType) {
+    return;
   }
+
+  const merged = mergeNotes(booking.notes, failureNote);
+  const meta = normalizeMeta(booking.meta);
+  const failureEntry = parseNotes(failureNote);
+
+  await db
+    .update(bookingsSchema)
+    .set({
+      notes: merged,
+      meta: {
+        ...meta,
+        last_payment_failure: failureEntry,
+      } as Record<string, unknown>,
+      updatedAt: new Date(),
+    })
+    .where(eq(bookingsSchema.id, bookingId));
 }
 
 async function paymentAlreadyRecorded(intentId: string | null | undefined) {
@@ -420,6 +375,23 @@ function parseNotes(notes?: string | null) {
     // ignore
   }
   return { raw: notes };
+}
+
+function parseNumeric(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string' && value.trim() !== '' && !Number.isNaN(Number(value))) {
+    return Number(value);
+  }
+  return 0;
+}
+
+function normalizeMeta(meta: unknown): Record<string, unknown> {
+  if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+    return meta as Record<string, unknown>;
+  }
+  return {};
 }
 
 function serializeStripeObject<T>(obj: T): Record<string, unknown> {

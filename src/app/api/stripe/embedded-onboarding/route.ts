@@ -492,3 +492,37 @@ export async function POST(req: Request) {
     );
   }
 }
+
+export async function GET(req: Request) {
+  try {
+    const url = new URL(req.url);
+    const accountId = url.searchParams.get('accountId');
+
+    if (!accountId) {
+      return NextResponse.json(
+        { error: 'accountId query parameter is required' },
+        { status: 400 },
+      );
+    }
+
+    const retrievedAccount = await stripe.accounts.retrieve(accountId);
+
+    return NextResponse.json({
+      accountId,
+      accountStatus: {
+        details_submitted: retrievedAccount.details_submitted,
+        charges_enabled: retrievedAccount.charges_enabled,
+        payouts_enabled: retrievedAccount.payouts_enabled,
+      },
+    });
+  } catch (error) {
+    console.error('Stripe embedded onboarding status error:', error instanceof Error ? error.message : error);
+
+    const errorMessage = error instanceof Error ? error.message : 'Failed to retrieve onboarding status';
+
+    return NextResponse.json(
+      { error: errorMessage },
+      { status: 500 },
+    );
+  }
+}

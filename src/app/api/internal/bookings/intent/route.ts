@@ -7,8 +7,7 @@ import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import {
   catalogItemsSchema,
   organizationsSchema,
-  roomReservationsSchema,
-  serviceBookingsSchema,
+  bookingsSchema,
 } from '@/models/Schema';
 
 const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
@@ -53,7 +52,7 @@ export async function POST(request: Request) {
       return fail('Only pending bookings can create payment intents.', 409);
     }
 
-  if (bookingExpired(bookingRecord.holdExpiresAt, bookingRecord.createdAt)) {
+    if (bookingExpired(bookingRecord.holdExpiresAt, bookingRecord.createdAt)) {
       return fail('Booking hold has expired.', 409);
     }
 
@@ -87,7 +86,7 @@ export async function POST(request: Request) {
         currency,
         automatic_payment_methods: { enabled: true },
         metadata,
-        description: `${bookingRecord.type === 'lodging' ? 'Lodging' : 'Service'} booking ${bookingRecord.id}`,
+        description: `${bookingRecord.type === 'room' ? 'Room' : 'Service'} booking ${bookingRecord.id}`,
       },
       stripeOptions,
     );
@@ -182,79 +181,50 @@ async function loadOrganization(id: number) {
 type BookingRecord = {
   id: number;
   organizationId: number;
-  type: 'lodging' | 'service';
+  type: 'room' | 'service';
   status: string;
   createdAt?: Date | null;
   holdExpiresAt?: Date | null;
   currency?: string | null;
   itemName: string;
-  notes?: string | null;
+  meta: Record<string, unknown>;
 };
 
 async function findBooking(bookingId: number): Promise<BookingRecord | null> {
-  const lodgingResult = await db
+  const [result] = await db
     .select({
-      id: roomReservationsSchema.id,
-      organizationId: roomReservationsSchema.organizationId,
-      status: roomReservationsSchema.status,
-      createdAt: roomReservationsSchema.createdAt,
-      holdExpiresAt: roomReservationsSchema.holdExpiresAt,
+      id: bookingsSchema.id,
+      organizationId: bookingsSchema.organizationId,
+      bookingType: bookingsSchema.bookingType,
+      status: bookingsSchema.status,
+      createdAt: bookingsSchema.createdAt,
+      meta: bookingsSchema.meta,
       itemName: catalogItemsSchema.name,
       itemConfig: catalogItemsSchema.config,
-      notes: roomReservationsSchema.notes,
     })
-    .from(roomReservationsSchema)
-    .innerJoin(catalogItemsSchema, eq(roomReservationsSchema.catalogItemId, catalogItemsSchema.id))
-    .where(eq(roomReservationsSchema.id, bookingId))
+    .from(bookingsSchema)
+    .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+    .where(eq(bookingsSchema.id, bookingId))
     .limit(1);
 
-  if (lodgingResult.length > 0) {
-    const config = (lodgingResult[0].itemConfig ?? {}) as Record<string, unknown>;
-    return {
-      id: lodgingResult[0].id,
-      organizationId: lodgingResult[0].organizationId,
-      status: lodgingResult[0].status,
-      createdAt: lodgingResult[0].createdAt,
-      holdExpiresAt: lodgingResult[0].holdExpiresAt,
-      type: 'lodging',
-      currency: extractCurrency(config),
-      itemName: lodgingResult[0].itemName,
-      notes: lodgingResult[0].notes ?? null,
-    };
+  if (!result) {
+    return null;
   }
 
-  const serviceResult = await db
-    .select({
-      id: serviceBookingsSchema.id,
-      organizationId: serviceBookingsSchema.organizationId,
-      status: serviceBookingsSchema.status,
-      createdAt: serviceBookingsSchema.createdAt,
-      holdExpiresAt: serviceBookingsSchema.holdExpiresAt,
-      itemName: catalogItemsSchema.name,
-      itemConfig: catalogItemsSchema.config,
-      notes: serviceBookingsSchema.notes,
-    })
-    .from(serviceBookingsSchema)
-    .innerJoin(catalogItemsSchema, eq(serviceBookingsSchema.catalogItemId, catalogItemsSchema.id))
-    .where(eq(serviceBookingsSchema.id, bookingId))
-    .limit(1);
+  const meta = normalizeMeta(result.meta);
+  const config = (result.itemConfig ?? {}) as Record<string, unknown>;
 
-  if (serviceResult.length > 0) {
-    const config = (serviceResult[0].itemConfig ?? {}) as Record<string, unknown>;
-    return {
-      id: serviceResult[0].id,
-      organizationId: serviceResult[0].organizationId,
-      status: serviceResult[0].status,
-      createdAt: serviceResult[0].createdAt,
-      holdExpiresAt: serviceResult[0].holdExpiresAt,
-      type: 'service',
-      currency: extractCurrency(config),
-      itemName: serviceResult[0].itemName,
-      notes: serviceResult[0].notes ?? null,
-    };
-  }
-
-  return null;
+  return {
+    id: result.id,
+    organizationId: result.organizationId,
+    status: result.status,
+    createdAt: result.createdAt,
+    holdExpiresAt: parseHoldExpiry(meta),
+    type: result.bookingType === 'room' ? 'room' : 'service',
+    currency: extractCurrency(config),
+    itemName: result.itemName,
+    meta,
+  };
 }
 
 async function persistPaymentReference(
@@ -262,47 +232,22 @@ async function persistPaymentReference(
   paymentIntentId: string,
   paymentUrl: string,
 ) {
-  const existingNotes = parseNotes(booking.notes);
-
-  const notesPayload = {
-    ...existingNotes,
-    payment_intent_id: paymentIntentId,
-    payment_url: paymentUrl,
-    stored_at: new Date().toISOString(),
+  const updatedMeta = {
+    ...booking.meta,
+    payment_reference: {
+      payment_intent_id: paymentIntentId,
+      payment_url: paymentUrl,
+      stored_at: new Date().toISOString(),
+    },
   };
 
-  if (booking.type === 'lodging') {
-    await db
-      .update(roomReservationsSchema)
-      .set({
-        notes: JSON.stringify(notesPayload),
-        updatedAt: new Date(),
-      })
-      .where(eq(roomReservationsSchema.id, booking.id));
-  } else {
-    await db
-      .update(serviceBookingsSchema)
-      .set({
-        notes: JSON.stringify(notesPayload),
-        updatedAt: new Date(),
-      })
-      .where(eq(serviceBookingsSchema.id, booking.id));
-  }
-}
-
-function parseNotes(notes?: string | null) {
-  if (!notes) {
-    return {};
-  }
-  try {
-    const parsed = JSON.parse(notes);
-    if (typeof parsed === 'object' && parsed !== null) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // ignore
-  }
-  return { previous_notes: notes };
+  await db
+    .update(bookingsSchema)
+    .set({
+      meta: updatedMeta as Record<string, unknown>,
+      updatedAt: new Date(),
+    })
+    .where(eq(bookingsSchema.id, booking.id));
 }
 
 function extractCurrency(config: Record<string, unknown>) {
@@ -311,6 +256,24 @@ function extractCurrency(config: Record<string, unknown>) {
     const value = config[key];
     if (typeof value === 'string' && value.trim().length > 0) {
       return value;
+    }
+  }
+  return null;
+}
+
+function normalizeMeta(meta: unknown): Record<string, unknown> {
+  if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+    return meta as Record<string, unknown>;
+  }
+  return {};
+}
+
+function parseHoldExpiry(meta: Record<string, unknown>) {
+  const raw = meta?.hold_expires_at;
+  if (typeof raw === 'string') {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed;
     }
   }
   return null;

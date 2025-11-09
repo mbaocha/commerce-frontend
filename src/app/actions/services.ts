@@ -3,7 +3,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { appointmentsSchema, catalogItemsSchema } from '@/models/Schema';
+import { bookingsSchema, catalogItemsSchema } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
 
 export async function saveServices(services: any[]) {
@@ -26,14 +26,12 @@ export async function saveServices(services: any[]) {
 
     // Get services that are referenced by appointments (cannot be deleted)
     const referencedServiceIds = await db
-      .selectDistinct({ catalogItemId: appointmentsSchema.catalogItemId })
-      .from(appointmentsSchema)
-      .innerJoin(
-        catalogItemsSchema,
+      .selectDistinct({ catalogItemId: bookingsSchema.catalogItemId })
+      .from(bookingsSchema)
+      .where(
         and(
-          eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id),
-          eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service'),
+          eq(bookingsSchema.organizationId, organization.id),
+          eq(bookingsSchema.bookingType, 'service'),
         ),
       );
 

@@ -25,11 +25,11 @@ const addonsSchema = z
   .optional()
   .transform(addons => addons ?? []);
 
-const lodgingBookingSchema = z
+const roomBookingSchema = z
   .object({
     organization_id: positiveInt,
     customer_id: positiveInt,
-    booking_type: z.literal('lodging'),
+    booking_type: z.union([z.literal('room'), z.literal('lodging')]),
     item_id: positiveInt,
     check_in: z
       .string()
@@ -52,7 +52,7 @@ const lodgingBookingSchema = z
     }
   })
   .transform(data => ({
-    type: 'lodging' as const,
+    type: 'room' as const,
     organizationId: data.organization_id,
     customerId: data.customer_id,
     itemId: data.item_id,
@@ -99,7 +99,7 @@ const serviceBookingSchema = z
     addons: data.addons,
   }));
 
-const bookingSchema = z.union([lodgingBookingSchema, serviceBookingSchema]);
+const bookingSchema = z.union([roomBookingSchema, serviceBookingSchema]);
 
 export type BookingPayload = z.infer<typeof bookingSchema>;
 

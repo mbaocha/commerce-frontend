@@ -2,6 +2,7 @@ import {
   and,
   eq,
   gte,
+  gt,
   inArray,
   isNotNull,
   lt,
@@ -11,11 +12,10 @@ import {
 import { db } from '@/libs/DB';
 import type { ServiceAvailabilityInput } from '@/libs/validation/availability';
 import {
-  appointmentsSchema,
   availabilitySettingsSchema,
+  bookingsSchema,
   catalogItemsSchema,
   holidaysSchema,
-  serviceBookingsSchema,
   staffLeaveSchema,
   staffSchema,
 } from '@/models/Schema';
@@ -54,7 +54,6 @@ export type ServiceAvailabilityResult =
   };
 
 const ACTIVE_SERVICE_BOOKING_STATUSES = ['pending', 'confirmed'] as const;
-const ACTIVE_APPOINTMENT_STATUSES = ['scheduled', 'confirmed'] as const;
 const HOUR_IN_MS = 1000 * 60 * 60;
 
 export async function findAvailableServiceSlots(
@@ -172,54 +171,30 @@ export async function findAvailableServiceSlots(
   const dayStart = startOfDay(params.date);
   const dayEnd = addDays(dayStart, 1);
 
-  const serviceBookingConflicts = staffIds.length
+  const bookingConflicts = staffIds.length
     ? await db
       .select({
-        staffId: serviceBookingsSchema.staffId,
-        startTime: serviceBookingsSchema.startTime,
-        endTime: serviceBookingsSchema.endTime,
+        staffId: bookingsSchema.staffId,
+        startTime: bookingsSchema.startsAt,
+        endTime: bookingsSchema.endsAt,
       })
-      .from(serviceBookingsSchema)
+      .from(bookingsSchema)
       .where(
         and(
-          eq(serviceBookingsSchema.organizationId, params.organizationId),
-          isNotNull(serviceBookingsSchema.staffId),
-          inArray(serviceBookingsSchema.staffId, staffIds),
-          inArray(serviceBookingsSchema.status, ACTIVE_SERVICE_BOOKING_STATUSES),
-          gte(serviceBookingsSchema.startTime, dayStart),
-          lt(serviceBookingsSchema.startTime, dayEnd),
-        ),
-      )
-    : [];
-
-  const appointmentConflicts = staffIds.length
-    ? await db
-      .select({
-        staffId: appointmentsSchema.staffId,
-        startTime: appointmentsSchema.appointmentDatetime,
-        serviceConfig: catalogItemsSchema.config,
-      })
-      .from(appointmentsSchema)
-      .innerJoin(
-        catalogItemsSchema,
-        eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id),
-      )
-      .where(
-        and(
-          eq(appointmentsSchema.organizationId, params.organizationId),
-          isNotNull(appointmentsSchema.staffId),
-          inArray(appointmentsSchema.staffId, staffIds),
-          eq(catalogItemsSchema.type, 'service'),
-          inArray(appointmentsSchema.status, ACTIVE_APPOINTMENT_STATUSES),
-          gte(appointmentsSchema.appointmentDatetime, dayStart),
-          lt(appointmentsSchema.appointmentDatetime, dayEnd),
+          eq(bookingsSchema.organizationId, params.organizationId),
+          eq(bookingsSchema.bookingType, 'service'),
+          isNotNull(bookingsSchema.staffId),
+          inArray(bookingsSchema.staffId, staffIds),
+          inArray(bookingsSchema.status, ACTIVE_SERVICE_BOOKING_STATUSES),
+          lt(bookingsSchema.startsAt, dayEnd),
+          gt(bookingsSchema.endsAt, dayStart),
         ),
       )
     : [];
 
   const conflictMap = new Map<number, Array<{ start: Date; end: Date }>>();
 
-  for (const booking of serviceBookingConflicts) {
+  for (const booking of bookingConflicts) {
     if (!booking.staffId || !booking.startTime || !booking.endTime) {
       continue;
     }
@@ -229,23 +204,6 @@ export async function findAvailableServiceSlots(
       end: booking.endTime,
     });
     conflictMap.set(booking.staffId, list);
-  }
-
-  for (const appointment of appointmentConflicts) {
-    if (!appointment.staffId || !appointment.startTime) {
-      continue;
-    }
-    const config = (appointment.serviceConfig ?? {}) as CatalogConfig;
-    const appointmentDuration
-      = extractNumber(
-        config.durationMinutes ?? config.duration_minutes ?? config.duration ?? effectiveServiceDuration,
-      ) ?? effectiveServiceDuration;
-
-    const start = appointment.startTime as Date;
-    const end = addMinutes(start, appointmentDuration);
-    const list = conflictMap.get(appointment.staffId) ?? [];
-    list.push({ start, end });
-    conflictMap.set(appointment.staffId, list);
   }
 
   const businessStart = combineDateTime(params.date, businessHour.startTime);

@@ -60,7 +60,7 @@ cancelled_at = NOW()
 🧩 4️⃣ Update Booking Status
 
 
-Update original booking (appointments, service_bookings, or room_reservations) → status = 'cancelled'.
+Update original booking in the `bookings` table → status = 'cancelled'.
 
 
 

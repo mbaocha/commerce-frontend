@@ -1151,15 +1151,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       // Check if the account is already fully set up
       const checkAccountStatus = async () => {
         try {
-          const response = await fetch('/api/stripe/embedded-onboarding', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              accountId: stripeAccountId,
-              country: 'GB',
-            }),
+          const params = new URLSearchParams({
+            accountId: stripeAccountId,
+            country: 'GB',
+            _: Date.now().toString(),
+          });
+          const response = await fetch(`/api/stripe/embedded-onboarding?${params.toString()}`, {
+            method: 'GET',
+            headers: { 'Cache-Control': 'no-store' },
           });
 
           if (response.ok) {
@@ -1196,10 +1195,14 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         setStripePrechecked(true); return;
       }
       try {
-        const res = await fetch('/api/stripe/embedded-onboarding', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ accountId: stripeAccountId, country: 'GB' }),
+        const params = new URLSearchParams({
+          accountId: stripeAccountId,
+          country: 'GB',
+          _: Date.now().toString(),
+        });
+        const res = await fetch(`/api/stripe/embedded-onboarding?${params.toString()}`, {
+          method: 'GET',
+          headers: { 'Cache-Control': 'no-store' },
         });
         if (res.ok) {
           const data = await res.json();

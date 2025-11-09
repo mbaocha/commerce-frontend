@@ -1,10 +1,10 @@
 'use server';
 
-import { and, desc, eq, gte, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, lt, sql, inArray } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
-  appointmentsSchema,
+  bookingsSchema,
   cancellationsSchema,
   catalogItemsSchema,
   customersSchema,
@@ -13,189 +13,205 @@ import {
 } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
 
+const COMPLETED_STATUS = 'completed';
+const UPCOMING_STATUSES = ['pending', 'confirmed'];
+const DASHBOARD_BOOKING_TYPES: ('service' | 'room')[] = ['service', 'room'];
+
+interface DashboardBooking {
+  id: number;
+  appointmentDate: Date;
+  appointmentTime: string;
+  appointmentDatetime: Date;
+  totalAmount: string;
+  paidAmount: string;
+  balanceDue: string;
+  status: string;
+  notes: string | null;
+  customer: {
+    id: number;
+    name: string;
+    email: string | null;
+    phone: string | null;
+  };
+  service: {
+    id: number;
+    name: string;
+  };
+  staff: {
+    id: number | null;
+    name: string | null;
+  };
+}
+
+interface DashboardStats {
+  todayRevenue: number;
+  revenueChange: number;
+  activeStaffCount: number;
+  todayAppointmentsCount: number;
+  completedCount: number;
+  upcomingCount: number;
+  outstandingBalancesAmount: number;
+  outstandingBalancesCount: number;
+  cancellationsCount: number;
+  noShowCount: number;
+  cancelledCount: number;
+}
+
+interface DashboardCancellation {
+  id: number;
+  bookingType: string;
+  cancellationType: string;
+  reason: string | null;
+  cancelledAt: Date;
+  notes: string | null;
+  appointment: DashboardBooking;
+}
+
+interface DashboardData {
+  stats: DashboardStats;
+  completedAppointments: DashboardBooking[];
+  upcomingAppointments: DashboardBooking[];
+  outstandingBalances: DashboardBooking[];
+  cancellations: DashboardCancellation[];
+}
+
+interface PaymentStats {
+  todayRevenue: number;
+  todayChange: number;
+  last7DaysRevenue: number;
+  last7DaysChange: number;
+  thisMonthRevenue: number;
+  thisMonthChange: number;
+  pendingPayments: number;
+  pendingPaymentsCount: number;
+  todayRefunds: number;
+  todayRefundsCount: number;
+  pendingRefunds: number;
+  pendingRefundsCount: number;
+  revenueByService: Array<{ service: string; amount: number; percentage: number }>;
+  revenueByMethod: Array<{ method: string; amount: number; percentage: number }>;
+  revenueTrends: {
+    daily: number[];
+    weekly: number[];
+    monthly: number[];
+  };
+}
+
+interface ReportTransaction {
+  id: number;
+  date: string;
+  service: string;
+  method: string;
+  amount: number;
+  type: 'Payment' | 'Refund';
+}
+
+interface ReportsData {
+  transactions: ReportTransaction[];
+  summary: {
+    totalRevenue: number;
+    appointments: number;
+    refunds: number;
+  };
+}
+
 export async function getDashboardData() {
   try {
     const organization = await getOrganization();
     if (!organization) {
-      return {
-        success: true,
-        data: {
-          stats: {
-            todayRevenue: 0,
-            revenueChange: 0,
-            activeStaffCount: 0,
-            todayAppointmentsCount: 0,
-            completedCount: 0,
-            upcomingCount: 0,
-            outstandingBalancesAmount: 0,
-            outstandingBalancesCount: 0,
-            cancellationsCount: 0,
-            noShowCount: 0,
-            cancelledCount: 0,
-          },
-          completedAppointments: [],
-          upcomingAppointments: [],
-          outstandingBalances: [],
-          cancellations: [],
-        },
-      };
+      return { success: true, data: defaultDashboardData() };
     }
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
 
-    // Get today's appointments
-    const todayAppointments = await db
-      .select({
-        id: appointmentsSchema.id,
-        appointmentDate: appointmentsSchema.appointmentDate,
-        appointmentTime: appointmentsSchema.appointmentTime,
-        appointmentDatetime: appointmentsSchema.appointmentDatetime,
-        totalAmount: appointmentsSchema.totalAmount,
-        paidAmount: appointmentsSchema.paidAmount,
-        balanceDue: appointmentsSchema.balanceDue,
-        status: appointmentsSchema.status,
-        notes: appointmentsSchema.notes,
-        customer: {
-          id: customersSchema.id,
-          name: customersSchema.name,
-          email: customersSchema.email,
-          phone: customersSchema.phone,
-        },
-        service: {
-          id: catalogItemsSchema.id,
-          name: catalogItemsSchema.name,
-        },
-        staff: {
-          id: staffSchema.id,
-          name: staffSchema.name,
-        },
-      })
-      .from(appointmentsSchema)
-      .innerJoin(customersSchema, eq(appointmentsSchema.customerId, customersSchema.id))
-      .innerJoin(catalogItemsSchema, eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id))
-      .innerJoin(staffSchema, eq(appointmentsSchema.staffId, staffSchema.id))
+    const today = startOfDay(new Date());
+    const tomorrow = addDays(today, 1);
+    const yesterday = addDays(today, -1);
+
+    const todayBookingRows = await db
+      .select(bookingSelection())
+      .from(bookingsSchema)
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .leftJoin(staffSchema, eq(bookingsSchema.staffId, staffSchema.id))
       .where(
         and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service'),
-          gte(appointmentsSchema.appointmentDatetime, today),
-          lte(appointmentsSchema.appointmentDatetime, tomorrow),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          gte(bookingsSchema.startsAt, today),
+          lt(bookingsSchema.startsAt, tomorrow),
         ),
       )
-      .orderBy(appointmentsSchema.appointmentDatetime);
+      .orderBy(bookingsSchema.startsAt);
 
-    // Get active staff count
-    // Note: MySQL stores booleans as TINYINT(1), where true=1, false=0
-    // We'll query all staff first, then filter in JavaScript to ensure compatibility
-    const allStaff = await db
-      .select({
-        isAvailable: staffSchema.isAvailable,
-      })
-      .from(staffSchema)
-      .where(eq(staffSchema.organizationId, organization.id));
+    const todayAppointments = todayBookingRows.map(toDashboardBooking);
 
-    // Count staff where isAvailable is true (handles both boolean true and 1)
-    const activeStaffCount = allStaff.filter(
-      staff => staff.isAvailable === true || staff.isAvailable === 1,
-    ).length;
+    const activeStaffCount = await getActiveStaffCount(organization.id);
 
-    // Calculate today's revenue (from completed appointments)
-    const todayRevenue = await db
-      .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-      })
-      .from(appointmentsSchema)
-      .where(
-        and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(appointmentsSchema.status, 'completed'),
-          gte(appointmentsSchema.appointmentDatetime, today),
-          lte(appointmentsSchema.appointmentDatetime, tomorrow),
-        ),
-      );
-
-    const revenueAmount = Number(todayRevenue[0]?.total || '0');
-
-    // Calculate yesterday's revenue for comparison
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayRevenue = await db
-      .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-      })
-      .from(appointmentsSchema)
-      .where(
-        and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(appointmentsSchema.status, 'completed'),
-          gte(appointmentsSchema.appointmentDatetime, yesterday),
-          lte(appointmentsSchema.appointmentDatetime, today),
-        ),
-      );
-
-    const yesterdayAmount = Number(yesterdayRevenue[0]?.total || '0');
-    const revenueChange = yesterdayAmount > 0
-      ? ((revenueAmount - yesterdayAmount) / yesterdayAmount) * 100
-      : revenueAmount > 0 ? 100 : 0;
-
-    // Get outstanding balances
-    const outstandingBalances = todayAppointments.filter(
-      apt => Number(apt.balanceDue) > 0,
+    const revenueAmount = await sumPaidAmount(
+      and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        eq(bookingsSchema.status, COMPLETED_STATUS),
+        gte(bookingsSchema.startsAt, today),
+        lt(bookingsSchema.startsAt, tomorrow),
+      ),
     );
 
-    // Get cancellations
-    const cancellations = await db
+    const yesterdayRevenueAmount = await sumPaidAmount(
+      and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        eq(bookingsSchema.status, COMPLETED_STATUS),
+        gte(bookingsSchema.startsAt, yesterday),
+        lt(bookingsSchema.startsAt, today),
+      ),
+    );
+
+    const revenueChange = yesterdayRevenueAmount > 0
+      ? ((revenueAmount - yesterdayRevenueAmount) / yesterdayRevenueAmount) * 100
+      : revenueAmount > 0 ? 100 : 0;
+
+    const outstandingBalances = todayAppointments.filter(booking => parseNumeric(booking.balanceDue) > 0);
+
+    const cancellationsRows = await db
       .select({
         id: cancellationsSchema.id,
         bookingType: cancellationsSchema.bookingType,
-        appointmentId: cancellationsSchema.bookingId,
         cancellationType: cancellationsSchema.cancellationType,
         reason: cancellationsSchema.reason,
         cancelledAt: cancellationsSchema.cancelledAt,
         notes: cancellationsSchema.notes,
-        appointment: {
-          id: appointmentsSchema.id,
-          appointmentTime: appointmentsSchema.appointmentTime,
-          totalAmount: appointmentsSchema.totalAmount,
-          paidAmount: appointmentsSchema.paidAmount,
-          balanceDue: appointmentsSchema.balanceDue,
-          status: appointmentsSchema.status,
-          customer: {
-            name: customersSchema.name,
-          },
-          service: {
-            name: catalogItemsSchema.name,
-          },
-          staff: {
-            name: staffSchema.name,
-          },
-        },
+        booking: bookingSelection(),
       })
       .from(cancellationsSchema)
-      .innerJoin(appointmentsSchema, eq(cancellationsSchema.bookingId, appointmentsSchema.id))
-      .innerJoin(customersSchema, eq(appointmentsSchema.customerId, customersSchema.id))
-      .innerJoin(catalogItemsSchema, eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id))
-      .innerJoin(staffSchema, eq(appointmentsSchema.staffId, staffSchema.id))
+      .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .leftJoin(staffSchema, eq(bookingsSchema.staffId, staffSchema.id))
       .where(
         and(
-          eq(cancellationsSchema.bookingType, 'appointment'),
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service'),
+          eq(cancellationsSchema.organizationId, organization.id),
+          inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
           gte(cancellationsSchema.cancelledAt, today),
-          lte(cancellationsSchema.cancelledAt, tomorrow),
+          lt(cancellationsSchema.cancelledAt, tomorrow),
         ),
       )
       .orderBy(desc(cancellationsSchema.cancelledAt));
 
-    // Separate completed and upcoming appointments
-    const completed = todayAppointments.filter(apt => apt.status === 'completed');
-    const upcoming = todayAppointments.filter(
-      apt => apt.status === 'scheduled' || apt.status === 'upcoming',
-    );
+    const cancellations: DashboardCancellation[] = cancellationsRows.map((row) => {
+      const booking = row.booking ? toDashboardBooking(row.booking) : fallbackDashboardBooking();
+      return {
+        id: row.id,
+        bookingType: row.bookingType,
+        cancellationType: row.cancellationType,
+        reason: row.reason,
+        cancelledAt: row.cancelledAt,
+        notes: row.notes,
+        appointment: booking,
+      };
+    });
+
+    const completed = todayAppointments.filter(booking => normalizeStatus(booking.status) === COMPLETED_STATUS);
+    const upcoming = todayAppointments.filter(booking => UPCOMING_STATUSES.includes(normalizeStatus(booking.status)));
 
     return {
       success: true,
@@ -207,10 +223,7 @@ export async function getDashboardData() {
           todayAppointmentsCount: todayAppointments.length,
           completedCount: completed.length,
           upcomingCount: upcoming.length,
-          outstandingBalancesAmount: outstandingBalances.reduce(
-            (sum, apt) => sum + Number(apt.balanceDue),
-            0,
-          ),
+          outstandingBalancesAmount: outstandingBalances.reduce((sum, booking) => sum + parseNumeric(booking.balanceDue), 0),
           outstandingBalancesCount: outstandingBalances.length,
           cancellationsCount: cancellations.length,
           noShowCount: cancellations.filter(c => c.cancellationType === 'no_show').length,
@@ -231,88 +244,106 @@ export async function getDashboardData() {
   }
 }
 
-export async function markAppointmentNoShow(appointmentId: number) {
+export async function markAppointmentNoShow(bookingId: number) {
   try {
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
     }
 
-    // Update appointment status
-    await db
-      .update(appointmentsSchema)
-      .set({
-        status: 'no_show',
-        updatedAt: new Date(),
+    const [booking] = await db
+      .select({
+        id: bookingsSchema.id,
+        bookingType: bookingsSchema.bookingType,
       })
+      .from(bookingsSchema)
       .where(
         and(
-          eq(appointmentsSchema.id, appointmentId),
-          eq(appointmentsSchema.organizationId, organization.id),
-        ),
-      );
-
-    // Create cancellation record
-    await db.insert(cancellationsSchema).values({
-      organizationId: organization.id,
-      bookingType: 'appointment',
-      bookingId: appointmentId,
-      cancellationType: 'no_show',
-      reason: 'Customer didn\'t arrive',
-      cancelledAt: new Date(),
-    });
-
-    return { success: true };
-  } catch (error) {
-    console.error('Error marking appointment as no-show:', error);
-    return { success: false, error: 'Failed to mark as no-show' };
-  }
-}
-
-export async function collectBalance(appointmentId: number, amount: number, paymentMethod: string) {
-  try {
-    const organization = await getOrganization();
-    if (!organization) {
-      return { success: false, error: 'Organization not found' };
-    }
-
-    // Get current appointment
-    const [appointment] = await db
-      .select()
-      .from(appointmentsSchema)
-      .where(
-        and(
-          eq(appointmentsSchema.id, appointmentId),
-          eq(appointmentsSchema.organizationId, organization.id),
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
         ),
       )
       .limit(1);
 
-    if (!appointment) {
-      throw new Error('Appointment not found');
+    if (!booking) {
+      throw new Error('Booking not found');
     }
 
-    const newPaidAmount = Number(appointment.paidAmount) + amount;
-    const newBalanceDue = Math.max(0, Number(appointment.totalAmount) - newPaidAmount);
+    const now = new Date();
 
-    // Update appointment
     await db
-      .update(appointmentsSchema)
+      .update(bookingsSchema)
       .set({
-        paidAmount: String(newPaidAmount),
-        balanceDue: String(newBalanceDue),
-        updatedAt: new Date(),
+        status: 'no_show',
+        updatedAt: now,
       })
-      .where(eq(appointmentsSchema.id, appointmentId));
+      .where(eq(bookingsSchema.id, bookingId));
 
-    // Create payment record
+    await db.insert(cancellationsSchema).values({
+      organizationId: organization.id,
+      bookingType: booking.bookingType,
+      bookingId,
+      cancellationType: 'no_show',
+      reason: 'Customer didn\'t arrive',
+      cancelledAt: now,
+    });
+
+    return { success: true };
+  } catch (error) {
+    console.error('Error marking booking as no-show:', error);
+    return { success: false, error: 'Failed to mark as no-show' };
+  }
+}
+
+export async function collectBalance(bookingId: number, amount: number, paymentMethod: string) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
+    const [booking] = await db
+      .select({
+        id: bookingsSchema.id,
+        bookingType: bookingsSchema.bookingType,
+        totalAmount: bookingsSchema.totalAmount,
+        paidAmount: bookingsSchema.paidAmount,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
+        ),
+      )
+      .limit(1);
+
+    if (!booking) {
+      throw new Error('Booking not found');
+    }
+
+    const currentPaid = parseNumeric(booking.paidAmount);
+    const newPaidAmount = currentPaid + amount;
+    const totalAmount = parseNumeric(booking.totalAmount);
+    const newBalance = Math.max(0, totalAmount - newPaidAmount);
+    const now = new Date();
+
+    await db
+      .update(bookingsSchema)
+      .set({
+        paidAmount: newPaidAmount.toFixed(2),
+        balanceDue: newBalance.toFixed(2),
+        updatedAt: now,
+      })
+      .where(eq(bookingsSchema.id, bookingId));
+
     await db.insert(paymentsSchema).values({
       organizationId: organization.id,
-      bookingType: 'appointment',
-      bookingId: appointmentId,
-      amount: String(amount),
+      bookingType: booking.bookingType,
+      bookingId,
+      amount: amount.toFixed(2),
       paymentMethod,
-      paymentDate: new Date(),
+      paymentDate: now,
     });
 
     return { success: true };
@@ -322,34 +353,34 @@ export async function collectBalance(appointmentId: number, amount: number, paym
   }
 }
 
-export async function revertNoShow(appointmentId: number) {
+export async function revertNoShow(bookingId: number) {
   try {
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
     }
 
-    // Update appointment status back to scheduled
+    const now = new Date();
+
     await db
-      .update(appointmentsSchema)
+      .update(bookingsSchema)
       .set({
-        status: 'scheduled',
-        updatedAt: new Date(),
+        status: 'pending',
+        updatedAt: now,
       })
       .where(
         and(
-          eq(appointmentsSchema.id, appointmentId),
-          eq(appointmentsSchema.organizationId, organization.id),
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
         ),
       );
 
-    // Remove cancellation record
     await db
       .delete(cancellationsSchema)
       .where(
         and(
-          eq(cancellationsSchema.bookingType, 'appointment'),
-          eq(cancellationsSchema.bookingId, appointmentId),
+          eq(cancellationsSchema.bookingId, bookingId),
+          eq(cancellationsSchema.organizationId, organization.id),
           eq(cancellationsSchema.cancellationType, 'no_show'),
         ),
       );
@@ -365,340 +396,246 @@ export async function getPaymentStatistics() {
   try {
     const organization = await getOrganization();
     if (!organization) {
-      return {
-        success: true,
-        data: {
-          todayRevenue: 0,
-          todayChange: 0,
-          last7DaysRevenue: 0,
-          last7DaysChange: 0,
-          thisMonthRevenue: 0,
-          thisMonthChange: 0,
-          pendingPayments: 0,
-          pendingPaymentsCount: 0,
-          todayRefunds: 0,
-          todayRefundsCount: 0,
-          pendingRefunds: 0,
-          pendingRefundsCount: 0,
-          revenueByService: [],
-          revenueByMethod: [],
-          revenueTrends: { daily: [], weekly: [], monthly: [] },
-        },
-      };
+      return { success: true, data: defaultPaymentStats() };
     }
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
 
-    // Last 7 days
-    const last7Days = new Date(today);
-    last7Days.setDate(last7Days.getDate() - 7);
-
-    // Last 7 days previous period (for comparison)
-    const last7DaysPrevious = new Date(last7Days);
-    last7DaysPrevious.setDate(last7DaysPrevious.getDate() - 7);
-
-    // This month
+    const today = startOfDay(new Date());
+    const tomorrow = addDays(today, 1);
+    const last7DaysStart = addDays(today, -7);
+    const previous7DaysStart = addDays(today, -14);
     const thisMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-
-    // Last month
+    const nextMonthStart = new Date(today.getFullYear(), today.getMonth() + 1, 1);
     const lastMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    const lastMonthEnd = new Date(today.getFullYear(), today.getMonth(), 0);
+    const thisMonthStartCopy = new Date(thisMonthStart);
 
-    // Yesterday
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
+    const todayRevenueAmount = await sumPaidAmount(
+      and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        eq(bookingsSchema.status, COMPLETED_STATUS),
+        gte(bookingsSchema.startsAt, today),
+        lt(bookingsSchema.startsAt, tomorrow),
+      ),
+    );
 
-    // Today's revenue (from completed appointments)
-    const todayRevenue = await db
-      .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-      })
-      .from(appointmentsSchema)
-      .where(
-        and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(appointmentsSchema.status, 'completed'),
-          gte(appointmentsSchema.appointmentDatetime, today),
-          lte(appointmentsSchema.appointmentDatetime, tomorrow),
-        ),
-      );
+    const yesterdayRevenueAmount = await sumPaidAmount(
+      and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        eq(bookingsSchema.status, COMPLETED_STATUS),
+        gte(bookingsSchema.startsAt, addDays(today, -1)),
+        lt(bookingsSchema.startsAt, today),
+      ),
+    );
 
-    const todayRevenueAmount = Number(todayRevenue[0]?.total || '0');
-
-    // Yesterday's revenue
-    const yesterdayRevenue = await db
-      .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-      })
-      .from(appointmentsSchema)
-      .where(
-        and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(appointmentsSchema.status, 'completed'),
-          gte(appointmentsSchema.appointmentDatetime, yesterday),
-          lte(appointmentsSchema.appointmentDatetime, today),
-        ),
-      );
-
-    const yesterdayRevenueAmount = Number(yesterdayRevenue[0]?.total || '0');
     const todayChange = yesterdayRevenueAmount > 0
       ? ((todayRevenueAmount - yesterdayRevenueAmount) / yesterdayRevenueAmount) * 100
       : todayRevenueAmount > 0 ? 100 : 0;
 
-    // Last 7 days revenue
-    const last7DaysRevenue = await db
+    const last7DaysRevenue = await sumPaidAmount(
+      and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        eq(bookingsSchema.status, COMPLETED_STATUS),
+        gte(bookingsSchema.startsAt, last7DaysStart),
+        lt(bookingsSchema.startsAt, tomorrow),
+      ),
+    );
+
+    const previous7DaysRevenue = await sumPaidAmount(
+      and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        eq(bookingsSchema.status, COMPLETED_STATUS),
+        gte(bookingsSchema.startsAt, previous7DaysStart),
+        lt(bookingsSchema.startsAt, last7DaysStart),
+      ),
+    );
+
+    const last7DaysChange = previous7DaysRevenue > 0
+      ? ((last7DaysRevenue - previous7DaysRevenue) / previous7DaysRevenue) * 100
+      : last7DaysRevenue > 0 ? 100 : 0;
+
+    const thisMonthRevenue = await sumPaidAmount(
+      and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        eq(bookingsSchema.status, COMPLETED_STATUS),
+        gte(bookingsSchema.startsAt, thisMonthStartCopy),
+        lt(bookingsSchema.startsAt, nextMonthStart),
+      ),
+    );
+
+    const lastMonthRevenue = await sumPaidAmount(
+      and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        eq(bookingsSchema.status, COMPLETED_STATUS),
+        gte(bookingsSchema.startsAt, lastMonthStart),
+        lt(bookingsSchema.startsAt, thisMonthStartCopy),
+      ),
+    );
+
+    const thisMonthChange = lastMonthRevenue > 0
+      ? ((thisMonthRevenue - lastMonthRevenue) / lastMonthRevenue) * 100
+      : thisMonthRevenue > 0 ? 100 : 0;
+
+    const pendingPaymentsData = await db
       .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
+        total: sql<number>`COALESCE(SUM((${bookingsSchema.balanceDue})::numeric), 0)`,
+        count: sql<number>`COUNT(*)`,
       })
-      .from(appointmentsSchema)
+      .from(bookingsSchema)
       .where(
         and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(appointmentsSchema.status, 'completed'),
-          gte(appointmentsSchema.appointmentDatetime, last7Days),
-          lte(appointmentsSchema.appointmentDatetime, tomorrow),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          inArray(bookingsSchema.status, UPCOMING_STATUSES),
+          sql`(${bookingsSchema.balanceDue})::numeric > 0`,
         ),
       );
 
-    const last7DaysAmount = Number(last7DaysRevenue[0]?.total || '0');
+    const pendingPaymentsRow = pendingPaymentsData[0];
+    const pendingPayments = parseNumeric(pendingPaymentsRow?.total ?? 0);
+    const pendingPaymentsCount = Number(pendingPaymentsRow?.count ?? 0);
 
-    // Previous 7 days revenue
-    const previous7DaysRevenue = await db
+    const todayRefundsData = await db
       .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-      })
-      .from(appointmentsSchema)
-      .where(
-        and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(appointmentsSchema.status, 'completed'),
-          gte(appointmentsSchema.appointmentDatetime, last7DaysPrevious),
-          lte(appointmentsSchema.appointmentDatetime, last7Days),
-        ),
-      );
-
-    const previous7DaysAmount = Number(previous7DaysRevenue[0]?.total || '0');
-    const last7DaysChange = previous7DaysAmount > 0
-      ? ((last7DaysAmount - previous7DaysAmount) / previous7DaysAmount) * 100
-      : last7DaysAmount > 0 ? 100 : 0;
-
-    // This month revenue
-    const thisMonthRevenue = await db
-      .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-      })
-      .from(appointmentsSchema)
-      .where(
-        and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(appointmentsSchema.status, 'completed'),
-          gte(appointmentsSchema.appointmentDatetime, thisMonthStart),
-          lte(appointmentsSchema.appointmentDatetime, tomorrow),
-        ),
-      );
-
-    const thisMonthAmount = Number(thisMonthRevenue[0]?.total || '0');
-
-    // Last month revenue
-    const lastMonthRevenue = await db
-      .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-      })
-      .from(appointmentsSchema)
-      .where(
-        and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(appointmentsSchema.status, 'completed'),
-          gte(appointmentsSchema.appointmentDatetime, lastMonthStart),
-          lte(appointmentsSchema.appointmentDatetime, lastMonthEnd),
-        ),
-      );
-
-    const lastMonthAmount = Number(lastMonthRevenue[0]?.total || '0');
-    const thisMonthChange = lastMonthAmount > 0
-      ? ((thisMonthAmount - lastMonthAmount) / lastMonthAmount) * 100
-      : thisMonthAmount > 0 ? 100 : 0;
-
-    // Pending payments (scheduled appointments with balance due)
-    const pendingPayments = await db
-      .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.balanceDue}), 0)`.as('total'),
-        count: sql<number>`COUNT(*)`.as('count'),
-      })
-      .from(appointmentsSchema)
-      .where(
-        and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(appointmentsSchema.status, 'scheduled'),
-          sql`${appointmentsSchema.balanceDue} > 0`,
-        ),
-      );
-
-    const pendingAmount = Number(pendingPayments[0]?.total || '0');
-    const pendingCount = Number(pendingPayments[0]?.count || 0);
-
-    // Refunds (today) - from cancellations with paid amounts scoped to appointments
-    const todayRefunds = await db
-      .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-        count: sql<number>`COUNT(*)`.as('count'),
+        total: sql<number>`COALESCE(SUM((${bookingsSchema.paidAmount})::numeric), 0)`,
+        count: sql<number>`COUNT(*)`,
       })
       .from(cancellationsSchema)
-      .innerJoin(appointmentsSchema, eq(cancellationsSchema.bookingId, appointmentsSchema.id))
+      .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
       .where(
         and(
-          eq(cancellationsSchema.bookingType, 'appointment'),
-          eq(appointmentsSchema.organizationId, organization.id),
-          gte(cancellationsSchema.cancelledAt, today),
-          lte(cancellationsSchema.cancelledAt, tomorrow),
+          eq(cancellationsSchema.organizationId, organization.id),
+          inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
           eq(cancellationsSchema.cancellationType, 'cancelled'),
+          gte(cancellationsSchema.cancelledAt, today),
+          lt(cancellationsSchema.cancelledAt, tomorrow),
         ),
       );
 
-    const todayRefundsAmount = Number(todayRefunds[0]?.total || '0');
-    const todayRefundsCount = Number(todayRefunds[0]?.count || 0);
+    const todayRefundsRow = todayRefundsData[0];
+    const todayRefunds = parseNumeric(todayRefundsRow?.total ?? 0);
+    const todayRefundsCount = Number(todayRefundsRow?.count ?? 0);
 
-    // Pending refunds (all cancellations with paid amounts)
-    const pendingRefunds = await db
+    const pendingRefundsData = await db
       .select({
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-        count: sql<number>`COUNT(*)`.as('count'),
+        total: sql<number>`COALESCE(SUM((${bookingsSchema.paidAmount})::numeric), 0)`,
+        count: sql<number>`COUNT(*)`,
       })
       .from(cancellationsSchema)
-      .innerJoin(appointmentsSchema, eq(cancellationsSchema.bookingId, appointmentsSchema.id))
+      .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
       .where(
         and(
-          eq(cancellationsSchema.bookingType, 'appointment'),
-          eq(appointmentsSchema.organizationId, organization.id),
-          sql`${appointmentsSchema.paidAmount} > 0`,
+          eq(cancellationsSchema.organizationId, organization.id),
+          inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          sql`(${bookingsSchema.paidAmount})::numeric > 0`,
         ),
       );
 
-    const pendingRefundsAmount = Number(pendingRefunds[0]?.total || '0');
-    const pendingRefundsCount = Number(pendingRefunds[0]?.count || 0);
+    const pendingRefundsRow = pendingRefundsData[0];
+    const pendingRefunds = parseNumeric(pendingRefundsRow?.total ?? 0);
+    const pendingRefundsCount = Number(pendingRefundsRow?.count ?? 0);
 
-    // Revenue by service type
-    const revenueByService = await db
+    const revenueByServiceRows = await db
       .select({
         serviceName: catalogItemsSchema.name,
-        total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
+        total: sql<number>`COALESCE(SUM((${bookingsSchema.paidAmount})::numeric), 0)`,
       })
-      .from(appointmentsSchema)
-      .innerJoin(catalogItemsSchema, eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id))
+      .from(bookingsSchema)
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
       .where(
         and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service'),
-          eq(appointmentsSchema.status, 'completed'),
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(bookingsSchema.status, COMPLETED_STATUS),
         ),
       )
       .groupBy(catalogItemsSchema.id, catalogItemsSchema.name)
-      .orderBy(desc(sql`SUM(${appointmentsSchema.paidAmount})`));
+      .orderBy(desc(sql`SUM((${bookingsSchema.paidAmount})::numeric)`));
 
-    const totalRevenueByService = revenueByService.reduce((sum, s) => sum + Number(s.total), 0);
+    const totalRevenueByService = revenueByServiceRows.reduce((sum, row) => sum + parseNumeric(row.total), 0);
+    const revenueByService = revenueByServiceRows.map(row => ({
+      service: row.serviceName,
+      amount: parseNumeric(row.total),
+      percentage: totalRevenueByService > 0 ? Math.round((parseNumeric(row.total) / totalRevenueByService) * 100) : 0,
+    }));
 
-    // Revenue by payment method
-    const revenueByMethod = await db
+    const revenueByMethodRows = await db
       .select({
         paymentMethod: paymentsSchema.paymentMethod,
-        total: sql<string>`COALESCE(SUM(${paymentsSchema.amount}), 0)`.as('total'),
+        total: sql<number>`COALESCE(SUM(${paymentsSchema.amount}), 0)`,
       })
       .from(paymentsSchema)
-      .innerJoin(
-        appointmentsSchema,
-        and(
-          eq(paymentsSchema.bookingId, appointmentsSchema.id),
-          eq(paymentsSchema.bookingType, 'appointment'),
-        ),
-      )
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
       .where(
         and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(appointmentsSchema.status, 'completed'),
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(bookingsSchema.status, COMPLETED_STATUS),
+        inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
         ),
       )
       .groupBy(paymentsSchema.paymentMethod);
 
-    const totalRevenueByMethod = revenueByMethod.reduce((sum, m) => sum + Number(m.total || '0'), 0);
+    const totalRevenueByMethod = revenueByMethodRows.reduce((sum, row) => sum + parseNumeric(row.total ?? '0'), 0);
+    const revenueByMethod = revenueByMethodRows.map(row => {
+      const amount = parseNumeric(row.total ?? 0);
+      return {
+        method: mapPaymentMethod(row.paymentMethod),
+        amount,
+        percentage: totalRevenueByMethod > 0 ? Math.round((amount / totalRevenueByMethod) * 100) : 0,
+      };
+    });
 
-    // Get daily revenue for trends (last 14 days)
     const dailyRevenueData: number[] = [];
     for (let i = 13; i >= 0; i--) {
-      const date = new Date(today);
-      date.setDate(date.getDate() - i);
-      const dateStart = new Date(date);
-      dateStart.setHours(0, 0, 0, 0);
-      const dateEnd = new Date(dateStart);
-      dateEnd.setDate(dateEnd.getDate() + 1);
-
-      const dayRevenue = await db
-        .select({
-          total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-        })
-        .from(appointmentsSchema)
-        .where(
-          and(
-            eq(appointmentsSchema.organizationId, organization.id),
-            eq(appointmentsSchema.status, 'completed'),
-            gte(appointmentsSchema.appointmentDatetime, dateStart),
-            lte(appointmentsSchema.appointmentDatetime, dateEnd),
-          ),
-        );
-
-      dailyRevenueData.push(Number(dayRevenue[0]?.total || '0'));
+      const dayStart = startOfDay(addDays(today, -i));
+      const dayEnd = addDays(dayStart, 1);
+      const total = await sumPaidAmount(
+        and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(bookingsSchema.status, COMPLETED_STATUS),
+          gte(bookingsSchema.startsAt, dayStart),
+          lt(bookingsSchema.startsAt, dayEnd),
+        ),
+      );
+      dailyRevenueData.push(total);
     }
 
-    // Weekly data (last 12 weeks)
     const weeklyRevenueData: number[] = [];
     for (let i = 11; i >= 0; i--) {
-      const weekStart = new Date(today);
-      weekStart.setDate(weekStart.getDate() - (i * 7) - 6);
-      weekStart.setHours(0, 0, 0, 0);
-      const weekEnd = new Date(weekStart);
-      weekEnd.setDate(weekEnd.getDate() + 7);
-
-      const weekRevenue = await db
-        .select({
-          total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-        })
-        .from(appointmentsSchema)
-        .where(
-          and(
-            eq(appointmentsSchema.organizationId, organization.id),
-            eq(appointmentsSchema.status, 'completed'),
-            gte(appointmentsSchema.appointmentDatetime, weekStart),
-            lte(appointmentsSchema.appointmentDatetime, weekEnd),
-          ),
-        );
-
-      weeklyRevenueData.push(Number(weekRevenue[0]?.total || '0'));
+      const weekEnd = startOfDay(addDays(today, -(i * 7)));
+      const weekStart = addDays(weekEnd, -7);
+      const total = await sumPaidAmount(
+        and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(bookingsSchema.status, COMPLETED_STATUS),
+          gte(bookingsSchema.startsAt, weekStart),
+          lt(bookingsSchema.startsAt, weekEnd),
+        ),
+      );
+      weeklyRevenueData.push(total);
     }
 
-    // Monthly data (last 12 months)
     const monthlyRevenueData: number[] = [];
     for (let i = 11; i >= 0; i--) {
       const monthStart = new Date(today.getFullYear(), today.getMonth() - i, 1);
-      const monthEnd = new Date(today.getFullYear(), today.getMonth() - i + 1, 0);
-      monthEnd.setHours(23, 59, 59, 999);
-
-      const monthRevenue = await db
-        .select({
-          total: sql<string>`COALESCE(SUM(${appointmentsSchema.paidAmount}), 0)`.as('total'),
-        })
-        .from(appointmentsSchema)
-        .where(
-          and(
-            eq(appointmentsSchema.organizationId, organization.id),
-            eq(appointmentsSchema.status, 'completed'),
-            gte(appointmentsSchema.appointmentDatetime, monthStart),
-            lte(appointmentsSchema.appointmentDatetime, monthEnd),
-          ),
-        );
-
-      monthlyRevenueData.push(Number(monthRevenue[0]?.total || '0'));
+      const nextMonth = new Date(today.getFullYear(), today.getMonth() - i + 1, 1);
+      const total = await sumPaidAmount(
+        and(
+        eq(bookingsSchema.organizationId, organization.id),
+        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(bookingsSchema.status, COMPLETED_STATUS),
+          gte(bookingsSchema.startsAt, monthStart),
+          lt(bookingsSchema.startsAt, nextMonth),
+        ),
+      );
+      monthlyRevenueData.push(total);
     }
 
     return {
@@ -706,26 +643,18 @@ export async function getPaymentStatistics() {
       data: {
         todayRevenue: todayRevenueAmount,
         todayChange,
-        last7DaysRevenue: last7DaysAmount,
+        last7DaysRevenue: last7DaysRevenue,
         last7DaysChange,
-        thisMonthRevenue: thisMonthAmount,
+        thisMonthRevenue: thisMonthRevenue,
         thisMonthChange,
-        pendingPayments: pendingAmount,
-        pendingPaymentsCount: pendingCount,
-        todayRefunds: todayRefundsAmount,
+        pendingPayments,
+        pendingPaymentsCount,
+        todayRefunds,
         todayRefundsCount,
-        pendingRefunds: pendingRefundsAmount,
+        pendingRefunds,
         pendingRefundsCount,
-        revenueByService: revenueByService.map(s => ({
-          service: s.serviceName,
-          amount: Number(s.total),
-          percentage: totalRevenueByService > 0 ? Math.round((Number(s.total) / totalRevenueByService) * 100) : 0,
-        })),
-        revenueByMethod: revenueByMethod.map(m => ({
-          method: m.paymentMethod || 'unknown',
-          amount: Number(m.total || '0'),
-          percentage: totalRevenueByMethod > 0 ? Math.round((Number(m.total || '0') / totalRevenueByMethod) * 100) : 0,
-        })),
+        revenueByService,
+        revenueByMethod,
         revenueTrends: {
           daily: dailyRevenueData,
           weekly: weeklyRevenueData,
@@ -752,50 +681,28 @@ export async function getReportsData(
     if (!organization) {
       return {
         success: true,
-        data: {
-          transactions: [],
-          summary: { totalRevenue: 0, appointments: 0, refunds: 0 },
-        },
+        data: defaultReportsData(),
       };
     }
 
-    // Calculate date range based on period
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    let startDate: Date;
-    let endDate: Date = new Date();
-    endDate.setHours(23, 59, 59, 999);
+    const today = startOfDay(new Date());
+    let startDate = today;
+    let endDate = addDays(today, 1);
 
-    if (period === 'today') {
-      startDate = new Date(today);
-    } else if (period === 'last7days') {
-      startDate = new Date(today);
-      startDate.setDate(startDate.getDate() - 6); // Include today, so 6 days ago
+    if (period === 'last7days') {
+      startDate = addDays(today, -6);
+      endDate = addDays(today, 1);
     } else if (period === 'last30days') {
-      startDate = new Date(today);
-      startDate.setDate(startDate.getDate() - 29); // Include today, so 29 days ago
+      startDate = addDays(today, -29);
+      endDate = addDays(today, 1);
     } else if (period === 'custom' && customStartDate && customEndDate) {
-      startDate = new Date(customStartDate);
-      startDate.setHours(0, 0, 0, 0);
-      endDate = new Date(customEndDate);
-      endDate.setHours(23, 59, 59, 999);
-    } else {
-      // Default to last 7 days if custom range is invalid
-      startDate = new Date(today);
-      startDate.setDate(startDate.getDate() - 6);
+      startDate = startOfDay(new Date(customStartDate));
+      endDate = addDays(startOfDay(new Date(customEndDate)), 1);
     }
 
-    const transactions: Array<{
-      id: number;
-      date: string;
-      service: string;
-      method: string;
-      amount: number;
-      type: 'Payment' | 'Refund';
-    }> = [];
+    const transactions: ReportTransaction[] = [];
 
-    // Fetch payment transactions from unified payments table
-    const payments = await db
+    const paymentRows = await db
       .select({
         paymentId: paymentsSchema.id,
         paymentDate: paymentsSchema.paymentDate,
@@ -804,161 +711,98 @@ export async function getReportsData(
         serviceName: catalogItemsSchema.name,
       })
       .from(paymentsSchema)
-      .innerJoin(
-        appointmentsSchema,
-        and(
-          eq(paymentsSchema.bookingId, appointmentsSchema.id),
-          eq(paymentsSchema.bookingType, 'appointment'),
-        ),
-      )
-      .innerJoin(
-        catalogItemsSchema,
-        eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id),
-      )
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
       .where(
         and(
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service'),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
           gte(paymentsSchema.paymentDate, startDate),
-          lte(paymentsSchema.paymentDate, endDate),
+          lt(paymentsSchema.paymentDate, endDate),
+          inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
         ),
       )
       .orderBy(desc(paymentsSchema.paymentDate));
 
-    // Add payment transactions
-    payments.forEach((payment) => {
-      const paymentDate = payment.paymentDate instanceof Date
-        ? payment.paymentDate
-        : new Date(payment.paymentDate);
-
-      // Map payment method to display format
-      let method = 'cash';
-      const methodLower = (payment.paymentMethod || '').toLowerCase();
-      if (methodLower.includes('dialogcart') || methodLower.includes('dialog') || methodLower.includes('online')) {
-        method = 'dialogcart';
-      } else if (methodLower.includes('transfer') || methodLower.includes('pos') || methodLower.includes('card')) {
-        method = 'transfer/pos';
-      } else {
-        method = 'cash';
-      }
+    paymentRows.forEach((row) => {
+      const paymentDate = row.paymentDate instanceof Date ? row.paymentDate : new Date(row.paymentDate ?? Date.now());
+      const [transactionDate] = paymentDate.toISOString().split('T');
+      const serviceName = row.serviceName ?? 'Unknown';
+      const amount = parseNumeric(row.amount ?? 0);
 
       transactions.push({
-        id: payment.paymentId,
-        date: paymentDate.toISOString().split('T')[0],
-        service: payment.serviceName || 'Unknown',
-        method,
-        amount: Number(payment.amount),
+        id: row.paymentId,
+        date: transactionDate ?? '',
+        service: serviceName,
+        method: mapPaymentMethod(row.paymentMethod),
+        amount,
         type: 'Payment',
       });
     });
 
-    // Fetch refund transactions (cancelled appointments with payments)
-    // First get cancelled appointments
-    const cancelledAppointments = await db
+    const cancellationRows = await db
       .select({
         cancellationId: cancellationsSchema.id,
-        bookingType: cancellationsSchema.bookingType,
-        appointmentId: cancellationsSchema.bookingId,
         cancelledAt: cancellationsSchema.cancelledAt,
-        paidAmount: appointmentsSchema.paidAmount,
+        paidAmount: bookingsSchema.paidAmount,
         serviceName: catalogItemsSchema.name,
+        bookingId: bookingsSchema.id,
       })
       .from(cancellationsSchema)
-      .innerJoin(
-        appointmentsSchema,
-        eq(cancellationsSchema.bookingId, appointmentsSchema.id),
-      )
-      .innerJoin(
-        catalogItemsSchema,
-        eq(appointmentsSchema.catalogItemId, catalogItemsSchema.id),
-      )
+      .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
       .where(
         and(
-          eq(cancellationsSchema.bookingType, 'appointment'),
-          eq(appointmentsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service'),
+          eq(cancellationsSchema.organizationId, organization.id),
+          inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
           gte(cancellationsSchema.cancelledAt, startDate),
-          lte(cancellationsSchema.cancelledAt, endDate),
-          sql`${appointmentsSchema.paidAmount} > 0`,
+          lt(cancellationsSchema.cancelledAt, endDate),
+          sql`(${bookingsSchema.paidAmount})::numeric > 0`,
         ),
       )
       .orderBy(desc(cancellationsSchema.cancelledAt));
 
-    // Then get payment methods for each cancelled appointment
-    const refunds = await Promise.all(
-      cancelledAppointments.map(async (cancelled) => {
-        const paymentRecord = await db
-          .select({
-            paymentMethod: paymentsSchema.paymentMethod,
-          })
+    for (const cancellation of cancellationRows) {
+      const [paymentMethodRow] = await db
+        .select({ paymentMethod: paymentsSchema.paymentMethod })
           .from(paymentsSchema)
           .where(
             and(
-              eq(paymentsSchema.bookingType, 'appointment'),
-              eq(paymentsSchema.bookingId, cancelled.appointmentId),
+            eq(paymentsSchema.bookingId, cancellation.bookingId),
+            inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
             ),
           )
           .orderBy(desc(paymentsSchema.paymentDate))
           .limit(1);
 
-        return {
-          ...cancelled,
-          paymentMethod: paymentRecord[0]?.paymentMethod || null,
-        };
-      }),
-    );
-
-    // Add refund transactions
-    refunds.forEach((refund) => {
-      const cancelledDate = refund.cancelledAt instanceof Date
-        ? refund.cancelledAt
-        : new Date(refund.cancelledAt);
-
-      // Map payment method to display format
-      let method = 'cash';
-      const methodLower = (refund.paymentMethod || '').toLowerCase();
-      if (methodLower.includes('dialogcart') || methodLower.includes('dialog') || methodLower.includes('online')) {
-        method = 'dialogcart';
-      } else if (methodLower.includes('transfer') || methodLower.includes('pos') || methodLower.includes('card')) {
-        method = 'transfer/pos';
-      } else {
-        method = 'cash';
-      }
+      const cancelledDate = cancellation.cancelledAt instanceof Date
+        ? cancellation.cancelledAt
+        : new Date(cancellation.cancelledAt ?? Date.now());
+      const [cancelledDateStr] = cancelledDate.toISOString().split('T');
 
       transactions.push({
-        id: refund.cancellationId,
-        date: cancelledDate.toISOString().split('T')[0],
-        service: refund.serviceName || 'Unknown',
-        method,
-        amount: Number(refund.paidAmount),
+        id: cancellation.cancellationId,
+        date: cancelledDateStr ?? '',
+        service: cancellation.serviceName ?? 'Unknown',
+        method: mapPaymentMethod(paymentMethodRow?.paymentMethod ?? null),
+        amount: parseNumeric(cancellation.paidAmount),
         type: 'Refund',
       });
-    });
+    }
 
-    // Sort transactions by date (newest first)
-    transactions.sort((a, b) => {
-      const dateA = new Date(a.date);
-      const dateB = new Date(b.date);
-      return dateB.getTime() - dateA.getTime();
-    });
+    transactions.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
-    // Calculate summary statistics
     const paymentsOnly = transactions.filter(tx => tx.type === 'Payment');
     const refundsOnly = transactions.filter(tx => tx.type === 'Refund');
-    const totalRevenue = paymentsOnly.reduce((sum, tx) => sum + tx.amount, 0);
-    const appointmentsCount = paymentsOnly.length;
-    const refundsCount = refundsOnly.length;
 
     return {
       success: true,
       data: {
         transactions,
         summary: {
-          totalRevenue,
-          appointments: appointmentsCount,
-          refunds: refundsCount,
+          totalRevenue: paymentsOnly.reduce((sum, tx) => sum + tx.amount, 0),
+          appointments: paymentsOnly.length,
+          refunds: refundsOnly.length,
         },
       },
     };
@@ -967,14 +811,208 @@ export async function getReportsData(
     return {
       success: false,
       error: 'Failed to fetch reports data',
-      data: {
+      data: defaultReportsData(),
+    };
+  }
+}
+
+function bookingSelection() {
+  return {
+    id: bookingsSchema.id,
+    startsAt: bookingsSchema.startsAt,
+    endsAt: bookingsSchema.endsAt,
+    totalAmount: bookingsSchema.totalAmount,
+    paidAmount: bookingsSchema.paidAmount,
+    balanceDue: bookingsSchema.balanceDue,
+    status: bookingsSchema.status,
+    notes: bookingsSchema.notes,
+    customerId: customersSchema.id,
+    customerName: customersSchema.name,
+    customerEmail: customersSchema.email,
+    customerPhone: customersSchema.phone,
+    serviceId: catalogItemsSchema.id,
+    serviceName: catalogItemsSchema.name,
+    staffId: staffSchema.id,
+    staffName: staffSchema.name,
+  };
+}
+
+function toDashboardBooking(row: any): DashboardBooking {
+  const startsAt: Date = row.startsAt instanceof Date ? row.startsAt : new Date(row.startsAt ?? Date.now());
+  return {
+    id: row.id,
+    appointmentDate: new Date(startsAt),
+    appointmentTime: formatTimeFromDate(startsAt),
+    appointmentDatetime: new Date(startsAt),
+    totalAmount: row.totalAmount ?? '0',
+    paidAmount: row.paidAmount ?? '0',
+    balanceDue: row.balanceDue ?? '0',
+    status: row.status ?? '',
+    notes: row.notes ?? null,
+    customer: {
+      id: row.customerId,
+      name: row.customerName ?? 'Unknown',
+      email: row.customerEmail ?? null,
+      phone: row.customerPhone ?? null,
+    },
+    service: {
+      id: row.serviceId,
+      name: row.serviceName ?? 'Unknown',
+    },
+    staff: {
+      id: row.staffId ?? null,
+      name: row.staffName ?? null,
+    },
+  };
+}
+
+function normalizeStatus(status: string | null | undefined): string {
+  return (status ?? '').toLowerCase();
+}
+
+function parseNumeric(value: string | number | null | undefined): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+
+  if (typeof value === 'string') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  return 0;
+}
+
+function formatTimeFromDate(date: Date): string {
+  return date.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function startOfDay(date: Date): Date {
+  const result = new Date(date);
+  result.setHours(0, 0, 0, 0);
+  return result;
+}
+
+function addDays(date: Date, days: number): Date {
+  const result = new Date(date);
+  result.setDate(result.getDate() + days);
+  return result;
+}
+
+async function sumPaidAmount(whereClause: any): Promise<number> {
+  const [row] = await db
+    .select({ total: sql<number>`COALESCE(SUM((${bookingsSchema.paidAmount})::numeric), 0)` })
+    .from(bookingsSchema)
+    .where(whereClause);
+  return parseNumeric(row?.total ?? 0);
+}
+
+async function getActiveStaffCount(organizationId: number): Promise<number> {
+  const rows = await db
+    .select({ isAvailable: staffSchema.isAvailable })
+    .from(staffSchema)
+    .where(eq(staffSchema.organizationId, organizationId));
+
+  return rows.filter(staff => Boolean(staff.isAvailable)).length;
+}
+
+function mapPaymentMethod(method: string | null | undefined): string {
+  const value = (method ?? '').toLowerCase();
+  if (value.includes('dialogcart') || value.includes('dialog') || value.includes('online')) {
+    return 'dialogcart';
+  }
+  if (value.includes('transfer') || value.includes('pos') || value.includes('card')) {
+    return 'transfer/pos';
+  }
+  return 'cash';
+}
+
+function defaultDashboardData(): DashboardData {
+  return {
+    stats: {
+      todayRevenue: 0,
+      revenueChange: 0,
+      activeStaffCount: 0,
+      todayAppointmentsCount: 0,
+      completedCount: 0,
+      upcomingCount: 0,
+      outstandingBalancesAmount: 0,
+      outstandingBalancesCount: 0,
+      cancellationsCount: 0,
+      noShowCount: 0,
+      cancelledCount: 0,
+    },
+    completedAppointments: [],
+    upcomingAppointments: [],
+    outstandingBalances: [],
+    cancellations: [],
+  };
+}
+
+function defaultPaymentStats(): PaymentStats {
+  return {
+    todayRevenue: 0,
+    todayChange: 0,
+    last7DaysRevenue: 0,
+    last7DaysChange: 0,
+    thisMonthRevenue: 0,
+    thisMonthChange: 0,
+    pendingPayments: 0,
+    pendingPaymentsCount: 0,
+    todayRefunds: 0,
+    todayRefundsCount: 0,
+    pendingRefunds: 0,
+    pendingRefundsCount: 0,
+    revenueByService: [],
+    revenueByMethod: [],
+    revenueTrends: {
+      daily: [],
+      weekly: [],
+      monthly: [],
+    },
+  };
+}
+
+function defaultReportsData(): ReportsData {
+  return {
         transactions: [],
         summary: {
           totalRevenue: 0,
           appointments: 0,
           refunds: 0,
         },
-      },
-    };
-  }
+  };
+}
+
+function fallbackDashboardBooking(): DashboardBooking {
+  const now = new Date();
+  return {
+    id: 0,
+    appointmentDate: now,
+    appointmentTime: formatTimeFromDate(now),
+    appointmentDatetime: now,
+    totalAmount: '0',
+    paidAmount: '0',
+    balanceDue: '0',
+    status: 'unknown',
+    notes: null,
+    customer: {
+      id: 0,
+      name: 'Unknown',
+      email: null,
+      phone: null,
+    },
+    service: {
+      id: 0,
+      name: 'Unknown',
+    },
+    staff: {
+      id: null,
+      name: null,
+    },
+  };
 }

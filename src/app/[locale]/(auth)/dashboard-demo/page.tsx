@@ -493,7 +493,7 @@ const DashboardDemoPage = () => {
                 <p className="mt-1 text-sm text-blue-600">All available</p>
               </div>
               <div className="rounded-lg border border-purple-200 bg-gradient-to-br from-purple-50 to-purple-100 p-6">
-                <h3 className="mb-2 text-sm font-medium text-purple-700">Today's Appointments</h3>
+                <h3 className="mb-2 text-sm font-medium text-purple-700">Today's Bookings</h3>
                 <p className="text-3xl font-bold text-purple-800">
                   {completedAppointments.length + upcomingAppointments.length + cancelledAppointments.length}
                 </p>
@@ -629,7 +629,7 @@ const DashboardDemoPage = () => {
               </div>
             )}
 
-            {/* Today's Appointments - Split Tables */}
+            {/* Today's Bookings - Split Tables */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
               {/* Completed Appointments */}
               <div className="rounded-lg border border-border bg-card p-6">

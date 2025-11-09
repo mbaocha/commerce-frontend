@@ -457,10 +457,14 @@ export default function StripeEmbeddedOnboarding({
                   return;
                 }
 
-                const res = await fetch('/api/stripe/embedded-onboarding', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ accountId, country: 'GB' }),
+                const params = new URLSearchParams({
+                  accountId,
+                  country: 'GB',
+                  _: Date.now().toString(),
+                });
+                const res = await fetch(`/api/stripe/embedded-onboarding?${params.toString()}`, {
+                  method: 'GET',
+                  headers: { 'Cache-Control': 'no-store' },
                 });
 
                 if (res.ok) {

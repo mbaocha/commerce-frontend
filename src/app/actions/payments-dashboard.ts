@@ -1,16 +1,15 @@
 'use server';
 
-import { and, desc, eq, gte, ilike, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
   availabilitySettingsSchema,
+  bookingsSchema,
   cancellationsSchema,
   catalogItemsSchema,
   customersSchema,
   paymentsSchema,
-  roomReservationsSchema,
-  serviceBookingsSchema,
   webhookEventsSchema,
 } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
@@ -47,11 +46,26 @@ function parseNotes(notes: string | null): unknown {
   if (!notes) {
     return null;
   }
+
+  const trimmed = notes.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const looksLikeJson =
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('[') ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'));
+
+  if (!looksLikeJson) {
+    return trimmed;
+  }
+
   try {
-    return JSON.parse(notes);
+    return JSON.parse(trimmed);
   } catch (error) {
     console.warn('[payments-dashboard] Unable to parse notes JSON', error);
-    return notes;
+    return trimmed;
   }
 }
 
@@ -65,6 +79,13 @@ function stringifyNotes(notes: unknown): string | null {
     console.warn('[payments-dashboard] Unable to stringify notes JSON', error);
     return null;
   }
+}
+
+function normalizeBookingMeta(meta: unknown): Record<string, unknown> {
+  if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+    return meta as Record<string, unknown>;
+  }
+  return {};
 }
 
 function buildPolicyExcerpt(config?: Record<string, any> | null): string | undefined {
@@ -171,57 +192,30 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
       )
       .orderBy(desc(cancellationsSchema.cancelledAt));
 
-    const serviceBookingIds = cancellationRows
-      .filter(row => row.bookingType === 'service')
-      .map(row => row.bookingId);
-    const roomReservationIds = cancellationRows
-      .filter(row => row.bookingType === 'room')
-      .map(row => row.bookingId);
-
-    const serviceBookings = serviceBookingIds.length
+    const bookingIds = cancellationRows.map(row => row.bookingId);
+    const bookingDetails = bookingIds.length
       ? await db
         .select({
-          id: serviceBookingsSchema.id,
-          bookingCode: serviceBookingsSchema.bookingCode,
+          id: bookingsSchema.id,
+          bookingType: bookingsSchema.bookingType,
+          meta: bookingsSchema.meta,
           customerName: customersSchema.name,
           customerEmail: customersSchema.email,
           customerPhone: customersSchema.phone,
           itemName: catalogItemsSchema.name,
         })
-        .from(serviceBookingsSchema)
-        .innerJoin(customersSchema, eq(serviceBookingsSchema.customerId, customersSchema.id))
-        .innerJoin(catalogItemsSchema, eq(serviceBookingsSchema.catalogItemId, catalogItemsSchema.id))
+        .from(bookingsSchema)
+        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
         .where(
           and(
-            eq(serviceBookingsSchema.organizationId, organization.id),
-            inArray(serviceBookingsSchema.id, serviceBookingIds),
+            eq(bookingsSchema.organizationId, organization.id),
+            inArray(bookingsSchema.id, bookingIds),
           ),
         )
       : [];
 
-    const roomReservations = roomReservationIds.length
-      ? await db
-        .select({
-          id: roomReservationsSchema.id,
-          bookingCode: roomReservationsSchema.bookingCode,
-          customerName: customersSchema.name,
-          customerEmail: customersSchema.email,
-          customerPhone: customersSchema.phone,
-          itemName: catalogItemsSchema.name,
-        })
-        .from(roomReservationsSchema)
-        .innerJoin(customersSchema, eq(roomReservationsSchema.customerId, customersSchema.id))
-        .innerJoin(catalogItemsSchema, eq(roomReservationsSchema.catalogItemId, catalogItemsSchema.id))
-        .where(
-          and(
-            eq(roomReservationsSchema.organizationId, organization.id),
-            inArray(roomReservationsSchema.id, roomReservationIds),
-          ),
-        )
-      : [];
-
-    const serviceById = new Map(serviceBookings.map(item => [item.id, item]));
-    const roomById = new Map(roomReservations.map(item => [item.id, item]));
+    const bookingById = new Map(bookingDetails.map(item => [item.id, item]));
 
     const buildCustomerLabel = (record?: { customerName: string; customerEmail: string | null; customerPhone: string | null }) => {
       if (!record) {
@@ -255,18 +249,17 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
     };
 
     for (const row of cancellationRows) {
-      const bookingRecord
-        = row.bookingType === 'service'
-          ? serviceById.get(row.bookingId)
-          : row.bookingType === 'room'
-            ? roomById.get(row.bookingId)
-            : undefined;
+      const bookingRecord = bookingById.get(row.bookingId);
+      const meta = normalizeBookingMeta(bookingRecord?.meta);
+      const bookingCode = meta.booking_code && typeof meta.booking_code === 'string'
+        ? meta.booking_code
+        : `#${row.bookingId}`;
 
       const bucketKey = (row.refundStatus as 'pending' | 'processed' | 'failed') ?? 'pending';
 
       buckets[bucketKey].push({
         cancellationId: row.id,
-        bookingCode: bookingRecord?.bookingCode || `#${row.bookingId}`,
+        bookingCode,
         bookingType: row.bookingType === 'room' ? 'room' : 'service',
         customer: buildCustomerLabel(bookingRecord),
         serviceOrRoom: bookingRecord?.itemName ?? 'N/A',
@@ -421,20 +414,15 @@ export async function listWebhookEvents(input: ListWebhookEventsInput = {}) {
           stripePaymentIntentId: paymentsSchema.stripePaymentIntentId,
           bookingType: paymentsSchema.bookingType,
           bookingId: paymentsSchema.bookingId,
-          serviceBookingCode: serviceBookingsSchema.bookingCode,
-          roomBookingCode: roomReservationsSchema.bookingCode,
+          bookingCode: sql<string>`(${bookingsSchema.meta} ->> 'booking_code')`.as('booking_code'),
         })
         .from(paymentsSchema)
         .leftJoin(
-          serviceBookingsSchema,
+          bookingsSchema,
           and(
-            eq(paymentsSchema.bookingType, 'service'),
-            eq(serviceBookingsSchema.id, paymentsSchema.bookingId),
+            eq(paymentsSchema.bookingId, bookingsSchema.id),
+            eq(bookingsSchema.organizationId, organization.id),
           ),
-        )
-        .leftJoin(
-          roomReservationsSchema,
-          and(eq(paymentsSchema.bookingType, 'room'), eq(roomReservationsSchema.id, paymentsSchema.bookingId)),
         )
         .where(
           and(
@@ -450,12 +438,7 @@ export async function listWebhookEvents(input: ListWebhookEventsInput = {}) {
         payment.stripePaymentIntentId,
         {
           bookingType: payment.bookingType,
-          bookingCode:
-            payment.bookingType === 'room'
-              ? payment.roomBookingCode
-              : payment.bookingType === 'service'
-                ? payment.serviceBookingCode
-                : undefined,
+          bookingCode: payment.bookingCode ?? undefined,
         },
       ]),
     );
@@ -526,147 +509,96 @@ export async function searchBookingsAction(input: SearchBookingsInput) {
       }
     }
 
-    const results: Array<Record<string, unknown>> = [];
+    const typeFilterValue = typeFilter === 'all' ? undefined : typeFilter;
 
-    if (typeFilter === 'all' || typeFilter === 'service') {
-      const serviceRows = await db
-        .select({
-          bookingCode: serviceBookingsSchema.bookingCode,
-          status: serviceBookingsSchema.status,
-          start: serviceBookingsSchema.startTime,
-          end: serviceBookingsSchema.endTime,
-          customerName: customersSchema.name,
-          customerEmail: customersSchema.email,
-          customerPhone: customersSchema.phone,
-          itemName: catalogItemsSchema.name,
-          paid: sql<string>`COALESCE(SUM(${paymentsSchema.amount}), '0')`.as('paid_total'),
-          currency: sql<string>`MAX(${paymentsSchema.currency})`.as('currency'),
-        })
-        .from(serviceBookingsSchema)
-        .innerJoin(customersSchema, eq(serviceBookingsSchema.customerId, customersSchema.id))
-        .innerJoin(catalogItemsSchema, eq(serviceBookingsSchema.catalogItemId, catalogItemsSchema.id))
-        .leftJoin(
-          paymentsSchema,
-          and(
-            eq(paymentsSchema.organizationId, organization.id),
-            eq(paymentsSchema.bookingType, 'service'),
-            eq(paymentsSchema.bookingId, serviceBookingsSchema.id),
-          ),
+    const conditions = [
+      eq(bookingsSchema.organizationId, organization.id),
+      sql`
+        (
+          (${bookingsSchema.meta} ->> 'booking_code') ILIKE ${searchTerm}
+          OR ${customersSchema.name} ILIKE ${searchTerm}
+          OR ${customersSchema.email} ILIKE ${searchTerm}
+          OR ${customersSchema.phone} ILIKE ${searchTerm}
         )
-        .where(
-          and(
-            eq(serviceBookingsSchema.organizationId, organization.id),
-            or(
-              ilike(serviceBookingsSchema.bookingCode, searchTerm),
-              ilike(customersSchema.name, searchTerm),
-              ilike(customersSchema.email, searchTerm),
-              ilike(customersSchema.phone, searchTerm),
-            ),
-            dateFrom ? gte(serviceBookingsSchema.startTime, dateFrom) : sql`1=1`,
-            dateTo ? lte(serviceBookingsSchema.startTime, dateTo) : sql`1=1`,
-          ),
-        )
-        .groupBy(
-          serviceBookingsSchema.id,
-          serviceBookingsSchema.bookingCode,
-          serviceBookingsSchema.status,
-          serviceBookingsSchema.startTime,
-          serviceBookingsSchema.endTime,
-          customersSchema.name,
-          customersSchema.email,
-          customersSchema.phone,
-          catalogItemsSchema.name,
-        )
-        .orderBy(desc(serviceBookingsSchema.startTime))
-        .limit(50);
+      `,
+    ];
 
-      for (const row of serviceRows) {
-        results.push({
-          booking_code: row.bookingCode,
-          booking_type: 'service',
-          status: row.status,
-          customer: [row.customerName, row.customerEmail, row.customerPhone].filter(Boolean).join(' • '),
-          item_name: row.itemName,
-          start: row.start instanceof Date ? row.start.toISOString() : new Date(row.start).toISOString(),
-          end: row.end instanceof Date ? row.end.toISOString() : new Date(row.end).toISOString(),
-          paid: Number(row.paid ?? '0'),
-          currency: row.currency || 'USD',
-        });
-      }
+    if (typeFilterValue) {
+      conditions.push(eq(bookingsSchema.bookingType, typeFilterValue));
+    }
+    if (dateFrom) {
+      conditions.push(gte(bookingsSchema.startsAt, dateFrom));
+    }
+    if (dateTo) {
+      conditions.push(lte(bookingsSchema.startsAt, dateTo));
     }
 
-    if (typeFilter === 'all' || typeFilter === 'room') {
-      const roomRows = await db
+    const bookingRows = await db
+      .select({
+        id: bookingsSchema.id,
+        bookingType: bookingsSchema.bookingType,
+        status: bookingsSchema.status,
+        startsAt: bookingsSchema.startsAt,
+        endsAt: bookingsSchema.endsAt,
+        meta: bookingsSchema.meta,
+        customerName: customersSchema.name,
+        customerEmail: customersSchema.email,
+        customerPhone: customersSchema.phone,
+        itemName: catalogItemsSchema.name,
+      })
+      .from(bookingsSchema)
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .where(and(...conditions))
+      .orderBy(desc(bookingsSchema.startsAt))
+      .limit(50);
+
+    const bookingIds = bookingRows.map(row => row.id);
+    const paymentRows = bookingIds.length
+      ? await db
         .select({
-          bookingCode: roomReservationsSchema.bookingCode,
-          status: roomReservationsSchema.status,
-          checkIn: roomReservationsSchema.checkIn,
-          checkOut: roomReservationsSchema.checkOut,
-          customerName: customersSchema.name,
-          customerEmail: customersSchema.email,
-          customerPhone: customersSchema.phone,
-          itemName: catalogItemsSchema.name,
-          paid: sql<string>`COALESCE(SUM(${paymentsSchema.amount}), '0')`.as('paid_total'),
+          bookingId: paymentsSchema.bookingId,
+          totalPaid: sql<string>`COALESCE(SUM(${paymentsSchema.amount}), '0')`.as('total_paid'),
           currency: sql<string>`MAX(${paymentsSchema.currency})`.as('currency'),
         })
-        .from(roomReservationsSchema)
-        .innerJoin(customersSchema, eq(roomReservationsSchema.customerId, customersSchema.id))
-        .innerJoin(catalogItemsSchema, eq(roomReservationsSchema.catalogItemId, catalogItemsSchema.id))
-        .leftJoin(
-          paymentsSchema,
-          and(
-            eq(paymentsSchema.organizationId, organization.id),
-            eq(paymentsSchema.bookingType, 'room'),
-            eq(paymentsSchema.bookingId, roomReservationsSchema.id),
-          ),
-        )
+        .from(paymentsSchema)
         .where(
           and(
-            eq(roomReservationsSchema.organizationId, organization.id),
-            or(
-              ilike(roomReservationsSchema.bookingCode, searchTerm),
-              ilike(customersSchema.name, searchTerm),
-              ilike(customersSchema.email, searchTerm),
-              ilike(customersSchema.phone, searchTerm),
-            ),
-            dateFrom ? gte(roomReservationsSchema.checkIn, dateFrom) : sql`1=1`,
-            dateTo ? lte(roomReservationsSchema.checkOut, dateTo) : sql`1=1`,
+            eq(paymentsSchema.organizationId, organization.id),
+            inArray(paymentsSchema.bookingId, bookingIds),
+            inArray(paymentsSchema.bookingType, ['service', 'room'] as const),
           ),
         )
-        .groupBy(
-          roomReservationsSchema.id,
-          roomReservationsSchema.bookingCode,
-          roomReservationsSchema.status,
-          roomReservationsSchema.checkIn,
-          roomReservationsSchema.checkOut,
-          customersSchema.name,
-          customersSchema.email,
-          customersSchema.phone,
-          catalogItemsSchema.name,
-        )
-        .orderBy(desc(roomReservationsSchema.checkIn))
-        .limit(50);
+        .groupBy(paymentsSchema.bookingId)
+      : [];
 
-      for (const row of roomRows) {
-        results.push({
-          booking_code: row.bookingCode,
-          booking_type: 'room',
-          status: row.status,
-          customer: [row.customerName, row.customerEmail, row.customerPhone].filter(Boolean).join(' • '),
-          item_name: row.itemName,
-          check_in: row.checkIn instanceof Date ? row.checkIn.toISOString() : new Date(row.checkIn).toISOString(),
-          check_out: row.checkOut instanceof Date ? row.checkOut.toISOString() : new Date(row.checkOut).toISOString(),
-          paid: Number(row.paid ?? '0'),
-          currency: row.currency || 'USD',
-        });
-      }
-    }
+    const paymentsByBookingId = new Map(paymentRows.map(row => [row.bookingId, row]));
 
-    // Sort combined results by most recent start/check-in
-    results.sort((a, b) => {
-      const aDate = (a.start as string | undefined) ?? (a.check_in as string | undefined) ?? '';
-      const bDate = (b.start as string | undefined) ?? (b.check_in as string | undefined) ?? '';
-      return new Date(bDate).getTime() - new Date(aDate).getTime();
+    const results = bookingRows.map((row) => {
+      const meta = normalizeBookingMeta(row.meta);
+      const payment = paymentsByBookingId.get(row.id);
+      const totalPaid = payment ? Number(payment.totalPaid ?? '0') : 0;
+      const currency = payment?.currency || 'USD';
+      const startIso = row.startsAt instanceof Date ? row.startsAt.toISOString() : new Date(row.startsAt).toISOString();
+      const endIso = row.endsAt instanceof Date ? row.endsAt.toISOString() : new Date(row.endsAt).toISOString();
+
+      return {
+        booking_code: typeof meta.booking_code === 'string' ? meta.booking_code : `#${row.id}`,
+        booking_type: row.bookingType,
+        status: row.status,
+        customer: [row.customerName, row.customerEmail, row.customerPhone].filter(Boolean).join(' • '),
+        item_name: row.itemName,
+        start: startIso,
+        end: endIso,
+        ...(row.bookingType === 'room'
+          ? {
+            check_in: startIso,
+            check_out: endIso,
+          }
+          : {}),
+        paid: totalPaid,
+        currency,
+      };
     });
 
     return { success: true, data: results };
