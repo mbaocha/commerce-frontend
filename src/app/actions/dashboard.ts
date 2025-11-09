@@ -614,7 +614,12 @@ export async function getPaymentStatistics() {
           eq(paymentsSchema.bookingType, 'appointment'),
         ),
       )
-      .where(eq(appointmentsSchema.organizationId, organization.id))
+      .where(
+        and(
+          eq(appointmentsSchema.organizationId, organization.id),
+          eq(appointmentsSchema.status, 'completed'),
+        ),
+      )
       .groupBy(paymentsSchema.paymentMethod);
 
     const totalRevenueByMethod = revenueByMethod.reduce((sum, m) => sum + Number(m.total || '0'), 0);

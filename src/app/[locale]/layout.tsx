@@ -6,7 +6,7 @@ import { getMessages, unstable_setRequestLocale } from 'next-intl/server';
 import { ThemeProvider } from 'next-themes';
 
 import { DemoBadge } from '@/components/DemoBadge';
-import { AllLocales } from '@/utils/AppConfig';
+import { AllLocales, AppConfig } from '@/utils/AppConfig';
 
 export const metadata: Metadata = {
   icons: [
@@ -41,7 +41,8 @@ export default async function RootLayout(props: {
   children: React.ReactNode;
   params: Promise<{ locale: string }>;
 }) {
-  const { locale } = await props.params;
+  const { locale: rawLocale } = await props.params;
+  const locale = AllLocales.includes(rawLocale) ? rawLocale : AppConfig.defaultLocale;
   unstable_setRequestLocale(locale);
 
   const messages = await getMessages({ locale });

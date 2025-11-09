@@ -1,6 +1,6 @@
 import { enUS, frFR } from '@clerk/localizations';
 
-import { AppConfig } from '@/utils/AppConfig';
+import { AllLocales, AppConfig } from '@/utils/AppConfig';
 
 import { ClerkProviderWrapper } from './ClerkProviderWrapper';
 
@@ -12,21 +12,22 @@ export default async function AuthLayout(props: {
   params: Promise<{ locale: string }>;
 }) {
   const params = await props.params;
+  const locale = AllLocales.includes(params.locale) ? params.locale : AppConfig.defaultLocale;
   let clerkLocale = enUS;
   let signInUrl = '/sign-in';
   let signUpUrl = '/sign-up';
   let dashboardUrl = '/dashboard';
   let afterSignOutUrl = '/';
 
-  if (params.locale === 'fr') {
+  if (locale === 'fr') {
     clerkLocale = frFR;
   }
 
-  if (params.locale !== AppConfig.defaultLocale) {
-    signInUrl = `/${params.locale}${signInUrl}`;
-    signUpUrl = `/${params.locale}${signUpUrl}`;
-    dashboardUrl = `/${params.locale}${dashboardUrl}`;
-    afterSignOutUrl = `/${params.locale}${afterSignOutUrl}`;
+  if (locale !== AppConfig.defaultLocale) {
+    signInUrl = `/${locale}${signInUrl}`;
+    signUpUrl = `/${locale}${signUpUrl}`;
+    dashboardUrl = `/${locale}${dashboardUrl}`;
+    afterSignOutUrl = `/${locale}${afterSignOutUrl}`;
   }
 
   return (

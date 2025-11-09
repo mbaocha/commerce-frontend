@@ -1,0 +1,119 @@
+{
+  "cookies": [
+    {
+      "name": "NEXT_LOCALE",
+      "value": "en",
+      "domain": "localhost",
+      "path": "/",
+      "expires": 1794193737.405055,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "__clerk_db_jwt_XKnRhiOG",
+      "value": "dvb_35Dw1viAjiQkWpsrWYyj4UGOLhy",
+      "domain": "localhost",
+      "path": "/",
+      "expires": 1794193762,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "__clerk_db_jwt",
+      "value": "dvb_35Dw1viAjiQkWpsrWYyj4UGOLhy",
+      "domain": "localhost",
+      "path": "/",
+      "expires": 1794193762,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "__cf_bm",
+      "value": "HxTt6OR1Kn6gNCKEPJvRkpHScp3WFm6wbDpmnREjFJg-1762657738-1.0.1.1-1_aC1uEh1V6QIUOwAlIMyU6LSkzY9CvtV2Un_ZlO_sqoPNE6pVscGM3mq0r0bmpEu2SOp5cYO4FKkjpuUNzGG6O0wbElXvVHW1wSa32_Xt8",
+      "domain": ".welcomed-katydid-10.clerk.accounts.dev",
+      "path": "/",
+      "expires": 1762659540.963426,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "_cfuvid",
+      "value": "AiRmA3WINJa_64TIXhfPxFnzVH..pLLq4AGdDCO2vuQ-1762657738872-0.0.1.1-604800000",
+      "domain": ".welcomed-katydid-10.clerk.accounts.dev",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "__session",
+      "value": "eyJhbGciOiJSUzI1NiIsImNhdCI6ImNsX0I3ZDRQRDExMUFBQSIsImtpZCI6Imluc18zNEd4MGNqMXVlT1BoOGlFOUh3TWxMZDRTaXAiLCJ0eXAiOiJKV1QifQ.eyJhenAiOiJodHRwOi8vbG9jYWxob3N0OjMwMDAiLCJleHAiOjE3NjI2NTc4MTgsImZ2YSI6WzAsLTFdLCJpYXQiOjE3NjI2NTc3NTgsImlzcyI6Imh0dHBzOi8vd2VsY29tZWQta2F0eWRpZC0xMC5jbGVyay5hY2NvdW50cy5kZXYiLCJuYmYiOjE3NjI2NTc3NDgsIm8iOnsiaWQiOiJvcmdfMzRNZVc0eTJ6OTlFcVVxRUQ1ZDFVRjZYdWw5Iiwicm9sIjoiYWRtaW4iLCJzbGciOiJyb2xsdGVjaC0xNzYxMDI3ODk2In0sInNpZCI6InNlc3NfMzVEdzRUTXM0aThSdlNOY3hZVTU2dWJqTXNwIiwic3RzIjoiYWN0aXZlIiwic3ViIjoidXNlcl8zNUQxcVZtazQ3MDY2a0c4UXc0NlJIdVFlWGoiLCJ2IjoyfQ.eM-6pbYRm-kCtnoa264FJjxW87kzTfGE1yg6Huu7kStf2bKq64A1hr7lh-6UG9jBN0kz6_Z75-T6gPTNjYB8yo-3jP3HFlJq6V_hjEp5w9xFxJ0Dck7YZ3yK8WXPZFv9lvzLurF_-5sg9s6YOyAzBQLkNpnFw4nMEBW2CGEfhHkoLCnunUrue6MHgWcjTiOwLElf5O_cqz-JHnSOll8E-SZSaMaaOUP7AiwV0RiGbQYvN0_uZrdXQp9N6laW6zV-kvbEfEHkvUygNNb6G4xK2f7LLab3TH1wGOeOIlgae_ZoUbaQ3HiLabJiML0x69nQRuXiZutZTu-IKJUsCu6VYw",
+      "domain": "localhost",
+      "path": "/",
+      "expires": 1794193765,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "__session_XKnRhiOG",
+      "value": "eyJhbGciOiJSUzI1NiIsImNhdCI6ImNsX0I3ZDRQRDExMUFBQSIsImtpZCI6Imluc18zNEd4MGNqMXVlT1BoOGlFOUh3TWxMZDRTaXAiLCJ0eXAiOiJKV1QifQ.eyJhenAiOiJodHRwOi8vbG9jYWxob3N0OjMwMDAiLCJleHAiOjE3NjI2NTc4MTgsImZ2YSI6WzAsLTFdLCJpYXQiOjE3NjI2NTc3NTgsImlzcyI6Imh0dHBzOi8vd2VsY29tZWQta2F0eWRpZC0xMC5jbGVyay5hY2NvdW50cy5kZXYiLCJuYmYiOjE3NjI2NTc3NDgsIm8iOnsiaWQiOiJvcmdfMzRNZVc0eTJ6OTlFcVVxRUQ1ZDFVRjZYdWw5Iiwicm9sIjoiYWRtaW4iLCJzbGciOiJyb2xsdGVjaC0xNzYxMDI3ODk2In0sInNpZCI6InNlc3NfMzVEdzRUTXM0aThSdlNOY3hZVTU2dWJqTXNwIiwic3RzIjoiYWN0aXZlIiwic3ViIjoidXNlcl8zNUQxcVZtazQ3MDY2a0c4UXc0NlJIdVFlWGoiLCJ2IjoyfQ.eM-6pbYRm-kCtnoa264FJjxW87kzTfGE1yg6Huu7kStf2bKq64A1hr7lh-6UG9jBN0kz6_Z75-T6gPTNjYB8yo-3jP3HFlJq6V_hjEp5w9xFxJ0Dck7YZ3yK8WXPZFv9lvzLurF_-5sg9s6YOyAzBQLkNpnFw4nMEBW2CGEfhHkoLCnunUrue6MHgWcjTiOwLElf5O_cqz-JHnSOll8E-SZSaMaaOUP7AiwV0RiGbQYvN0_uZrdXQp9N6laW6zV-kvbEfEHkvUygNNb6G4xK2f7LLab3TH1wGOeOIlgae_ZoUbaQ3HiLabJiML0x69nQRuXiZutZTu-IKJUsCu6VYw",
+      "domain": "localhost",
+      "path": "/",
+      "expires": 1794193765,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "clerk_active_context",
+      "value": "sess_35Dw4TMs4i8RvSNcxYU56ubjMsp:org_34MeW4y2z99EqUqED5d1UF6Xul9",
+      "domain": "localhost",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "__client_uat_XKnRhiOG",
+      "value": "1762657758",
+      "domain": "localhost",
+      "path": "/",
+      "expires": 1794193765,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Strict"
+    },
+    {
+      "name": "__client_uat",
+      "value": "1762657758",
+      "domain": "localhost",
+      "path": "/",
+      "expires": 1794193765,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Strict"
+    }
+  ],
+  "origins": [
+    {
+      "origin": "http://localhost:3000",
+      "localStorage": [
+        {
+          "name": "__clerk_environment",
+          "value": "{\"value\":{\"object\":\"environment\",\"auth_config\":{\"claimed_at\":null,\"id\":\"\",\"object\":\"auth_config\",\"reverification\":true,\"single_session_mode\":true},\"display_config\":{\"object\":\"display_config\",\"after_create_organization_url\":\"http://localhost:3000\",\"after_join_waitlist_url\":\"http://localhost:3000\",\"after_leave_organization_url\":\"http://localhost:3000\",\"after_sign_in_url\":\"http://localhost:3000\",\"after_sign_out_all_url\":\"https://welcomed-katydid-10.accounts.dev/sign-in\",\"after_sign_out_one_url\":\"https://welcomed-katydid-10.accounts.dev/sign-in/choose\",\"after_sign_up_url\":\"http://localhost:3000\",\"after_switch_session_url\":\"http://localhost:3000\",\"application_name\":\"My Application\",\"branded\":true,\"captcha_heartbeat\":false,\"captcha_oauth_bypass\":[],\"captcha_provider\":\"turnstile\",\"captcha_public_key_invisible\":\"0x4AAAAAAAFV93qQdS0ycilX\",\"captcha_public_key\":\"0x4AAAAAAAWXJGBD7bONzLBd\",\"captcha_widget_type\":\"smart\",\"clerk_js_version\":\"5\",\"create_organization_url\":\"https://welcomed-katydid-10.accounts.dev/create-organization\",\"favicon_image_url\":\"\",\"home_url\":\"http://localhost:3000\",\"id\":\"display_config_34Gx0eUf0adYyO8Y9NwjVmpmdmF\",\"instance_environment_type\":\"development\",\"logo_image_url\":\"\",\"organization_profile_url\":\"https://welcomed-katydid-10.accounts.dev/organization\",\"preferred_sign_in_strategy\":\"password\",\"privacy_policy_url\":\"\",\"show_devmode_warning\":true,\"sign_in_url\":\"https://welcomed-katydid-10.accounts.dev/sign-in\",\"sign_up_url\":\"https://welcomed-katydid-10.accounts.dev/sign-up\",\"support_email\":\"\",\"terms_url\":\"\",\"theme\":{\"buttons\":{\"font_color\":\"#ffffff\",\"font_family\":\"\\\"Source Sans Pro\\\", sans-serif\",\"font_weight\":\"600\"},\"general\":{\"color\":\"#6c47ff\",\"padding\":\"1em\",\"box_shadow\":\"0 2px 8px rgba(0, 0, 0, 0.2)\",\"font_color\":\"#151515\",\"font_family\":\"\\\"Source Sans Pro\\\", sans-serif\",\"border_radius\":\"0.5em\",\"background_color\":\"#ffffff\",\"label_font_weight\":\"600\"},\"accounts\":{\"background_color\":\"#ffffff\"}},\"user_profile_url\":\"https://welcomed-katydid-10.accounts.dev/user\",\"waitlist_url\":\"https://welcomed-katydid-10.accounts.dev/waitlist\"},\"id\":\"\",\"maintenance_mode\":false,\"client_debug_mode\":false,\"organization_settings\":{\"actions\":{\"admin_delete\":true},\"domains\":{\"enabled\":false,\"enrollment_modes\":[],\"default_role\":\"org:member\"},\"enabled\":true,\"max_allowed_memberships\":5},\"user_settings\":{\"actions\":{\"delete_self\":true,\"create_organization\":true,\"create_organizations_limit\":null},\"attributes\":{\"email_address\":{\"enabled\":true,\"required\":true,\"used_for_first_factor\":true,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[\"email_code\"],\"verify_at_sign_up\":false,\"name\":\"email_address\"},\"phone_number\":{\"enabled\":false,\"required\":false,\"used_for_first_factor\":false,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[],\"verify_at_sign_up\":false,\"name\":\"phone_number\"},\"username\":{\"enabled\":false,\"required\":false,\"used_for_first_factor\":false,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[],\"verify_at_sign_up\":false,\"name\":\"username\"},\"web3_wallet\":{\"enabled\":false,\"required\":false,\"used_for_first_factor\":false,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[],\"verify_at_sign_up\":false,\"name\":\"web3_wallet\"},\"first_name\":{\"enabled\":true,\"required\":false,\"used_for_first_factor\":false,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[],\"verify_at_sign_up\":false,\"name\":\"first_name\"},\"last_name\":{\"enabled\":true,\"required\":false,\"used_for_first_factor\":false,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[],\"verify_at_sign_up\":false,\"name\":\"last_name\"},\"password\":{\"enabled\":true,\"required\":true,\"used_for_first_factor\":false,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[],\"verify_at_sign_up\":false,\"name\":\"password\"},\"authenticator_app\":{\"enabled\":false,\"required\":false,\"used_for_first_factor\":false,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[],\"verify_at_sign_up\":false,\"name\":\"authenticator_app\"},\"ticket\":{\"enabled\":true,\"required\":false,\"used_for_first_factor\":false,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[],\"verify_at_sign_up\":false,\"name\":\"ticket\"},\"backup_code\":{\"enabled\":false,\"required\":false,\"used_for_first_factor\":false,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[],\"verify_at_sign_up\":false,\"name\":\"backup_code\"},\"passkey\":{\"enabled\":false,\"required\":false,\"used_for_first_factor\":false,\"first_factors\":[],\"used_for_second_factor\":false,\"second_factors\":[],\"verifications\":[],\"verify_at_sign_up\":false,\"name\":\"passkey\"}},\"passkey_settings\":{\"allow_autofill\":true,\"show_sign_in_button\":true},\"password_settings\":{\"disable_hibp\":false,\"min_length\":8,\"max_length\":72,\"require_special_char\":false,\"require_numbers\":false,\"require_uppercase\":false,\"require_lowercase\":false,\"show_zxcvbn\":false,\"min_zxcvbn_strength\":0,\"enforce_hibp_on_sign_in\":true,\"allowed_special_characters\":\"!\\\"#$%&'()*+,-./:;<=>?@[]^_`{|}~\"},\"saml\":{\"enabled\":false},\"sign_in\":{\"second_factor\":{\"required\":false}},\"sign_up\":{\"captcha_enabled\":true,\"captcha_widget_type\":\"smart\",\"custom_action_required\":false,\"progressive\":true,\"mode\":\"public\",\"legal_consent_enabled\":false},\"social\":{\"oauth_google\":{\"enabled\":true,\"required\":false,\"authenticatable\":false,\"block_email_subaddresses\":false,\"strategy\":\"oauth_google\",\"not_selectable\":false,\"deprecated\":false,\"name\":\"Google\",\"logo_url\":\"https://img.clerk.com/static/google.png\"}}},\"commerce_settings\":{\"billing\":{\"stripe_publishable_key\":\"\",\"organization\":{\"enabled\":false,\"has_paid_plans\":false},\"user\":{\"enabled\":false,\"has_paid_plans\":false}}},\"api_keys_settings\":{\"enabled\":false}},\"exp\":1762744140952}"
+        },
+        {
+          "name": "onboardingMinAllowedIndex",
+          "value": "0"
+        }
+      ]
+    }
+  ]
+}

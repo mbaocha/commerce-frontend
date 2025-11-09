@@ -99,7 +99,7 @@ export function BusinessDashboard() {
     },
   });
 
-  const [activePaymentsTab, setActivePaymentsTab] = useState<'overview' | 'refunds' | 'recon'>('overview');
+  const [activePaymentsTab, setActivePaymentsTab] = useState<'overview' | 'refunds'>('overview');
   const [refunds, setRefunds] = useState<{ pending: RefundItem[]; processed: RefundItem[]; failed: RefundItem[] }>({
     pending: [],
     processed: [],
@@ -122,6 +122,7 @@ export function BusinessDashboard() {
   const [webhookEvents, setWebhookEvents] = useState<WebhookEvent[]>([]);
   const [webhookNextCursor, setWebhookNextCursor] = useState<number | undefined>(undefined);
   const [webhookLoading, setWebhookLoading] = useState(false);
+  const [showAdvancedReconciliation, setShowAdvancedReconciliation] = useState(false);
 
   const [bookingSearch, setBookingSearch] = useState<BookingSearchState>({ q: '', type: 'all' });
   const [bookingSearchLoading, setBookingSearchLoading] = useState(false);
@@ -130,6 +131,7 @@ export function BusinessDashboard() {
 
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const paymentHealthLoadedRef = useRef(false);
 
   const showToast = (message: string, type: 'success' | 'error' = 'success') => {
     setToast({ text: message, type });
@@ -499,11 +501,21 @@ export function BusinessDashboard() {
   }, [activeSection, activePaymentsTab]);
 
   useEffect(() => {
-    if (activeSection !== 'payments' || activePaymentsTab !== 'recon') {
+    if (activeSection !== 'payments') {
+      return;
+    }
+    if (!paymentHealthLoadedRef.current) {
+      paymentHealthLoadedRef.current = true;
+      fetchWebhookEvents({ skipCache: false });
+    }
+  }, [activeSection]);
+
+  useEffect(() => {
+    if (!showAdvancedReconciliation) {
       return;
     }
     fetchWebhookEvents({ skipCache: false });
-  }, [activeSection, activePaymentsTab]);
+  }, [showAdvancedReconciliation]);
 
   const [transactions, setTransactions] = useState<Transaction[]>([
     { id: 1234, title: 'Payment #1234', customer: 'John Doe - Haircut', amount: 45, status: 'Completed', method: 'dialogcart', type: 'payment' },
@@ -518,6 +530,13 @@ export function BusinessDashboard() {
 
   const [showWalkInModal, setShowWalkInModal] = useState(false);
   const [walkInForm, setWalkInForm] = useState<WalkInForm>({ customer: '', service: '', staff: '', time: '', totalPrice: '', reservationFee: '', status: 'completed', method: 'cash' });
+
+  const mismatchedEvents = webhookEvents.filter(event => !(event.matched ?? Boolean(event.matchedBookingCode)));
+  const paymentHealthSummary = {
+    outstandingCount: mismatchedEvents.length,
+    lastSyncedAt: webhookEvents[0]?.received_at ?? null,
+  };
+  const paymentHealthLoading = webhookLoading && webhookEvents.length === 0;
 
   const appointmentsWithBalance = [...completedAppointments, ...upcomingAppointments].filter(apt => apt.balance !== '$0');
   const totalOutstandingBalances = appointmentsWithBalance.reduce((sum, apt) => sum + Number.parseFloat(apt.balance.replace('$', '')), 0);
@@ -844,7 +863,16 @@ export function BusinessDashboard() {
     }
   };
 
+  const handleToggleAdvancedReconciliation = () => {
+    const next = !showAdvancedReconciliation;
+    setShowAdvancedReconciliation(next);
+    if (next && webhookEvents.length === 0) {
+      fetchWebhookEvents({ skipCache: true });
+    }
+  };
+
   const handleRefreshWebhooks = () => {
+    paymentHealthLoadedRef.current = true;
     fetchWebhookEvents({ skipCache: true });
   };
 
@@ -1099,6 +1127,10 @@ export function BusinessDashboard() {
             onCollectBalance={handleCollectBalance}
             dashboardStats={dashboardStats}
             paymentStats={paymentStats}
+            paymentHealth={paymentHealthSummary}
+            paymentHealthLoading={paymentHealthLoading}
+            showAdvancedReconciliation={showAdvancedReconciliation}
+            onToggleAdvancedReconciliation={handleToggleAdvancedReconciliation}
             loading={loading}
             revenuePeriod={revenuePeriod}
             setRevenuePeriod={setRevenuePeriod}

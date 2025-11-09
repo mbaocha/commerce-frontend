@@ -25,8 +25,8 @@ import { WalkInModal } from './WalkInModal';
 export function BusinessDashboardTabs(props: {
   activeSection: 'dashboard' | 'payments' | 'reports' | 'settings';
   setActiveSection: (s: 'dashboard' | 'payments' | 'reports' | 'settings') => void;
-  activePaymentsTab: 'overview' | 'refunds' | 'recon';
-  setActivePaymentsTab: (tab: 'overview' | 'refunds' | 'recon') => void;
+  activePaymentsTab: 'overview' | 'refunds';
+  setActivePaymentsTab: (tab: 'overview' | 'refunds') => void;
   activeSettingsTab: SettingsTab;
   setActiveSettingsTab: (t: SettingsTab) => void;
   refunds: { pending: RefundItem[]; processed: RefundItem[]; failed: RefundItem[] };
@@ -50,6 +50,10 @@ export function BusinessDashboardTabs(props: {
   webhookNextCursor?: number;
   onRefreshWebhooks: () => void;
   onLoadMoreWebhooks: () => void;
+  paymentHealth: { outstandingCount: number; lastSyncedAt: string | null };
+  paymentHealthLoading?: boolean;
+  showAdvancedReconciliation: boolean;
+  onToggleAdvancedReconciliation: () => void;
   completedAppointments: Appointment[];
   upcomingAppointments: Appointment[];
   cancelledAppointments: Appointment[];
@@ -137,6 +141,10 @@ export function BusinessDashboardTabs(props: {
     webhookNextCursor,
     onRefreshWebhooks,
     onLoadMoreWebhooks,
+    paymentHealth,
+    paymentHealthLoading = false,
+    showAdvancedReconciliation,
+    onToggleAdvancedReconciliation,
     completedAppointments,
     upcomingAppointments,
     cancelledAppointments,
@@ -242,6 +250,18 @@ export function BusinessDashboardTabs(props: {
     }
     return id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
   };
+
+  const paymentHealthIsHealthy = paymentHealth.outstandingCount === 0;
+  const paymentHealthStatusLabel = paymentHealthLoading
+    ? 'Checking…'
+    : paymentHealthIsHealthy
+      ? 'All synced with Stripe'
+      : `${paymentHealth.outstandingCount} ${paymentHealth.outstandingCount === 1 ? 'payment needs a quick check' : 'payments need a quick check'}`;
+  const paymentHealthLastChecked = paymentHealthLoading
+    ? 'Checking…'
+    : paymentHealth.lastSyncedAt
+      ? formatDateTime(paymentHealth.lastSyncedAt)
+      : 'Not yet checked';
 
   const handleMarkProcessedClick = (item: RefundItem) => {
     if (item.refundStatus !== 'pending') {
@@ -694,13 +714,12 @@ export function BusinessDashboardTabs(props: {
           {[
             { key: 'overview', label: 'Overview' },
             { key: 'refunds', label: 'Cancellations & Refunds' },
-            { key: 'recon', label: 'Reconciliation' },
           ].map((tab) => {
             const isActive = activePaymentsTab === tab.key;
             return (
               <button
                 key={tab.key}
-                onClick={() => setActivePaymentsTab(tab.key as 'overview' | 'refunds' | 'recon')}
+                onClick={() => setActivePaymentsTab(tab.key as 'overview' | 'refunds')}
                 className={`rounded-md px-3 py-1 text-sm transition-colors ${
                   isActive
                     ? 'bg-primary text-primary-foreground'
@@ -912,7 +931,7 @@ export function BusinessDashboardTabs(props: {
                                     : 'bg-muted text-muted-foreground hover:bg-muted/80'
                                 }`}
                               >
-                                {p[0].toUpperCase() + p.slice(1)}
+                                {p.charAt(0).toUpperCase() + p.slice(1)}
                               </button>
                             );
                           })}
@@ -954,7 +973,193 @@ export function BusinessDashboardTabs(props: {
                         </div>
                       </div>
                     </div>
+
+                    <div className="mt-6 rounded-lg border border-border bg-card p-6">
+                      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+                        <div className="space-y-3">
+                          <div>
+                            <h3 className="text-lg font-semibold text-foreground">Payment Health</h3>
+                            <p className="text-sm text-muted-foreground">
+                              Quick check that Stripe payments are landing in your dashboard.
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 text-sm">
+                            <span
+                              className={`inline-flex items-center rounded-full px-3 py-1 font-medium ${
+                                paymentHealthIsHealthy ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                              }`}
+                            >
+                              {paymentHealthStatusLabel}
+                            </span>
+                            <span className="text-muted-foreground">
+                              Last checked:&nbsp;
+                              {paymentHealthLastChecked}
+                            </span>
+                          </div>
+                          {!paymentHealthIsHealthy && !paymentHealthLoading && (
+                            <p className="text-sm text-muted-foreground">
+                              We spotted a few payments Stripe confirmed that aren’t saved here yet. Tap “View Stripe details”
+                              to follow up or pass it to support.
+                            </p>
+                          )}
+                          {paymentHealthLoading && (
+                            <p className="text-sm text-muted-foreground">Looking for updates from Stripe…</p>
+                          )}
+                        </div>
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <button
+                            onClick={onRefreshWebhooks}
+                            className="rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-muted"
+                          >
+                            Check again
+                          </button>
+                          <button
+                            onClick={onToggleAdvancedReconciliation}
+                            className="rounded-md bg-muted px-3 py-2 text-sm text-foreground hover:bg-muted/80"
+                          >
+                            {showAdvancedReconciliation ? 'Hide Stripe details' : 'View Stripe details'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </>
+                )}
+
+            {!loading && showAdvancedReconciliation && (
+              <div className="mt-6 space-y-6">
+                <div className="overflow-hidden rounded-xl border border-border bg-card">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
+                    <div>
+                      <h3 className="text-lg font-semibold text-foreground">Stripe Events (Support view)</h3>
+                      <p className="text-sm text-muted-foreground">
+                        Raw Stripe webhooks we’ve received. Handy if you ever need to double-check what Stripe sent.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={onRefreshWebhooks}
+                        className="rounded-md border border-border px-3 py-1 text-sm text-foreground hover:bg-muted"
+                      >
+                        Refresh
+                      </button>
+                      <button
+                        onClick={onLoadMoreWebhooks}
+                        disabled={!webhookNextCursor || webhookLoading}
+                        className={`rounded-md border border-border px-3 py-1 text-sm transition-colors ${
+                          webhookNextCursor && !webhookLoading
+                            ? 'text-foreground hover:bg-muted'
+                            : 'cursor-not-allowed text-muted-foreground'
+                        }`}
+                      >
+                        Load more
+                      </button>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    {webhookLoading && webhookEvents.length === 0
+                      ? (
+                          <div className="py-10 text-center text-sm text-muted-foreground">Loading events...</div>
+                        )
+                      : webhookEvents.length === 0
+                        ? (
+                            <div className="py-10 text-center text-sm text-muted-foreground">No Stripe events recorded yet.</div>
+                          )
+                        : (
+                            <table className="w-full min-w-[920px] text-sm">
+                              <thead>
+                                <tr className="border-b border-border bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
+                                  <th className="px-4 py-3 text-left font-medium">Received At</th>
+                                  <th className="px-4 py-3 text-left font-medium">Type</th>
+                                  <th className="px-4 py-3 text-left font-medium">Event ID</th>
+                                  <th className="px-4 py-3 text-left font-medium">Booking Code</th>
+                                  <th className="px-4 py-3 text-left font-medium">Status</th>
+                                  <th className="px-4 py-3 text-left font-medium">Actions</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-border">
+                                {webhookEvents.map((event) => {
+                                  const matched = event.matched ?? Boolean(event.matchedBookingCode);
+                                  const statusClasses = matched
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : 'bg-amber-100 text-amber-700';
+                                  return (
+                                    <tr key={event.id} className="hover:bg-muted/40">
+                                      <td className="px-4 py-3 text-sm text-muted-foreground">{formatDateTime(event.received_at)}</td>
+                                      <td className="px-4 py-3 font-medium text-foreground">{event.type}</td>
+                                      <td className="px-4 py-3 text-sm text-muted-foreground">{shortId(event.stripe_event_id)}</td>
+                                      <td className="px-4 py-3 text-sm text-muted-foreground">
+                                        {event.matchedBookingCode || '—'}
+                                      </td>
+                                      <td className="px-4 py-3">
+                                        <span className={`inline-flex rounded-full px-2 py-1 text-xs font-medium ${statusClasses}`}>
+                                          {matched ? 'Matched' : 'Needs review'}
+                                        </span>
+                                      </td>
+                                      <td className="px-4 py-3">
+                                        <button
+                                          onClick={() => setWebhookDetail(event)}
+                                          className="rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
+                                        >
+                                          View payload
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                                {webhookLoading && webhookEvents.length > 0 && (
+                                  <tr>
+                                    <td colSpan={6} className="px-4 py-3 text-center text-xs text-muted-foreground">
+                                      Loading more events...
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          )}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-border bg-card p-5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-lg font-semibold text-foreground">Unmatched events</h3>
+                      <p className="text-sm text-muted-foreground">
+                        Payments Stripe says succeeded but we haven’t stored yet.
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
+                      {mismatchedEvents.length}
+                      {' '}
+                      outstanding
+                    </span>
+                  </div>
+                  <div className="mt-4 space-y-3">
+                    {mismatchedEvents.length === 0
+                      ? (
+                          <div className="rounded-md border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+                            All caught up — Stripe and your records agree.
+                          </div>
+                        )
+                      : (
+                          mismatchedEvents.map(event => (
+                            <div key={event.id} className="rounded-md border border-border bg-muted/40 px-4 py-3 text-sm">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium text-foreground">{event.type}</span>
+                                <span className="text-xs text-muted-foreground">{formatDateTime(event.received_at)}</span>
+                              </div>
+                              <div className="mt-1 text-xs text-muted-foreground">
+                                Event
+                                {' '}
+                                {shortId(event.stripe_event_id)}
+                                {' '}
+                                still needs a matching payment record.
+                              </div>
+                            </div>
+                          ))
+                        )}
+                  </div>
+                </div>
+              </div>
                 )}
           </>
         )}
@@ -1152,143 +1357,6 @@ export function BusinessDashboardTabs(props: {
           </div>
         )}
 
-        {activePaymentsTab === 'recon' && (
-          <div className="mt-6 space-y-6">
-            <div className="overflow-hidden rounded-xl border border-border bg-card">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
-                <div>
-                  <h3 className="text-lg font-semibold text-foreground">Recent Stripe Events</h3>
-                  <p className="text-sm text-muted-foreground">
-                    These are raw Stripe events we’ve already acknowledged. Use this view to verify DB entries and
-                    idempotency.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={onRefreshWebhooks}
-                    className="rounded-md border border-border px-3 py-1 text-sm text-foreground hover:bg-muted"
-                  >
-                    Re-run reconcile
-                  </button>
-                  <button
-                    onClick={onLoadMoreWebhooks}
-                    disabled={!webhookNextCursor || webhookLoading}
-                    className={`rounded-md border border-border px-3 py-1 text-sm transition-colors ${
-                      webhookNextCursor && !webhookLoading
-                        ? 'text-foreground hover:bg-muted'
-                        : 'cursor-not-allowed text-muted-foreground'
-                    }`}
-                  >
-                    Load more
-                  </button>
-                </div>
-              </div>
-              <div className="overflow-x-auto">
-                {webhookLoading && webhookEvents.length === 0
-                  ? (
-                      <div className="py-10 text-center text-sm text-muted-foreground">Loading events...</div>
-                    )
-                  : webhookEvents.length === 0
-                    ? (
-                        <div className="py-10 text-center text-sm text-muted-foreground">No events recorded yet.</div>
-                      )
-                    : (
-                        <table className="w-full min-w-[920px] text-sm">
-                          <thead>
-                            <tr className="border-b border-border bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
-                              <th className="px-4 py-3 text-left font-medium">Received At</th>
-                              <th className="px-4 py-3 text-left font-medium">Type</th>
-                              <th className="px-4 py-3 text-left font-medium">Event ID</th>
-                              <th className="px-4 py-3 text-left font-medium">Booking Code</th>
-                              <th className="px-4 py-3 text-left font-medium">Status</th>
-                              <th className="px-4 py-3 text-left font-medium">Actions</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-border">
-                            {webhookEvents.map((event) => {
-                              const matched = event.matched ?? Boolean(event.matchedBookingCode);
-                              const statusClasses = matched
-                                ? 'bg-emerald-100 text-emerald-700'
-                                : 'bg-red-100 text-red-700';
-                              return (
-                                <tr key={event.id} className="hover:bg-muted/40">
-                                  <td className="px-4 py-3 text-sm text-muted-foreground">{formatDateTime(event.received_at)}</td>
-                                  <td className="px-4 py-3 font-medium text-foreground">{event.type}</td>
-                                  <td className="px-4 py-3 text-sm text-muted-foreground">{shortId(event.stripe_event_id)}</td>
-                                  <td className="px-4 py-3 text-sm text-muted-foreground">
-                                    {event.matchedBookingCode || '—'}
-                                  </td>
-                                  <td className="px-4 py-3">
-                                    <span className={`inline-flex rounded-full px-2 py-1 text-xs font-medium ${statusClasses}`}>
-                                      {matched ? 'Matched' : 'Unmatched'}
-                                    </span>
-                                  </td>
-                                  <td className="px-4 py-3">
-                                    <button
-                                      onClick={() => setWebhookDetail(event)}
-                                      className="rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
-                                    >
-                                      View payload
-                                    </button>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                            {webhookLoading && webhookEvents.length > 0 && (
-                              <tr>
-                                <td colSpan={6} className="px-4 py-3 text-center text-xs text-muted-foreground">
-                                  Loading more events...
-                                </td>
-                              </tr>
-                            )}
-                          </tbody>
-                        </table>
-                      )}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-border bg-card p-5">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-lg font-semibold text-foreground">Mismatches</h3>
-                  <p className="text-sm text-muted-foreground">
-                    Highlight PI successes without matching payments or duplicates skipped by idempotency.
-                  </p>
-                </div>
-                <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
-                  {mismatchedEvents.length}
-                  {' '}
-                  outstanding
-                </span>
-              </div>
-              <div className="mt-4 space-y-3">
-                {mismatchedEvents.length === 0
-                  ? (
-                      <div className="rounded-md border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
-                        Everything looks good — no mismatches found.
-                      </div>
-                    )
-                  : (
-                      mismatchedEvents.map(event => (
-                        <div key={event.id} className="rounded-md border border-border bg-muted/40 px-4 py-3 text-sm">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-medium text-foreground">{event.type}</span>
-                            <span className="text-xs text-muted-foreground">{formatDateTime(event.received_at)}</span>
-                          </div>
-                          <div className="mt-1 text-xs text-muted-foreground">
-                            Event
-                            {' '}
-                            {shortId(event.stripe_event_id)}
-                            {' '}
-                            has no matching payment record.
-                          </div>
-                        </div>
-                      ))
-                    )}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
       {refundDrawer.open && drawerItem && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/50">
