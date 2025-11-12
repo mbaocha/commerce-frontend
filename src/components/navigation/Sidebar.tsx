@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import React from 'react';
 
 type SidebarProps = {
@@ -9,23 +9,69 @@ type SidebarProps = {
   onClose: () => void;
 };
 
-const navItems = [
-  { href: '/business-dashboard', label: 'Dashboard' },
+type NavItem = {
+  href: string;
+  label: string;
+  query?: Record<string, string>;
+  match?: string | string[];
+  isActive?: (pathname: string | null, params: URLSearchParams) => boolean;
+};
+
+const navItems: NavItem[] = [
+  {
+    href: '/business-dashboard/v2',
+    label: 'Dashboard',
+    match: ['/business-dashboard/v2', '/business-dashboard'],
+    isActive: (pathname, params) => {
+      if (pathname === '/business-dashboard') {
+        return true;
+      }
+      if (pathname === '/business-dashboard/v2') {
+        return params.get('section') !== 'settings';
+      }
+      return false;
+    },
+  },
   { href: '/business-dashboard/bookings', label: 'Bookings' },
-  { href: '/business-dashboard/payments', label: 'Payments' },
-  { href: '/business-dashboard/reports', label: 'Reports' },
-  { href: '/business-dashboard/settings', label: 'Settings' },
+  {
+    href: '/business-dashboard/v2',
+    label: 'Payments',
+    query: { section: 'payments' },
+    match: '/business-dashboard/v2',
+    isActive: (pathname, params) => pathname === '/business-dashboard/v2' && params.get('section') === 'payments',
+  },
+  {
+    href: '/business-dashboard/v2',
+    label: 'Reports',
+    query: { section: 'reports' },
+    match: '/business-dashboard/v2',
+    isActive: (pathname, params) => pathname === '/business-dashboard/v2' && params.get('section') === 'reports',
+  },
+  {
+    href: '/business-dashboard/v2',
+    label: 'Settings',
+    query: { section: 'settings' },
+    match: '/business-dashboard/v2',
+    isActive: (pathname, params) => pathname === '/business-dashboard/v2' && params.get('section') === 'settings',
+  },
 ];
 
 export function Sidebar({ open, onClose }: SidebarProps) {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
 
   // Active checker
-  const isActive = (href: string) => {
-    if (href === '/business-dashboard') {
-      return pathname === href;
+  const isActive = (item: NavItem) => {
+    if (item.isActive) {
+      return item.isActive(pathname, searchParams);
     }
-    return pathname?.startsWith(href);
+    const matches = Array.isArray(item.match) ? item.match : [item.match ?? item.href];
+    return matches.some(matchPath => {
+      if (matchPath === '/business-dashboard' || matchPath === '/business-dashboard/v2') {
+        return pathname === matchPath;
+      }
+      return pathname?.startsWith(matchPath);
+    });
   };
 
   // Backdrop for mobile
@@ -61,11 +107,11 @@ export function Sidebar({ open, onClose }: SidebarProps) {
 
         <nav className="flex-1 space-y-1 p-4 text-sm font-medium">
           {navItems.map(item => {
-            const active = isActive(item.href);
+            const active = isActive(item);
             return (
               <Link
                 key={item.href}
-                href={item.href}
+                href={item.query ? { pathname: item.href, query: item.query } : item.href}
                 className={`
                   relative flex items-center gap-2 rounded-lg px-4 py-2
                   ${active

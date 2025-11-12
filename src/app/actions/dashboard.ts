@@ -673,7 +673,7 @@ export async function getPaymentStatistics() {
 }
 
 export async function getReportsData(
-  period: 'today' | 'last7days' | 'last30days' | 'custom',
+  period: 'today' | 'last7days' | 'last30days' | 'custom' | 'latest',
   customStartDate?: string,
   customEndDate?: string,
 ) {
@@ -699,6 +699,9 @@ export async function getReportsData(
     } else if (period === 'custom' && customStartDate && customEndDate) {
       startDate = startOfDay(new Date(customStartDate));
       endDate = addDays(startOfDay(new Date(customEndDate)), 1);
+    } else if (period === 'latest') {
+      startDate = addDays(today, -1); // Default to last 24 hours
+      endDate = addDays(today, 1);
     }
 
     const transactions: ReportTransaction[] = [];
@@ -820,6 +823,50 @@ export async function getReportsData(
       error: 'Failed to fetch reports data',
       data: defaultReportsData(),
     };
+  }
+}
+
+export async function getLatestPayments(limit = 3) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: true, data: [] };
+    }
+
+    const rows = await db
+      .select({
+        bookingId: bookingsSchema.id,
+        paymentDate: paymentsSchema.paymentDate,
+        amount: paymentsSchema.amount,
+        paymentMethod: paymentsSchema.paymentMethod,
+        serviceName: catalogItemsSchema.name,
+        customerName: customersSchema.name,
+      })
+      .from(paymentsSchema)
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        ),
+      )
+      .orderBy(desc(paymentsSchema.paymentDate))
+      .limit(limit);
+
+    const payments = rows.map(row => ({
+      id: row.bookingId,
+      customer: row.customerName ?? 'Unknown',
+      method: mapPaymentMethod(row.paymentMethod),
+      amount: parseNumeric(row.amount),
+      paymentDate: row.paymentDate instanceof Date ? row.paymentDate : new Date(row.paymentDate ?? Date.now()),
+    }));
+
+    return { success: true, data: payments };
+  } catch (error) {
+    console.error('Error fetching latest payments:', error);
+    return { success: false, error: 'Failed to fetch latest payments' };
   }
 }
 

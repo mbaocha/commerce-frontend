@@ -1,9 +1,15 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 
-import { getDashboardData, getPaymentStatistics, getReportsData } from '@/app/actions/dashboard';
+import { getDashboardData, getLatestPayments, getPaymentStatistics, getReportsData } from '@/app/actions/dashboard';
 import MainLayout from '@/components/layout/MainLayout';
+
+import type { Appointment, ReportsFilter, ReportsPeriod, SettingsTab } from './business-dashboard.types';
+import PaymentsSection from './components/PaymentsSection';
+import ReportsSection from './components/ReportsSection';
+import SettingsPanel from './components/SettingsPanel';
 
 type ExtractData<T> = T extends { data?: infer D } ? NonNullable<D> : never;
 
@@ -16,6 +22,13 @@ type DashboardCard = {
   value: string;
   delta: string;
   tone: string;
+};
+
+type LatestPayment = {
+  id: number;
+  customer: string;
+  method: string;
+  amount: number;
 };
 
 const DEFAULT_CURRENCY = 'USD';
@@ -392,12 +405,14 @@ function DashboardRightPanel({
   dashboardData,
   paymentStats,
   reportsData,
+  latestPayments,
 }: {
   loading: boolean;
   error: string | null;
   dashboardData: DashboardDataPayload | null;
   paymentStats: PaymentStatsPayload | null;
   reportsData: ReportsDataPayload | null;
+  latestPayments: LatestPayment[];
 }) {
   const toDate = (value: Date | string | null | undefined): Date => {
     if (!value) {
@@ -417,7 +432,16 @@ function DashboardRightPanel({
 
   const paymentsFallback = paymentStats?.revenueByMethod ?? [];
   const recentPayments = useMemo(() => {
-    const reportPayments = reportsData?.transactions
+    if (latestPayments.length > 0) {
+      return latestPayments.map(payment => ({
+        id: payment.id,
+        customerName: payment.customer,
+        methodLabel: payment.method,
+        amount: payment.amount,
+      }));
+    }
+
+    const reportTransactions = reportsData?.transactions
       ?.filter(tx => tx.type === 'Payment')
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
       .slice(0, 3)
@@ -428,8 +452,8 @@ function DashboardRightPanel({
         amount: tx.amount,
       })) ?? [];
 
-    if (reportPayments.length > 0) {
-      return reportPayments;
+    if (reportTransactions.length > 0) {
+      return reportTransactions;
     }
 
     const completed = dashboardData?.completedAppointments ?? [];
@@ -439,7 +463,7 @@ function DashboardRightPanel({
         .slice(0, 3)
         .map(item => ({
           id: item.id,
-          customerName: `${item.customer?.name ?? 'Unknown'}${item.service?.name ? ` - ${item.service.name}` : ''}`,
+          customerName: item.customer?.name ?? 'Unknown',
           methodLabel: 'Payment',
           amount: parseNumber(item.paidAmount),
         }));
@@ -451,7 +475,7 @@ function DashboardRightPanel({
       methodLabel: row.method,
       amount: row.amount,
     }));
-  }, [dashboardData, paymentsFallback, reportsData]);
+  }, [dashboardData, paymentsFallback, reportsData, latestPayments]);
 
   const appointmentsDateLabel = useMemo(() => {
     const [first] = dashboardData?.upcomingAppointments ?? [];
@@ -592,8 +616,63 @@ export default function BusinessDashboard2() {
   const [dashboardData, setDashboardData] = useState<DashboardDataPayload | null>(null);
   const [paymentStats, setPaymentStats] = useState<PaymentStatsPayload | null>(null);
   const [reportsData, setReportsDataState] = useState<ReportsDataPayload | null>(null);
+  const [reportsLoading, setReportsLoading] = useState(true);
+  const [latestPayments, setLatestPayments] = useState<LatestPayment[]>([]);
+  const [cancellations, setCancellations] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<'overview' | 'payments' | 'reports' | 'settings'>('overview');
+  const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTab>('profile');
+  const [reportsPeriod, setReportsPeriod] = useState<ReportsPeriod>('today');
+  const [reportsFilter, setReportsFilter] = useState<ReportsFilter>('all');
+  const [customDateRange, setCustomDateRange] = useState({ startDate: '', endDate: '' });
+
+  const searchParams = useSearchParams();
+
+  const mapCancellationToAppointment = (cancellation: DashboardDataPayload['cancellations'][number]): Appointment => {
+    const booking = cancellation.appointment as any;
+    const totalAmount = parseNumber(booking?.totalAmount ?? 0);
+    const paidAmount = parseNumber(booking?.paidAmount ?? 0);
+    const balanceDue = Math.max(0, parseNumber(booking?.balanceDue ?? totalAmount - paidAmount));
+    const paymentStatus = balanceDue === 0 ? 'paid-in-full' : paidAmount > 0 ? 'partial-payment' : 'no-payment';
+    const status = cancellation.cancellationType === 'no_show' ? 'no-show' : 'cancelled';
+
+    return {
+      id: cancellation.id,
+      time: formatDateTimeLabel(
+        booking?.appointmentDatetime ?? booking?.startsAt ?? booking?.appointmentDate ?? null,
+      ),
+      customer: booking?.customer?.name ?? 'Unknown',
+      service: booking?.service?.name ?? 'Unknown',
+      staff: booking?.staff?.name ?? '—',
+      totalAmount: formatCurrency(totalAmount),
+      reservationFee: formatCurrency(paidAmount),
+      balance: formatCurrency(balanceDue),
+      paymentStatus,
+      status,
+      issue: status === 'no-show' ? 'No Show' : 'Cancelled',
+      reason: cancellation.reason ?? undefined,
+    };
+  };
+
+  useEffect(() => {
+    const section = searchParams.get('section');
+    const tab = searchParams.get('tab') as SettingsTab | null;
+
+    if (section === 'settings') {
+      setActiveSection('settings');
+    } else if (section === 'payments') {
+      setActiveSection('payments');
+    } else if (section === 'reports') {
+      setActiveSection('reports');
+    } else {
+      setActiveSection('overview');
+    }
+
+    if (tab && ['profile', 'services', 'availability', 'payment-methods', 'faqs'].includes(tab)) {
+      setActiveSettingsTab(tab);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     let isMounted = true;
@@ -602,10 +681,10 @@ export default function BusinessDashboard2() {
       setLoading(true);
       setError(null);
       try {
-        const [dashboardResult, paymentResult, reportsResult] = await Promise.all([
+        const [dashboardResult, paymentResult, latestPaymentsResult] = await Promise.all([
           getDashboardData(),
           getPaymentStatistics(),
-          getReportsData('today'),
+          getLatestPayments(3),
         ]);
 
         if (!isMounted) {
@@ -614,6 +693,11 @@ export default function BusinessDashboard2() {
 
         if (dashboardResult.success && dashboardResult.data) {
           setDashboardData(dashboardResult.data);
+          if (Array.isArray(dashboardResult.data.cancellations)) {
+            setCancellations(dashboardResult.data.cancellations.map(mapCancellationToAppointment));
+          } else {
+            setCancellations([]);
+          }
         } else if (dashboardResult.error) {
           setError(prev => prev ?? dashboardResult.error ?? 'Failed to load dashboard data.');
         }
@@ -624,10 +708,8 @@ export default function BusinessDashboard2() {
           setError(prev => prev ?? paymentResult.error ?? 'Failed to load payment statistics.');
         }
 
-        if (reportsResult.success && reportsResult.data) {
-          setReportsDataState(reportsResult.data);
-        } else if (reportsResult.error) {
-          setError(prev => prev ?? reportsResult.error ?? 'Failed to load report data.');
+        if (latestPaymentsResult.success && Array.isArray(latestPaymentsResult.data)) {
+          setLatestPayments(latestPaymentsResult.data as LatestPayment[]);
         }
       } catch (err) {
         console.error('[BusinessDashboard2] Failed to load data', err);
@@ -648,28 +730,112 @@ export default function BusinessDashboard2() {
     };
   }, []);
 
-  const main = (
-    <DashboardMain
-      loading={loading}
-      error={error}
-      dashboardData={dashboardData}
-      paymentStats={paymentStats}
-    />
-  );
+  useEffect(() => {
+    let isCancelled = false;
 
-  const right = (
-    <DashboardRightPanel
-      loading={loading}
-      error={error}
-      dashboardData={dashboardData}
-      paymentStats={paymentStats}
-      reportsData={reportsData}
-    />
-  );
+    if (reportsPeriod === 'custom' && (!customDateRange.startDate || !customDateRange.endDate)) {
+      setReportsLoading(false);
+      return () => {
+        isCancelled = true;
+      };
+    }
+
+    setReportsLoading(true);
+
+    const fetchReports = async () => {
+      try {
+        const result = await getReportsData(
+          reportsPeriod,
+          reportsPeriod === 'custom' ? customDateRange.startDate : undefined,
+          reportsPeriod === 'custom' ? customDateRange.endDate : undefined,
+        );
+
+        if (!isCancelled) {
+          if (result.success && result.data) {
+            setReportsDataState(result.data);
+          } else if (result.error) {
+            setError(prev => prev ?? result.error ?? 'Failed to load report data.');
+          }
+        }
+      } catch (err) {
+        console.error('[BusinessDashboard2] Failed to load report data', err);
+        if (!isCancelled) {
+          setError(prev => prev ?? 'Unable to load report data right now.');
+        }
+      } finally {
+        if (!isCancelled) {
+          setReportsLoading(false);
+        }
+      }
+    };
+
+    const timeoutId = window.setTimeout(fetchReports, reportsPeriod === 'custom' ? 500 : 0);
+
+    return () => {
+      isCancelled = true;
+      window.clearTimeout(timeoutId);
+    };
+  }, [reportsPeriod, customDateRange.startDate, customDateRange.endDate]);
+
+  const title = activeSection === 'settings'
+    ? 'Settings'
+    : activeSection === 'payments'
+      ? 'Payments'
+      : activeSection === 'reports'
+        ? 'Reports'
+        : 'Business Overview';
+
+  const showRightPanel = activeSection === 'overview';
+
+  const rightPanel = showRightPanel
+    ? (
+        <DashboardRightPanel
+          loading={loading}
+          error={error}
+          dashboardData={dashboardData}
+          paymentStats={paymentStats}
+          reportsData={reportsData}
+          latestPayments={latestPayments}
+        />
+      )
+    : undefined;
 
   return (
-    <MainLayout title="Business Overview" rightPanel={right}>
-      {main}
+    <MainLayout title={title} rightPanel={rightPanel}>
+      {activeSection === 'overview' && (
+        <DashboardMain
+          loading={loading}
+          error={error}
+          dashboardData={dashboardData}
+          paymentStats={paymentStats}
+        />
+      )}
+
+      {activeSection === 'payments' && (
+        <PaymentsSection
+          paymentStats={paymentStats ?? null}
+          cancellations={cancellations}
+          latestPayments={latestPayments}
+        />
+      )}
+
+      {activeSection === 'reports' && (
+        <ReportsSection
+          loading={reportsLoading || loading}
+          transactions={reportsData?.transactions ?? []}
+          summary={reportsData?.summary ?? null}
+          period={reportsPeriod}
+          filter={reportsFilter}
+          onChangePeriod={setReportsPeriod}
+          onChangeFilter={setReportsFilter}
+          customDateRange={customDateRange}
+          onChangeDateRange={(field, value) => setCustomDateRange(prev => ({ ...prev, [field]: value }))}
+        />
+      )}
+
+      {activeSection === 'settings' && (
+        <SettingsPanel activeTab={activeSettingsTab} onSelectTab={setActiveSettingsTab} />
+      )}
     </MainLayout>
   );
 }
