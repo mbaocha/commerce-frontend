@@ -1,23 +1,22 @@
 'use client';
 
 import React from 'react';
-import { Sidebar } from '@/components/navigation/Sidebar';
+import { Sidebar } from '../navigation/Sidebar';
 import { usePathname } from 'next/navigation';
 
 type MainLayoutProps = {
   title: string;
   children: React.ReactNode;
   rightPanel?: React.ReactNode; // optional (e.g., Today’s Appointments / Recent Payments)
+  headerActions?: React.ReactNode;
 };
 
-export default function MainLayout({ title, children, rightPanel }: MainLayoutProps) {
+export default function MainLayout({ title, children, rightPanel, headerActions }: MainLayoutProps) {
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
-  const [mounted, setMounted] = React.useState(false);
   const pathname = usePathname();
 
   // Theme persistence
   React.useEffect(() => {
-    setMounted(true);
     const stored = typeof window !== 'undefined' ? localStorage.getItem('theme') : null;
     const prefersDark = typeof window !== 'undefined' &&
       window.matchMedia &&
@@ -74,9 +73,11 @@ export default function MainLayout({ title, children, rightPanel }: MainLayoutPr
               >
                 🌙
               </button>
-              <button className="rounded-md bg-[#2563EB] px-3 sm:px-4 py-2 text-sm font-medium text-white shadow-sm hover:shadow-[0_0_0_3px_rgba(99,102,241,0.2)]">
-                + New Booking
-              </button>
+              {headerActions ?? (
+                <button className="rounded-md bg-[#2563EB] px-3 sm:px-4 py-2 text-sm font-medium text-white shadow-sm hover:shadow-[0_0_0_3px_rgba(99,102,241,0.2)]">
+                  + New Booking
+                </button>
+              )}
             </div>
           </header>
 

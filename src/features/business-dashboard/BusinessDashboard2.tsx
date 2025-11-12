@@ -1,15 +1,25 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 
 import { getDashboardData, getLatestPayments, getPaymentStatistics, getReportsData } from '@/app/actions/dashboard';
 import MainLayout from '@/components/layout/MainLayout';
 
-import type { Appointment, ReportsFilter, ReportsPeriod, SettingsTab } from './business-dashboard.types';
+import type {
+  Appointment,
+  ManualBookingAvailability,
+  ManualBookingForm,
+  ManualBookingType,
+  ReportsFilter,
+  ReportsPeriod,
+  SettingsTab,
+} from './business-dashboard.types';
 import PaymentsSection from './components/PaymentsSection';
 import ReportsSection from './components/ReportsSection';
 import SettingsPanel from './components/SettingsPanel';
+import { ManualBookingButton } from './components/ManualBookingButton';
+import { ManualBookingModal } from './components/ManualBookingModal';
 
 type ExtractData<T> = T extends { data?: infer D } ? NonNullable<D> : never;
 
@@ -155,6 +165,122 @@ const LoadingState = ({ rows = 3 }: { rows?: number }) => (
     ))}
   </div>
 );
+
+const DEFAULT_ROOM_OPTIONS = ['Standard Room', 'Deluxe Room', 'Suite'];
+const SERVICE_SLOT_START_HOUR = 8;
+const SERVICE_SLOT_END_HOUR = 20;
+const SERVICE_SLOT_INTERVAL_MINUTES = 30;
+
+type DashboardBooking = DashboardDataPayload extends { upcomingAppointments: Array<infer U> } ? U : never;
+type ManualBookingErrorMap = Partial<Record<keyof ManualBookingForm | 'form' | 'availability', string>>;
+
+const formatDateInput = (date: Date): string => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const createServiceSlotList = () => {
+  const slots: Array<{ value: string; label: string }> = [];
+  const base = new Date();
+  base.setHours(SERVICE_SLOT_START_HOUR, 0, 0, 0);
+  const end = new Date(base);
+  end.setHours(SERVICE_SLOT_END_HOUR, 0, 0, 0);
+
+  while (base <= end) {
+    const slotDate = new Date(base);
+    const value = `${slotDate.getHours().toString().padStart(2, '0')}:${slotDate.getMinutes().toString().padStart(2, '0')}`;
+    const label = slotDate.toLocaleTimeString('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    slots.push({ value, label });
+    base.setMinutes(base.getMinutes() + SERVICE_SLOT_INTERVAL_MINUTES);
+  }
+
+  return slots;
+};
+
+const combineDateAndTime = (date: Date, timeValue: string): Date => {
+  const parts = timeValue.split(':');
+  const hours = Number.parseInt(parts[0] ?? '0', 10);
+  const minutes = Number.parseInt(parts[1] ?? '0', 10);
+  const result = new Date(date);
+  const safeHours = Number.isFinite(hours) ? hours : 0;
+  const safeMinutes = Number.isFinite(minutes) ? minutes : 0;
+  result.setHours(safeHours, safeMinutes, 0, 0);
+  return result;
+};
+
+const parseAppointmentTimeToValue = (label: string | null | undefined): string | null => {
+  if (!label) {
+    return null;
+  }
+  const normalized = label.trim();
+  if (!normalized) {
+    return null;
+  }
+
+  const direct = new Date(`1970-01-01T${normalized}`);
+  if (!Number.isNaN(direct.getTime())) {
+    return `${direct.getHours().toString().padStart(2, '0')}:${direct.getMinutes().toString().padStart(2, '0')}`;
+  }
+
+  const match = normalized.toUpperCase().match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)/);
+  if (!match) {
+    return null;
+  }
+
+  const hoursRaw = match[1] ?? '0';
+  const minutesRaw = match[2];
+  const period = match[3] ?? 'AM';
+
+  let hours = Number.parseInt(hoursRaw, 10);
+  const minutes = typeof minutesRaw === 'string' ? Number.parseInt(minutesRaw, 10) : 0;
+
+  if (period === 'AM') {
+    hours = hours % 12;
+  } else if (period === 'PM') {
+    hours = hours % 12 + 12;
+  }
+
+  return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
+};
+
+const hasDateRangeOverlap = (startA: string, endA: string, startB: string, endB: string): boolean => {
+  if (!startA || !endA || !startB || !endB) {
+    return false;
+  }
+  const rangeAStart = new Date(startA).getTime();
+  const rangeAEnd = new Date(endA).getTime();
+  const rangeBStart = new Date(startB).getTime();
+  const rangeBEnd = new Date(endB).getTime();
+  if (!Number.isFinite(rangeAStart) || !Number.isFinite(rangeAEnd) || !Number.isFinite(rangeBStart) || !Number.isFinite(rangeBEnd)) {
+    return false;
+  }
+  return rangeAStart < rangeBEnd && rangeBStart < rangeAEnd;
+};
+
+const createInitialManualBookingForm = (): ManualBookingForm => {
+  const today = new Date();
+  const tomorrow = new Date(today);
+  tomorrow.setDate(today.getDate() + 1);
+  return {
+    customerName: '',
+    bookingType: 'service',
+    serviceName: '',
+    staffName: '',
+    time: '',
+    roomType: '',
+    checkIn: formatDateInput(today),
+    checkOut: formatDateInput(tomorrow),
+    totalPrice: '',
+    amountPaid: '',
+    paymentMethod: 'dialogcart',
+    status: 'completed',
+  };
+};
 
 function DashboardMain({
   loading,
@@ -626,8 +752,22 @@ export default function BusinessDashboard2() {
   const [reportsPeriod, setReportsPeriod] = useState<ReportsPeriod>('today');
   const [reportsFilter, setReportsFilter] = useState<ReportsFilter>('all');
   const [customDateRange, setCustomDateRange] = useState({ startDate: '', endDate: '' });
+  const serviceSlotOptions = useMemo(() => createServiceSlotList(), []);
+  const [manualBookingOpen, setManualBookingOpen] = useState(false);
+  const [manualBookingForm, setManualBookingForm] = useState<ManualBookingForm>(() => createInitialManualBookingForm());
+  const [manualBookingErrors, setManualBookingErrors] = useState<ManualBookingErrorMap>({});
+  const [isSavingManualBooking, setIsSavingManualBooking] = useState(false);
+  const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
 
   const searchParams = useSearchParams();
+
+  useEffect(() => {
+    if (!toast) {
+      return;
+    }
+    const timeout = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [toast]);
 
   const mapCancellationToAppointment = (cancellation: DashboardDataPayload['cancellations'][number]): Appointment => {
     const booking = cancellation.appointment as any;
@@ -654,6 +794,437 @@ export default function BusinessDashboard2() {
       reason: cancellation.reason ?? undefined,
     };
   };
+
+  const resetManualBookingForm = useCallback(() => {
+    setManualBookingForm(createInitialManualBookingForm());
+    setManualBookingErrors({});
+  }, []);
+
+  const openManualBooking = useCallback(() => {
+    resetManualBookingForm();
+    setManualBookingOpen(true);
+  }, [resetManualBookingForm]);
+
+  const closeManualBooking = useCallback(() => {
+    setManualBookingOpen(false);
+    resetManualBookingForm();
+  }, [resetManualBookingForm]);
+
+  const handleManualBookingChange = useCallback(<Field extends keyof ManualBookingForm>(
+    field: Field,
+    value: ManualBookingForm[Field],
+  ) => {
+    setManualBookingForm(prev => {
+      const next = { ...prev, [field]: value } as ManualBookingForm;
+      if (field === 'staffName') {
+        next.time = '' as ManualBookingForm['time'];
+      }
+      if (field === 'checkIn' && next.checkOut && typeof value === 'string' && next.checkOut < value) {
+        next.checkOut = value as ManualBookingForm['checkOut'];
+      }
+      return next;
+    });
+    setManualBookingErrors(prev => {
+      if (!prev[field] && field !== 'checkIn' && field !== 'checkOut') {
+        return prev;
+      }
+      const nextErrors: ManualBookingErrorMap = { ...prev };
+      delete nextErrors[field];
+      if (field === 'staffName') {
+        delete nextErrors.time;
+      }
+      if (field === 'checkIn' || field === 'checkOut') {
+        delete nextErrors.availability;
+      }
+      return nextErrors;
+    });
+  }, []);
+
+  const serviceOptions = useMemo(() => {
+    const values = new Set<string>();
+    const collect = (booking: DashboardBooking) => {
+      const name = booking?.service?.name?.trim();
+      if (name) {
+        values.add(name);
+      }
+    };
+    (dashboardData?.upcomingAppointments ?? []).forEach(collect);
+    (dashboardData?.completedAppointments ?? []).forEach(collect);
+    return Array.from(values).sort((a, b) => a.localeCompare(b));
+  }, [dashboardData?.upcomingAppointments, dashboardData?.completedAppointments]);
+
+  const staffOptions = useMemo(() => {
+    const values = new Set<string>();
+    const collect = (booking: DashboardBooking) => {
+      const name = booking?.staff?.name?.trim();
+      if (name) {
+        values.add(name);
+      }
+    };
+    (dashboardData?.upcomingAppointments ?? []).forEach(collect);
+    (dashboardData?.completedAppointments ?? []).forEach(collect);
+    return Array.from(values).sort((a, b) => a.localeCompare(b));
+  }, [dashboardData?.upcomingAppointments, dashboardData?.completedAppointments]);
+
+  const roomOptions = useMemo(() => {
+    const values = new Set<string>();
+    const collect = (booking: DashboardBooking) => {
+      const metadata = (booking as any)?.manualDetails as { roomType?: string } | undefined;
+      const bookingType = (booking as any)?.bookingType as ManualBookingType | undefined;
+      const manualRoom = metadata?.roomType?.trim();
+      if (manualRoom) {
+        values.add(manualRoom);
+        return;
+      }
+      const serviceRoom = bookingType === 'room' ? booking?.service?.name?.trim() : undefined;
+      if (serviceRoom) {
+        values.add(serviceRoom);
+      }
+    };
+    (dashboardData?.upcomingAppointments ?? []).forEach(collect);
+    (dashboardData?.completedAppointments ?? []).forEach(collect);
+    const list = Array.from(values).filter(Boolean);
+    if (list.length === 0) {
+      return DEFAULT_ROOM_OPTIONS;
+    }
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [dashboardData?.upcomingAppointments, dashboardData?.completedAppointments]);
+
+  const manualAvailability = useMemo<ManualBookingAvailability>(() => {
+    const staffName = manualBookingForm.staffName.trim().toLowerCase();
+    const upcoming = dashboardData?.upcomingAppointments ?? [];
+    const completed = dashboardData?.completedAppointments ?? [];
+
+    const takenSlots = new Set<string>();
+    if (staffName) {
+      upcoming.forEach(booking => {
+        const bookingStaff = booking.staff?.name?.trim().toLowerCase() ?? '';
+        if (bookingStaff === staffName) {
+          const slotValue = parseAppointmentTimeToValue(booking.appointmentTime);
+          if (slotValue) {
+            takenSlots.add(slotValue);
+          }
+        }
+      });
+    }
+
+    const serviceSlots = serviceSlotOptions.map(slot => ({
+      ...slot,
+      available: staffName ? !takenSlots.has(slot.value) : true,
+      reason: staffName && takenSlots.has(slot.value) ? 'Already booked' : undefined,
+    }));
+
+    const roomConflictMap = new Map<string, ManualBookingAvailability['roomConflicts'][number]['ranges']>();
+    const collectRoom = (booking: DashboardBooking) => {
+      const metadata = (booking as any)?.manualDetails as {
+        roomType?: string;
+        checkIn?: string;
+        checkOut?: string;
+      } | undefined;
+      const bookingType = (booking as any)?.bookingType as ManualBookingType | undefined;
+      const roomType = metadata?.roomType ?? (bookingType === 'room' ? booking?.service?.name : undefined);
+      if (!roomType) {
+        return;
+      }
+      if (!roomConflictMap.has(roomType)) {
+        roomConflictMap.set(roomType, []);
+      }
+      if (metadata?.checkIn && metadata?.checkOut) {
+        roomConflictMap.get(roomType)!.push({
+          checkIn: metadata.checkIn,
+          checkOut: metadata.checkOut,
+          customerName: booking.customer?.name ?? 'Guest',
+        });
+      }
+    };
+    upcoming.forEach(collectRoom);
+    completed.forEach(collectRoom);
+
+    const roomConflicts = Array.from(roomConflictMap.entries()).map(([roomType, ranges]) => ({
+      roomType,
+      ranges,
+    }));
+
+    return {
+      serviceSlots,
+      roomConflicts,
+    };
+  }, [
+    dashboardData?.upcomingAppointments,
+    dashboardData?.completedAppointments,
+    manualBookingForm.staffName,
+    serviceSlotOptions,
+  ]);
+
+  const handleSaveManualBooking = useCallback(() => {
+    const trimmedCustomer = manualBookingForm.customerName.trim();
+    const nextErrors: ManualBookingErrorMap = {};
+
+    if (!trimmedCustomer) {
+      nextErrors.customerName = 'Customer name is required.';
+    }
+
+    if (manualBookingForm.bookingType === 'service') {
+      if (!manualBookingForm.serviceName.trim()) {
+        nextErrors.serviceName = 'Service name is required.';
+      }
+      if (!manualBookingForm.staffName.trim()) {
+        nextErrors.staffName = 'Assign a staff member.';
+      }
+      if (!manualBookingForm.time) {
+        nextErrors.time = 'Select a time slot.';
+      }
+      const slotMeta = manualAvailability.serviceSlots.find(slot => slot.value === manualBookingForm.time);
+      if (manualBookingForm.time && slotMeta && !slotMeta.available) {
+        nextErrors.time = 'Selected slot is already booked.';
+      }
+    } else {
+      if (!manualBookingForm.roomType.trim()) {
+        nextErrors.roomType = 'Room type is required.';
+      }
+      if (!manualBookingForm.checkIn) {
+        nextErrors.checkIn = 'Check-in date is required.';
+      }
+      if (!manualBookingForm.checkOut) {
+        nextErrors.checkOut = 'Check-out date is required.';
+      }
+      if (
+        manualBookingForm.checkIn
+        && manualBookingForm.checkOut
+        && manualBookingForm.checkOut <= manualBookingForm.checkIn
+      ) {
+        nextErrors.checkOut = 'Check-out must be after check-in.';
+      }
+      const roomConflict = manualAvailability.roomConflicts.find(conflict => conflict.roomType === manualBookingForm.roomType);
+      if (
+        manualBookingForm.checkIn
+        && manualBookingForm.checkOut
+        && roomConflict?.ranges.some(range =>
+          hasDateRangeOverlap(range.checkIn, range.checkOut, manualBookingForm.checkIn, manualBookingForm.checkOut),
+        )
+      ) {
+        nextErrors.availability = 'Selected dates overlap with an existing booking.';
+      }
+    }
+
+    const totalAmount = parseNumber(manualBookingForm.totalPrice);
+    if (totalAmount <= 0) {
+      nextErrors.totalPrice = 'Enter the total price.';
+    }
+
+    const amountPaid = parseNumber(manualBookingForm.amountPaid);
+    if (amountPaid < 0) {
+      nextErrors.amountPaid = 'Amount paid cannot be negative.';
+    } else if (amountPaid > totalAmount) {
+      nextErrors.amountPaid = 'Amount paid cannot exceed the total.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setManualBookingErrors(nextErrors);
+      setToast({ message: 'Review the form to continue.', tone: 'error' });
+      return;
+    }
+
+    setIsSavingManualBooking(true);
+    try {
+      const bookingId = Date.now();
+      const now = new Date();
+      const balanceDue = Math.max(0, totalAmount - amountPaid);
+      const baseDate = manualBookingForm.bookingType === 'service'
+        ? new Date()
+        : manualBookingForm.checkIn
+          ? new Date(manualBookingForm.checkIn)
+          : new Date();
+
+      const slotLabel = manualBookingForm.bookingType === 'service'
+        ? manualAvailability.serviceSlots.find(slot => slot.value === manualBookingForm.time)?.label ?? 'Manual slot'
+        : 'All day';
+
+      const appointmentDatetime = manualBookingForm.bookingType === 'service' && manualBookingForm.time
+        ? combineDateAndTime(new Date(), manualBookingForm.time)
+        : combineDateAndTime(baseDate, '12:00');
+
+      const manualBooking = {
+        id: bookingId,
+        appointmentDate: baseDate,
+        appointmentTime: slotLabel,
+        appointmentDatetime,
+        totalAmount: totalAmount.toFixed(2),
+        paidAmount: amountPaid.toFixed(2),
+        balanceDue: balanceDue.toFixed(2),
+        status: manualBookingForm.status === 'completed' ? 'completed' : 'pending',
+        notes: 'Manual booking override created from dashboard.',
+        customer: {
+          id: bookingId,
+          name: trimmedCustomer,
+          email: null,
+          phone: null,
+        },
+        service: {
+          id: bookingId,
+          name: manualBookingForm.bookingType === 'service'
+            ? manualBookingForm.serviceName.trim() || 'Manual service'
+            : manualBookingForm.roomType.trim() || 'Manual room',
+        },
+        staff: {
+          id: manualBookingForm.bookingType === 'service' && manualBookingForm.staffName.trim() ? bookingId : null,
+          name: manualBookingForm.bookingType === 'service' ? manualBookingForm.staffName.trim() || null : null,
+        },
+        source: 'dashboard_manual' as const,
+        bookingType: manualBookingForm.bookingType,
+        manualDetails: manualBookingForm.bookingType === 'service'
+          ? {
+              staffName: manualBookingForm.staffName.trim(),
+              timeValue: manualBookingForm.time,
+              createdAt: now.toISOString(),
+            }
+          : {
+              roomType: manualBookingForm.roomType.trim(),
+              checkIn: manualBookingForm.checkIn,
+              checkOut: manualBookingForm.checkOut,
+              createdAt: now.toISOString(),
+            },
+      } as DashboardBooking & {
+        source: 'dashboard_manual';
+        bookingType: ManualBookingType;
+        manualDetails?: Record<string, unknown>;
+      };
+
+      setDashboardData(prev => {
+        if (!prev) {
+          return {
+            stats: {
+              todayRevenue: manualBookingForm.status === 'completed' ? amountPaid : 0,
+              revenueChange: 0,
+              activeStaffCount: manualBookingForm.staffName.trim() ? 1 : 0,
+              todayAppointmentsCount: 1,
+              completedCount: manualBookingForm.status === 'completed' ? 1 : 0,
+              upcomingCount: manualBookingForm.status === 'upcoming' ? 1 : 0,
+              outstandingBalancesAmount: balanceDue,
+              outstandingBalancesCount: balanceDue > 0 ? 1 : 0,
+              cancellationsCount: 0,
+              noShowCount: 0,
+              cancelledCount: 0,
+            },
+            completedAppointments: manualBookingForm.status === 'completed' ? [manualBooking] : [],
+            upcomingAppointments: manualBookingForm.status === 'upcoming' ? [manualBooking] : [],
+            outstandingBalances: balanceDue > 0 ? [manualBooking] : [],
+            cancellations: [],
+          };
+        }
+
+        const nextStats = prev.stats
+          ? {
+              ...prev.stats,
+              todayAppointmentsCount: prev.stats.todayAppointmentsCount + 1,
+              completedCount: prev.stats.completedCount + (manualBookingForm.status === 'completed' ? 1 : 0),
+              upcomingCount: prev.stats.upcomingCount + (manualBookingForm.status === 'upcoming' ? 1 : 0),
+              outstandingBalancesAmount: prev.stats.outstandingBalancesAmount + balanceDue,
+              outstandingBalancesCount: prev.stats.outstandingBalancesCount + (balanceDue > 0 ? 1 : 0),
+            }
+          : prev.stats;
+
+        const nextCompleted = manualBookingForm.status === 'completed'
+          ? [manualBooking, ...prev.completedAppointments]
+          : prev.completedAppointments;
+        const nextUpcoming = manualBookingForm.status === 'upcoming'
+          ? [manualBooking, ...prev.upcomingAppointments]
+          : prev.upcomingAppointments;
+        const nextOutstanding = balanceDue > 0
+          ? [manualBooking, ...prev.outstandingBalances]
+          : prev.outstandingBalances;
+
+        return {
+          ...prev,
+          stats: nextStats,
+          completedAppointments: nextCompleted,
+          upcomingAppointments: nextUpcoming,
+          outstandingBalances: nextOutstanding,
+        };
+      });
+
+      if (manualBookingForm.status === 'completed' && amountPaid > 0) {
+        setLatestPayments(prev => {
+          const entry = {
+            id: manualBooking.id,
+            customer: manualBooking.customer.name,
+            method: manualBookingForm.paymentMethod,
+            amount: amountPaid,
+          };
+          const next = [entry, ...prev];
+          return next.slice(0, Math.max(prev.length || 3, 5));
+        });
+
+        setPaymentStats(prev => {
+          if (!prev) {
+            return prev;
+          }
+          const serviceName = manualBooking.service?.name ?? 'Manual service';
+          const serviceCopy = [...prev.revenueByService];
+          const serviceIndex = serviceCopy.findIndex(item => item.service === serviceName);
+          if (serviceIndex >= 0 && serviceCopy[serviceIndex]) {
+            const current = serviceCopy[serviceIndex];
+            serviceCopy[serviceIndex] = {
+              ...current,
+              amount: current.amount + amountPaid,
+            };
+          } else {
+            serviceCopy.push({
+              service: serviceName,
+              amount: amountPaid,
+              percentage: 0,
+            });
+          }
+          const serviceTotal = serviceCopy.reduce((sum, item) => sum + item.amount, 0);
+          const serviceWithPct = serviceCopy.map(item => ({
+            ...item,
+            percentage: serviceTotal > 0 ? Number(((item.amount / serviceTotal) * 100).toFixed(1)) : 0,
+          }));
+
+          const paymentMethod = manualBookingForm.paymentMethod;
+          const methodCopy = [...prev.revenueByMethod];
+          const methodIndex = methodCopy.findIndex(item => item.method === paymentMethod);
+          if (methodIndex >= 0 && methodCopy[methodIndex]) {
+            const currentMethod = methodCopy[methodIndex];
+            methodCopy[methodIndex] = {
+              ...currentMethod,
+              amount: currentMethod.amount + amountPaid,
+            };
+          } else {
+            methodCopy.push({
+              method: paymentMethod,
+              amount: amountPaid,
+              percentage: 0,
+            });
+          }
+          const methodTotal = methodCopy.reduce((sum, item) => sum + item.amount, 0);
+          const methodWithPct = methodCopy.map(item => ({
+            ...item,
+            percentage: methodTotal > 0 ? Number(((item.amount / methodTotal) * 100).toFixed(1)) : 0,
+          }));
+
+          return {
+            ...prev,
+            todayRevenue: prev.todayRevenue + amountPaid,
+            last7DaysRevenue: prev.last7DaysRevenue + amountPaid,
+            thisMonthRevenue: prev.thisMonthRevenue + amountPaid,
+            revenueByService: serviceWithPct,
+            revenueByMethod: methodWithPct,
+          };
+        });
+      }
+
+      // TODO: Trigger WhatsApp confirmation flow when ready.
+      setToast({ message: 'Manual booking added', tone: 'success' });
+      resetManualBookingForm();
+      setManualBookingOpen(false);
+    } catch (error) {
+      console.error('[BusinessDashboard2] Failed to create manual booking', error);
+      setToast({ message: 'Unable to add manual booking right now.', tone: 'error' });
+    } finally {
+      setIsSavingManualBooking(false);
+    }
+  }, [manualAvailability, manualBookingForm, resetManualBookingForm]);
 
   useEffect(() => {
     const section = searchParams.get('section');
@@ -801,42 +1372,73 @@ export default function BusinessDashboard2() {
     : undefined;
 
   return (
-    <MainLayout title={title} rightPanel={rightPanel}>
-      {activeSection === 'overview' && (
-        <DashboardMain
-          loading={loading}
-          error={error}
-          dashboardData={dashboardData}
-          paymentStats={paymentStats}
-        />
-      )}
+    <>
+      {toast ? (
+        <div
+          className={`fixed right-6 top-24 z-[80] min-w-[240px] rounded-md px-4 py-3 text-sm font-medium shadow-lg ${
+            toast.tone === 'success' ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
+          }`}
+        >
+          {toast.message}
+        </div>
+      ) : null}
 
-      {activeSection === 'payments' && (
-        <PaymentsSection
-          paymentStats={paymentStats ?? null}
-          cancellations={cancellations}
-          latestPayments={latestPayments}
-        />
-      )}
+      <MainLayout
+        title={title}
+        rightPanel={rightPanel}
+        headerActions={<ManualBookingButton onClick={openManualBooking} />}
+      >
+        {activeSection === 'overview' && (
+          <DashboardMain
+            loading={loading}
+            error={error}
+            dashboardData={dashboardData}
+            paymentStats={paymentStats}
+          />
+        )}
 
-      {activeSection === 'reports' && (
-        <ReportsSection
-          loading={reportsLoading || loading}
-          transactions={reportsData?.transactions ?? []}
-          summary={reportsData?.summary ?? null}
-          period={reportsPeriod}
-          filter={reportsFilter}
-          onChangePeriod={setReportsPeriod}
-          onChangeFilter={setReportsFilter}
-          customDateRange={customDateRange}
-          onChangeDateRange={(field, value) => setCustomDateRange(prev => ({ ...prev, [field]: value }))}
-        />
-      )}
+        {activeSection === 'payments' && (
+          <PaymentsSection
+            paymentStats={paymentStats ?? null}
+            cancellations={cancellations}
+            latestPayments={latestPayments}
+            onOpenManualBooking={openManualBooking}
+          />
+        )}
 
-      {activeSection === 'settings' && (
-        <SettingsPanel activeTab={activeSettingsTab} onSelectTab={setActiveSettingsTab} />
-      )}
-    </MainLayout>
+        {activeSection === 'reports' && (
+          <ReportsSection
+            loading={reportsLoading || loading}
+            transactions={reportsData?.transactions ?? []}
+            summary={reportsData?.summary ?? null}
+            period={reportsPeriod}
+            filter={reportsFilter}
+            onChangePeriod={setReportsPeriod}
+            onChangeFilter={setReportsFilter}
+            customDateRange={customDateRange}
+            onChangeDateRange={(field, value) => setCustomDateRange(prev => ({ ...prev, [field]: value }))}
+          />
+        )}
+
+        {activeSection === 'settings' && (
+          <SettingsPanel activeTab={activeSettingsTab} onSelectTab={setActiveSettingsTab} />
+        )}
+      </MainLayout>
+
+      <ManualBookingModal
+        isOpen={manualBookingOpen}
+        form={manualBookingForm}
+        availability={manualAvailability}
+        serviceOptions={serviceOptions}
+        staffOptions={staffOptions}
+        roomOptions={roomOptions}
+        errors={manualBookingErrors}
+        isSaving={isSavingManualBooking}
+        onClose={closeManualBooking}
+        onChange={handleManualBookingChange}
+        onSubmit={handleSaveManualBooking}
+      />
+    </>
   );
 }
 

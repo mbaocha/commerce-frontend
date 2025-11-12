@@ -34,6 +34,41 @@ export type WalkInForm = {
   method: PaymentMethod;
 };
 
+export type ManualBookingType = 'service' | 'room';
+export type ManualBookingStatus = 'completed' | 'upcoming';
+
+export type ManualBookingForm = {
+  customerName: string;
+  bookingType: ManualBookingType;
+  serviceName: string;
+  staffName: string;
+  time: string;
+  roomType: string;
+  checkIn: string;
+  checkOut: string;
+  totalPrice: string;
+  amountPaid: string;
+  paymentMethod: PaymentMethod;
+  status: ManualBookingStatus;
+};
+
+export type ManualBookingAvailability = {
+  serviceSlots: Array<{
+    value: string;
+    label: string;
+    available: boolean;
+    reason?: string;
+  }>;
+  roomConflicts: Array<{
+    roomType: string;
+    ranges: Array<{
+      checkIn: string;
+      checkOut: string;
+      customerName: string;
+    }>;
+  }>;
+};
+
 export type Transaction = {
   id: number;
   title: string;

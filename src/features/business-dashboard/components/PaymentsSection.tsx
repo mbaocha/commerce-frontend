@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from 'react';
 
 import type { Appointment } from '../business-dashboard.types';
+import { ManualBookingButton } from './ManualBookingButton';
 
 type PaymentStats = {
   todayRevenue: number;
@@ -28,6 +29,13 @@ type LatestPayment = {
   amount: number;
 };
 
+type MetricCard = {
+  label: string;
+  value: string;
+  change: string | null;
+  tone?: string;
+};
+
 const formatCurrency = (amount: number, currency = 'USD') => {
   const value = Number.isFinite(amount) ? amount : 0;
   try {
@@ -46,18 +54,20 @@ type PaymentsSectionProps = {
   paymentStats: PaymentStats | null;
   cancellations: Appointment[];
   latestPayments: LatestPayment[];
+  onOpenManualBooking: () => void;
 };
 
 export default function PaymentsSection({
   paymentStats,
   cancellations,
   latestPayments,
+  onOpenManualBooking,
 }: PaymentsSectionProps) {
   const [activeTab, setActiveTab] = useState<'overview' | 'refunds'>('overview');
   const revenueByService = paymentStats?.revenueByService ?? [];
   const revenueByMethod = paymentStats?.revenueByMethod ?? [];
 
-  const metricCards = useMemo(() => {
+  const metricCards = useMemo<MetricCard[]>(() => {
     if (!paymentStats) {
       return [
         { label: 'Total Revenue (Today)', value: '—', change: '—' },
@@ -113,12 +123,7 @@ export default function PaymentsSection({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xl font-semibold text-foreground">Payments</h2>
-        <button
-          type="button"
-          className="rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground shadow-sm hover:bg-primary/90"
-        >
-          + Walk‑in Booking/Payment
-        </button>
+        <ManualBookingButton onClick={onOpenManualBooking} />
       </div>
 
       <div className="flex flex-wrap gap-2">
