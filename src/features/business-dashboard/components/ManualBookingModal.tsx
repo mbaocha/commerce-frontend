@@ -3,6 +3,16 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 
 import {
+  Drawer,
+  DrawerBody,
+  DrawerClose,
+  DrawerContent,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerTitle,
+} from '@/components/ui/drawer';
+
+import {
   type ManualBookingAvailability,
   type ManualBookingForm,
   type ManualBookingType,
@@ -38,35 +48,7 @@ export function ManualBookingModal({
   onChange,
   onSubmit,
 }: ManualBookingModalProps) {
-  const dialogRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen, onClose]);
-
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-    const timeout = window.setTimeout(() => {
-      dialogRef.current?.focus();
-    }, 10);
-    return () => window.clearTimeout(timeout);
-  }, [isOpen]);
+  const firstFieldRef = useRef<HTMLInputElement>(null);
 
   const activeRoomConflicts = useMemo(() => {
     if (!form.roomType) {
@@ -75,10 +57,6 @@ export function ManualBookingModal({
     const conflict = availability.roomConflicts.find(item => item.roomType === form.roomType);
     return conflict?.ranges ?? [];
   }, [availability.roomConflicts, form.roomType]);
-
-  if (!isOpen) {
-    return null;
-  }
 
   const handleBookingTypeChange = (value: ManualBookingType) => {
     if (value === form.bookingType) {
@@ -100,38 +78,52 @@ export function ManualBookingModal({
     ? 'Pick a staff member and available slot to log the visit.'
     : 'Choose a room and date range to reserve manually.';
 
-  return (
-    <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 px-4 py-6 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="manual-booking-title"
-      onClick={onClose}
-    >
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className="relative max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-gray-200 bg-gradient-to-br from-white via-white to-slate-50 shadow-2xl focus-visible:outline-none dark:border-zinc-800 dark:from-zinc-950 dark:via-zinc-900 dark:to-zinc-950"
-        onClick={event => event.stopPropagation()}
-      >
-        <div className="sticky top-0 z-10 flex items-start justify-between border-b border-gray-200 bg-white/90 px-6 py-5 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/90">
-          <div>
-            <h2 id="manual-booking-title" className="text-xl font-semibold">Manual Booking</h2>
-            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              Log a booking override without the customer flow. {helpText}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-full border border-gray-200 p-2 text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800"
-            aria-label="Close manual booking modal"
-          >
-            ✕
-          </button>
-        </div>
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    const timeout = window.setTimeout(() => {
+      firstFieldRef.current?.focus({ preventScroll: true });
+    }, 40);
+    return () => window.clearTimeout(timeout);
+  }, [isOpen]);
 
-        <div className="space-y-6 px-6 py-6">
+  if (!isOpen) {
+    return null;
+  }
+
+  const handleOpenChange = (open: boolean) => {
+    if (!open) {
+      onClose();
+    }
+  };
+
+  return (
+    <Drawer open={isOpen} onOpenChange={handleOpenChange}>
+      <DrawerContent className="bg-gradient-to-br from-white via-white to-slate-50 dark:from-zinc-950 dark:via-zinc-900 dark:to-zinc-950">
+        <div className="flex h-full flex-col overflow-hidden">
+          <DrawerHeader className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-gray-200 bg-white/90 px-6 py-5 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/90">
+            <div>
+              <DrawerTitle id="manual-booking-title" className="text-xl font-semibold">
+                Manual Booking
+              </DrawerTitle>
+              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                Log a booking override without the customer flow. {helpText}
+              </p>
+            </div>
+            <DrawerClose asChild>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-full border border-gray-200 p-2 text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800"
+                aria-label="Close manual booking drawer"
+              >
+                ✕
+              </button>
+            </DrawerClose>
+          </DrawerHeader>
+
+          <DrawerBody className="flex-1 space-y-6 overflow-y-auto px-6 py-6">
           {errors?.form ? (
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
               {errors.form}
@@ -158,6 +150,7 @@ export function ManualBookingModal({
                 </label>
                 <input
                   type="text"
+                  ref={firstFieldRef}
                   value={form.customerName}
                   onChange={event => onChange('customerName', event.target.value)}
                   placeholder="Walk-in guest or caller name"
@@ -477,9 +470,30 @@ export function ManualBookingModal({
               {isSaving ? 'Saving…' : 'Save manual booking'}
             </button>
           </footer>
+          </DrawerBody>
+
+          <DrawerFooter className="sticky bottom-0 flex flex-col-reverse gap-3 border-t border-gray-200 bg-white/90 px-6 py-5 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900/90">
+            <DrawerClose asChild>
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center justify-center rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800"
+              >
+                Cancel
+              </button>
+            </DrawerClose>
+            <button
+              type="button"
+              onClick={onSubmit}
+              disabled={isSaving}
+              className="inline-flex items-center justify-center rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isSaving ? 'Saving…' : 'Save manual booking'}
+            </button>
+          </DrawerFooter>
         </div>
-      </div>
-    </div>
+      </DrawerContent>
+    </Drawer>
   );
 }
 
