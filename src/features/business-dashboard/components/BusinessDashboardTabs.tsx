@@ -22,6 +22,56 @@ import type {
 } from '../business-dashboard.types';
 import { WalkInModal } from './WalkInModal';
 
+const PROGRESS_WIDTH_CLASSES = [
+  'w-[0%]',
+  'w-[5%]',
+  'w-[10%]',
+  'w-[15%]',
+  'w-[20%]',
+  'w-[25%]',
+  'w-[30%]',
+  'w-[35%]',
+  'w-[40%]',
+  'w-[45%]',
+  'w-[50%]',
+  'w-[55%]',
+  'w-[60%]',
+  'w-[65%]',
+  'w-[70%]',
+  'w-[75%]',
+  'w-[80%]',
+  'w-[85%]',
+  'w-[90%]',
+  'w-[95%]',
+  'w-[100%]',
+] as const;
+
+const getProgressWidthClass = (percentage: number | undefined | null) => {
+  if (!Number.isFinite(percentage)) {
+    return PROGRESS_WIDTH_CLASSES[0];
+  }
+  const normalized = Math.max(0, Math.min(100, Math.round(Number(percentage) / 5) * 5));
+  const index = Math.round(normalized / 5);
+  return PROGRESS_WIDTH_CLASSES[index] ?? PROGRESS_WIDTH_CLASSES[0];
+};
+
+const getReasonToneClasses = (reason: string | undefined | null, issue?: string | null) => {
+  const source = (reason || issue || '').toLowerCase();
+  if (source.includes('no-show') || source.includes('no show')) {
+    return 'text-rose-500';
+  }
+  if (source.includes('refund')) {
+    return 'text-blue-500';
+  }
+  if (source.includes('resched')) {
+    return 'text-amber-500';
+  }
+  if (source.includes('cancel')) {
+    return 'text-amber-500';
+  }
+  return 'text-gray-600 dark:text-gray-300';
+};
+
 export function BusinessDashboardTabs(props: {
   activeSection: 'dashboard' | 'payments' | 'reports' | 'settings';
   setActiveSection: (s: 'dashboard' | 'payments' | 'reports' | 'settings') => void;
@@ -58,9 +108,7 @@ export function BusinessDashboardTabs(props: {
   upcomingAppointments: Appointment[];
   cancelledAppointments: Appointment[];
   transactions: Array<{ id: number; title: string; customer: string; amount: number; status: 'Completed' | 'Pending' | 'Failed'; method: string; type: 'payment' | 'refund'; reason?: string }>;
-  onMarkAsNoShow: (id: number) => void;
   onRevertNoShow: (id: number) => void;
-  onCollectBalance: (id: number) => void;
   dashboardStats: {
     todayRevenue: number;
     revenueChange: number;
@@ -105,8 +153,6 @@ export function BusinessDashboardTabs(props: {
   customDateRange: { startDate: string; endDate: string };
   handleCustomDateChange: (field: 'startDate' | 'endDate', value: string) => void;
   handleCustomSearch: () => void;
-  appointmentsWithBalance: Appointment[];
-  totalOutstandingBalances: number;
   showWalkInModal: boolean;
   walkInForm: WalkInForm;
   onOpenWalkInModal: () => void;
@@ -121,7 +167,7 @@ export function BusinessDashboardTabs(props: {
 }) {
   const {
     activeSection,
-    setActiveSection,
+    setActiveSection: _setActiveSection,
     activePaymentsTab,
     setActivePaymentsTab,
     activeSettingsTab,
@@ -149,9 +195,7 @@ export function BusinessDashboardTabs(props: {
     upcomingAppointments,
     cancelledAppointments,
     transactions,
-    onMarkAsNoShow,
     onRevertNoShow,
-    onCollectBalance,
     dashboardStats,
     paymentStats,
     loading = false,
@@ -163,9 +207,7 @@ export function BusinessDashboardTabs(props: {
     setReportsFilter,
     customDateRange,
     handleCustomDateChange,
-    handleCustomSearch,
-    appointmentsWithBalance,
-    totalOutstandingBalances,
+    handleCustomSearch: _handleCustomSearch,
     showWalkInModal,
     walkInForm,
     onOpenWalkInModal,
@@ -311,7 +353,6 @@ export function BusinessDashboardTabs(props: {
       const y = height - ((value - min) / range) * height;
       return `${x},${y}`;
     });
-    const path = `M ${points.join(' L ')}`;
     return (
       <svg viewBox={`0 0 ${width} ${height}`} className="h-20 w-full">
         <polyline
@@ -362,6 +403,85 @@ export function BusinessDashboardTabs(props: {
     daily: paymentStats.revenueTrends.daily.length > 0 ? paymentStats.revenueTrends.daily : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     weekly: paymentStats.revenueTrends.weekly.length > 0 ? paymentStats.revenueTrends.weekly : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     monthly: paymentStats.revenueTrends.monthly.length > 0 ? paymentStats.revenueTrends.monthly : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  };
+
+  type DashboardAppointmentRow = Appointment & { statusLabel: 'Completed' | 'Upcoming' | 'No-show' };
+
+  const todaysAppointments = React.useMemo<DashboardAppointmentRow[]>(() => {
+    const completed = completedAppointments.map(appointment => ({ ...appointment, statusLabel: 'Completed' as const }));
+    const upcoming = upcomingAppointments.map(appointment => ({ ...appointment, statusLabel: 'Upcoming' as const }));
+    const noShows = cancelledAppointments
+      .filter(appointment => appointment.status === 'no-show')
+      .map(appointment => ({ ...appointment, statusLabel: 'No-show' as const }));
+
+    return [...completed, ...upcoming, ...noShows];
+  }, [cancelledAppointments, completedAppointments, upcomingAppointments]);
+
+  const recentPayments = React.useMemo(
+    () => transactions.filter(transaction => transaction.type === 'payment').slice(0, 8),
+    [transactions],
+  );
+
+  const topServices = React.useMemo(
+    () => {
+      if (!paymentStats.revenueByService || paymentStats.revenueByService.length === 0) {
+        return [];
+      }
+      const sorted = [...paymentStats.revenueByService]
+        .sort((a, b) => (Number.isFinite(b.amount) ? b.amount : 0) - (Number.isFinite(a.amount) ? a.amount : 0))
+        .slice(0, 5);
+      const total = sorted.reduce(
+        (sum, row) => sum + (Number.isFinite(row.amount) ? row.amount : 0),
+        0,
+      );
+      return sorted.map(row => {
+        const computedPercentage = Number.isFinite(row.percentage) && row.percentage > 0
+          ? row.percentage
+          : total > 0
+            ? (row.amount / total) * 100
+            : 0;
+        return { ...row, computedPercentage };
+      });
+    },
+    [paymentStats.revenueByService],
+  );
+
+  const sectionCardClasses = 'rounded-xl border border-border bg-white/80 p-6 shadow-sm transition-all duration-200 hover:shadow-md dark:bg-zinc-900/60';
+  const insightCardClasses = 'rounded-xl border border-border bg-white/80 dark:bg-zinc-900/60 backdrop-blur-lg p-6 shadow-soft transition-colors duration-200';
+
+  const getStatusBadgeClasses = (statusLabel: DashboardAppointmentRow['statusLabel']) => {
+    switch (statusLabel) {
+      case 'Completed':
+        return 'bg-slate-200 text-slate-700 dark:bg-slate-700/60 dark:text-slate-100';
+      case 'Upcoming':
+        return 'bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-200';
+      case 'No-show':
+        return 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-200';
+      default:
+        return 'bg-muted text-muted-foreground';
+    }
+  };
+
+  const getPaymentBadgeClasses = (paymentStatus: Appointment['paymentStatus']) => {
+    switch (paymentStatus) {
+      case 'paid-in-full':
+        return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300';
+      case 'partial-payment':
+        return 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300';
+      default:
+        return 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300';
+    }
+  };
+
+  const getPaymentStatusLabel = (paymentStatus: Appointment['paymentStatus']) => {
+    switch (paymentStatus) {
+      case 'paid-in-full':
+        return 'Paid';
+      case 'partial-payment':
+        return 'Partial';
+      default:
+        return 'Outstanding';
+    }
   };
 
   // Base classes for sections
@@ -453,249 +573,238 @@ export function BusinessDashboardTabs(props: {
               </div>
             )}
 
-        {appointmentsWithBalance.length > 0 && (
-          <div className="rounded-lg border border-border bg-card p-6">
-            <h3 className="mb-4 text-lg font-semibold text-foreground">Outstanding Balances</h3>
-            <div className="space-y-3">
-              {appointmentsWithBalance.map(appointment => (
-                <div key={appointment.id} className="flex items-center justify-between rounded-lg bg-orange-50 p-3">
-                  <div>
-                    <div className="font-medium">{appointment.customer}</div>
-                    <div className="text-sm text-muted-foreground">
-                      {appointment.service}
-                      {' '}
-                      -
-                      {' '}
-                      {appointment.time}
-                      {' '}
-                      -
-                      {' '}
-                      {appointment.staff}
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <div className="font-semibold text-orange-700">
-                      {appointment.balance}
-                      {' '}
-                      due
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      Paid
-                      {appointment.reservationFee}
-                      {' '}
-                      of
-                      {appointment.totalAmount}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
         <WalkInModal isOpen={showWalkInModal} form={walkInForm} onClose={onCloseWalkInModal} onSave={onSaveWalkIn} onChange={onSetWalkIn} />
 
-        {/* Today's Bookings - Split Tables */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          {/* Completed Appointments */}
-          <div className="rounded-lg border border-border bg-card p-6">
-            <h3 className="mb-4 text-lg font-semibold text-foreground">Completed Today</h3>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[900px] table-fixed text-sm">
-                <thead>
-                  <tr className="border-b border-border">
-                    <th className="px-2 py-3 text-left">Time</th>
-                    <th className="px-2 py-3 text-left">Customer</th>
-                    <th className="px-2 py-3 text-left">Service</th>
-                    <th className="px-2 py-3 text-left">Staff</th>
-                    <th className="px-2 py-3 text-left">Payment</th>
-                    <th className="px-2 py-3 text-left">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {completedAppointments.map((appointment, index) => (
-                    <tr key={appointment.id} className={index % 2 === 0 ? 'bg-green-50/30' : 'bg-white'}>
-                      <td className="px-2 py-3">{appointment.time}</td>
-                      <td className="px-2 py-3 font-medium">{appointment.customer}</td>
-                      <td className="px-2 py-3">{appointment.service}</td>
-                      <td className="px-2 py-3">{appointment.staff}</td>
-                      <td className="px-2 py-3">
-                        <div className="flex flex-col gap-1">
-                          <div className="text-sm font-medium">
-                            Total:
-                            {appointment.totalAmount}
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            Paid:
-                            {appointment.reservationFee}
-                          </div>
-                          {appointment.balance !== '$0' && (
-                            <div className="text-xs font-medium text-orange-600">
-                              Balance:
-                              {appointment.balance}
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-2 py-3">
-                        {appointment.paymentStatus === 'paid-in-full' && (
-                          <span className="inline-flex items-center rounded-full bg-green-100 px-2 py-1 text-xs font-medium text-green-800">✓ Paid</span>
-                        )}
-                        {appointment.paymentStatus === 'partial-payment' && (
-                          <span className="inline-flex items-center rounded-full bg-orange-100 px-2 py-1 text-xs font-medium text-orange-800">⚠ Balance Due</span>
-                        )}
-                        {appointment.paymentStatus === 'no-payment' && (
-                          <span className="inline-flex items-center rounded-full bg-red-100 px-2 py-1 text-xs font-medium text-red-800">❌ No Payment</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div className={sectionCardClasses}>
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-lg font-semibold text-foreground">Today's Appointments</h3>
+              <span className="text-sm text-muted-foreground">{todaysAppointments.length}</span>
             </div>
-            <div className="mt-4 rounded-md bg-green-50 p-3">
-              <p className="text-sm font-medium text-green-800">
-                Total Completed:
-                {' '}
-                $
-                {completedAppointments.reduce((sum, apt) => sum + Number.parseFloat(apt.totalAmount.replace('$', '')), 0).toFixed(2)}
-              </p>
+            <div className="mt-4 overflow-x-auto">
+              <div className="max-h-80 overflow-y-auto rounded-lg border border-border/60">
+                <table className="min-w-full table-auto text-sm">
+                  <thead className="sticky top-0 bg-white/90 text-xs uppercase tracking-wide text-muted-foreground dark:bg-zinc-900/80">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold">Time</th>
+                      <th className="px-3 py-2 text-left font-semibold">Customer</th>
+                      <th className="px-3 py-2 text-left font-semibold">Service</th>
+                      <th className="px-3 py-2 text-left font-semibold">Staff</th>
+                      <th className="px-3 py-2 text-left font-semibold">Payment</th>
+                      <th className="px-3 py-2 text-left font-semibold">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {todaysAppointments.length === 0 ? (
+                      <tr>
+                        <td className="px-3 py-6 text-center text-sm text-muted-foreground" colSpan={6}>
+                          No appointments logged for today yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      todaysAppointments.map(appointment => (
+                        <tr
+                          key={`${appointment.id}-${appointment.statusLabel}`}
+                          className="group border-b border-border/30 last:border-0 even:bg-white odd:bg-indigo-50 transition-all duration-150 hover:bg-indigo-100 hover:shadow-[0_1px_4px_rgba(0,0,0,0.06)] dark:even:bg-transparent dark:odd:bg-indigo-500/20 dark:hover:bg-indigo-500/30"
+                        >
+                          <td className="px-3 py-2">{appointment.time}</td>
+                          <td className="px-3 py-2 font-medium text-foreground">{appointment.customer}</td>
+                          <td className="px-3 py-2">{appointment.service}</td>
+                          <td className="px-3 py-2">{appointment.staff}</td>
+                          <td className="px-3 py-2">
+                            <span className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${getPaymentBadgeClasses(appointment.paymentStatus)}`}>
+                              {getPaymentStatusLabel(appointment.paymentStatus)}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2">
+                            <span className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${getStatusBadgeClasses(appointment.statusLabel)}`}>
+                              {appointment.statusLabel}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          {/* Upcoming Appointments */}
-          <div className="rounded-lg border border-border bg-card p-6">
-            <h3 className="mb-4 text-lg font-semibold text-foreground">Upcoming Today</h3>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[900px] table-fixed text-sm">
-                <thead>
-                  <tr className="border-b border-border">
-                    <th className="px-2 py-3 text-left">Time</th>
-                    <th className="px-2 py-3 text-left">Customer</th>
-                    <th className="px-2 py-3 text-left">Service</th>
-                    <th className="px-2 py-3 text-left">Staff</th>
-                    <th className="px-2 py-3 text-left">Payment</th>
-                    <th className="px-2 py-3 text-left">Status</th>
-                    <th className="px-2 py-3 text-left">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {upcomingAppointments.map((appointment, index) => (
-                    <tr key={appointment.id} className={index % 2 === 0 ? 'bg-blue-50/30' : 'bg-white'}>
-                      <td className="px-2 py-3">{appointment.time}</td>
-                      <td className="px-2 py-3 font-medium">{appointment.customer}</td>
-                      <td className="px-2 py-3">{appointment.service}</td>
-                      <td className="px-2 py-3">{appointment.staff}</td>
-                      <td className="px-2 py-3">
-                        <div className="flex flex-col gap-1">
-                          <div className="text-sm font-medium">
-                            Total:
-                            {appointment.totalAmount}
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            Paid:
-                            {appointment.reservationFee}
-                          </div>
-                          {appointment.balance !== '$0' && (
-                            <div className="text-xs font-medium text-orange-600">
-                              Balance:
-                              {appointment.balance}
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-2 py-3">
-                        {appointment.paymentStatus === 'paid-in-full' && (
-                          <span className="inline-flex items-center rounded-full bg-green-100 px-2 py-1 text-xs font-medium text-green-800">✓ Paid</span>
-                        )}
-                        {appointment.paymentStatus === 'partial-payment' && (
-                          <span className="inline-flex items-center rounded-full bg-orange-100 px-2 py-1 text-xs font-medium text-orange-800">⚠ Balance Due</span>
-                        )}
-                        {appointment.paymentStatus === 'no-payment' && (
-                          <span className="inline-flex items-center rounded-full bg-red-100 px-2 py-1 text-xs font-medium text-red-800">❌ No Payment</span>
-                        )}
-                      </td>
-                      <td className="px-2 py-3">
-                        <div className="flex gap-2">
-                          <button onClick={() => onMarkAsNoShow(appointment.id)} className="rounded-full bg-red-100 px-3 py-1 text-xs text-red-800 transition-colors hover:bg-red-200">No Show</button>
-                          {appointment.balance !== '$0' && (
-                            <button onClick={() => onCollectBalance(appointment.id)} className="rounded-full bg-green-100 px-3 py-1 text-xs text-green-800 transition-colors hover:bg-green-200">Collect</button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <div className={sectionCardClasses}>
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-lg font-semibold text-foreground">Recent Payments</h3>
+              <span className="text-xs uppercase tracking-wide text-muted-foreground">Last {recentPayments.length || 0}</span>
             </div>
-            <div className="mt-4 rounded-md bg-blue-50 p-3">
-              <p className="text-sm font-medium text-blue-800">
-                Total Upcoming:
-                {' '}
-                $
-                {upcomingAppointments.reduce((sum, apt) => sum + Number.parseFloat(apt.totalAmount.replace('$', '')), 0).toFixed(2)}
-              </p>
+            <div className="mt-4 overflow-x-auto">
+              <div className="max-h-80 overflow-y-auto rounded-lg border border-border/60">
+                <table className="min-w-full table-auto text-sm">
+                  <thead className="sticky top-0 bg-white/90 text-xs uppercase tracking-wide text-muted-foreground dark:bg-zinc-900/80">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold">Customer</th>
+                      <th className="px-3 py-2 text-left font-semibold">Method</th>
+                      <th className="px-3 py-2 text-right font-semibold">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentPayments.length === 0 ? (
+                      <tr>
+                        <td className="px-3 py-6 text-center text-sm text-muted-foreground" colSpan={3}>
+                          No payments recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      recentPayments.map(payment => (
+                        <tr
+                          key={payment.id}
+                          className="group border-b border-border/30 last:border-0 even:bg-white odd:bg-indigo-50 transition-all duration-150 hover:bg-indigo-100 hover:shadow-[0_1px_4px_rgba(0,0,0,0.06)] dark:even:bg-transparent dark:odd:bg-indigo-500/20 dark:hover:bg-indigo-500/30"
+                        >
+                          <td className="px-3 py-2 font-medium text-foreground">{payment.customer}</td>
+                          <td className="px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground">{payment.method}</td>
+                          <td className="px-3 py-2 text-right font-semibold text-foreground">
+                            {formatCurrency(payment.amount, refCurrency)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
-        </div>
+        </section>
 
-        {/* Cancellations & Issues */}
-        <div className="rounded-lg border border-border bg-card p-6">
-          <h3 className="mb-4 text-lg font-semibold text-foreground">Cancellations & Issues</h3>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] table-fixed text-sm">
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className={insightCardClasses}>
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="text-lg font-semibold text-foreground">Top 5 Services This Week</h3>
+            {topServices.length > 0 && (
+              <span className="text-xs uppercase tracking-wide text-muted-foreground">
+                {topServices.length}
+                {' '}
+                services
+              </span>
+            )}
+          </div>
+          <div className="mt-4 overflow-x-auto">
+            <table className="min-w-full table-fixed text-sm">
               <thead>
-                <tr className="border-b border-border">
-                  <th className="px-2 py-3 text-left">Time</th>
-                  <th className="px-2 py-3 text-left">Customer</th>
-                  <th className="px-2 py-3 text-left">Service</th>
-                  <th className="px-2 py-3 text-left">Staff</th>
-                  <th className="px-2 py-3 text-left">Payment</th>
-                  <th className="px-2 py-3 text-left">Issue</th>
-                  <th className="px-2 py-3 text-left">Reason</th>
-                  <th className="px-2 py-3 text-left">Actions</th>
+                <tr className="rounded-lg bg-gray-50 text-sm font-medium text-gray-600 transition-colors duration-200 dark:bg-zinc-800 dark:text-gray-300">
+                  <th className="rounded-l-lg px-4 py-3 text-left">Service</th>
+                  <th className="px-4 py-3 text-right">Revenue</th>
+                  <th className="rounded-r-lg px-4 py-3 text-right">Percentage</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border">
-                {cancelledAppointments.map((appointment, index) => (
-                  <tr key={appointment.id} className={index % 2 === 0 ? 'bg-orange-50/30' : 'bg-white'}>
-                    <td className="px-2 py-3">{appointment.time}</td>
-                    <td className="px-2 py-3 font-medium">{appointment.customer}</td>
-                    <td className="px-2 py-3">{appointment.service}</td>
-                    <td className="px-2 py-3">{appointment.staff}</td>
-                    <td className="px-2 py-3">
-                      <div className="flex flex-col gap-1">
-                        <div className="text-sm font-medium">
-                          Total:
-                          {appointment.totalAmount}
-                        </div>
-                        <div className="text-xs text-muted-foreground">
-                          Paid:
-                          {appointment.reservationFee}
-                        </div>
-                        {appointment.balance !== '$0' && (
-                          <div className="text-xs font-medium text-orange-600">
-                            Balance:
-                            {appointment.balance}
-                          </div>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-2 py-3">
-                      <span className={`rounded-full px-2 py-1 text-xs ${appointment.status === 'no-show' ? 'bg-red-100 text-red-800' : 'bg-orange-100 text-orange-800'}`}>{appointment.issue}</span>
-                    </td>
-                    <td className="px-2 py-3 text-muted-foreground">{appointment.reason}</td>
-                    <td className="px-2 py-3">
-                      {appointment.status === 'no-show' && (
-                        <button onClick={() => onRevertNoShow(appointment.id)} className="rounded-full bg-green-100 px-3 py-1 text-xs text-green-800 transition-colors hover:bg-green-200">Revert</button>
-                      )}
+              <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
+                {topServices.length === 0 ? (
+                  <tr>
+                    <td className="px-4 py-8 text-center text-sm text-muted-foreground" colSpan={3}>
+                      No service data available for this period.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  topServices.map(item => {
+                    const share = Number.isFinite(item.computedPercentage) ? item.computedPercentage : 0;
+                    const widthClass = getProgressWidthClass(share);
+                    return (
+                        <tr
+                          key={item.service}
+                          className="group even:bg-white odd:bg-indigo-50 transition-all duration-150 hover:bg-indigo-100 hover:shadow-[0_1px_4px_rgba(0,0,0,0.06)] dark:even:bg-transparent dark:odd:bg-indigo-500/20 dark:hover:bg-indigo-500/30"
+                        >
+                        <td className="px-4 py-3">
+                          <span className="font-medium text-gray-900 dark:text-gray-100">{item.service}</span>
+                        </td>
+                        <td className="px-4 py-3 text-right text-gray-600 dark:text-gray-300">
+                          {formatCurrency(item.amount, refCurrency)}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex flex-col items-end gap-2">
+                            <span className="font-medium text-gray-700 dark:text-gray-200">
+                              {Math.round(share)}
+                              %
+                            </span>
+                            <div className="h-2 w-28 overflow-hidden rounded-full bg-gray-100 dark:bg-zinc-800">
+                              <div className={`h-2 rounded-full bg-indigo-500 ${widthClass}`} />
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
         </div>
+
+        <div className={insightCardClasses}>
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <h3 className="text-lg font-semibold text-foreground">Cancellations & Issues</h3>
+            {cancelledAppointments.length > 0 && (
+              <span className="text-xs uppercase tracking-wide text-muted-foreground">
+                {cancelledAppointments.length}
+                {' '}
+                logged
+              </span>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="min-w-full table-auto text-sm">
+              <thead>
+                <tr className="rounded-lg bg-gray-50 text-sm font-medium text-gray-600 transition-colors duration-200 dark:bg-zinc-800 dark:text-gray-300">
+                  <th className="rounded-l-lg px-4 py-3 text-left">Customer</th>
+                  <th className="px-4 py-3 text-left">Service</th>
+                  <th className="px-4 py-3 text-left">Staff</th>
+                  <th className="rounded-r-lg px-4 py-3 text-right">Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
+                {cancelledAppointments.length === 0 ? (
+                  <tr>
+                    <td className="px-4 py-8 text-center text-sm text-muted-foreground" colSpan={4}>
+                      No cancellations reported.
+                    </td>
+                  </tr>
+                ) : (
+                  cancelledAppointments.map(appointment => {
+                    const tone = getReasonToneClasses(appointment.reason, appointment.issue);
+                    return (
+                        <tr
+                          key={appointment.id}
+                          className="group even:bg-white odd:bg-indigo-50 transition-all duration-150 hover:bg-indigo-100 hover:shadow-[0_1px_4px_rgba(0,0,0,0.06)] dark:even:bg-transparent dark:odd:bg-indigo-500/20 dark:hover:bg-indigo-500/30"
+                        >
+                        <td className="px-4 py-3">
+                          <p className="font-medium text-gray-900 dark:text-gray-100">{appointment.customer}</p>
+                          <p className="text-xs text-gray-500 dark:text-gray-400">{appointment.time}</p>
+                        </td>
+                        <td className="px-4 py-3 text-gray-600 dark:text-gray-300">{appointment.service}</td>
+                        <td className="px-4 py-3 text-gray-600 dark:text-gray-300">{appointment.staff}</td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex flex-col items-end gap-1 text-right">
+                            <span className={`font-medium ${tone}`}>
+                              {appointment.issue || appointment.status || '—'}
+                            </span>
+                            {appointment.reason && (
+                              <span className="text-xs text-gray-500 dark:text-gray-400">{appointment.reason}</span>
+                            )}
+                            {appointment.status === 'no-show' && (
+                              <button
+                                onClick={() => onRevertNoShow(appointment.id)}
+                                className="text-xs font-medium text-emerald-600 transition-colors duration-200 hover:text-emerald-500"
+                              >
+                                Revert
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
       </div>
 
       {/* Payments section - Keep mounted at all times */}

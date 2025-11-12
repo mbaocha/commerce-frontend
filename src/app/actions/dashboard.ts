@@ -104,6 +104,7 @@ interface ReportTransaction {
   method: string;
   amount: number;
   type: 'Payment' | 'Refund';
+  customer?: string;
 }
 
 interface ReportsData {
@@ -709,10 +710,12 @@ export async function getReportsData(
         amount: paymentsSchema.amount,
         paymentMethod: paymentsSchema.paymentMethod,
         serviceName: catalogItemsSchema.name,
+        customerName: customersSchema.name,
       })
       .from(paymentsSchema)
       .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
       .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
       .where(
         and(
           eq(bookingsSchema.organizationId, organization.id),
@@ -737,6 +740,7 @@ export async function getReportsData(
         method: mapPaymentMethod(row.paymentMethod),
         amount,
         type: 'Payment',
+        customer: row.customerName ?? 'Unknown',
       });
     });
 
@@ -747,10 +751,12 @@ export async function getReportsData(
         paidAmount: bookingsSchema.paidAmount,
         serviceName: catalogItemsSchema.name,
         bookingId: bookingsSchema.id,
+        customerName: customersSchema.name,
       })
       .from(cancellationsSchema)
       .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
       .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
       .where(
         and(
           eq(cancellationsSchema.organizationId, organization.id),
@@ -787,6 +793,7 @@ export async function getReportsData(
         method: mapPaymentMethod(paymentMethodRow?.paymentMethod ?? null),
         amount: parseNumeric(cancellation.paidAmount),
         type: 'Refund',
+        customer: cancellation.customerName ?? 'Unknown',
       });
     }
 

@@ -3,7 +3,7 @@
 import { useSearchParams } from 'next/navigation';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-import { getDashboardData, getPaymentStatistics, getReportsData, markAppointmentNoShow, revertNoShow } from '@/app/actions/dashboard';
+import { getDashboardData, getPaymentStatistics, getReportsData, revertNoShow } from '@/app/actions/dashboard';
 import { getRefundQueue, listWebhookEvents, markRefundProcessedAction, resendPaymentLinkAction, searchBookingsAction } from '@/app/actions/payments-dashboard';
 import { DashboardFooter } from '@/components/DashboardFooter';
 import { DashboardNavigationTabs } from '@/components/DashboardNavigationTabs';
@@ -527,9 +527,6 @@ export function BusinessDashboard() {
   };
   const paymentHealthLoading = webhookLoading && webhookEvents.length === 0;
 
-  const appointmentsWithBalance = [...completedAppointments, ...upcomingAppointments].filter(apt => apt.balance !== '$0');
-  const totalOutstandingBalances = appointmentsWithBalance.reduce((sum, apt) => sum + Number.parseFloat(apt.balance.replace('$', '')), 0);
-
   const openWalkInModal = () => {
     setWalkInForm({ customer: '', service: '', staff: '', time: '', totalPrice: '', reservationFee: '', status: 'completed', method: 'cash' });
     setShowWalkInModal(true);
@@ -562,27 +559,6 @@ export function BusinessDashboard() {
     setShowWalkInModal(false);
   };
 
-  const handleMarkAsNoShow = async (appointmentId: number) => {
-    const result = await markAppointmentNoShow(appointmentId);
-    if (result.success) {
-      // Refresh data
-      const dashboardResult = await getDashboardData();
-      if (dashboardResult.success && dashboardResult.data) {
-        const completedRaw = (dashboardResult.data.completedAppointments || []) as any[];
-        const upcomingRaw = (dashboardResult.data.upcomingAppointments || []) as any[];
-        const cancelledRaw = (dashboardResult.data.cancellations || []) as any[];
-        const completed = completedRaw.map(mapAppointmentFromApi);
-        const upcoming = upcomingRaw.map(mapAppointmentFromApi);
-        const cancelled = cancelledRaw.map(mapCancellationFromApi);
-
-        setCompletedAppointments(completed);
-        setUpcomingAppointments(upcoming);
-        setCancelledAppointments(cancelled);
-        setDashboardStats(dashboardResult.data.stats);
-      }
-    }
-  };
-
   const handleRevertNoShow = async (appointmentId: number) => {
     const result = await revertNoShow(appointmentId);
     if (result.success) {
@@ -602,12 +578,6 @@ export function BusinessDashboard() {
         setDashboardStats(dashboardResult.data.stats);
       }
     }
-  };
-
-  const handleCollectBalance = async (appointmentId: number) => {
-    // This should open a modal to collect payment
-    // For now, just log
-    console.log('Collecting balance for appointment:', appointmentId);
   };
 
   const handleMarkRefundProcessed = async (cancellationId: number, processorRef?: string, note?: string) => {
@@ -964,9 +934,7 @@ export function BusinessDashboard() {
             upcomingAppointments={upcomingAppointments}
             cancelledAppointments={cancelledAppointments}
             transactions={transactions}
-            onMarkAsNoShow={handleMarkAsNoShow}
             onRevertNoShow={handleRevertNoShow}
-            onCollectBalance={handleCollectBalance}
             dashboardStats={dashboardStats}
             paymentStats={paymentStats}
             paymentHealth={paymentHealthSummary}
@@ -983,8 +951,6 @@ export function BusinessDashboard() {
             customDateRange={customDateRange}
             handleCustomDateChange={handleCustomDateChange}
             handleCustomSearch={handleCustomSearch}
-            appointmentsWithBalance={appointmentsWithBalance}
-            totalOutstandingBalances={totalOutstandingBalances}
             showWalkInModal={showWalkInModal}
             walkInForm={walkInForm}
             onOpenWalkInModal={openWalkInModal}
