@@ -73,11 +73,9 @@ export default function MainLayout({ title, children, rightPanel, headerActions 
               >
                 🌙
               </button>
-              {headerActions ?? (
-                <button className="rounded-md bg-[#2563EB] px-3 sm:px-4 py-2 text-sm font-medium text-white shadow-sm hover:shadow-[0_0_0_3px_rgba(99,102,241,0.2)]">
-                  + New Booking
-                </button>
-              )}
+              {headerActions ? (
+                <div className="flex items-center">{headerActions}</div>
+              ) : null}
             </div>
           </header>
 

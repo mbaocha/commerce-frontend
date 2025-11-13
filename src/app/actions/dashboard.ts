@@ -12,6 +12,7 @@ import {
   staffSchema,
 } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
+import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
 
 const COMPLETED_STATUS = 'completed';
 const UPCOMING_STATUSES = ['pending', 'confirmed'];
@@ -104,6 +105,7 @@ interface ReportTransaction {
   method: string;
   amount: number;
   type: 'Payment' | 'Refund';
+  category?: ReportsFilter;
   customer?: string;
 }
 
@@ -744,6 +746,7 @@ export async function getReportsData(
         amount,
         type: 'Payment',
         customer: row.customerName ?? 'Unknown',
+        category: 'payments',
       });
     });
 
@@ -797,6 +800,7 @@ export async function getReportsData(
         amount: parseNumeric(cancellation.paidAmount),
         type: 'Refund',
         customer: cancellation.customerName ?? 'Unknown',
+        category: 'cancellations',
       });
     }
 

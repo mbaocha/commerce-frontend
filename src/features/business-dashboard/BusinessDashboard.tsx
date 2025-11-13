@@ -310,7 +310,17 @@ export function BusinessDashboard() {
     }
   }, [refundFocusCode, refunds]);
 
-  const [reportsData, setReportsData] = useState<Array<{ id: number; date: string; service: string; method: string; amount: number; type: string }>>([]);
+  const [reportsData, setReportsData] = useState<
+    Array<{
+      id: number;
+      date: string;
+      service: string;
+      method: string;
+      amount: number;
+      type: string;
+      category?: ReportsFilter;
+    }>
+  >([]);
   const [reportsSummary, setReportsSummary] = useState({ totalRevenue: 0, appointments: 0, refunds: 0 });
   const [reportsLoading, setReportsLoading] = useState(false);
 
@@ -507,12 +517,12 @@ export function BusinessDashboard() {
   }, [showAdvancedReconciliation]);
 
   const [transactions, setTransactions] = useState<Transaction[]>([
-    { id: 1234, title: 'Payment #1234', customer: 'John Doe - Haircut', amount: 45, status: 'Completed', method: 'dialogcart', type: 'payment' },
-    { id: 1235, title: 'Payment #1235', customer: 'Jane Smith - Styling', amount: 65, status: 'Completed', method: 'transfer/pos', type: 'payment' },
-    { id: 1236, title: 'Payment #1236', customer: 'Cash Customer - Beard Trim', amount: 20, status: 'Completed', method: 'cash', type: 'payment' },
-    { id: 1237, title: 'Refund #1237', customer: 'Mike Chen - Haircut', amount: 45, status: 'Completed', method: 'dialogcart', type: 'refund', reason: 'Cancelled within window', originalTransactionId: 1200 },
-    { id: 1238, title: 'Refund #1238', customer: 'Sarah Wilson - Styling', amount: 65, status: 'Pending', method: 'transfer/pos', type: 'refund', reason: 'Cancelled within window', originalTransactionId: 1201 },
-    { id: 1239, title: 'Refund #1239', customer: 'Alex Brown - Beard Trim', amount: 25, status: 'Failed', method: 'cash', type: 'refund', reason: 'Cancelled within window', originalTransactionId: 1202 },
+    { id: 1234, title: 'Payment #1234', customer: 'John Doe - Haircut', amount: 45, status: 'Completed', method: 'dialogcart', type: 'payment', category: 'payments' },
+    { id: 1235, title: 'Payment #1235', customer: 'Jane Smith - Styling', amount: 65, status: 'Completed', method: 'transfer/pos', type: 'payment', category: 'payments' },
+    { id: 1236, title: 'Payment #1236', customer: 'Cash Customer - Beard Trim', amount: 20, status: 'Completed', method: 'cash', type: 'payment', category: 'payments' },
+    { id: 1237, title: 'Refund #1237', customer: 'Mike Chen - Haircut', amount: 45, status: 'Completed', method: 'dialogcart', type: 'refund', reason: 'Cancelled within window', originalTransactionId: 1200, category: 'cancellations' },
+    { id: 1238, title: 'Refund #1238', customer: 'Sarah Wilson - Styling', amount: 65, status: 'Pending', method: 'transfer/pos', type: 'refund', reason: 'Cancelled within window', originalTransactionId: 1201, category: 'cancellations' },
+    { id: 1239, title: 'Refund #1239', customer: 'Alex Brown - Beard Trim', amount: 25, status: 'Failed', method: 'cash', type: 'refund', reason: 'Cancelled within window', originalTransactionId: 1202, category: 'cancellations' },
   ]);
 
   const [revenuePeriod, setRevenuePeriod] = useState<Period>('daily');
@@ -555,7 +565,19 @@ export function BusinessDashboard() {
     } else {
       setUpcomingAppointments(prev => [...prev, newAppt]);
     }
-    setTransactions(prev => [{ id, title: `Payment #${id.toString().slice(-4)}`, customer: `${newAppt.customer} - ${newAppt.service}`, amount: reservationFeeNum, status: 'Completed', method: walkInForm.method, type: 'payment' }, ...prev]);
+    setTransactions(prev => [
+      {
+        id,
+        title: `Payment #${id.toString().slice(-4)}`,
+        customer: `${newAppt.customer} - ${newAppt.service}`,
+        amount: reservationFeeNum,
+        status: 'Completed',
+        method: walkInForm.method,
+        type: 'payment',
+        category: 'payments',
+      },
+      ...prev,
+    ]);
     setShowWalkInModal(false);
   };
 
@@ -816,26 +838,48 @@ export function BusinessDashboard() {
     setReportsPeriod('custom');
   };
 
+  const resolveTransactionCategory = useCallback(
+    (tx: { type: string; category?: ReportsFilter }): ReportsFilter => {
+      if (tx.category) {
+        return tx.category;
+      }
+      const normalizedType = tx.type.toLowerCase();
+      if (normalizedType === 'payment') {
+        return 'payments';
+      }
+      if (normalizedType === 'refund') {
+        return 'refunds';
+      }
+      return 'other';
+    },
+    [],
+  );
+
   const getFilteredTransactions = () => {
     if (reportsFilter === 'all') {
       return reportsData;
     }
     return reportsData.filter((tx) => {
+      const category = resolveTransactionCategory(tx);
       switch (reportsFilter) {
-        case 'payments': return tx.type === 'Payment';
-        case 'refunds': return tx.type === 'Refund';
-        case 'dialogcart': return tx.method === 'dialogcart';
-        case 'cash': return tx.method === 'cash';
-        case 'transfer-pos': return tx.method === 'transfer/pos';
-        default: return true;
+        case 'payments':
+          return category === 'payments';
+        case 'refunds':
+          return category === 'refunds';
+        case 'cancellations':
+          return category === 'cancellations';
+        case 'other':
+          return category === 'other';
+        default:
+          return true;
       }
     });
   };
 
   const getFilteredSummary = () => {
     const filtered = getFilteredTransactions();
-    const payments = filtered.filter(tx => tx.type === 'Payment');
-    const refunds = filtered.filter(tx => tx.type === 'Refund');
+    const payments = filtered.filter(tx => resolveTransactionCategory(tx) === 'payments');
+    const refunds = filtered.filter(tx => resolveTransactionCategory(tx) === 'refunds');
     return {
       totalRevenue: payments.reduce((s, t) => s + t.amount, 0),
       appointments: payments.length,

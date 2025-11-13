@@ -73,6 +73,9 @@ type SchedulerBooking = {
   paidAmount: number;
   totalAmount: number;
   balanceDue: number;
+  roomLabel?: string | null;
+  checkInDate?: Date | null;
+  checkOutDate?: Date | null;
   cancellationReason?: string | null;
   cancellationType?: string | null;
 };
@@ -233,6 +236,7 @@ const DEFAULT_ROOM_OPTIONS = ['Standard Room', 'Deluxe Room', 'Suite'];
 const SERVICE_SLOT_START_HOUR = 8;
 const SERVICE_SLOT_END_HOUR = 20;
 const SERVICE_SLOT_INTERVAL_MINUTES = 30;
+const MS_IN_DAY = 86_400_000;
 
 type DashboardBooking = DashboardDataPayload extends { upcomingAppointments: Array<infer U> } ? U : never;
 type ManualBookingErrorMap = Partial<Record<keyof ManualBookingForm | 'form' | 'availability', string>>;
@@ -325,13 +329,13 @@ const hasDateRangeOverlap = (startA: string, endA: string, startB: string, endB:
   return rangeAStart < rangeBEnd && rangeBStart < rangeAEnd;
 };
 
-const createInitialManualBookingForm = (): ManualBookingForm => {
+const createInitialManualBookingForm = (type: ManualBookingType): ManualBookingForm => {
   const today = new Date();
   const tomorrow = new Date(today);
   tomorrow.setDate(today.getDate() + 1);
   return {
     customerName: '',
-    bookingType: 'service',
+    bookingType: type,
     serviceName: '',
     staffName: '',
     time: '',
@@ -849,6 +853,35 @@ function DashboardRightPanel({
       const paidAmount = parseNumber(booking.paidAmount);
       const balanceSource = booking.balanceDue ?? totalAmount - paidAmount;
       const balanceDue = Math.max(0, parseNumber(balanceSource));
+      const manualDetails = (booking as any)?.manualDetails as {
+        roomType?: string;
+        checkIn?: string | Date;
+        checkOut?: string | Date;
+      } | undefined;
+      const bookingType = (booking as any)?.bookingType as ManualBookingType | undefined;
+      const resolveRoomLabel = () => {
+        const manualRoom = manualDetails?.roomType?.trim();
+        if (manualRoom) {
+          return manualRoom;
+        }
+        if (bookingType === 'room') {
+          const serviceRoom = booking?.service?.name?.trim();
+          if (serviceRoom) {
+            return serviceRoom;
+          }
+        }
+        return booking?.service?.name ?? null;
+      };
+      const tryParseDate = (input: string | Date | null | undefined) => {
+        if (!input) {
+          return null;
+        }
+        const date = input instanceof Date ? input : new Date(input);
+        return Number.isNaN(date.getTime()) ? null : date;
+      };
+      const roomLabel = resolveRoomLabel();
+      const checkInDate = tryParseDate(manualDetails?.checkIn ?? (booking as any)?.checkIn ?? null);
+      const checkOutDate = tryParseDate(manualDetails?.checkOut ?? (booking as any)?.checkOut ?? null);
 
       return {
         id: `${status}-${booking.id}`,
@@ -871,6 +904,9 @@ function DashboardRightPanel({
         paidAmount,
         totalAmount,
         balanceDue,
+        roomLabel,
+        checkInDate,
+        checkOutDate,
       };
     };
 
@@ -926,7 +962,101 @@ function DashboardRightPanel({
 
   const drawerTitle = isHospitality ? 'All Reservations' : 'All Bookings';
 
-  const filterCounts = useMemo<Record<SchedulerFilter, number>>(() => {
+  const hotelFiltered = useMemo<{
+    buckets: Record<SchedulerFilter, SchedulerBooking[]>;
+    counts: Record<SchedulerFilter, number>;
+  }>(() => {
+    const baseBuckets: Record<SchedulerFilter, SchedulerBooking[]> = {
+      today: [],
+      upcoming: [],
+      completed: [],
+      cancelled: [],
+    };
+    const baseCounts: Record<SchedulerFilter, number> = {
+      today: 0,
+      upcoming: 0,
+      completed: 0,
+      cancelled: 0,
+    };
+
+    if (!isHospitality) {
+      return { buckets: baseBuckets, counts: baseCounts };
+    }
+
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const endOfToday = new Date(startOfToday);
+    endOfToday.setDate(endOfToday.getDate() + 1);
+    const isInDayRange = (input: Date | null | undefined) => {
+      if (!input) {
+        return false;
+      }
+      return input >= startOfToday && input < endOfToday;
+    };
+    const getEndOfDay = (input: Date | null | undefined) => {
+      if (!input) {
+        return null;
+      }
+      const end = new Date(input);
+      end.setHours(0, 0, 0, 0);
+      end.setDate(end.getDate() + 1);
+      return end;
+    };
+    const buckets: Record<SchedulerFilter, SchedulerBooking[]> = {
+      today: [],
+      upcoming: [],
+      completed: [],
+      cancelled: [],
+    };
+    const counts: Record<SchedulerFilter, number> = {
+      today: 0,
+      upcoming: 0,
+      completed: 0,
+      cancelled: 0,
+    };
+
+    for (const booking of schedulerBookings) {
+      if (booking.status === 'cancelled' || booking.status === 'no-show') {
+        buckets.cancelled.push(booking);
+        counts.cancelled += 1;
+        continue;
+      }
+
+      const checkInDate = booking.checkInDate ?? booking.start;
+      const checkOutDate = booking.checkOutDate ?? null;
+
+      if (isInDayRange(checkInDate)) {
+        buckets.today.push(booking);
+        counts.today += 1;
+      }
+
+      if (isInDayRange(checkOutDate)) {
+        buckets.completed.push(booking);
+        counts.completed += 1;
+      }
+
+      if (checkInDate) {
+        const stayStart = checkInDate.getTime();
+        const stayEnd =
+          getEndOfDay(checkOutDate)?.getTime() ?? stayStart + MS_IN_DAY;
+        const nowTime = now.getTime();
+        if (nowTime >= stayStart && nowTime < stayEnd) {
+          buckets.upcoming.push(booking);
+          counts.upcoming += 1;
+        }
+      }
+    }
+
+    for (const key of Object.keys(buckets) as SchedulerFilter[]) {
+      buckets[key] = buckets[key].sort(
+        (a, b) => a.start.getTime() - b.start.getTime(),
+      );
+    }
+
+    return { buckets, counts };
+  }, [isHospitality, schedulerBookings]);
+
+  const serviceFilterCounts = useMemo<Record<SchedulerFilter, number>>(() => {
     const counts: Record<SchedulerFilter, number> = {
       today: 0,
       upcoming: 0,
@@ -948,6 +1078,9 @@ function DashboardRightPanel({
 
     return counts;
   }, [schedulerBookings]);
+  const filterCounts = isHospitality
+    ? hotelFiltered.counts
+    : serviceFilterCounts;
 
   const drawerCounts = useMemo<Record<DrawerStatusFilter, number>>(() => {
     const counts: Record<DrawerStatusFilter, number> = {
@@ -989,6 +1122,9 @@ function DashboardRightPanel({
   }, []);
 
   const filteredBookings = useMemo(() => {
+    if (isHospitality) {
+      return hotelFiltered.buckets[schedulerFilter] ?? [];
+    }
     if (schedulerFilter === 'today') {
       return schedulerBookings.filter(
         booking => booking.status === 'upcoming' || booking.status === 'completed',
@@ -1003,15 +1139,15 @@ function DashboardRightPanel({
     return schedulerBookings.filter(
       booking => booking.status === 'cancelled' || booking.status === 'no-show',
     );
-  }, [schedulerBookings, schedulerFilter]);
+  }, [hotelFiltered, isHospitality, schedulerBookings, schedulerFilter]);
 
   const previewBookings = useMemo(
     () => filteredBookings.slice(0, PREVIEW_LIMIT),
     [filteredBookings],
   );
   const previewGroups = useMemo(
-    () => groupBookingsByTime(previewBookings),
-    [groupBookingsByTime, previewBookings],
+    () => (isHospitality ? [] : groupBookingsByTime(previewBookings)),
+    [groupBookingsByTime, isHospitality, previewBookings],
   );
   const hiddenCount = Math.max(0, filteredBookings.length - previewBookings.length);
 
@@ -1065,76 +1201,112 @@ function DashboardRightPanel({
     () => drawerFilteredBookings.slice(0, drawerPage * DRAWER_PAGE_SIZE),
     [drawerFilteredBookings, drawerPage],
   );
-  const drawerCollections = useMemo<DrawerCollection[]>(() => {
-    if (drawerVisibleBookings.length === 0) {
-      return [];
-    }
 
-    const collectionsMap = new Map<string, DrawerCollection>();
-    const formatHospitalityTimeLabel = (start: Date, fallback: string) => {
-      const datePart = start.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-      });
-      return `Check-in ${datePart} • ${fallback}`;
-    };
-
-    for (const booking of drawerVisibleBookings) {
-      const roomLabel = booking.serviceName || 'Reservation';
-      const collectionKey = isHospitality
-        ? roomLabel.toLowerCase()
-        : booking.dateKey;
-      const heading = isHospitality ? roomLabel : booking.dateLabel;
-
-      let collection = collectionsMap.get(collectionKey);
-      if (!collection) {
-        collection = {
-          key: collectionKey,
-          heading,
-          subheading: isHospitality ? undefined : undefined,
-          sortValue: booking.start.getTime(),
-          groups: [],
-        };
-        collectionsMap.set(collectionKey, collection);
-      } else {
-        collection.sortValue = Math.min(collection.sortValue, booking.start.getTime());
+  const buildDrawerCollections = useCallback(
+    (bookings: SchedulerBooking[]): DrawerCollection[] => {
+      if (bookings.length === 0) {
+        return [];
       }
 
-      const groupKey = isHospitality
-        ? `${collectionKey}-${booking.dateKey}-${booking.groupKey}`
-        : `${booking.dateKey}-${booking.groupKey}`;
-      const timeLabel = isHospitality
-        ? formatHospitalityTimeLabel(booking.start, booking.timeLabel)
-        : booking.timeLabel;
+      const collectionsMap = new Map<string, DrawerCollection>();
+      const formatHospitalityTimeLabel = (start: Date, fallback: string) => {
+        const datePart = start.toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+        });
+        if (!fallback) {
+          return `Check-in ${datePart}`;
+        }
+        return `Check-in ${datePart} • ${fallback}`;
+      };
 
-      let group = collection.groups.find(item => item.key === groupKey);
-      if (!group) {
-        group = {
-          key: groupKey,
-          timeLabel,
-          sortValue: booking.start.getTime(),
-          items: [],
-        };
-        collection.groups.push(group);
-      } else {
-        group.sortValue = Math.min(group.sortValue, booking.start.getTime());
+      for (const booking of bookings) {
+        const rawRoom = (booking.roomLabel ?? booking.serviceName ?? 'Reservation').trim();
+        const roomLabel = rawRoom.length > 0 ? rawRoom : 'Reservation';
+        const checkInDate = booking.checkInDate ?? booking.start;
+        const checkInKey = [
+          checkInDate.getFullYear(),
+          String(checkInDate.getMonth() + 1).padStart(2, '0'),
+          String(checkInDate.getDate()).padStart(2, '0'),
+        ].join('-');
+        const normalizedRoomKey = roomLabel.toLowerCase() || 'reservation';
+        const collectionKey = isHospitality
+          ? `${normalizedRoomKey}-${checkInKey}`
+          : booking.dateKey;
+        const heading = isHospitality ? roomLabel : booking.dateLabel;
+        const subheading =
+          isHospitality && checkInDate
+            ? `Arrive ${checkInDate.toLocaleDateString('en-US', {
+                weekday: 'short',
+                month: 'short',
+                day: 'numeric',
+              })}`
+            : undefined;
+        const sortTimestamp = (isHospitality ? checkInDate : booking.start).getTime();
+
+        let collection = collectionsMap.get(collectionKey);
+        if (!collection) {
+          collection = {
+            key: collectionKey,
+            heading,
+            subheading,
+            sortValue: sortTimestamp,
+            groups: [],
+          };
+          collectionsMap.set(collectionKey, collection);
+        } else {
+          collection.sortValue = Math.min(collection.sortValue, sortTimestamp);
+          if (subheading && !collection.subheading) {
+            collection.subheading = subheading;
+          }
+        }
+
+        const groupKey = isHospitality
+          ? `${collectionKey}-${booking.groupKey}`
+          : `${booking.dateKey}-${booking.groupKey}`;
+        const timeLabel = isHospitality
+          ? formatHospitalityTimeLabel(checkInDate, booking.timeLabel)
+          : booking.timeLabel;
+
+        let group = collection.groups.find(item => item.key === groupKey);
+        if (!group) {
+          group = {
+            key: groupKey,
+            timeLabel,
+            sortValue: sortTimestamp,
+            items: [],
+          };
+          collection.groups.push(group);
+        } else {
+          group.sortValue = Math.min(group.sortValue, sortTimestamp);
+        }
+
+        group.items.push(booking);
       }
 
-      group.items.push(booking);
-    }
+      return Array.from(collectionsMap.values())
+        .map(collection => ({
+          ...collection,
+          groups: collection.groups
+            .map(group => ({
+              ...group,
+              items: group.items.sort((a, b) => a.start.getTime() - b.start.getTime()),
+            }))
+            .sort((a, b) => a.sortValue - b.sortValue),
+        }))
+        .sort((a, b) => a.sortValue - b.sortValue);
+    },
+    [isHospitality],
+  );
 
-    return Array.from(collectionsMap.values())
-      .map(collection => ({
-        ...collection,
-        groups: collection.groups
-          .map(group => ({
-            ...group,
-            items: group.items.sort((a, b) => a.start.getTime() - b.start.getTime()),
-          }))
-          .sort((a, b) => a.sortValue - b.sortValue),
-      }))
-      .sort((a, b) => a.sortValue - b.sortValue);
-  }, [drawerVisibleBookings, isHospitality]);
+  const drawerCollections = useMemo<DrawerCollection[]>(
+    () => buildDrawerCollections(drawerVisibleBookings),
+    [buildDrawerCollections, drawerVisibleBookings],
+  );
+  const previewCollections = useMemo(
+    () => (isHospitality ? buildDrawerCollections(previewBookings) : []),
+    [buildDrawerCollections, isHospitality, previewBookings],
+  );
   const hasMoreDrawerBookings = drawerVisibleBookings.length < drawerFilteredBookings.length;
 
   useEffect(() => {
@@ -1181,6 +1353,33 @@ function DashboardRightPanel({
       ? getCancellationTone(booking.cancellationType ?? booking.status, booking.cancellationReason ?? undefined)
       : '';
 
+    const roomLabel = (booking.roomLabel ?? booking.serviceName ?? 'Reservation') || 'Reservation';
+    const checkInDate = booking.checkInDate ?? booking.start;
+    const checkOutDate = booking.checkOutDate ?? null;
+    const formatShortDate = (input: Date | null | undefined) => {
+      if (!input) {
+        return '—';
+      }
+      return input.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    };
+    const computeNights = (startDate: Date | null | undefined, endDate: Date | null | undefined) => {
+      if (!startDate || !endDate) {
+        return null;
+      }
+      const startDay = new Date(startDate);
+      startDay.setHours(0, 0, 0, 0);
+      const endDay = new Date(endDate);
+      endDay.setHours(0, 0, 0, 0);
+      const diff = Math.round((endDay.getTime() - startDay.getTime()) / MS_IN_DAY);
+      return Math.max(1, diff || 0);
+    };
+    const nights = computeNights(checkInDate, checkOutDate);
+    const staySummary = checkInDate
+      ? `${formatShortDate(checkInDate)} → ${checkOutDate ? formatShortDate(checkOutDate) : 'TBD'}${
+          checkOutDate ? ` • ${nights} night${nights === 1 ? '' : 's'}` : ' • Ongoing'
+        }`
+      : '—';
+
     return (
       <div
         key={booking.id}
@@ -1203,16 +1402,33 @@ function DashboardRightPanel({
         </div>
 
         <div className="mt-3 space-y-1 text-xs text-gray-600 dark:text-gray-300">
-          <p>
-            <span className="font-medium text-gray-500 dark:text-gray-400">Service:</span>
-            {' '}
-            {booking.serviceName}
-          </p>
-          <p>
-            <span className="font-medium text-gray-500 dark:text-gray-400">Staff:</span>
-            {' '}
-            {booking.staffName ?? 'Unassigned'}
-          </p>
+          {isHospitality ? (
+            <>
+              <p>
+                <span className="font-medium text-gray-500 dark:text-gray-400">Room:</span>
+                {' '}
+                {roomLabel}
+              </p>
+              <p>
+                <span className="font-medium text-gray-500 dark:text-gray-400">Stay:</span>
+                {' '}
+                {staySummary}
+              </p>
+            </>
+          ) : (
+            <>
+              <p>
+                <span className="font-medium text-gray-500 dark:text-gray-400">Service:</span>
+                {' '}
+                {booking.serviceName}
+              </p>
+              <p>
+                <span className="font-medium text-gray-500 dark:text-gray-400">Staff:</span>
+                {' '}
+                {booking.staffName ?? 'Unassigned'}
+              </p>
+            </>
+          )}
         </div>
 
         <p className="mt-3 text-xs text-gray-600 dark:text-gray-300">
@@ -1227,9 +1443,40 @@ function DashboardRightPanel({
         ) : null}
       </div>
     );
-  }, []);
+  }, [isHospitality]);
 
   const emptyState = useMemo(() => {
+    if (isHospitality) {
+      const hospitalityCopy: Record<SchedulerFilter, { title: string; description: string }> = {
+        today: {
+          title: 'No check-ins today',
+          description: 'Add a manual reservation to fill arrivals.',
+        },
+        upcoming: {
+          title: 'No guests in-house',
+          description: 'Add a reservation to occupy rooms.',
+        },
+        completed: {
+          title: 'No check-outs today',
+          description: 'You’re all set for departures.',
+        },
+        cancelled: {
+          title: 'No cancellations logged',
+          description: 'All clear for reservations.',
+        },
+      };
+      const copy = hospitalityCopy[schedulerFilter];
+      const showReservationAction = schedulerFilter === 'today' || schedulerFilter === 'upcoming';
+      return {
+        title: copy.title,
+        description: copy.description,
+        action:
+          showReservationAction && onOpenManualBooking
+            ? { label: 'Create reservation', onClick: onOpenManualBooking }
+            : null,
+      };
+    }
+
     if (schedulerFilter === 'today') {
       return {
         title: 'No appointments on the books',
@@ -1264,14 +1511,25 @@ function DashboardRightPanel({
         ? { label: 'Open full schedule', onClick: handleOpenDrawer }
         : null,
     };
-  }, [handleOpenDrawer, onOpenManualBooking, schedulerBookings.length, schedulerFilter]);
+  }, [handleOpenDrawer, isHospitality, onOpenManualBooking, schedulerBookings.length, schedulerFilter]);
 
-  const filterOptions: Array<{ key: SchedulerFilter; label: string }> = [
-    { key: 'today', label: 'Today' },
-    { key: 'upcoming', label: 'Upcoming' },
-    { key: 'completed', label: 'Completed' },
-    { key: 'cancelled', label: 'Cancelled' },
-  ];
+  const filterOptions: Array<{ key: SchedulerFilter; label: string }> = useMemo(
+    () =>
+      isHospitality
+        ? [
+            { key: 'today', label: 'Check-ins' },
+            { key: 'upcoming', label: 'In-house' },
+            { key: 'completed', label: 'Check-outs' },
+            { key: 'cancelled', label: 'Cancelled' },
+          ]
+        : [
+            { key: 'today', label: 'Today' },
+            { key: 'upcoming', label: 'Upcoming' },
+            { key: 'completed', label: 'Completed' },
+            { key: 'cancelled', label: 'Cancelled' },
+          ],
+    [isHospitality],
+  );
 
   const paymentsFallback = paymentStats?.revenueByMethod ?? [];
   const recentPayments = useMemo(() => {
@@ -1328,14 +1586,15 @@ function DashboardRightPanel({
       <div className="rounded-xl border border-gray-200 bg-white/80 p-6 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
           <div className="mb-4 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
-          <h3 className="font-semibold">Today's Appointments</h3>
+          <h3 className="font-semibold">
+            {isHospitality ? "Today's Check-ins & Check-outs" : "Today's Appointments"}
+          </h3>
               <div className="flex items-center gap-2">
           <span className="text-xs text-gray-500">{appointmentsDateLabel}</span>
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={handleOpenDrawer}
-                  disabled={!schedulerBookings.length}
                 >
                   View all
                 </Button>
@@ -1376,30 +1635,85 @@ function DashboardRightPanel({
             <LoadingState rows={3} />
           ) : hasSchedulerContent ? (
             <>
-              <div className="space-y-4">
-                {previewGroups.map(group => (
-                  <div
-                    key={group.key}
-                    className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
-                  >
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                      <div className="sm:w-24">
-                        <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
-                          {group.timeLabel}
-                        </span>
+              <div className={isHospitality ? 'space-y-5' : 'space-y-4'}>
+                {isHospitality
+                  ? previewCollections.map(collection => {
+                      const bookingCount = collection.groups.reduce(
+                        (sum, group) => sum + group.items.length,
+                        0,
+                      );
+                      return (
+                        <div
+                          key={collection.key}
+                          className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
+                        >
+                          <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between">
+                            <div>
+                              <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                {collection.heading}
+                              </h4>
+                              {collection.subheading ? (
+                                <p className="text-xs text-gray-500 dark:text-gray-400">
+                                  {collection.subheading}
+                                </p>
+                              ) : null}
+                            </div>
+                            <span className="text-xs text-gray-500 dark:text-gray-400">
+                              {bookingCount}
+                              {' '}
+                              reservation
+                              {bookingCount === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                          <div className="mt-3 space-y-4">
+                            {collection.groups.map(group => (
+                              <div
+                                key={group.key}
+                                className="flex flex-col gap-3 sm:flex-row sm:items-start"
+                              >
+                                <div className="sm:w-32">
+                                  <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
+                                    {group.timeLabel}
+                                  </span>
+                                </div>
+                                <div className="flex-1 space-y-3">
+                                  {group.items.map(item => renderBookingCard(item))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })
+                  : previewGroups.map(group => (
+                      <div
+                        key={group.key}
+                        className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                          <div className="sm:w-24">
+                            <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
+                              {group.timeLabel}
+                            </span>
+                          </div>
+                          <div className="flex-1 space-y-3">
+                            {group.items.map(item => renderBookingCard(item))}
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex-1 space-y-3">
-                        {group.items.map(item => renderBookingCard(item))}
-                      </div>
-                    </div>
-                  </div>
-                ))}
+                    ))}
               </div>
 
               {hiddenCount > 0 ? (
                 <div className="mt-4 rounded-md bg-indigo-50/60 p-3 text-xs text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300">
-                  <span className="font-semibold">{hiddenCount}</span> more booking
-                  {hiddenCount === 1 ? '' : 's'} await in the full schedule.
+                  <span className="font-semibold">{hiddenCount}</span>
+                  {' '}
+                  more
+                  {' '}
+                  {isHospitality ? 'reservation' : 'booking'}
+                  {hiddenCount === 1 ? '' : 's'}
+                  {' '}
+                  await in the full schedule.
                   <Button
                     variant="link"
                     size="sm"
@@ -1578,7 +1892,7 @@ function DashboardRightPanel({
                             onOpenManualBooking();
                           }}
                         >
-                          Create booking
+                          {isHospitality ? 'Create reservation' : 'Create booking'}
                         </Button>
                       ) : null}
                     </div>
@@ -1593,13 +1907,20 @@ function DashboardRightPanel({
                       return (
                         <section key={collection.key} className="space-y-4">
                           <div className="flex flex-wrap items-baseline justify-between gap-2">
-                            <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                              {collection.heading}
-                            </h3>
+                            <div>
+                              <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                {collection.heading}
+                              </h3>
+                              {collection.subheading ? (
+                                <p className="text-xs text-gray-500 dark:text-gray-400">
+                                  {collection.subheading}
+                                </p>
+                              ) : null}
+                            </div>
                             <span className="text-xs text-gray-500 dark:text-gray-400">
                               {bookingCount}
                               {' '}
-                              booking
+                              {isHospitality ? 'reservation' : 'booking'}
                               {bookingCount === 1 ? '' : 's'}
                             </span>
                           </div>
@@ -1659,7 +1980,9 @@ function DashboardRightPanel({
                     onOpenManualBooking();
                   }}
                   className="w-full sm:w-auto"
-                />
+                >
+                  {isHospitality ? '+ Manual Reservation' : undefined}
+                </ManualBookingButton>
               ) : null}
             </DrawerFooter>
           </div>
@@ -1685,7 +2008,27 @@ export default function BusinessDashboard2() {
   const [customDateRange, setCustomDateRange] = useState({ startDate: '', endDate: '' });
   const serviceSlotOptions = useMemo(() => createServiceSlotList(), []);
   const [manualBookingOpen, setManualBookingOpen] = useState(false);
-  const [manualBookingForm, setManualBookingForm] = useState<ManualBookingForm>(() => createInitialManualBookingForm());
+  const businessCategory = useMemo(() => {
+    const raw =
+      (dashboardData as any)?.organization?.businessCategory
+      ?? (dashboardData as any)?.businessCategory
+      ?? (dashboardData as any)?.profile?.businessCategory
+      ?? null;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      return trimmed.length > 0 ? trimmed : null;
+    }
+    return null;
+  }, [dashboardData]);
+  const isHospitality = useMemo(() => {
+    if (!businessCategory) {
+      return false;
+    }
+    const normalized = businessCategory.toLowerCase();
+    return normalized.includes('hospitality') || normalized.includes('accommodation');
+  }, [businessCategory]);
+  const manualBookingBusinessType: ManualBookingType = isHospitality ? 'room' : 'service';
+  const [manualBookingForm, setManualBookingForm] = useState<ManualBookingForm>(() => createInitialManualBookingForm(manualBookingBusinessType));
   const [manualBookingErrors, setManualBookingErrors] = useState<ManualBookingErrorMap>({});
   const [isSavingManualBooking, setIsSavingManualBooking] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
@@ -1727,14 +2070,24 @@ export default function BusinessDashboard2() {
   };
 
   const resetManualBookingForm = useCallback(() => {
-    setManualBookingForm(createInitialManualBookingForm());
+    setManualBookingForm(createInitialManualBookingForm(manualBookingBusinessType));
     setManualBookingErrors({});
-  }, []);
+  }, [manualBookingBusinessType]);
 
   const openManualBooking = useCallback(() => {
     resetManualBookingForm();
     setManualBookingOpen(true);
   }, [resetManualBookingForm]);
+
+  useEffect(() => {
+    setManualBookingForm(prev => {
+      if (prev.bookingType === manualBookingBusinessType) {
+        return prev;
+      }
+      return createInitialManualBookingForm(manualBookingBusinessType);
+    });
+    setManualBookingErrors({});
+  }, [manualBookingBusinessType]);
 
   const closeManualBooking = useCallback(() => {
     setManualBookingOpen(false);
@@ -2322,7 +2675,7 @@ export default function BusinessDashboard2() {
       <MainLayout
         title={title}
         rightPanel={rightPanel}
-        headerActions={headerActions}
+        headerActions={activeSection === 'overview' ? headerActions : undefined}
       >
         {activeSection === 'overview' && (
           <DashboardMain
@@ -2338,7 +2691,6 @@ export default function BusinessDashboard2() {
             paymentStats={paymentStats ?? null}
             cancellations={cancellations}
             latestPayments={latestPayments}
-            onOpenManualBooking={openManualBooking}
           />
         )}
 

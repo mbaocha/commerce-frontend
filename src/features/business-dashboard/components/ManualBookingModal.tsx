@@ -15,7 +15,6 @@ import {
 import {
   type ManualBookingAvailability,
   type ManualBookingForm,
-  type ManualBookingType,
 } from '../business-dashboard.types';
 
 type ManualBookingModalProps = {
@@ -33,8 +32,6 @@ type ManualBookingModalProps = {
 };
 
 const SECTION_CLASSES = 'rounded-xl border border-gray-200 bg-white/90 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/80';
-const BOOKING_TYPE_OPTIONS: ManualBookingType[] = ['service', 'room'];
-
 export function ManualBookingModal({
   isOpen,
   form,
@@ -57,22 +54,6 @@ export function ManualBookingModal({
     const conflict = availability.roomConflicts.find(item => item.roomType === form.roomType);
     return conflict?.ranges ?? [];
   }, [availability.roomConflicts, form.roomType]);
-
-  const handleBookingTypeChange = (value: ManualBookingType) => {
-    if (value === form.bookingType) {
-      return;
-    }
-    onChange('bookingType', value);
-    if (value === 'service') {
-      onChange('roomType', '');
-      onChange('checkIn', '');
-      onChange('checkOut', '');
-    } else {
-      onChange('serviceName', '');
-      onChange('staffName', '');
-      onChange('time', '');
-    }
-  };
 
   const helpText = form.bookingType === 'service'
     ? 'Pick a staff member and available slot to log the visit.'
@@ -159,31 +140,6 @@ export function ManualBookingModal({
                 {errors?.customerName ? (
                   <p className="mt-1 text-xs text-rose-500">{errors.customerName}</p>
                 ) : null}
-              </div>
-
-              <div className="md:col-span-2">
-                <span className="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">
-                  Booking type
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {BOOKING_TYPE_OPTIONS.map(option => {
-                    const isActive = form.bookingType === option;
-                    return (
-                      <button
-                        key={option}
-                        type="button"
-                        onClick={() => handleBookingTypeChange(option)}
-                        className={`flex-1 min-w-[140px] rounded-lg border px-4 py-2 text-sm font-medium capitalize transition ${
-                          isActive
-                            ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 shadow-sm dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
-                            : 'border-gray-300 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-300'
-                        }`}
-                      >
-                        {option}
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
 
               {form.bookingType === 'service' ? (

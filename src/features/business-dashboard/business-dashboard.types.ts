@@ -2,7 +2,7 @@ export type PaymentStatus = 'paid-in-full' | 'partial-payment' | 'no-payment';
 export type AppointmentStatus = 'completed' | 'upcoming' | 'no-show' | 'cancelled';
 export type Period = 'daily' | 'weekly' | 'monthly';
 export type ReportsPeriod = 'today' | 'last7days' | 'last30days' | 'custom';
-export type ReportsFilter = 'all' | 'payments' | 'refunds' | 'dialogcart' | 'cash' | 'transfer-pos';
+export type ReportsFilter = 'all' | 'payments' | 'refunds' | 'cancellations' | 'other';
 export type PaymentMethod = 'dialogcart' | 'cash' | 'transfer/pos';
 export type TransactionStatus = 'Completed' | 'Pending' | 'Failed';
 export type TransactionType = 'payment' | 'refund';
@@ -77,6 +77,7 @@ export type Transaction = {
   status: TransactionStatus;
   method: PaymentMethod;
   type: TransactionType;
+  category?: ReportsFilter;
   reason?: string;
   originalTransactionId?: number;
 };

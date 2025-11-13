@@ -3,7 +3,6 @@
 import React, { useMemo, useState } from 'react';
 
 import type { Appointment } from '../business-dashboard.types';
-import { ManualBookingButton } from './ManualBookingButton';
 
 type PaymentStats = {
   todayRevenue: number;
@@ -54,14 +53,12 @@ type PaymentsSectionProps = {
   paymentStats: PaymentStats | null;
   cancellations: Appointment[];
   latestPayments: LatestPayment[];
-  onOpenManualBooking: () => void;
 };
 
 export default function PaymentsSection({
   paymentStats,
   cancellations,
   latestPayments,
-  onOpenManualBooking,
 }: PaymentsSectionProps) {
   const [activeTab, setActiveTab] = useState<'overview' | 'refunds'>('overview');
   const revenueByService = paymentStats?.revenueByService ?? [];
@@ -123,7 +120,6 @@ export default function PaymentsSection({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xl font-semibold text-foreground">Payments</h2>
-        <ManualBookingButton onClick={onOpenManualBooking} />
       </div>
 
       <div className="flex flex-wrap gap-2">

@@ -9,50 +9,38 @@ type SidebarProps = {
   onClose: () => void;
 };
 
+type NavKey = 'dashboard' | 'payments' | 'reports' | 'settings';
+
 type NavItem = {
+  key: NavKey;
   href: string;
   label: string;
   query?: Record<string, string>;
-  match?: string | string[];
-  isActive?: (pathname: string | null, params: URLSearchParams) => boolean;
 };
 
 const navItems: NavItem[] = [
   {
+    key: 'dashboard',
     href: '/business-dashboard/v2',
     label: 'Dashboard',
-    match: ['/business-dashboard/v2', '/business-dashboard'],
-    isActive: (pathname, params) => {
-      if (pathname === '/business-dashboard') {
-        return true;
-      }
-      if (pathname === '/business-dashboard/v2') {
-        return params.get('section') !== 'settings';
-      }
-      return false;
-    },
   },
-  { href: '/business-dashboard/bookings', label: 'Bookings' },
   {
+    key: 'payments',
     href: '/business-dashboard/v2',
     label: 'Payments',
     query: { section: 'payments' },
-    match: '/business-dashboard/v2',
-    isActive: (pathname, params) => pathname === '/business-dashboard/v2' && params.get('section') === 'payments',
   },
   {
+    key: 'reports',
     href: '/business-dashboard/v2',
     label: 'Reports',
     query: { section: 'reports' },
-    match: '/business-dashboard/v2',
-    isActive: (pathname, params) => pathname === '/business-dashboard/v2' && params.get('section') === 'reports',
   },
   {
+    key: 'settings',
     href: '/business-dashboard/v2',
     label: 'Settings',
     query: { section: 'settings' },
-    match: '/business-dashboard/v2',
-    isActive: (pathname, params) => pathname === '/business-dashboard/v2' && params.get('section') === 'settings',
   },
 ];
 
@@ -60,19 +48,29 @@ export function Sidebar({ open, onClose }: SidebarProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
-  // Active checker
-  const isActive = (item: NavItem) => {
-    if (item.isActive) {
-      return item.isActive(pathname, searchParams);
+  const activeKey: NavKey | null = React.useMemo(() => {
+    if (!pathname) {
+      return null;
     }
-    const matches = Array.isArray(item.match) ? item.match : [item.match ?? item.href];
-    return matches.some(matchPath => {
-      if (matchPath === '/business-dashboard' || matchPath === '/business-dashboard/v2') {
-        return pathname === matchPath;
+
+    if (pathname === '/business-dashboard' || pathname === '/business-dashboard/v2') {
+      const section = searchParams.get('section');
+      if (section === 'payments' || section === 'reports' || section === 'settings') {
+        return section;
       }
-      return pathname?.startsWith(matchPath);
-    });
-  };
+      return 'dashboard';
+    }
+
+    if (pathname.startsWith('/business-dashboard/v2')) {
+      const section = searchParams.get('section');
+      if (section === 'payments' || section === 'reports' || section === 'settings') {
+        return section;
+      }
+      return 'dashboard';
+    }
+
+    return null;
+  }, [pathname, searchParams]);
 
   // Backdrop for mobile
   return (
@@ -107,10 +105,10 @@ export function Sidebar({ open, onClose }: SidebarProps) {
 
         <nav className="flex-1 space-y-1 p-4 text-sm font-medium">
           {navItems.map(item => {
-            const active = isActive(item);
+            const active = item.key === activeKey;
             return (
               <Link
-                key={item.href}
+                key={item.key}
                 href={item.query ? { pathname: item.href, query: item.query } : item.href}
                 className={`
                   relative flex items-center gap-2 rounded-lg px-4 py-2

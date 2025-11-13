@@ -11,6 +11,7 @@ type ReportTransaction = {
   method: string;
   amount: number;
   type: 'Payment' | 'Refund';
+  category?: ReportsFilter;
   customer?: string;
 };
 
@@ -58,25 +59,40 @@ export default function ReportsSection({
   customDateRange,
   onChangeDateRange,
 }: ReportsSectionProps) {
+  const resolveCategory = React.useCallback(
+    (transaction: ReportTransaction): ReportsFilter => {
+      if (transaction.category) {
+        return transaction.category;
+      }
+      const normalizedType = transaction.type.toLowerCase();
+      if (normalizedType === 'payment') {
+        return 'payments';
+      }
+      if (normalizedType === 'refund') {
+        return 'refunds';
+      }
+      return 'other';
+    },
+    [],
+  );
+
   const filteredTransactions = useMemo(() => {
     const filtered = transactions.filter(transaction => {
+      const category = resolveCategory(transaction);
       if (filter === 'all') {
         return true;
       }
       if (filter === 'payments') {
-        return transaction.type === 'Payment';
+        return category === 'payments';
       }
       if (filter === 'refunds') {
-        return transaction.type === 'Refund';
+        return category === 'refunds';
       }
-      if (filter === 'dialogcart') {
-        return transaction.method === 'dialogcart';
+      if (filter === 'cancellations') {
+        return category === 'cancellations';
       }
-      if (filter === 'cash') {
-        return transaction.method === 'cash';
-      }
-      if (filter === 'transfer-pos') {
-        return transaction.method === 'transfer/pos';
+      if (filter === 'other') {
+        return category === 'other';
       }
       return true;
     });
@@ -92,15 +108,15 @@ export default function ReportsSection({
       const transactionDate = new Date(transaction.date);
       return transactionDate >= startDate && transactionDate <= endDate;
     });
-  }, [transactions, filter, period, customDateRange]);
+  }, [transactions, filter, resolveCategory, period, customDateRange]);
 
   const filteredSummary = useMemo(() => {
     if (filteredTransactions.length === transactions.length && summary) {
       return summary;
     }
 
-    const payments = filteredTransactions.filter(tx => tx.type === 'Payment');
-    const refunds = filteredTransactions.filter(tx => tx.type === 'Refund');
+    const payments = filteredTransactions.filter(tx => resolveCategory(tx) === 'payments');
+    const refunds = filteredTransactions.filter(tx => resolveCategory(tx) === 'refunds');
 
     return {
       totalRevenue: payments.reduce((total, tx) => total + tx.amount, 0),
@@ -151,11 +167,10 @@ export default function ReportsSection({
             className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
           >
             <option value="all">All Transactions</option>
-            <option value="payments">Payments Only</option>
-            <option value="refunds">Refunds Only</option>
-            <option value="dialogcart">DialogCart Only</option>
-            <option value="cash">Cash Only</option>
-            <option value="transfer-pos">Transfer/POS Only</option>
+            <option value="payments">Payments</option>
+            <option value="refunds">Refunds</option>
+            <option value="cancellations">Cancellations</option>
+            <option value="other">Other</option>
           </select>
           <button
             type="button"

@@ -1591,11 +1591,10 @@ export function BusinessDashboardTabs(props: {
           <div className="flex items-center gap-3">
             <select value={reportsFilter} onChange={e => setReportsFilter(e.target.value as ReportsFilter)} className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground">
               <option value="all">All Transactions</option>
-              <option value="payments">Payments Only</option>
-              <option value="refunds">Refunds Only</option>
-              <option value="dialogcart">DialogCart Only</option>
-              <option value="cash">Cash Only</option>
-              <option value="transfer-pos">Transfer/POS Only</option>
+              <option value="payments">Payments</option>
+              <option value="refunds">Refunds</option>
+              <option value="cancellations">Cancellations</option>
+              <option value="other">Other</option>
             </select>
             <button onClick={() => exportToCSV(reportsPeriod, reportsFilter, customDateRange)} className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/90">Export CSV</button>
           </div>
