@@ -100,6 +100,7 @@ type DrawerCollection = {
   }>;
 };
 
+
 const DRAWER_STATUS_OPTIONS: Array<{ value: DrawerStatusFilter; label: string }> = [
   { value: 'all', label: 'All' },
   { value: 'upcoming', label: 'Upcoming' },
@@ -354,11 +355,21 @@ function DashboardMain({
   error,
   dashboardData,
   paymentStats,
+  reportsData,
+  reportsLoading,
+  latestPayments,
+  onOpenManualBooking,
+  isHospitality,
 }: {
   loading: boolean;
   error: string | null;
   dashboardData: DashboardDataPayload | null;
   paymentStats: PaymentStatsPayload | null;
+  reportsData: ReportsDataPayload | null;
+  reportsLoading: boolean;
+  latestPayments: LatestPayment[];
+  onOpenManualBooking?: () => void;
+  isHospitality: boolean;
 }) {
   const cards = useMemo<DashboardCard[]>(() => {
     const stats = dashboardData?.stats;
