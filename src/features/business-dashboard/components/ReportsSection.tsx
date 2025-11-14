@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 
 import type { ReportsFilter, ReportsPeriod } from '../business-dashboard.types';
 
@@ -13,6 +13,9 @@ type ReportTransaction = {
   type: 'Payment' | 'Refund';
   category?: ReportsFilter;
   customer?: string;
+  customerEmail?: string | null;
+  customerPhone?: string | null;
+  bookingReference?: string | null;
 };
 
 type ReportsSummary = {
@@ -59,6 +62,7 @@ export default function ReportsSection({
   customDateRange,
   onChangeDateRange,
 }: ReportsSectionProps) {
+  const [searchTerm, setSearchTerm] = useState('');
   const resolveCategory = React.useCallback(
     (transaction: ReportTransaction): ReportsFilter => {
       if (transaction.category) {
@@ -77,6 +81,10 @@ export default function ReportsSection({
   );
 
   const filteredTransactions = useMemo(() => {
+    const rawSearch = searchTerm.trim();
+    const normalizedSearch = rawSearch.toLowerCase();
+    const numericSearch = rawSearch.replace(/[^\d.]/g, '');
+
     const filtered = transactions.filter(transaction => {
       const category = resolveCategory(transaction);
       if (filter === 'all') {
@@ -97,18 +105,53 @@ export default function ReportsSection({
       return true;
     });
 
+    const searchFiltered = filtered.filter(transaction => {
+      if (!normalizedSearch) {
+        return true;
+      }
+
+      const idMatch = rawSearch && transaction.id.toString() === rawSearch;
+      const referenceMatch = transaction.bookingReference
+        ? transaction.bookingReference.toLowerCase().includes(normalizedSearch)
+        : false;
+      const customerMatch = (transaction.customer ?? '').toLowerCase().includes(normalizedSearch);
+      const customerEmailMatch = transaction.customerEmail
+        ? transaction.customerEmail.toLowerCase().includes(normalizedSearch)
+        : false;
+      const customerPhoneDigits = transaction.customerPhone
+        ? transaction.customerPhone.replace(/\D/g, '')
+        : '';
+      const phoneMatch = numericSearch ? customerPhoneDigits.includes(numericSearch.replace(/\D/g, '')) : false;
+      const methodMatch = transaction.method.toLowerCase().includes(normalizedSearch);
+      const serviceMatch = transaction.service.toLowerCase().includes(normalizedSearch);
+      const typeMatch = transaction.type.toLowerCase().includes(normalizedSearch);
+      const amountMatch = numericSearch
+        ? transaction.amount.toString().includes(numericSearch)
+        : transaction.amount.toString().includes(rawSearch);
+
+      return idMatch
+        || referenceMatch
+        || customerMatch
+        || customerEmailMatch
+        || phoneMatch
+        || methodMatch
+        || serviceMatch
+        || typeMatch
+        || amountMatch;
+    });
+
     if (period !== 'custom' || !customDateRange.startDate || !customDateRange.endDate) {
-      return filtered;
+      return searchFiltered;
     }
 
     const startDate = new Date(customDateRange.startDate);
     const endDate = new Date(customDateRange.endDate);
 
-    return filtered.filter(transaction => {
+    return searchFiltered.filter(transaction => {
       const transactionDate = new Date(transaction.date);
       return transactionDate >= startDate && transactionDate <= endDate;
     });
-  }, [transactions, filter, resolveCategory, period, customDateRange]);
+  }, [transactions, filter, resolveCategory, period, customDateRange, searchTerm]);
 
   const filteredSummary = useMemo(() => {
     if (filteredTransactions.length === transactions.length && summary) {
@@ -158,9 +201,20 @@ export default function ReportsSection({
 
   return (
     <div className="space-y-6 rounded-xl border border-border bg-card p-6 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-xl font-semibold text-foreground">Reports</h2>
-        <div className="flex items-center gap-3">
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h2 className="text-xl font-semibold text-foreground">Reports</h2>
+          <input
+            value={searchTerm}
+            onChange={event => setSearchTerm(event.target.value)}
+            placeholder="Search by payment ID, refund ID, customer, method, or amount…"
+            className="w-full min-w-[220px] flex-shrink-0 flex-grow rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 sm:max-w-xl"
+            type="text"
+            aria-label="Search financial transactions"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 sm:justify-end">
           <select
             value={filter}
             onChange={event => onChangeFilter(event.target.value as ReportsFilter)}

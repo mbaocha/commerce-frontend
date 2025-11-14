@@ -27,6 +27,20 @@ export type ReschedulingPolicy = {
   rescheduleBeforeHours?: number; // Required for 'allowed_until' and 'not_allowed'
 };
 
+export type GuestRequirements = {
+  requirementLevel: 'none' | 'primary_on_checkin' | 'all_on_checkin';
+  allowedTypes: Array<'passport' | 'national_id' | 'driver_license' | 'voter_id' | 'other'>;
+  captureMode: 'number_only' | 'number_and_type';
+  requireVerificationCheckbox: boolean;
+  allowIdNotes: boolean;
+  // Date of Birth collection settings
+  collectDobForPrimary: boolean;
+  collectDobForOtherAdults: boolean;
+  collectDobForMinors: boolean;
+  // Address collection settings
+  collectAddressForPrimary: boolean;
+};
+
 export type HotelSettings = {
   checkInTime: string; // HH:mm format
   checkOutTime: string; // HH:mm format
@@ -40,6 +54,7 @@ export type HotelSettings = {
     cancelBeforeHours?: number;
     refundPercent?: number;
   };
+  guestRequirements?: GuestRequirements;
 };
 
 export type AvailabilityConfig = {

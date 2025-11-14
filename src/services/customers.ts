@@ -1,5 +1,5 @@
 import type { InferSelectModel } from 'drizzle-orm';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, ilike, or } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import type {
@@ -77,4 +77,74 @@ export async function getCustomerByContact(
     .limit(1);
 
   return customer ?? null;
+}
+
+export interface SearchCustomersInput {
+  organizationId: number;
+  query: string;
+  limit?: number;
+}
+
+export interface SearchCustomersResult {
+  id: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  dob: Date | string | null;
+  meta: {
+    address?: string;
+    idType?: 'passport' | 'national_id' | 'driver_license' | 'voter_id' | 'other';
+    idNumber?: string;
+    idNotes?: string;
+  } | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export async function searchCustomers(
+  input: SearchCustomersInput,
+): Promise<SearchCustomersResult[]> {
+  const query = input.query.trim();
+  if (!query) {
+    return [];
+  }
+
+  const searchTerm = `%${query}%`;
+  const limit = input.limit ?? 20;
+
+  const conditions = [
+    eq(customersSchema.organizationId, input.organizationId),
+    or(
+      ilike(customersSchema.name, searchTerm),
+      ilike(customersSchema.email, searchTerm),
+      ilike(customersSchema.phone, searchTerm),
+    )!,
+  ];
+
+  const results = await db
+    .select({
+      id: customersSchema.id,
+      name: customersSchema.name,
+      email: customersSchema.email,
+      phone: customersSchema.phone,
+      dob: customersSchema.dob,
+      meta: customersSchema.meta,
+      createdAt: customersSchema.createdAt,
+      updatedAt: customersSchema.updatedAt,
+    })
+    .from(customersSchema)
+    .where(and(...conditions))
+    .orderBy(customersSchema.name)
+    .limit(limit);
+
+  return results.map(row => ({
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    phone: row.phone,
+    dob: row.dob,
+    meta: (row.meta ?? {}) as SearchCustomersResult['meta'],
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  }));
 }

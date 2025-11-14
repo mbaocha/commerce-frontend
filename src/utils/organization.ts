@@ -1,7 +1,7 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
@@ -19,6 +19,8 @@ export async function getOrganization() {
     throw new Error('Unauthorized');
   }
 
+  console.log('[getOrganization] auth context', { userId, orgId });
+
   // Try to get organization by Clerk orgId first (multi-tenant)
   if (orgId) {
     const [organization] = await db
@@ -26,6 +28,12 @@ export async function getOrganization() {
       .from(organizationsSchema)
       .where(eq(organizationsSchema.clerkOrgId, orgId))
       .limit(1);
+
+    console.log('[getOrganization] lookup by clerkOrgId', {
+      orgId,
+      found: Boolean(organization),
+      organizationId: organization?.id,
+    });
 
     if (organization) {
       // Verify user is a member of this organization
@@ -40,9 +48,21 @@ export async function getOrganization() {
         )
         .limit(1);
 
+      console.log('[getOrganization] membership check', {
+        organizationId: organization.id,
+        memberFound: Boolean(member),
+      });
+
       if (member) {
+        console.log('[getOrganization] returning organization via clerkOrgId branch', {
+          organizationId: organization.id,
+        });
         return organization;
       }
+      console.warn('[getOrganization] clerk org found but no matching membership; falling back to userId lookup', {
+        organizationId: organization.id,
+        userId,
+      });
     }
   }
 
@@ -52,12 +72,22 @@ export async function getOrganization() {
     .select()
     .from(organizationsSchema)
     .where(eq(organizationsSchema.userId, userId))
+    .orderBy(desc(organizationsSchema.updatedAt))
     .limit(1);
 
+  console.log('[getOrganization] fallback lookup by userId', {
+    userId,
+    organizationId: organization?.id,
+  });
+
   if (!organization) {
+    console.warn('[getOrganization] no organization found for user', { userId });
     return null;
   }
 
+  console.log('[getOrganization] returning organization via userId fallback', {
+    organizationId: organization.id,
+  });
   return organization;
 }
 

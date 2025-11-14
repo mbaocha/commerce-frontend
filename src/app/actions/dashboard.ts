@@ -1,5 +1,7 @@
 'use server';
 
+import { randomUUID } from 'node:crypto';
+
 import { and, desc, eq, gte, lt, sql, inArray } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
@@ -12,14 +14,19 @@ import {
   staffSchema,
 } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
+import { upsertCustomer, searchCustomers, type SearchCustomersResult } from '@/services/customers';
 import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
 
+// Re-export for use in components
+export type { SearchCustomersResult } from '@/services/customers';
+
 const COMPLETED_STATUS = 'completed';
-const UPCOMING_STATUSES = ['pending', 'confirmed'];
+const UPCOMING_STATUSES = ['pending', 'confirmed', 'checked_in'];
 const DASHBOARD_BOOKING_TYPES: ('service' | 'room')[] = ['service', 'room'];
 
 interface DashboardBooking {
   id: number;
+  bookingType: 'service' | 'room';
   appointmentDate: Date;
   appointmentTime: string;
   appointmentDatetime: Date;
@@ -28,6 +35,16 @@ interface DashboardBooking {
   balanceDue: string;
   status: string;
   notes: string | null;
+  checkInAt: Date | null;
+  checkOutAt: Date | null;
+  adults: number | null;
+  children: number | null;
+  guestNotes: string | null;
+  idVerified: boolean | null;
+  damageFees: string | null;
+  damageDescription: string | null;
+  finalNotes: string | null;
+  meta: Record<string, unknown> | null;
   customer: {
     id: number;
     name: string;
@@ -68,12 +85,21 @@ interface DashboardCancellation {
   appointment: DashboardBooking;
 }
 
+interface DashboardOrganizationSummary {
+  id: number;
+  name: string | null;
+  businessCategory: string | null;
+  businessType: string | null;
+  country: string | null;
+}
+
 interface DashboardData {
   stats: DashboardStats;
   completedAppointments: DashboardBooking[];
   upcomingAppointments: DashboardBooking[];
   outstandingBalances: DashboardBooking[];
   cancellations: DashboardCancellation[];
+  organization: DashboardOrganizationSummary | null;
 }
 
 interface PaymentStats {
@@ -107,6 +133,9 @@ interface ReportTransaction {
   type: 'Payment' | 'Refund';
   category?: ReportsFilter;
   customer?: string;
+  customerEmail?: string | null;
+  customerPhone?: string | null;
+  bookingReference?: string | null;
 }
 
 interface ReportsData {
@@ -236,6 +265,13 @@ export async function getDashboardData() {
         upcomingAppointments: upcoming,
         outstandingBalances,
         cancellations,
+        organization: {
+          id: organization.id,
+          name: organization.businessName ?? null,
+          businessCategory: organization.businessCategory ?? null,
+          businessType: organization.businessType ?? null,
+          country: organization.country ?? null,
+        },
       },
     };
   } catch (error) {
@@ -353,6 +389,289 @@ export async function collectBalance(bookingId: number, amount: number, paymentM
   } catch (error) {
     console.error('Error collecting balance:', error);
     return { success: false, error: 'Failed to collect balance' };
+  }
+}
+
+type CheckInPayload = {
+  adults: number;
+  children: number;
+  guestNotes?: string;
+  idVerified?: boolean;
+  // Primary guest customer data
+  primaryGuestDob?: string; // YYYY-MM-DD format
+  primaryGuestAddress?: string;
+  primaryGuestIdType?: string;
+  primaryGuestIdNumber?: string;
+  primaryGuestIdNotes?: string;
+  // Additional guests (booking-specific)
+  additionalGuests?: Array<{
+    name: string;
+    isAdult: boolean;
+    dateOfBirth?: string; // YYYY-MM-DD format
+    idType?: string;
+    idNumber?: string;
+  }>;
+};
+
+export async function checkInBooking(bookingId: number, payload: CheckInPayload) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
+    const [booking] = await db
+      .select({
+        id: bookingsSchema.id,
+        customerId: bookingsSchema.customerId,
+        meta: bookingsSchema.meta,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        ),
+      )
+      .limit(1);
+
+    if (!booking) {
+      throw new Error('Booking not found');
+    }
+
+    const now = new Date();
+    const safeAdults = Number.isFinite(payload.adults) ? Math.max(0, Math.trunc(payload.adults)) : 0;
+    const safeChildren = Number.isFinite(payload.children) ? Math.max(0, Math.trunc(payload.children)) : 0;
+    const cleanedNotes = payload.guestNotes?.trim() || null;
+    const meta = (booking.meta ?? {}) as Record<string, unknown>;
+    
+    // Build checkIn meta with additional guests
+    const checkInData: Record<string, unknown> = {
+      adults: safeAdults,
+      children: safeChildren,
+      guestNotes: cleanedNotes,
+      idVerified: payload.idVerified ?? null,
+      timestamp: now.toISOString(),
+    };
+    
+    // Add additional guests if provided
+    if (payload.additionalGuests && payload.additionalGuests.length > 0) {
+      checkInData.additionalGuests = payload.additionalGuests.map(guest => ({
+        name: guest.name.trim(),
+        isAdult: guest.isAdult,
+        ...(guest.dateOfBirth && { dateOfBirth: guest.dateOfBirth }),
+        ...(guest.idType && { idType: guest.idType }),
+        ...(guest.idNumber && { idNumber: guest.idNumber }),
+      }));
+    }
+    
+    const nextMeta = {
+      ...meta,
+      checkIn: checkInData,
+    };
+
+    // Update customer record with DOB and meta if provided
+    if (payload.primaryGuestDob || payload.primaryGuestAddress || payload.primaryGuestIdType || payload.primaryGuestIdNumber || payload.primaryGuestIdNotes) {
+      const [customer] = await db
+        .select({
+          id: customersSchema.id,
+          meta: customersSchema.meta,
+          dob: customersSchema.dob,
+        })
+        .from(customersSchema)
+        .where(
+          and(
+            eq(customersSchema.id, booking.customerId),
+            eq(customersSchema.organizationId, organization.id),
+          ),
+        )
+        .limit(1);
+
+      if (customer) {
+        const existingMeta = (customer.meta ?? {}) as {
+          address?: string;
+          idType?: 'passport' | 'national_id' | 'driver_license' | 'voter_id' | 'other';
+          idNumber?: string;
+          idNotes?: string;
+        };
+        
+        const updatedMeta: typeof existingMeta = {
+          ...existingMeta,
+          ...(payload.primaryGuestAddress && { address: payload.primaryGuestAddress.trim() }),
+          ...(payload.primaryGuestIdType && {
+            idType: payload.primaryGuestIdType as 'passport' | 'national_id' | 'driver_license' | 'voter_id' | 'other',
+          }),
+          ...(payload.primaryGuestIdNumber && { idNumber: payload.primaryGuestIdNumber.trim() }),
+          ...(payload.primaryGuestIdNotes && { idNotes: payload.primaryGuestIdNotes.trim() }),
+        };
+
+        // Use string date (YYYY-MM-DD) format for PostgreSQL DATE column
+        let dobValue: string | null = null;
+        if (payload.primaryGuestDob) {
+          // Validate date format (YYYY-MM-DD)
+          const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+          if (dateRegex.test(payload.primaryGuestDob)) {
+            dobValue = payload.primaryGuestDob;
+          }
+        } else if (customer.dob) {
+          // Keep existing dob if no new value provided
+          // customer.dob can be string or Date depending on Drizzle's mode
+          const existingDob = customer.dob as string | Date | null;
+          if (existingDob) {
+            const converted = typeof existingDob === 'string' ? existingDob : existingDob.toISOString().split('T')[0];
+            dobValue = converted || null;
+          }
+        }
+
+        await db
+          .update(customersSchema)
+          .set({
+            ...(dobValue !== null && { dob: dobValue }),
+            meta: updatedMeta,
+            updatedAt: now,
+          })
+          .where(eq(customersSchema.id, booking.customerId));
+      }
+    }
+
+    // Update booking
+    await db
+      .update(bookingsSchema)
+      .set({
+        status: 'checked_in',
+        meta: nextMeta,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
+        ),
+      );
+
+    return { success: true, data: { checkInAt: now } };
+  } catch (error) {
+    console.error('Error checking in booking:', error);
+    return { success: false, error: 'Failed to check in booking' };
+  }
+}
+
+type CheckOutPayload = {
+  balanceCollected?: number;
+  damageFees?: number;
+  damageDescription?: string;
+  finalNotes?: string;
+  paymentMethod?: string;
+};
+
+export async function checkOutBooking(bookingId: number, payload: CheckOutPayload) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
+    const [booking] = await db
+      .select({
+        id: bookingsSchema.id,
+        bookingType: bookingsSchema.bookingType,
+        totalAmount: bookingsSchema.totalAmount,
+        paidAmount: bookingsSchema.paidAmount,
+        balanceDue: bookingsSchema.balanceDue,
+        meta: bookingsSchema.meta,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+        ),
+      )
+      .limit(1);
+
+    if (!booking) {
+      throw new Error('Booking not found');
+    }
+
+    const now = new Date();
+    const originalTotal = parseNumeric(booking.totalAmount);
+    const originalPaid = parseNumeric(booking.paidAmount);
+    const originalBalance = parseNumeric(booking.balanceDue);
+
+    const damageFees = Number.isFinite(payload.damageFees) ? Math.max(0, Number(payload.damageFees)) : 0;
+    const balanceCollected = Number.isFinite(payload.balanceCollected)
+      ? Math.max(0, Number(payload.balanceCollected))
+      : 0;
+
+    const damageDescription = payload.damageDescription?.trim() || null;
+    const finalNotes = payload.finalNotes?.trim() || null;
+
+    let adjustedTotal = originalTotal + damageFees;
+    let adjustedPaid = originalPaid;
+    let adjustedBalance = Math.max(0, originalBalance + damageFees);
+
+    if (balanceCollected > 0) {
+      adjustedPaid += balanceCollected;
+      adjustedBalance = Math.max(0, adjustedTotal - adjustedPaid);
+    } else {
+      adjustedBalance = Math.max(0, adjustedBalance);
+    }
+
+    const meta = (booking.meta ?? {}) as Record<string, unknown>;
+    const nextMeta = {
+      ...meta,
+      checkOut: {
+        balanceCollected,
+        damageFees,
+        damageDescription,
+        finalNotes,
+        timestamp: now.toISOString(),
+      },
+    };
+
+    await db
+      .update(bookingsSchema)
+      .set({
+        status: 'completed',
+        totalAmount: adjustedTotal.toFixed(2),
+        paidAmount: adjustedPaid.toFixed(2),
+        balanceDue: adjustedBalance.toFixed(2),
+        meta: nextMeta,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
+        ),
+      );
+
+    if (balanceCollected > 0) {
+      await db.insert(paymentsSchema).values({
+        organizationId: organization.id,
+        bookingType: booking.bookingType,
+        bookingId,
+        amount: balanceCollected.toFixed(2),
+        amountMinor: Math.round(balanceCollected * 100),
+        paymentMethod: payload.paymentMethod ?? 'cash',
+        paymentDate: now,
+        notes: 'Balance collected at checkout',
+      });
+    }
+
+    return {
+      success: true,
+      data: {
+        checkOutAt: now,
+        paidAmount: adjustedPaid,
+        balanceDue: adjustedBalance,
+      },
+    };
+  } catch (error) {
+    console.error('Error checking out booking:', error);
+    return { success: false, error: 'Failed to check out booking' };
   }
 }
 
@@ -716,6 +1035,9 @@ export async function getReportsData(
         paymentMethod: paymentsSchema.paymentMethod,
         serviceName: catalogItemsSchema.name,
         customerName: customersSchema.name,
+        customerEmail: customersSchema.email,
+        customerPhone: customersSchema.phone,
+        bookingCode: sql<string | null>`(${bookingsSchema.meta} ->> 'booking_code')`.as('booking_code'),
       })
       .from(paymentsSchema)
       .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
@@ -746,6 +1068,9 @@ export async function getReportsData(
         amount,
         type: 'Payment',
         customer: row.customerName ?? 'Unknown',
+        customerEmail: row.customerEmail ?? null,
+        customerPhone: row.customerPhone ?? null,
+        bookingReference: row.bookingCode ?? String(row.paymentId),
         category: 'payments',
       });
     });
@@ -758,6 +1083,9 @@ export async function getReportsData(
         serviceName: catalogItemsSchema.name,
         bookingId: bookingsSchema.id,
         customerName: customersSchema.name,
+        customerEmail: customersSchema.email,
+        customerPhone: customersSchema.phone,
+        bookingCode: sql<string | null>`(${bookingsSchema.meta} ->> 'booking_code')`.as('booking_code'),
       })
       .from(cancellationsSchema)
       .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
@@ -800,6 +1128,9 @@ export async function getReportsData(
         amount: parseNumeric(cancellation.paidAmount),
         type: 'Refund',
         customer: cancellation.customerName ?? 'Unknown',
+        customerEmail: cancellation.customerEmail ?? null,
+        customerPhone: cancellation.customerPhone ?? null,
+        bookingReference: cancellation.bookingCode ?? String(cancellation.cancellationId),
         category: 'cancellations',
       });
     }
@@ -877,6 +1208,7 @@ export async function getLatestPayments(limit = 3) {
 function bookingSelection() {
   return {
     id: bookingsSchema.id,
+    bookingType: bookingsSchema.bookingType,
     startsAt: bookingsSchema.startsAt,
     endsAt: bookingsSchema.endsAt,
     totalAmount: bookingsSchema.totalAmount,
@@ -884,6 +1216,7 @@ function bookingSelection() {
     balanceDue: bookingsSchema.balanceDue,
     status: bookingsSchema.status,
     notes: bookingsSchema.notes,
+    meta: bookingsSchema.meta,
     customerId: customersSchema.id,
     customerName: customersSchema.name,
     customerEmail: customersSchema.email,
@@ -897,8 +1230,45 @@ function bookingSelection() {
 
 function toDashboardBooking(row: any): DashboardBooking {
   const startsAt: Date = row.startsAt instanceof Date ? row.startsAt : new Date(row.startsAt ?? Date.now());
+  const toDateOrNull = (value: unknown): Date | null => {
+    if (!value) {
+      return null;
+    }
+    const date = value instanceof Date ? value : new Date(value as string | number);
+    return Number.isNaN(date.getTime()) ? null : date;
+  };
+
+  const metaRecord = (row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta))
+    ? row.meta as Record<string, unknown>
+    : {};
+
+  const asRecord = (value: unknown): Record<string, unknown> | null => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
+    }
+    return null;
+  };
+
+  const checkInMeta = asRecord(metaRecord.checkIn);
+  const checkOutMeta = asRecord(metaRecord.checkOut);
+
+  const parseNumericLike = (value: unknown): string | null => {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return value.toFixed(2);
+    }
+    if (typeof value === 'string' && value.trim() !== '') {
+      return value;
+    }
+    return null;
+  };
+
+  const resolveString = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '')
+    ? value
+    : null;
+
   return {
     id: row.id,
+    bookingType: row.bookingType ?? 'service',
     appointmentDate: new Date(startsAt),
     appointmentTime: formatTimeFromDate(startsAt),
     appointmentDatetime: new Date(startsAt),
@@ -907,6 +1277,16 @@ function toDashboardBooking(row: any): DashboardBooking {
     balanceDue: row.balanceDue ?? '0',
     status: row.status ?? '',
     notes: row.notes ?? null,
+    checkInAt: toDateOrNull(checkInMeta?.timestamp),
+    checkOutAt: toDateOrNull(checkOutMeta?.timestamp),
+    adults: typeof checkInMeta?.adults === 'number' ? checkInMeta.adults : null,
+    children: typeof checkInMeta?.children === 'number' ? checkInMeta.children : null,
+    guestNotes: resolveString(checkInMeta?.guestNotes) ?? null,
+    idVerified: typeof checkInMeta?.idVerified === 'boolean' ? checkInMeta.idVerified : null,
+    damageFees: parseNumericLike(checkOutMeta?.damageFees),
+    damageDescription: resolveString(checkOutMeta?.damageDescription),
+    finalNotes: resolveString(checkOutMeta?.finalNotes),
+    meta: row.meta ?? null,
     customer: {
       id: row.customerId,
       name: row.customerName ?? 'Unknown',
@@ -925,7 +1305,10 @@ function toDashboardBooking(row: any): DashboardBooking {
 }
 
 function normalizeStatus(status: string | null | undefined): string {
-  return (status ?? '').toLowerCase();
+  return (status ?? '')
+    .toLowerCase()
+    .replace(/\s+/g, '_')
+    .replace(/-+/g, '_');
 }
 
 function parseNumeric(value: string | number | null | undefined): number {
@@ -1008,6 +1391,7 @@ function defaultDashboardData(): DashboardData {
     upcomingAppointments: [],
     outstandingBalances: [],
     cancellations: [],
+    organization: null,
   };
 }
 
@@ -1050,6 +1434,7 @@ function fallbackDashboardBooking(): DashboardBooking {
   const now = new Date();
   return {
     id: 0,
+    bookingType: 'service',
     appointmentDate: now,
     appointmentTime: formatTimeFromDate(now),
     appointmentDatetime: now,
@@ -1058,6 +1443,16 @@ function fallbackDashboardBooking(): DashboardBooking {
     balanceDue: '0',
     status: 'unknown',
     notes: null,
+    checkInAt: null,
+    checkOutAt: null,
+    adults: null,
+    children: null,
+    guestNotes: null,
+    idVerified: null,
+    damageFees: null,
+    damageDescription: null,
+    finalNotes: null,
+    meta: null,
     customer: {
       id: 0,
       name: 'Unknown',
@@ -1073,4 +1468,292 @@ function fallbackDashboardBooking(): DashboardBooking {
       name: null,
     },
   };
+}
+
+function generateBookingCode(prefix: string) {
+  const uuid = randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();
+  return `${prefix}-${uuid}`;
+}
+
+type ManualBookingPayload = {
+  bookingType: 'service' | 'room';
+  customerName: string;
+  customerEmail?: string | null;
+  customerPhone?: string | null;
+  // Service booking fields
+  serviceName?: string;
+  staffName?: string;
+  time?: string;
+  // Room booking fields
+  roomType?: string;
+  checkIn?: string;
+  checkOut?: string;
+  adults?: number;
+  children?: number;
+  guestIdNumber?: string;
+  // Common fields
+  totalPrice: number;
+  amountPaid: number;
+  status: 'pending' | 'completed' | 'upcoming' | 'checked_in';
+  adminNotes?: string | null;
+  extras?: Array<{
+    extraId: number | string;
+    name: string;
+    price: number;
+    chargeType: 'per_night' | 'per_person' | 'one_time';
+    quantity: number;
+  }>;
+};
+
+export async function createManualBooking(payload: ManualBookingPayload) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
+    // 1. Find or create customer
+    const { customer } = await upsertCustomer({
+      organizationId: organization.id,
+      name: payload.customerName.trim(),
+      email: payload.customerEmail?.trim() || undefined,
+      phone: payload.customerPhone?.trim() || undefined,
+    });
+
+    // 2. Find or create catalog item (service or room)
+    let catalogItemId: number;
+    const itemName = payload.bookingType === 'service'
+      ? (payload.serviceName?.trim() || 'Manual service')
+      : (payload.roomType?.trim() || 'Manual room');
+    const itemType = payload.bookingType === 'service' ? 'service' : 'room_type';
+
+    const [existingItem] = await db
+      .select()
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, itemType),
+          eq(catalogItemsSchema.name, itemName),
+        ),
+      )
+      .limit(1);
+
+    if (existingItem) {
+      catalogItemId = existingItem.id;
+    } else {
+      const [newItem] = await db
+        .insert(catalogItemsSchema)
+        .values({
+          organizationId: organization.id,
+          type: itemType,
+          name: itemName,
+          config: payload.bookingType === 'room'
+            ? { pricePerNight: payload.totalPrice }
+            : { price: payload.totalPrice },
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .returning();
+      if (!newItem) {
+        return { success: false, error: 'Failed to create catalog item' };
+      }
+      catalogItemId = newItem.id;
+    }
+
+    // 3. Find staff if service booking
+    let staffId: number | null = null;
+    if (payload.bookingType === 'service' && payload.staffName) {
+      const [staff] = await db
+        .select()
+        .from(staffSchema)
+        .where(
+          and(
+            eq(staffSchema.organizationId, organization.id),
+            eq(staffSchema.name, payload.staffName.trim()),
+          ),
+        )
+        .limit(1);
+      if (staff) {
+        staffId = staff.id;
+      } else {
+        // Create staff if not found
+        const [newStaff] = await db
+          .insert(staffSchema)
+          .values({
+            organizationId: organization.id,
+            name: payload.staffName.trim(),
+            role: 'Staff',
+            isAvailable: true,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .returning();
+        if (newStaff) {
+          staffId = newStaff.id;
+        }
+      }
+    }
+
+    // 4. Calculate dates and times
+    const now = new Date();
+    let startsAt: Date;
+    let endsAt: Date;
+
+    if (payload.bookingType === 'service' && payload.time) {
+      // Parse time string (HH:MM format)
+      const timeParts = payload.time.split(':');
+      const hours = Number.parseInt(timeParts[0] || '0', 10);
+      const minutes = Number.parseInt(timeParts[1] || '0', 10);
+      startsAt = new Date();
+      startsAt.setHours(hours, minutes, 0, 0);
+      // Default 1 hour duration for services
+      endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
+    } else if (payload.bookingType === 'room' && payload.checkIn && payload.checkOut) {
+      startsAt = new Date(payload.checkIn);
+      startsAt.setHours(14, 0, 0, 0); // Default check-in time
+      endsAt = new Date(payload.checkOut);
+      endsAt.setHours(11, 0, 0, 0); // Default check-out time
+    } else {
+      startsAt = new Date();
+      endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
+    }
+
+    // 5. Build meta object
+    const bookingCode = generateBookingCode(payload.bookingType === 'service' ? 'S' : 'R');
+    const meta: Record<string, unknown> = {
+      booking_code: bookingCode,
+      createdFrom: 'dashboard_manual',
+      hold_expires_at: now.toISOString(),
+    };
+
+    if (payload.bookingType === 'service') {
+      if (staffId) {
+        meta.staff_id = staffId;
+      }
+      if (payload.extras && payload.extras.length > 0) {
+        meta.addons = payload.extras.map(extra => ({
+          id: typeof extra.extraId === 'number' ? extra.extraId : null,
+          name: extra.name,
+          price: extra.price,
+          quantity: extra.quantity,
+        }));
+      }
+    } else {
+      meta.room_id = catalogItemId;
+      if (payload.extras && payload.extras.length > 0) {
+        meta.extras = payload.extras.map(extra => ({
+          id: typeof extra.extraId === 'number' ? extra.extraId : null,
+          name: extra.name,
+          price: extra.price,
+          quantity: extra.quantity,
+        }));
+      }
+      if (payload.adults !== undefined) {
+        meta.guests = payload.adults + (payload.children || 0);
+      }
+      if (payload.guestIdNumber) {
+        meta.guestIdNumber = payload.guestIdNumber;
+      }
+    }
+
+    // 6. Determine status
+    // Map UI status to database status: 'upcoming' -> 'pending', 'checked_in' -> 'checked_in', 'completed' -> 'completed'
+    const status = payload.status === 'checked_in' ? 'checked_in' : payload.status === 'completed' ? 'completed' : 'pending';
+
+    // 7. Create booking
+    const totalAmount = Number(payload.totalPrice.toFixed(2));
+    const paidAmount = Number(payload.amountPaid.toFixed(2));
+    const balanceDue = Math.max(0, totalAmount - paidAmount);
+
+    const [booking] = await db
+      .insert(bookingsSchema)
+      .values({
+        organizationId: organization.id,
+        customerId: customer.id,
+        catalogItemId,
+        bookingType: payload.bookingType,
+        status,
+        startsAt,
+        endsAt,
+        totalAmount: totalAmount.toFixed(2),
+        paidAmount: paidAmount.toFixed(2),
+        balanceDue: balanceDue.toFixed(2),
+        notes: payload.adminNotes?.trim() || 'Manual booking created from dashboard.',
+        meta,
+        staffId,
+        roomId: payload.bookingType === 'room' ? catalogItemId : null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+
+    if (!booking) {
+      return { success: false, error: 'Failed to create booking' };
+    }
+
+    // 8. Create payment record if payment was collected
+    if (paidAmount > 0) {
+      await db.insert(paymentsSchema).values({
+        organizationId: organization.id,
+        bookingType: payload.bookingType,
+        bookingId: booking.id,
+        amount: paidAmount.toFixed(2),
+        amountMinor: Math.round(paidAmount * 100),
+        currency: 'USD',
+        paymentMethod: 'cash',
+        paymentDate: now,
+        reference: `MANUAL-${booking.id}`,
+        status: 'succeeded',
+        raw: { source: 'manual_booking' },
+        notes: 'Payment collected during manual booking creation',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    return {
+      success: true,
+      data: {
+        bookingId: booking.id,
+        bookingCode,
+      },
+    };
+  } catch (error) {
+    console.error('Error creating manual booking:', error);
+    return { success: false, error: 'Failed to create manual booking' };
+  }
+}
+
+export interface SearchCustomersActionInput {
+  query: string;
+  limit?: number;
+}
+
+export async function searchCustomersAction(
+  input: SearchCustomersActionInput,
+): Promise<{ success: true; data: SearchCustomersResult[] } | { success: false; error: string }> {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
+    const query = input.query?.trim();
+    if (!query) {
+      return { success: true, data: [] };
+    }
+
+    const results = await searchCustomers({
+      organizationId: organization.id,
+      query,
+      limit: input.limit ?? 20,
+    });
+
+    return { success: true, data: results };
+  } catch (error) {
+    console.error('Error searching customers:', error);
+    return { success: false, error: 'Failed to search customers' };
+  }
 }

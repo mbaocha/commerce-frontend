@@ -6,7 +6,7 @@ export type ReportsFilter = 'all' | 'payments' | 'refunds' | 'cancellations' | '
 export type PaymentMethod = 'dialogcart' | 'cash' | 'transfer/pos';
 export type TransactionStatus = 'Completed' | 'Pending' | 'Failed';
 export type TransactionType = 'payment' | 'refund';
-export type SettingsTab = 'profile' | 'services' | 'availability' | 'payment-methods' | 'faqs';
+export type SettingsTab = 'profile' | 'services' | 'availability' | 'guest-requirements' | 'payment-methods' | 'faqs';
 
 export type Appointment = {
   id: number;
@@ -35,7 +35,7 @@ export type WalkInForm = {
 };
 
 export type ManualBookingType = 'service' | 'room';
-export type ManualBookingStatus = 'completed' | 'upcoming';
+export type ManualBookingStatus = 'completed' | 'upcoming' | 'checked_in';
 
 export type ManualBookingForm = {
   customerName: string;
@@ -48,8 +48,22 @@ export type ManualBookingForm = {
   checkOut: string;
   totalPrice: string;
   amountPaid: string;
-  paymentMethod: PaymentMethod;
   status: ManualBookingStatus;
+  paymentSource?: 'offline';
+  guestIdNumber?: string;
+  adminNotes?: string;
+  adults: number;
+  children: number;
+  selectedExtras: Array<{ extraId: string; quantity: number }>;
+};
+
+export type ManualBookingExtraDisplay = {
+  id: number;
+  name: string;
+  description?: string;
+  price: number;
+  chargeType: 'per_night' | 'per_person' | 'one_time';
+  allowQuantity: boolean;
 };
 
 export type ManualBookingAvailability = {

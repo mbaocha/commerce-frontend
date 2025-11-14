@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   Drawer,
@@ -15,7 +15,14 @@ import {
 import {
   type ManualBookingAvailability,
   type ManualBookingForm,
+  type ManualBookingExtraDisplay,
 } from '../business-dashboard.types';
+
+type RoomPricingMeta = {
+  pricePerNight: number;
+  currency?: string | null;
+  maxGuests?: number | null;
+};
 
 type ManualBookingModalProps = {
   isOpen: boolean;
@@ -24,6 +31,11 @@ type ManualBookingModalProps = {
   serviceOptions: string[];
   staffOptions: string[];
   roomOptions: string[];
+  isHospitality: boolean;
+  roomMeta: RoomPricingMeta | null;
+  extras: ManualBookingExtraDisplay[];
+  selectedExtras: Array<{ option: ManualBookingExtraDisplay; quantity: number }>;
+  maxGuests: number | null;
   errors?: Partial<Record<keyof ManualBookingForm | 'form' | 'availability', string>>;
   isSaving?: boolean;
   onClose: () => void;
@@ -32,6 +44,21 @@ type ManualBookingModalProps = {
 };
 
 const SECTION_CLASSES = 'rounded-xl border border-gray-200 bg-white/90 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/80';
+const DEFAULT_CURRENCY = 'GBP';
+
+const formatCurrency = (value: number, currency = DEFAULT_CURRENCY) => {
+  const amount = Number.isFinite(value) ? value : 0;
+  try {
+    return new Intl.NumberFormat('en-GB', {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: Math.abs(amount - Math.trunc(amount)) > 0.001 ? 2 : 0,
+      maximumFractionDigits: Math.abs(amount - Math.trunc(amount)) > 0.001 ? 2 : 0,
+    }).format(amount);
+  } catch (error) {
+    return `${currency} ${amount.toFixed(2)}`;
+  }
+};
 export function ManualBookingModal({
   isOpen,
   form,
@@ -39,6 +66,11 @@ export function ManualBookingModal({
   serviceOptions,
   staffOptions,
   roomOptions,
+  isHospitality,
+  roomMeta,
+  extras,
+  selectedExtras,
+  maxGuests,
   errors,
   isSaving = false,
   onClose,
@@ -46,6 +78,10 @@ export function ManualBookingModal({
   onSubmit,
 }: ManualBookingModalProps) {
   const firstFieldRef = useRef<HTMLInputElement>(null);
+  const [hasManualPriceOverride, setHasManualPriceOverride] = useState(false);
+  const [autoPriceContextKey, setAutoPriceContextKey] = useState<string | null>(null);
+  const [manualOverrideContextKey, setManualOverrideContextKey] = useState<string | null>(null);
+  const [pendingRecalc, setPendingRecalc] = useState<{ price: string; contextKey: string } | null>(null);
 
   const activeRoomConflicts = useMemo(() => {
     if (!form.roomType) {
@@ -59,8 +95,14 @@ export function ManualBookingModal({
     ? 'Pick a staff member and available slot to log the visit.'
     : 'Choose a room and date range to reserve manually.';
 
+  const currencyCode = roomMeta?.currency ?? DEFAULT_CURRENCY;
+
   useEffect(() => {
     if (!isOpen) {
+      setHasManualPriceOverride(false);
+      setAutoPriceContextKey(null);
+      setManualOverrideContextKey(null);
+      setPendingRecalc(null);
       return;
     }
     const timeout = window.setTimeout(() => {
@@ -68,6 +110,137 @@ export function ManualBookingModal({
     }, 40);
     return () => window.clearTimeout(timeout);
   }, [isOpen]);
+
+  const normalizeRoomKey = useCallback((roomType: string) => roomType.trim().toLowerCase(), []);
+
+  const currentContextKey = useMemo(() => {
+    if (form.bookingType !== 'room') {
+      return null;
+    }
+    const extrasKey = selectedExtras
+      .map(({ option, quantity }) => `${option.id}:${quantity}`)
+      .join(',');
+    return [
+      normalizeRoomKey(form.roomType),
+      form.checkIn,
+      form.checkOut,
+      form.adults,
+      form.children,
+      extrasKey,
+    ].join('|');
+  }, [form.bookingType, form.roomType, form.checkIn, form.checkOut, form.adults, form.children, normalizeRoomKey, selectedExtras]);
+
+  useEffect(() => {
+    if (form.bookingType !== 'room') {
+      setPendingRecalc(null);
+      return;
+    }
+    const contextKey = currentContextKey;
+    if (!contextKey) {
+      setPendingRecalc(null);
+      return;
+    }
+
+    const nights = calculateNights(form.checkIn, form.checkOut);
+    if (nights <= 0) {
+      setPendingRecalc(null);
+      return;
+    }
+    const effectiveNights = Math.max(1, nights);
+    const baseRate = roomMeta ? Math.max(0, roomMeta.pricePerNight || 0) : 0;
+    const guestTotal = Math.max(0, form.adults + form.children);
+
+    const extrasTotal = selectedExtras.reduce((sum, { option, quantity }) => {
+      const price = Math.max(0, option.price || 0);
+      const units = Math.max(1, quantity || 1);
+      if (option.chargeType === 'per_person') {
+        return sum + price * guestTotal * units;
+      }
+      if (option.chargeType === 'one_time') {
+        return sum + price * units;
+      }
+      return sum + price * effectiveNights * units;
+    }, 0);
+
+    const calculatedPrice = (baseRate * effectiveNights + extrasTotal).toFixed(2);
+
+    if (!form.totalPrice) {
+      onChange('totalPrice', calculatedPrice as ManualBookingForm['totalPrice']);
+      setHasManualPriceOverride(false);
+      setAutoPriceContextKey(contextKey);
+      setManualOverrideContextKey(null);
+      setPendingRecalc(null);
+      return;
+    }
+
+    if (!hasManualPriceOverride) {
+      if (autoPriceContextKey !== contextKey || form.totalPrice !== calculatedPrice) {
+        onChange('totalPrice', calculatedPrice as ManualBookingForm['totalPrice']);
+        setAutoPriceContextKey(contextKey);
+      }
+      setPendingRecalc(null);
+      return;
+    }
+
+    if (manualOverrideContextKey === contextKey) {
+      setPendingRecalc(null);
+      return;
+    }
+
+    setPendingRecalc({ price: calculatedPrice, contextKey });
+  }, [
+    autoPriceContextKey,
+    currentContextKey,
+    form.adults,
+    form.bookingType,
+    form.checkIn,
+    form.checkOut,
+    form.children,
+    form.totalPrice,
+    hasManualPriceOverride,
+    manualOverrideContextKey,
+    onChange,
+    roomMeta,
+    selectedExtras,
+  ]);
+
+  const handleConfirmRecalculation = useCallback(() => {
+    if (!pendingRecalc) {
+      return;
+    }
+    onChange('totalPrice', pendingRecalc.price as ManualBookingForm['totalPrice']);
+    setHasManualPriceOverride(false);
+    setAutoPriceContextKey(pendingRecalc.contextKey);
+    setManualOverrideContextKey(null);
+    setPendingRecalc(null);
+  }, [onChange, pendingRecalc]);
+
+  const handleKeepManualPrice = useCallback(() => {
+    if (!pendingRecalc) {
+      return;
+    }
+    setHasManualPriceOverride(true);
+    setManualOverrideContextKey(pendingRecalc.contextKey);
+    setPendingRecalc(null);
+  }, [pendingRecalc]);
+
+  const handleTotalPriceChange = useCallback((rawValue: string) => {
+    const sanitized = rawValue.replace(/[^0-9.,]/g, '').replace(',', '.');
+    const parts = sanitized.split('.');
+    const normalized = parts.length > 1
+      ? `${parts[0]}.${parts.slice(1).join('')}`
+      : parts[0];
+    const finalValue = rawValue === '' ? '' : normalized;
+    onChange('totalPrice', finalValue as ManualBookingForm['totalPrice']);
+    if (form.bookingType === 'room' && currentContextKey) {
+      setHasManualPriceOverride(true);
+      setManualOverrideContextKey(currentContextKey);
+      setAutoPriceContextKey(null);
+      setPendingRecalc(null);
+    } else if (form.bookingType !== 'room') {
+      setHasManualPriceOverride(true);
+    }
+  }, [currentContextKey, form.bookingType, onChange]);
 
   if (!isOpen) {
     return null;
@@ -340,12 +513,36 @@ export function ManualBookingModal({
                   min="0"
                   step="0.01"
                   value={form.totalPrice}
-                  onChange={event => onChange('totalPrice', event.target.value as ManualBookingForm['totalPrice'])}
+                  onChange={event => handleTotalPriceChange(event.target.value)}
                   placeholder="0.00"
                   className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
                 />
                 {errors?.totalPrice ? (
                   <p className="mt-1 text-xs text-rose-500">{errors.totalPrice}</p>
+                ) : null}
+                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  Auto-calculated from room pricing. You may override it if needed.
+                </p>
+                {pendingRecalc ? (
+                  <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                    <p>Recalculate price based on room pricing?</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleConfirmRecalculation}
+                        className="rounded-md bg-amber-500 px-3 py-1 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
+                      >
+                        Yes, recalculate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleKeepManualPrice}
+                        className="rounded-md border border-amber-400 px-3 py-1 text-xs font-semibold text-amber-600 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/40"
+                      >
+                        No, keep my price
+                      </button>
+                    </div>
+                  </div>
                 ) : null}
               </div>
 
@@ -367,68 +564,200 @@ export function ManualBookingModal({
                 ) : null}
               </div>
 
-              <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
-                  Payment method
-                </label>
-                <select
-                  value={form.paymentMethod}
-                  onChange={event => onChange('paymentMethod', event.target.value as ManualBookingForm['paymentMethod'])}
-                  className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
-                >
-                  <option value="dialogcart">DialogCart</option>
-                  <option value="cash">Cash</option>
-                  <option value="transfer/pos">Transfer/POS</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
-                  Status
-                </label>
-                <div className="flex gap-2">
-                  {(['completed', 'upcoming'] as const).map(statusOption => {
-                    const isActive = form.status === statusOption;
-                    return (
-                      <button
-                        key={statusOption}
-                        type="button"
-                        onClick={() => onChange('status', statusOption)}
-                        className={`flex-1 rounded-md border px-3 py-2 text-sm font-medium capitalize transition ${
-                          isActive
-                            ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 shadow-sm dark:border-emerald-400 dark:bg-emerald-500/20 dark:text-emerald-200'
-                            : 'border-gray-300 text-gray-600 hover:border-emerald-300 hover:text-emerald-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-emerald-400 dark:hover:text-emerald-300'
-                        }`}
-                      >
-                        {statusOption}
-                      </button>
-                    );
-                  })}
+              {form.bookingType === 'service' || !isHospitality ? (
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                    Status
+                  </label>
+                  <div className="flex gap-2">
+                    {(['completed', 'upcoming'] as const).map(statusOption => {
+                      const isActive = form.status === statusOption;
+                      return (
+                        <button
+                          key={statusOption}
+                          type="button"
+                          onClick={() => onChange('status', statusOption)}
+                          className={`flex-1 rounded-md border px-3 py-2 text-sm font-medium capitalize transition ${
+                            isActive
+                              ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 shadow-sm dark:border-emerald-400 dark:bg-emerald-500/20 dark:text-emerald-200'
+                              : 'border-gray-300 text-gray-600 hover:border-emerald-300 hover:text-emerald-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-emerald-400 dark:hover:text-emerald-300'
+                          }`}
+                        >
+                          {statusOption}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              ) : null}
             </div>
           </section>
 
-          <footer className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex items-center justify-center rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={onSubmit}
-              disabled={isSaving}
-              className="inline-flex items-center justify-center rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {isSaving ? 'Saving…' : 'Save manual booking'}
-            </button>
-          </footer>
+          {isHospitality && form.bookingType === 'room' ? (
+            <section className={SECTION_CLASSES}>
+              <header className="mb-4">
+                <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Guests</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Count guests to keep availability and pricing accurate.
+                </p>
+              </header>
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <GuestCounter
+                  label="Adults"
+                  value={form.adults}
+                  min={1}
+                  max={maxGuests ?? undefined}
+                  onChange={value => onChange('adults', value as ManualBookingForm['adults'])}
+                />
+                <GuestCounter
+                  label="Children"
+                  value={form.children}
+                  min={0}
+                  max={maxGuests != null ? Math.max(0, maxGuests - form.adults) : undefined}
+                  onChange={value => onChange('children', value as ManualBookingForm['children'])}
+                />
+              </div>
+              {errors?.adults ? (
+                <p className="mt-1 text-xs text-rose-500">{errors.adults}</p>
+              ) : null}
+              {errors?.children ? (
+                <p className="mt-1 text-xs text-rose-500">{errors.children}</p>
+              ) : null}
+            </section>
+          ) : null}
+
+          {isHospitality && form.bookingType === 'room' && extras.length > 0 ? (
+            <section className={SECTION_CLASSES}>
+              <header className="mb-4">
+                <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Extras</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Optional add-ons to personalise the stay.
+                </p>
+              </header>
+
+              <div className="space-y-4">
+                {extras.map(extra => {
+                  const isSelected = form.selectedExtras.some(item => item.extraId === String(extra.id));
+                  const quantity = form.selectedExtras.find(item => item.extraId === String(extra.id))?.quantity ?? 1;
+                  const chargeLabel = extra.chargeType === 'per_person'
+                    ? 'Per person'
+                    : extra.chargeType === 'one_time'
+                      ? 'One-time'
+                      : 'Per night';
+
+                  return (
+                    <div
+                      key={extra.id}
+                      className="rounded-lg border border-gray-200 bg-white px-3 py-3 shadow-sm dark:border-zinc-700 dark:bg-zinc-900"
+                    >
+                      <div className="flex items-start gap-3">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={event => {
+                            if (event.target.checked) {
+                              onChange(
+                                'selectedExtras',
+                                [
+                                  ...form.selectedExtras,
+                                  { extraId: String(extra.id), quantity: 1 },
+                                ] as ManualBookingForm['selectedExtras'],
+                              );
+                            } else {
+                              onChange(
+                                'selectedExtras',
+                                form.selectedExtras.filter(item => item.extraId !== String(extra.id)) as ManualBookingForm['selectedExtras'],
+                              );
+                            }
+                          }}
+                          className="mt-1 size-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+
+                        <div className="flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                              {extra.name}
+                            </span>
+                            <span className="text-xs text-gray-500 dark:text-gray-400">
+                              {formatCurrency(extra.price, currencyCode)} • {chargeLabel}
+                            </span>
+                          </div>
+                          {extra.description ? (
+                            <p className="text-xs text-gray-500 dark:text-gray-400">{extra.description}</p>
+                          ) : null}
+
+                          {isSelected && extra.allowQuantity ? (
+                            <QuantityStepper
+                              value={quantity}
+                              min={1}
+                              onChange={value => {
+                                onChange(
+                                  'selectedExtras',
+                                  form.selectedExtras.map(item =>
+                                    item.extraId === String(extra.id)
+                                      ? { ...item, quantity: value }
+                                      : item,
+                                  ) as ManualBookingForm['selectedExtras'],
+                                );
+                              }}
+                            />
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {isHospitality && form.bookingType === 'room' ? (
+            <section className={SECTION_CLASSES}>
+              <header className="mb-4">
+                <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Guest Identification</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Capture the guest’s primary identification number. Stored securely.
+                </p>
+              </header>
+
+              <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                ID Number (passport or national ID) <span className="text-xs text-gray-500">(sensitive)</span>
+              </label>
+              <input
+                type="text"
+                value={form.guestIdNumber ?? ''}
+                onChange={event => onChange('guestIdNumber', event.target.value as ManualBookingForm['guestIdNumber'])}
+                placeholder="Document number"
+                className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
+              />
+              {errors?.guestIdNumber ? (
+                <p className="mt-1 text-xs text-rose-500">{errors.guestIdNumber}</p>
+              ) : null}
+            </section>
+          ) : null}
+
+          {isHospitality ? (
+            <section className={SECTION_CLASSES}>
+              <header className="mb-2">
+                <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Notes</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Internal comments only. Do not store passport or ID numbers here.
+                </p>
+              </header>
+              <textarea
+                value={form.adminNotes ?? ''}
+                onChange={event => onChange('adminNotes', event.target.value as ManualBookingForm['adminNotes'])}
+                rows={4}
+                placeholder="Add arrival details, preferences, or reminders for the team."
+                className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
+              />
+            </section>
+          ) : null}
+
           </DrawerBody>
 
-          <DrawerFooter className="sticky bottom-0 flex flex-col-reverse gap-3 border-t border-gray-200 bg-white/90 px-6 py-5 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900/90">
+          <DrawerFooter className="sticky bottom-0 flex flex-col gap-3 border-t border-gray-200 bg-white/90 px-6 py-5 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900/90">
             <DrawerClose asChild>
               <button
                 type="button"
@@ -451,5 +780,121 @@ export function ManualBookingModal({
       </DrawerContent>
     </Drawer>
   );
+}
+
+type CounterProps = {
+  label: string;
+  value: number;
+  min: number;
+  max?: number | null;
+  onChange: (value: number) => void;
+};
+
+function GuestCounter({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: CounterProps) {
+  const decrease = () => {
+    const next = Math.max(min, value - 1);
+    onChange(next);
+  };
+  const increase = () => {
+    const limit = max != null ? max : Number.POSITIVE_INFINITY;
+    const next = Math.min(limit, value + 1);
+    onChange(next);
+  };
+  const disableDecrease = value <= min;
+  const disableIncrease = max != null && value >= max;
+
+  return (
+    <div className="space-y-2">
+      <label className="block text-sm font-medium text-gray-700 dark:text-gray-200">{label}</label>
+      <div className="inline-flex items-center gap-3 rounded-md border border-gray-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900">
+        <button
+          type="button"
+          onClick={decrease}
+          disabled={disableDecrease}
+          className="size-7 rounded-full border border-gray-300 text-sm font-semibold text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-600 dark:text-gray-200 dark:hover:bg-zinc-800"
+        >
+          −
+        </button>
+        <span className="min-w-[1.5rem] text-center text-sm font-semibold text-gray-900 dark:text-gray-100">
+          {value}
+        </span>
+        <button
+          type="button"
+          onClick={increase}
+          disabled={disableIncrease}
+          className="size-7 rounded-full border border-gray-300 text-sm font-semibold text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-600 dark:text-gray-200 dark:hover:bg-zinc-800"
+        >
+          +
+        </button>
+      </div>
+    </div>
+  );
+}
+
+type QuantityStepperProps = {
+  value: number;
+  min?: number;
+  max?: number | null;
+  onChange: (value: number) => void;
+};
+
+function QuantityStepper({ value, min = 1, max, onChange }: QuantityStepperProps) {
+  const decrease = () => {
+    const next = Math.max(min, value - 1);
+    onChange(next);
+  };
+  const increase = () => {
+    const limit = max != null ? max : Number.POSITIVE_INFINITY;
+    const next = Math.min(limit, value + 1);
+    onChange(next);
+  };
+  const disableDecrease = value <= min;
+  const disableIncrease = max != null && value >= max;
+
+  return (
+    <div className="inline-flex items-center gap-2 rounded-md border border-gray-200 bg-white px-2 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900">
+      <span className="text-muted-foreground">Qty</span>
+      <button
+        type="button"
+        onClick={decrease}
+        disabled={disableDecrease}
+        className="size-6 rounded-full border border-gray-300 text-xs font-semibold text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-600 dark:text-gray-200 dark:hover:bg-zinc-800"
+      >
+        −
+      </button>
+      <span className="min-w-[1.25rem] text-center font-semibold text-gray-900 dark:text-gray-100">{value}</span>
+      <button
+        type="button"
+        onClick={increase}
+        disabled={disableIncrease}
+        className="size-6 rounded-full border border-gray-300 text-xs font-semibold text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-600 dark:text-gray-200 dark:hover:bg-zinc-800"
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
+function calculateNights(checkIn: string, checkOut: string): number {
+  if (!checkIn || !checkOut) {
+    return 0;
+  }
+  const start = new Date(checkIn);
+  const end = new Date(checkOut);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return 0;
+  }
+  const diffMs = end.getTime() - start.getTime();
+  if (diffMs <= 0) {
+    return 0;
+  }
+  const nights = diffMs / (1000 * 60 * 60 * 24);
+  return Math.max(0, Math.ceil(nights));
 }
 

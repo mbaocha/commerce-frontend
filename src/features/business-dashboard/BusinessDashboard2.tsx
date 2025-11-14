@@ -1,9 +1,21 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
-import { getDashboardData, getLatestPayments, getPaymentStatistics, getReportsData } from '@/app/actions/dashboard';
+import {
+  checkInBooking,
+  checkOutBooking,
+  createManualBooking,
+  getDashboardData,
+  getLatestPayments,
+  getPaymentStatistics,
+  getReportsData,
+  searchCustomersAction,
+  type SearchCustomersResult,
+} from '@/app/actions/dashboard';
+import { loadRoomTypes } from '@/app/actions/room-types';
+import { loadRoomExtras } from '@/app/actions/room-extras';
 import MainLayout from '@/components/layout/MainLayout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,10 +32,11 @@ import {
 } from '@/components/ui/drawer';
 
 import type {
-  Appointment,
   ManualBookingAvailability,
   ManualBookingForm,
+  ManualBookingStatus,
   ManualBookingType,
+  ManualBookingExtraDisplay,
   ReportsFilter,
   ReportsPeriod,
   SettingsTab,
@@ -33,7 +46,6 @@ import ReportsSection from './components/ReportsSection';
 import SettingsPanel from './components/SettingsPanel';
 import { ManualBookingButton } from './components/ManualBookingButton';
 import { ManualBookingModal } from './components/ManualBookingModal';
-
 type ExtractData<T> = T extends { data?: infer D } ? NonNullable<D> : never;
 
 type DashboardDataPayload = ExtractData<Awaited<ReturnType<typeof getDashboardData>>>;
@@ -54,8 +66,27 @@ type LatestPayment = {
   amount: number;
 };
 
+type RoomPricingMeta = {
+  id?: number;
+  pricePerNight: number;
+  currency?: string | null;
+  maxGuests?: number | null;
+};
+
+type RoomExtraOption = {
+  id: number;
+  name: string;
+  description?: string;
+  price: number;
+  chargeType: 'per_night' | 'per_person' | 'one_time';
+  appliesToAll: boolean;
+  applicableRooms: number[];
+  isActive: boolean;
+  meta: Record<string, unknown>;
+};
+
 type SchedulerFilter = 'today' | 'upcoming' | 'completed' | 'cancelled';
-type SchedulerBookingStatus = 'upcoming' | 'completed' | 'cancelled' | 'no-show';
+type SchedulerBookingStatus = 'upcoming' | 'checked_in' | 'completed' | 'cancelled' | 'no-show';
 type DrawerStatusFilter = 'all' | 'upcoming' | 'completed' | 'cancelled';
 
 type SchedulerBooking = {
@@ -67,17 +98,38 @@ type SchedulerBooking = {
   timeLabel: string;
   groupKey: string;
   status: SchedulerBookingStatus;
+  bookingType: ManualBookingType;
   customerName: string;
   serviceName: string;
   staffName: string | null;
   paidAmount: number;
   totalAmount: number;
   balanceDue: number;
+  source?: string | null;
   roomLabel?: string | null;
   checkInDate?: Date | null;
   checkOutDate?: Date | null;
+  checkInAt?: Date | null;
+  checkOutAt?: Date | null;
+  adults?: number | null;
+  children?: number | null;
+  guestNotes?: string | null;
+  idVerified?: boolean | null;
+  damageFees?: number | null;
+  damageDescription?: string | null;
+  finalNotes?: string | null;
+  extras?: Array<{
+    id?: string | number;
+    name: string;
+    quantity: number;
+    chargeType: 'per_night' | 'per_person' | 'one_time';
+    price: number;
+  }>;
   cancellationReason?: string | null;
   cancellationType?: string | null;
+  bookingReference?: string | null;
+  customerEmail?: string | null;
+  customerPhone?: string | null;
 };
 
 type BookingGroup = {
@@ -119,6 +171,57 @@ const parseNumber = (value: number | string | null | undefined): number => {
     return Number.isFinite(parsed) ? parsed : 0;
   }
   return 0;
+};
+
+const ensureDate = (value: Date | string | null | undefined): Date => {
+  if (!value) {
+    return new Date(0);
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return new Date(0);
+  }
+  return date;
+};
+
+const toStartOfDay = (date: Date): Date => {
+  const result = new Date(date);
+  result.setHours(0, 0, 0, 0);
+  return result;
+};
+
+const normalizeDateInput = (value: string): Date | null => {
+  if (!value) {
+    return null;
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return toStartOfDay(parsed);
+};
+
+const deriveHospitalityStatus = (_checkIn: string, _checkOut: string): ManualBookingStatus => {
+  // For new manual bookings, always start as 'upcoming'
+  // Status will be changed to 'checked_in' when the guest is manually checked in
+  // Status will be changed to 'completed' when the guest is manually checked out
+  return 'upcoming';
+};
+
+const calculateNights = (checkIn: string, checkOut: string): number => {
+  if (!checkIn || !checkOut) {
+    return 0;
+  }
+  const start = new Date(checkIn);
+  const end = new Date(checkOut);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return 0;
+  }
+  const diffMs = end.getTime() - start.getTime();
+  if (diffMs <= 0) {
+    return 0;
+  }
+  return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
 };
 
 const formatCurrency = (
@@ -188,6 +291,12 @@ const getStatusBadge = (status: string) => {
     return {
       label: 'Completed',
       className: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300',
+    };
+  }
+  if (normalized === 'checked_in' || normalized === 'checked-in') {
+    return {
+      label: 'Checked In',
+      className: 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300',
     };
   }
   if (normalized === 'no-show') {
@@ -345,32 +454,28 @@ const createInitialManualBookingForm = (type: ManualBookingType): ManualBookingF
     checkOut: formatDateInput(tomorrow),
     totalPrice: '',
     amountPaid: '',
-    paymentMethod: 'dialogcart',
-    status: 'completed',
+    status: 'upcoming',
+    paymentSource: 'offline',
+    guestIdNumber: '',
+    adminNotes: '',
+    adults: 1,
+    children: 0,
+    selectedExtras: [],
   };
 };
 
-function DashboardMain({
-  loading,
-  error,
-  dashboardData,
-  paymentStats,
-  reportsData,
-  reportsLoading,
-  latestPayments,
-  onOpenManualBooking,
-  isHospitality,
-}: {
+function DashboardMain(props: {
   loading: boolean;
   error: string | null;
   dashboardData: DashboardDataPayload | null;
   paymentStats: PaymentStatsPayload | null;
-  reportsData: ReportsDataPayload | null;
-  reportsLoading: boolean;
-  latestPayments: LatestPayment[];
-  onOpenManualBooking?: () => void;
-  isHospitality: boolean;
 }) {
+  const {
+    loading,
+    error,
+    dashboardData,
+    paymentStats,
+  } = props;
   const cards = useMemo<DashboardCard[]>(() => {
     const stats = dashboardData?.stats;
     const payments = paymentStats;
@@ -797,6 +902,8 @@ function DashboardRightPanel({
   reportsData,
   latestPayments,
   onOpenManualBooking,
+  onOpenCheckIn,
+  onOpenCheckOut,
 }: {
   loading: boolean;
   error: string | null;
@@ -804,15 +911,11 @@ function DashboardRightPanel({
   paymentStats: PaymentStatsPayload | null;
   reportsData: ReportsDataPayload | null;
   latestPayments: LatestPayment[];
-  onOpenManualBooking?: () => void;
+  onOpenManualBooking?: (customer?: SearchCustomersResult) => void;
+  onOpenCheckIn?: (booking: SchedulerBooking) => void;
+  onOpenCheckOut?: (booking: SchedulerBooking) => void;
 }) {
-  const toDate = useCallback((value: Date | string | null | undefined): Date => {
-    if (!value) {
-      return new Date(0);
-    }
-    const date = value instanceof Date ? value : new Date(value);
-    return Number.isNaN(date.getTime()) ? new Date(0) : date;
-  }, []);
+  const toDate = useCallback((value: Date | string | null | undefined): Date => ensureDate(value), []);
 
   const resolveDrawerStatus = (filter: SchedulerFilter): DrawerStatusFilter => {
     if (filter === 'upcoming' || filter === 'completed') {
@@ -829,9 +932,18 @@ function DashboardRightPanel({
   const [drawerSearch, setDrawerSearch] = useState('');
   const [drawerStatusFilter, setDrawerStatusFilter] = useState<DrawerStatusFilter>('all');
   const [drawerPage, setDrawerPage] = useState(1);
+  const [selectedBookingId, setSelectedBookingId] = useState<number | null>(null);
+  const [drawerMode, setDrawerMode] = useState<'single' | 'full'>('full');
+  const drawerLoadMoreRef = React.useRef<HTMLDivElement>(null);
+  
+  // Customer search state
+  const [customerSearchResults, setCustomerSearchResults] = useState<SearchCustomersResult[]>([]);
+  const [customerSearchLoading, setCustomerSearchLoading] = useState(false);
+  const customerSearchDebounceTimerRef = React.useRef<NodeJS.Timeout | null>(null);
+  const [selectedCustomerForFilter, setSelectedCustomerForFilter] = useState<SearchCustomersResult | null>(null);
 
-  const PREVIEW_LIMIT = 6;
-  const DRAWER_PAGE_SIZE = 12;
+  const PREVIEW_LIMIT = 10;
+  const DRAWER_PAGE_SIZE = 20;
 
   const schedulerBookings = useMemo(() => {
     if (!dashboardData) {
@@ -840,7 +952,7 @@ function DashboardRightPanel({
 
     const mapBooking = (
       booking: DashboardBooking | null | undefined,
-      status: SchedulerBookingStatus,
+      fallbackStatus: SchedulerBookingStatus,
     ): SchedulerBooking | null => {
       if (!booking) {
         return null;
@@ -864,12 +976,32 @@ function DashboardRightPanel({
       const paidAmount = parseNumber(booking.paidAmount);
       const balanceSource = booking.balanceDue ?? totalAmount - paidAmount;
       const balanceDue = Math.max(0, parseNumber(balanceSource));
+
       const manualDetails = (booking as any)?.manualDetails as {
         roomType?: string;
         checkIn?: string | Date;
         checkOut?: string | Date;
+        checkInAt?: string | Date;
+        checkOutAt?: string | Date;
+        adults?: number;
+        children?: number;
+        guestNotes?: string;
+        idVerified?: boolean;
+        extras?: Array<{
+          extraId?: string | number;
+          name?: string;
+          quantity?: number;
+          chargeType?: 'per_night' | 'per_person' | 'one_time';
+          price?: number;
+        }>;
+        source?: string;
       } | undefined;
-      const bookingType = (booking as any)?.bookingType as ManualBookingType | undefined;
+
+      const bookingType = (booking.bookingType ?? manualDetails?.source ?? 'service') as ManualBookingType;
+      const meta = (booking.meta ?? {}) as Record<string, any>;
+      const metaCheckIn = typeof meta.checkIn === 'object' && meta.checkIn !== null ? meta.checkIn as Record<string, any> : null;
+      const metaCheckOut = typeof meta.checkOut === 'object' && meta.checkOut !== null ? meta.checkOut as Record<string, any> : null;
+
       const resolveRoomLabel = () => {
         const manualRoom = manualDetails?.roomType?.trim();
         if (manualRoom) {
@@ -891,11 +1023,74 @@ function DashboardRightPanel({
         return Number.isNaN(date.getTime()) ? null : date;
       };
       const roomLabel = resolveRoomLabel();
-      const checkInDate = tryParseDate(manualDetails?.checkIn ?? (booking as any)?.checkIn ?? null);
-      const checkOutDate = tryParseDate(manualDetails?.checkOut ?? (booking as any)?.checkOut ?? null);
+      const scheduledCheckIn = manualDetails?.checkIn ?? meta.reservedCheckIn ?? null;
+      const scheduledCheckOut = manualDetails?.checkOut ?? meta.reservedCheckOut ?? null;
+      const checkInDate = tryParseDate(scheduledCheckIn);
+      const checkOutDate = tryParseDate(scheduledCheckOut);
+      const actualCheckIn = booking.checkInAt ?? manualDetails?.checkInAt ?? metaCheckIn?.timestamp ?? null;
+      const actualCheckOut = booking.checkOutAt ?? manualDetails?.checkOutAt ?? metaCheckOut?.timestamp ?? null;
+      const bookingReference = ((booking as any)?.bookingCode ?? (booking as any)?.reference ?? null)
+        ?? (typeof (booking as any)?.meta === 'object' && (booking as any)?.meta?.booking_code
+          ? String((booking as any)?.meta.booking_code)
+          : null);
+
+      const normalizedStatus = typeof booking.status === 'string'
+        ? booking.status.toLowerCase().replace(/-+/g, '_')
+        : '';
+      let resolvedStatus: SchedulerBookingStatus = fallbackStatus;
+      if (normalizedStatus === 'checked_in') {
+        resolvedStatus = 'checked_in';
+      } else if (normalizedStatus === 'completed') {
+        resolvedStatus = 'completed';
+      } else if (normalizedStatus === 'cancelled' || normalizedStatus === 'canceled') {
+        resolvedStatus = 'cancelled';
+      } else if (normalizedStatus === 'no_show') {
+        resolvedStatus = 'no-show';
+      } else if (normalizedStatus === 'pending' || normalizedStatus === 'confirmed') {
+        resolvedStatus = 'upcoming';
+      }
+
+      const adults = typeof booking.adults === 'number'
+        ? booking.adults
+        : typeof manualDetails?.adults === 'number'
+          ? manualDetails.adults
+          : typeof metaCheckIn?.adults === 'number'
+            ? metaCheckIn.adults as number
+            : null;
+      const children = typeof booking.children === 'number'
+        ? booking.children
+        : typeof manualDetails?.children === 'number'
+          ? manualDetails.children
+          : typeof metaCheckIn?.children === 'number'
+            ? metaCheckIn.children as number
+            : null;
+      const guestNotes = (metaCheckIn?.guestNotes as string) ?? manualDetails?.guestNotes ?? booking.guestNotes ?? null;
+      const idVerified = typeof booking.idVerified === 'boolean'
+        ? booking.idVerified
+        : typeof manualDetails?.idVerified === 'boolean'
+          ? manualDetails.idVerified
+          : typeof metaCheckIn?.idVerified === 'boolean'
+            ? metaCheckIn.idVerified as boolean
+            : null;
+
+      const manualExtras = Array.isArray(manualDetails?.extras) ? manualDetails.extras : [];
+      const metaExtras = Array.isArray(meta.extras) ? meta.extras : [];
+      const extrasSource = manualExtras.length > 0 ? manualExtras : metaExtras;
+      const extras = extrasSource.map(extra => ({
+        id: extra?.extraId ?? extra?.id ?? null,
+        name: extra?.name ?? 'Extra',
+        quantity: Number.isFinite(extra?.quantity) ? Math.max(1, Number(extra.quantity)) : 1,
+        chargeType: (extra?.chargeType ?? 'one_time') as 'per_night' | 'per_person' | 'one_time',
+        price: Number.isFinite(extra?.price) ? Number(extra.price) : 0,
+      }));
+
+      const damageFees = parseNumber(booking.damageFees);
+      const damageDescription = booking.damageDescription ?? (metaCheckOut?.damageDescription as string ?? null);
+      const finalNotes = booking.finalNotes ?? (metaCheckOut?.finalNotes as string ?? null);
+      const source = (manualDetails?.source ?? (booking as any)?.source ?? (typeof meta.source === 'string' ? meta.source : null)) as string | null;
 
       return {
-        id: `${status}-${booking.id}`,
+        id: `${resolvedStatus}-${booking.id}`,
         bookingId: booking.id,
         start: safeStart,
         dateKey,
@@ -908,16 +1103,31 @@ function DashboardRightPanel({
           safeStart.getHours(),
           safeStart.getMinutes(),
         ].join('-'),
-        status,
+        status: resolvedStatus,
+        bookingType,
         customerName: booking.customer?.name ?? 'Unknown',
         serviceName: booking.service?.name ?? 'Unknown',
         staffName: booking.staff?.name ?? null,
         paidAmount,
         totalAmount,
         balanceDue,
+        source,
         roomLabel,
         checkInDate,
         checkOutDate,
+        checkInAt: tryParseDate(actualCheckIn),
+        checkOutAt: tryParseDate(actualCheckOut),
+        adults,
+        children,
+        guestNotes,
+        idVerified,
+        damageFees: Number.isFinite(damageFees) && damageFees > 0 ? damageFees : null,
+        damageDescription,
+        finalNotes,
+        extras,
+        bookingReference,
+        customerEmail: booking.customer?.email ?? null,
+        customerPhone: booking.customer?.phone ?? null,
       };
     };
 
@@ -1051,7 +1261,12 @@ function DashboardRightPanel({
         const stayEnd =
           getEndOfDay(checkOutDate)?.getTime() ?? stayStart + MS_IN_DAY;
         const nowTime = now.getTime();
+        // Include bookings where we're currently within the stay period OR where check-in is in the future
         if (nowTime >= stayStart && nowTime < stayEnd) {
+          buckets.upcoming.push(booking);
+          counts.upcoming += 1;
+        } else if (stayStart > nowTime) {
+          // Future booking - check-in date is after now
           buckets.upcoming.push(booking);
           counts.upcoming += 1;
         }
@@ -1076,7 +1291,7 @@ function DashboardRightPanel({
     };
 
     for (const booking of schedulerBookings) {
-      if (booking.status === 'upcoming') {
+      if (booking.status === 'upcoming' || booking.status === 'checked_in') {
         counts.upcoming += 1;
         counts.today += 1;
       } else if (booking.status === 'completed') {
@@ -1102,7 +1317,7 @@ function DashboardRightPanel({
     };
 
     for (const booking of schedulerBookings) {
-      if (booking.status === 'upcoming') {
+      if (booking.status === 'upcoming' || booking.status === 'checked_in') {
         counts.upcoming += 1;
       } else if (booking.status === 'completed') {
         counts.completed += 1;
@@ -1138,11 +1353,11 @@ function DashboardRightPanel({
     }
     if (schedulerFilter === 'today') {
       return schedulerBookings.filter(
-        booking => booking.status === 'upcoming' || booking.status === 'completed',
+        booking => booking.status === 'upcoming' || booking.status === 'checked_in' || booking.status === 'completed',
       );
     }
     if (schedulerFilter === 'upcoming') {
-      return schedulerBookings.filter(booking => booking.status === 'upcoming');
+      return schedulerBookings.filter(booking => booking.status === 'upcoming' || booking.status === 'checked_in');
     }
     if (schedulerFilter === 'completed') {
       return schedulerBookings.filter(booking => booking.status === 'completed');
@@ -1179,8 +1394,29 @@ function DashboardRightPanel({
   }, [schedulerBookings]);
 
   const drawerFilteredBookings = useMemo(() => {
-    const normalizedSearch = drawerSearch.trim().toLowerCase();
+    // If in single mode with selected booking, show only that booking
+    if (drawerMode === 'single' && selectedBookingId !== null) {
+      const selectedBooking = schedulerBookings.find(b => b.bookingId === selectedBookingId);
+      return selectedBooking ? [selectedBooking] : [];
+    }
+
+    // Otherwise, apply normal filtering
+    const rawSearch = drawerSearch.trim();
+    const normalizedSearch = rawSearch.toLowerCase();
+    const numericSearch = rawSearch.replace(/\D/g, '');
+
     return schedulerBookings.filter(booking => {
+      // Filter by selected customer if one is selected
+      if (selectedCustomerForFilter) {
+        const customerMatches = 
+          booking.customerName.toLowerCase() === selectedCustomerForFilter.name.toLowerCase()
+          || (selectedCustomerForFilter.email && booking.customerEmail?.toLowerCase() === selectedCustomerForFilter.email.toLowerCase())
+          || (selectedCustomerForFilter.phone && booking.customerPhone?.replace(/\D/g, '') === selectedCustomerForFilter.phone.replace(/\D/g, ''));
+        if (!customerMatches) {
+          return false;
+        }
+      }
+
       if (drawerStatusFilter !== 'all') {
         if (drawerStatusFilter === 'upcoming' && booking.status !== 'upcoming') {
           return false;
@@ -1197,21 +1433,96 @@ function DashboardRightPanel({
         }
       }
 
-      if (normalizedSearch) {
-        const haystack = `${booking.customerName} ${booking.serviceName} ${booking.staffName ?? ''}`.toLowerCase();
-        if (!haystack.includes(normalizedSearch)) {
-          return false;
-        }
+      if (!normalizedSearch) {
+        return true;
       }
 
-      return true;
-    });
-  }, [drawerSearch, drawerStatusFilter, schedulerBookings]);
+      const bookingIdMatch = rawSearch && booking.bookingId.toString() === rawSearch;
+      const referenceMatch = booking.bookingReference
+        ? booking.bookingReference.toLowerCase() === normalizedSearch
+        : false;
 
-  const drawerVisibleBookings = useMemo(
-    () => drawerFilteredBookings.slice(0, drawerPage * DRAWER_PAGE_SIZE),
-    [drawerFilteredBookings, drawerPage],
-  );
+      const textFields = [
+        booking.customerName,
+        booking.serviceName,
+        booking.staffName ?? '',
+        booking.roomLabel ?? '',
+        booking.customerEmail ?? '',
+      ];
+      const textMatch = textFields.some(field => field.toLowerCase().includes(normalizedSearch));
+
+      const phoneDigits = booking.customerPhone ? booking.customerPhone.replace(/\D/g, '') : '';
+      const phoneMatch = numericSearch ? phoneDigits.includes(numericSearch) : false;
+
+      return bookingIdMatch || referenceMatch || textMatch || phoneMatch;
+    });
+  }, [drawerSearch, drawerStatusFilter, schedulerBookings, drawerMode, selectedBookingId, selectedCustomerForFilter]);
+
+  const drawerVisibleBookings = useMemo(() => {
+    // In single mode, show all filtered bookings (should be just one)
+    if (drawerMode === 'single') {
+      return drawerFilteredBookings;
+    }
+    // In full mode, apply pagination
+    return drawerFilteredBookings.slice(0, drawerPage * DRAWER_PAGE_SIZE);
+  }, [drawerFilteredBookings, drawerPage, drawerMode]);
+
+  // Customer search handler with debouncing - runs automatically when searching
+  useEffect(() => {
+    const query = drawerSearch.trim();
+    
+    // Clear existing timer
+    if (customerSearchDebounceTimerRef.current) {
+      clearTimeout(customerSearchDebounceTimerRef.current);
+    }
+
+    if (!query || query.length < 2) {
+      setCustomerSearchResults([]);
+      setCustomerSearchLoading(false);
+      return;
+    }
+
+    setCustomerSearchLoading(true);
+    
+    const timer = setTimeout(async () => {
+      try {
+        const result = await searchCustomersAction({ query, limit: 5 }); // Limit to 5 for inline display
+        if (result.success) {
+          setCustomerSearchResults(result.data);
+        } else {
+          setCustomerSearchResults([]);
+        }
+      } catch (error) {
+        console.error('Error searching customers:', error);
+        setCustomerSearchResults([]);
+      } finally {
+        setCustomerSearchLoading(false);
+      }
+    }, 300); // 300ms debounce
+
+    customerSearchDebounceTimerRef.current = timer;
+
+    return () => {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    };
+  }, [drawerSearch]);
+
+  // Handler to view customer's bookings
+  const handleViewCustomerBookings = useCallback((customer: SearchCustomersResult) => {
+    setSelectedCustomerForFilter(customer);
+    // Set search to customer name to filter bookings
+    setDrawerSearch(customer.name);
+  }, []);
+
+  // Handler to create booking for customer
+  const handleCreateBookingForCustomer = useCallback((customer: SearchCustomersResult) => {
+    if (onOpenManualBooking) {
+      setIsDrawerOpen(false);
+      onOpenManualBooking(customer);
+    }
+  }, [onOpenManualBooking]);
 
   const buildDrawerCollections = useCallback(
     (bookings: SchedulerBooking[]): DrawerCollection[] => {
@@ -1314,10 +1625,6 @@ function DashboardRightPanel({
     () => buildDrawerCollections(drawerVisibleBookings),
     [buildDrawerCollections, drawerVisibleBookings],
   );
-  const previewCollections = useMemo(
-    () => (isHospitality ? buildDrawerCollections(previewBookings) : []),
-    [buildDrawerCollections, isHospitality, previewBookings],
-  );
   const hasMoreDrawerBookings = drawerVisibleBookings.length < drawerFilteredBookings.length;
 
   useEffect(() => {
@@ -1335,11 +1642,56 @@ function DashboardRightPanel({
     };
   }, [isDrawerOpen]);
 
-  const handleOpenDrawer = useCallback(() => {
+  // Infinite scroll for drawer
+  useEffect(() => {
+    if (!isDrawerOpen || !hasMoreDrawerBookings) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries[0]?.isIntersecting) {
+          setDrawerPage(prev => prev + 1);
+        }
+      },
+      { threshold: 0.1 },
+    );
+    const currentRef = drawerLoadMoreRef.current;
+    if (currentRef) {
+      observer.observe(currentRef);
+    }
+    return () => {
+      if (currentRef) {
+        observer.unobserve(currentRef);
+      }
+    };
+  }, [isDrawerOpen, hasMoreDrawerBookings]);
+
+  const handleOpenDrawer = useCallback((bookingId?: number) => {
+    if (bookingId !== undefined) {
+      // Opening with a specific booking - show single booking mode
+      setSelectedBookingId(bookingId);
+      setDrawerMode('single');
+      setDrawerSearch('');
+      setDrawerPage(1);
+      setDrawerStatusFilter('all');
+    } else {
+      // Opening without booking ID - show full list
+      setSelectedBookingId(null);
+      setDrawerMode('full');
     setDrawerStatusFilter(resolveDrawerStatus(schedulerFilter));
     setDrawerSearch('');
     setDrawerPage(1);
+    }
     setIsDrawerOpen(true);
+  }, [schedulerFilter]);
+
+  const handleResetDrawer = useCallback(() => {
+    // Reset to full list mode
+    setSelectedBookingId(null);
+    setDrawerMode('full');
+    setDrawerStatusFilter(resolveDrawerStatus(schedulerFilter));
+    setDrawerSearch('');
+    setDrawerPage(1);
   }, [schedulerFilter]);
 
   const closeDrawer = useCallback(() => {
@@ -1347,6 +1699,8 @@ function DashboardRightPanel({
     setDrawerSearch('');
     setDrawerPage(1);
     setDrawerStatusFilter(resolveDrawerStatus(schedulerFilter));
+    setSelectedBookingId(null);
+    setDrawerMode('full');
   }, [schedulerFilter]);
 
   const handleDrawerOpenChange = useCallback((open: boolean) => {
@@ -1452,9 +1806,31 @@ function DashboardRightPanel({
             {cancellationCopy}
           </p>
         ) : null}
+        {isHospitality && booking.bookingType === 'room' ? (
+          <div className="mt-4 flex flex-wrap gap-2">
+            {booking.status === 'upcoming' ? (
+              <button
+                type="button"
+                onClick={() => onOpenCheckIn?.(booking)}
+                className="flex items-center gap-2 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-sky-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+              >
+                Check In
+              </button>
+            ) : null}
+            {booking.status === 'checked_in' ? (
+              <button
+                type="button"
+                onClick={() => onOpenCheckOut?.(booking)}
+                className="flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                Check Out
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     );
-  }, [isHospitality]);
+  }, [isHospitality, onOpenCheckIn, onOpenCheckOut]);
 
   const emptyState = useMemo(() => {
     if (isHospitality) {
@@ -1483,7 +1859,7 @@ function DashboardRightPanel({
         description: copy.description,
         action:
           showReservationAction && onOpenManualBooking
-            ? { label: 'Create reservation', onClick: onOpenManualBooking }
+            ? { label: 'Create reservation', onClick: () => onOpenManualBooking() }
             : null,
       };
     }
@@ -1493,7 +1869,7 @@ function DashboardRightPanel({
         title: 'No appointments on the books',
         description: 'Create a manual booking to fill today’s schedule.',
         action: onOpenManualBooking
-          ? { label: 'Create booking', onClick: onOpenManualBooking }
+          ? { label: 'Create booking', onClick: () => onOpenManualBooking() }
           : null,
       };
     }
@@ -1502,7 +1878,7 @@ function DashboardRightPanel({
         title: 'No upcoming bookings yet',
         description: 'Stay ready by adding a manual booking.',
         action: onOpenManualBooking
-          ? { label: 'Add booking', onClick: onOpenManualBooking }
+          ? { label: 'Add booking', onClick: () => onOpenManualBooking() }
           : null,
       };
     }
@@ -1511,7 +1887,7 @@ function DashboardRightPanel({
         title: 'No completed visits yet',
         description: 'Mark bookings as done once service is delivered.',
         action: schedulerBookings.length
-          ? { label: 'View all bookings', onClick: handleOpenDrawer }
+          ? { label: 'View all bookings', onClick: () => handleOpenDrawer() }
           : null,
       };
     }
@@ -1519,7 +1895,7 @@ function DashboardRightPanel({
       title: 'No cancellations logged',
       description: 'All clear — open the schedule to monitor bookings.',
       action: schedulerBookings.length
-        ? { label: 'Open full schedule', onClick: handleOpenDrawer }
+          ? { label: 'Open full schedule', onClick: () => handleOpenDrawer() }
         : null,
     };
   }, [handleOpenDrawer, isHospitality, onOpenManualBooking, schedulerBookings.length, schedulerFilter]);
@@ -1605,7 +1981,7 @@ function DashboardRightPanel({
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={handleOpenDrawer}
+                  onClick={() => handleOpenDrawer()}
                 >
                   View all
                 </Button>
@@ -1646,57 +2022,68 @@ function DashboardRightPanel({
             <LoadingState rows={3} />
           ) : hasSchedulerContent ? (
             <>
-              <div className={isHospitality ? 'space-y-5' : 'space-y-4'}>
-                {isHospitality
-                  ? previewCollections.map(collection => {
-                      const bookingCount = collection.groups.reduce(
-                        (sum, group) => sum + group.items.length,
-                        0,
-                      );
+              {isHospitality ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-gray-200 text-xs uppercase text-gray-500 dark:border-zinc-800">
+                        <th className="py-2 text-left">Guest name</th>
+                        <th className="py-2 text-left">Room type</th>
+                        <th className="py-2 text-left">Status</th>
+                        <th className="py-2 text-left">Check-in date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
+                      {previewBookings.map(booking => {
+                        const badge = getStatusBadge(booking.status);
+                        const roomLabel = (booking.roomLabel ?? booking.serviceName ?? 'Reservation') || 'Reservation';
+                        const checkInDate = booking.checkInDate ?? booking.start;
+                        const formatDate = (date: Date) => date.toLocaleDateString('en-US', {
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        });
                       return (
-                        <div
-                          key={collection.key}
-                          className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
-                        >
-                          <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between">
-                            <div>
-                              <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                                {collection.heading}
-                              </h4>
-                              {collection.subheading ? (
-                                <p className="text-xs text-gray-500 dark:text-gray-400">
-                                  {collection.subheading}
-                                </p>
-                              ) : null}
-                            </div>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">
-                              {bookingCount}
-                              {' '}
-                              reservation
-                              {bookingCount === 1 ? '' : 's'}
-                            </span>
-                          </div>
-                          <div className="mt-3 space-y-4">
-                            {collection.groups.map(group => (
-                              <div
-                                key={group.key}
-                                className="flex flex-col gap-3 sm:flex-row sm:items-start"
+                          <tr
+                            key={booking.id}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              handleOpenDrawer(booking.bookingId);
+                            }}
+                            onKeyDown={event => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                handleOpenDrawer(booking.bookingId);
+                              }
+                            }}
+                            className="cursor-pointer transition-colors duration-200 hover:bg-gray-50 focus-visible:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:hover:bg-zinc-800/60 dark:focus-visible:bg-zinc-800/60 dark:focus-visible:ring-offset-zinc-900"
+                          >
+                            <td className="py-3 font-medium text-gray-900 dark:text-gray-100">
+                              {booking.customerName}
+                            </td>
+                            <td className="py-3 text-gray-600 dark:text-gray-300">
+                              {roomLabel}
+                            </td>
+                            <td className="py-3">
+                              <span
+                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
                               >
-                                <div className="sm:w-32">
-                                  <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
-                                    {group.timeLabel}
+                                {badge.label}
                                   </span>
-                                </div>
-                                <div className="flex-1 space-y-3">
-                                  {group.items.map(item => renderBookingCard(item))}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })
-                  : previewGroups.map(group => (
+                            </td>
+                            <td className="py-3 text-gray-600 dark:text-gray-300">
+                              {formatDate(checkInDate)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {previewGroups.map(group => (
                       <div
                         key={group.key}
                         className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
@@ -1714,6 +2101,7 @@ function DashboardRightPanel({
                       </div>
                     ))}
               </div>
+              )}
 
               {hiddenCount > 0 ? (
                 <div className="mt-4 rounded-md bg-indigo-50/60 p-3 text-xs text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300">
@@ -1729,7 +2117,7 @@ function DashboardRightPanel({
                     variant="link"
                     size="sm"
                     className="ml-1 px-0 align-middle"
-                    onClick={handleOpenDrawer}
+                    onClick={() => handleOpenDrawer()}
                   >
                     View all
                   </Button>
@@ -1813,13 +2201,28 @@ function DashboardRightPanel({
         <DrawerContent className="bg-gradient-to-br from-white via-white to-slate-50 dark:from-zinc-950 dark:via-zinc-900 dark:to-zinc-950">
           <div className="flex h-full flex-col overflow-hidden">
             <DrawerHeader className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-gray-200 bg-white/90 px-6 py-5 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/90">
+              <div className="flex-1">
+                <div className="flex items-center justify-between gap-4">
               <div>
                 <DrawerTitle className="text-xl font-semibold text-gray-900 dark:text-gray-100">
                   {drawerTitle}
                 </DrawerTitle>
                 <DrawerDescription className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                  Search by customer, service, or staff. Filter by status to focus your queue.
+                      {drawerMode === 'single'
+                        ? 'Viewing a single reservation. Click "Show all reservations" to see the full list.'
+                        : 'Search by customer, service, or staff. Filter by status to focus your queue.'}
                 </DrawerDescription>
+                  </div>
+                  {drawerMode === 'single' && (
+                    <button
+                      type="button"
+                      onClick={handleResetDrawer}
+                      className="text-sm font-medium text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 rounded"
+                    >
+                      Show all reservations
+                    </button>
+                  )}
+                </div>
               </div>
               <DrawerClose asChild>
                 <Button
@@ -1834,81 +2237,246 @@ function DashboardRightPanel({
 
             <DrawerBody className="flex-1 overflow-y-auto px-6 py-6">
               <div className="space-y-6">
-                <div className="grid gap-4 sm:grid-cols-[minmax(0,1.4fr),minmax(0,0.8fr)]">
-                  <div>
-                    <Label htmlFor="scheduler-search" className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                      Search
-                    </Label>
-                    <Input
-                      id="scheduler-search"
-                      value={drawerSearch}
-                      onChange={event => setDrawerSearch(event.target.value)}
-                      placeholder="Find by customer, service, or staff"
-                      className="mt-2"
-                    />
-                  </div>
-                  <div>
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                      Status
-                    </span>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {DRAWER_STATUS_OPTIONS.map(option => {
-                        const isActive = drawerStatusFilter === option.value;
-                        const count = drawerCounts[option.value];
-                        return (
-                          <button
-                            key={option.value}
-                            type="button"
-                            onClick={() => setDrawerStatusFilter(option.value)}
-                            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
-                              isActive
-                                ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
-                                : 'border-gray-300 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
-                            }`}
-                          >
-                            <span>{option.label}</span>
-                            <span
-                              className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
+                {drawerMode === 'full' && (
+                <div className="space-y-4">
+                  <div className="grid gap-4 sm:grid-cols-[minmax(0,1.4fr),minmax(0,0.8fr)]">
+                    <div>
+                      <Label htmlFor="scheduler-search" className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                        Search
+                      </Label>
+                      <div className="mt-2 space-y-2">
+                        <Input
+                          id="scheduler-search"
+                          value={drawerSearch}
+                          onChange={event => setDrawerSearch(event.target.value)}
+                          placeholder="Search by booking ID, customer, contact, service, or staff"
+                        />
+                        {selectedCustomerForFilter && (
+                          <div className="flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs dark:border-indigo-800 dark:bg-indigo-900/30">
+                            <span className="text-indigo-700 dark:text-indigo-300">
+                              Filtering by: <strong>{selectedCustomerForFilter.name}</strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCustomerForFilter(null);
+                                setDrawerSearch('');
+                              }}
+                              className="ml-auto text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-200"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        )}
+                        {customerSearchLoading && drawerSearch.trim().length >= 2 && (
+                          <p className="text-xs text-gray-500 dark:text-gray-400">Searching...</p>
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                        Status
+                      </span>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {DRAWER_STATUS_OPTIONS.map(option => {
+                          const isActive = drawerStatusFilter === option.value;
+                          const count = drawerCounts[option.value];
+                          return (
+                            <button
+                              key={option.value}
+                              type="button"
+                              onClick={() => setDrawerStatusFilter(option.value)}
+                              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
                                 isActive
-                                  ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
-                                  : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
+                                  ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
+                                  : 'border-gray-300 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
                               }`}
                             >
-                              {count}
-                            </span>
-                          </button>
+                              <span>{option.label}</span>
+                              <span
+                                className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
+                                  isActive
+                                    ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
+                                    : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
+                                }`}
+                              >
+                                {count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                )}
+
+                {/* Customer Search Results - Shown inline when customers are found */}
+                {drawerMode === 'full' && drawerSearch.trim().length >= 2 && customerSearchResults.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                        Customers ({customerSearchResults.length})
+                      </p>
+                    </div>
+                    <div className="space-y-2">
+                      {customerSearchResults.map(customer => {
+                        const dob = customer.dob
+                          ? (typeof customer.dob === 'string' ? customer.dob : customer.dob.toISOString().split('T')[0])
+                          : null;
+                        const meta = customer.meta || {};
+                        
+                        return (
+                          <div
+                            key={customer.id}
+                            className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm transition hover:shadow-md dark:border-zinc-700 dark:bg-zinc-900"
+                          >
+                            <div className="flex items-start justify-between">
+                              <div className="flex-1">
+                                <h4 className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                                  {customer.name}
+                                </h4>
+                                <div className="mt-2 space-y-1 text-sm text-gray-600 dark:text-gray-300">
+                                  {customer.email && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-gray-400">Email:</span>
+                                      <span>{customer.email}</span>
+                                    </div>
+                                  )}
+                                  {customer.phone && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-gray-400">Phone:</span>
+                                      <span>{customer.phone}</span>
+                                    </div>
+                                  )}
+                                  {dob && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-gray-400">DOB:</span>
+                                      <span>{dob}</span>
+                                    </div>
+                                  )}
+                                  {meta.address && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-gray-400">Address:</span>
+                                      <span>{meta.address}</span>
+                                    </div>
+                                  )}
+                                  {(meta.idType || meta.idNumber) && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-gray-400">ID:</span>
+                                      <span>
+                                        {meta.idType && (
+                                          <span className="capitalize">{meta.idType.replace('_', ' ')}</span>
+                                        )}
+                                        {meta.idType && meta.idNumber && ' • '}
+                                        {meta.idNumber}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="mt-3 flex flex-wrap gap-2">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleViewCustomerBookings(customer)}
+                                  className="text-xs"
+                                >
+                                  View Bookings
+                                </Button>
+                                {onOpenManualBooking && (
+                                  <Button
+                                    size="sm"
+                                    onClick={() => handleCreateBookingForCustomer(customer)}
+                                    className="text-xs"
+                                  >
+                                    Create Booking
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
                         );
                       })}
                     </div>
                   </div>
-                </div>
+                )}
 
-                {drawerFilteredBookings.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
-                    <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                      No bookings match your filters
-                    </p>
-                    <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-                      Try adjusting the status filter or add a manual booking.
-                    </p>
-                    <div className="mt-4 flex flex-wrap justify-center gap-2">
-                      <Button variant="outline" size="sm" onClick={() => setDrawerSearch('')}>
-                        Clear search
-                      </Button>
-                      {onOpenManualBooking ? (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            closeDrawer();
-                            onOpenManualBooking();
-                          }}
-                        >
-                          {isHospitality ? 'Create reservation' : 'Create booking'}
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : (
+                {/* Booking Results */}
+                {
+                  drawerFilteredBookings.length === 0 ? (
+                    // Show specific message when filtering by a customer with no bookings
+                    selectedCustomerForFilter ? (
+                      <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
+                        <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                          No bookings found for {selectedCustomerForFilter.name}
+                        </p>
+                        <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+                          This customer doesn't have any bookings yet. Create a booking to get started.
+                        </p>
+                        {drawerMode === 'full' && (
+                          <div className="mt-4 flex flex-wrap justify-center gap-2">
+                            <Button variant="outline" size="sm" onClick={() => {
+                              setSelectedCustomerForFilter(null);
+                              setDrawerSearch('');
+                            }}>
+                              Clear filter
+                            </Button>
+                            {onOpenManualBooking ? (
+                              <Button
+                                size="sm"
+                                onClick={() => {
+                                  closeDrawer();
+                                  onOpenManualBooking(selectedCustomerForFilter);
+                                }}
+                              >
+                                {isHospitality ? 'Create reservation' : 'Create booking'}
+                              </Button>
+                            ) : null}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      // Only show generic empty state if there are no customer results (to avoid redundancy)
+                      !(drawerMode === 'full' && drawerSearch.trim().length >= 2 && customerSearchResults.length > 0) ? (
+                        <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
+                          <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                            {drawerMode === 'single' ? 'Booking not found' : 'No bookings match your filters'}
+                          </p>
+                          <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+                            {drawerMode === 'single'
+                              ? 'The selected booking could not be found.'
+                              : 'Try adjusting the status filter or add a manual booking.'}
+                          </p>
+                          {drawerMode === 'full' && (
+                            <div className="mt-4 flex flex-wrap justify-center gap-2">
+                              <Button variant="outline" size="sm" onClick={() => setDrawerSearch('')}>
+                                Clear search
+                              </Button>
+                              {onOpenManualBooking ? (
+                                <Button
+                                  size="sm"
+                                  onClick={() => {
+                                    closeDrawer();
+                                    onOpenManualBooking();
+                                  }}
+                                >
+                                  {isHospitality ? 'Create reservation' : 'Create booking'}
+                                </Button>
+                              ) : null}
+                            </div>
+                          )}
+                          {drawerMode === 'single' && (
+                            <div className="mt-4 flex flex-wrap justify-center gap-2">
+                              <Button variant="outline" size="sm" onClick={handleResetDrawer}>
+                                Show all reservations
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      ) : null
+                    )
+                  ) : (
                   <div className="space-y-6">
                     {drawerCollections.map(collection => {
                       const bookingCount = collection.groups.reduce(
@@ -1958,17 +2526,14 @@ function DashboardRightPanel({
                       );
                     })}
                   </div>
-                )}
+                  )
+                }
 
-                {hasMoreDrawerBookings ? (
-                  <div>
-                    <Button
-                      variant="outline"
-                      className="w-full"
-                      onClick={() => setDrawerPage(prev => prev + 1)}
-                    >
-                      Load more
-                    </Button>
+                {drawerMode === 'full' && hasMoreDrawerBookings ? (
+                  <div ref={drawerLoadMoreRef} className="flex items-center justify-center py-4">
+                    <div className="text-sm text-gray-500 dark:text-gray-400">
+                      Loading more...
+                    </div>
                   </div>
                 ) : null}
               </div>
@@ -2009,16 +2574,19 @@ export default function BusinessDashboard2() {
   const [reportsData, setReportsDataState] = useState<ReportsDataPayload | null>(null);
   const [reportsLoading, setReportsLoading] = useState(true);
   const [latestPayments, setLatestPayments] = useState<LatestPayment[]>([]);
-  const [cancellations, setCancellations] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<'overview' | 'payments' | 'reports' | 'settings'>('overview');
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTab>('profile');
+  const [activePaymentsTab, setActivePaymentsTab] = useState<'overview' | 'refunds'>('overview');
   const [reportsPeriod, setReportsPeriod] = useState<ReportsPeriod>('today');
   const [reportsFilter, setReportsFilter] = useState<ReportsFilter>('all');
   const [customDateRange, setCustomDateRange] = useState({ startDate: '', endDate: '' });
   const serviceSlotOptions = useMemo(() => createServiceSlotList(), []);
   const [manualBookingOpen, setManualBookingOpen] = useState(false);
+  const [roomPricing, setRoomPricing] = useState<Record<string, RoomPricingMeta>>({});
+  const [configuredRoomOptions, setConfiguredRoomOptions] = useState<string[]>([]);
+  const [roomExtras, setRoomExtras] = useState<RoomExtraOption[]>([]);
   const businessCategory = useMemo(() => {
     const raw =
       (dashboardData as any)?.organization?.businessCategory
@@ -2042,9 +2610,50 @@ export default function BusinessDashboard2() {
   const [manualBookingForm, setManualBookingForm] = useState<ManualBookingForm>(() => createInitialManualBookingForm(manualBookingBusinessType));
   const [manualBookingErrors, setManualBookingErrors] = useState<ManualBookingErrorMap>({});
   const [isSavingManualBooking, setIsSavingManualBooking] = useState(false);
+  const [guestRequirements, setGuestRequirements] = useState<import('@/types/AvailabilitySettings').GuestRequirements | null>(null);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
+  const [checkInState, setCheckInState] = useState<{ open: boolean; booking: SchedulerBooking | null }>({
+    open: false,
+    booking: null,
+  });
+  const [checkOutState, setCheckOutState] = useState<{ open: boolean; booking: SchedulerBooking | null }>({
+    open: false,
+    booking: null,
+  });
+  const [isProcessingCheckIn, setIsProcessingCheckIn] = useState(false);
+  const [isProcessingCheckOut, setIsProcessingCheckOut] = useState(false);
+
+  const openCheckInModal = useCallback(async (booking: SchedulerBooking) => {
+    // Ensure guest requirements are loaded before opening drawer
+    if (!guestRequirements) {
+      try {
+        const { loadGuestRequirements } = await import('@/app/actions/guest-requirements');
+        const result = await loadGuestRequirements();
+        if (result.success && result.data) {
+          setGuestRequirements(result.data);
+        }
+      } catch (error) {
+        console.error('[BusinessDashboard2] Error loading guest requirements for check-in:', error);
+      }
+    }
+    setCheckInState({ open: true, booking });
+  }, [guestRequirements]);
+
+  const closeCheckInModal = useCallback(() => {
+    setCheckInState({ open: false, booking: null });
+  }, []);
+
+  const openCheckOutModal = useCallback((booking: SchedulerBooking) => {
+    setCheckOutState({ open: true, booking });
+  }, []);
+
+  const closeCheckOutModal = useCallback(() => {
+    setCheckOutState({ open: false, booking: null });
+  }, []);
 
   const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
 
   useEffect(() => {
     if (!toast) {
@@ -2054,41 +2663,27 @@ export default function BusinessDashboard2() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
-  const mapCancellationToAppointment = (cancellation: DashboardDataPayload['cancellations'][number]): Appointment => {
-    const booking = cancellation.appointment as any;
-    const totalAmount = parseNumber(booking?.totalAmount ?? 0);
-    const paidAmount = parseNumber(booking?.paidAmount ?? 0);
-    const balanceDue = Math.max(0, parseNumber(booking?.balanceDue ?? totalAmount - paidAmount));
-    const paymentStatus = balanceDue === 0 ? 'paid-in-full' : paidAmount > 0 ? 'partial-payment' : 'no-payment';
-    const status = cancellation.cancellationType === 'no_show' ? 'no-show' : 'cancelled';
-
-    return {
-      id: cancellation.id,
-      time: formatDateTimeLabel(
-        booking?.appointmentDatetime ?? booking?.startsAt ?? booking?.appointmentDate ?? null,
-      ),
-      customer: booking?.customer?.name ?? 'Unknown',
-      service: booking?.service?.name ?? 'Unknown',
-      staff: booking?.staff?.name ?? '—',
-      totalAmount: formatCurrency(totalAmount),
-      reservationFee: formatCurrency(paidAmount),
-      balance: formatCurrency(balanceDue),
-      paymentStatus,
-      status,
-      issue: status === 'no-show' ? 'No Show' : 'Cancelled',
-      reason: cancellation.reason ?? undefined,
-    };
-  };
-
   const resetManualBookingForm = useCallback(() => {
     setManualBookingForm(createInitialManualBookingForm(manualBookingBusinessType));
     setManualBookingErrors({});
   }, [manualBookingBusinessType]);
 
-  const openManualBooking = useCallback(() => {
-    resetManualBookingForm();
+  const openManualBooking = useCallback((customer?: SearchCustomersResult) => {
+    const initialForm = createInitialManualBookingForm(manualBookingBusinessType);
+    
+    // Pre-fill customer data if provided
+    if (customer) {
+      initialForm.customerName = customer.name;
+      // Optionally pre-fill guest ID number if available
+      if (customer.meta?.idNumber) {
+        initialForm.guestIdNumber = customer.meta.idNumber;
+      }
+    }
+    
+    setManualBookingForm(initialForm);
+    setManualBookingErrors({});
     setManualBookingOpen(true);
-  }, [resetManualBookingForm]);
+  }, [manualBookingBusinessType]);
 
   useEffect(() => {
     setManualBookingForm(prev => {
@@ -2099,6 +2694,8 @@ export default function BusinessDashboard2() {
     });
     setManualBookingErrors({});
   }, [manualBookingBusinessType]);
+
+  // Removed auto-status update - bookings now always start as 'upcoming' and only change via manual check-in/out
 
   const closeManualBooking = useCallback(() => {
     setManualBookingOpen(false);
@@ -2135,6 +2732,310 @@ export default function BusinessDashboard2() {
     });
   }, []);
 
+  const applyLocalCheckIn = useCallback((
+    bookingId: number,
+    payload: {
+      adults: number;
+      children: number;
+      guestNotes?: string | null;
+      idVerified?: boolean | null;
+      additionalGuests?: Array<{
+        name: string;
+        isAdult: boolean;
+        dateOfBirth?: string;
+        idType?: string;
+        idNumber?: string;
+      }>;
+    },
+    timestamp: Date,
+  ) => {
+    setDashboardData(prev => {
+      if (!prev) {
+        return prev;
+      }
+      const cleanNotes = payload.guestNotes?.trim() || null;
+      const mapBooking = (booking: any) => {
+        if (booking?.id !== bookingId) {
+          return booking;
+        }
+        const checkInData: Record<string, unknown> = {
+          adults: payload.adults,
+          children: payload.children,
+          guestNotes: cleanNotes,
+          idVerified: payload.idVerified ?? null,
+          timestamp: timestamp.toISOString(),
+        };
+        
+        // Add additional guests if provided
+        if (payload.additionalGuests && payload.additionalGuests.length > 0) {
+          checkInData.additionalGuests = payload.additionalGuests;
+        }
+        
+        const nextMeta = {
+          ...(booking.meta ?? {}),
+          checkIn: {
+            ...((booking.meta ?? {}).checkIn ?? {}),
+            ...checkInData,
+          },
+        };
+        const updated = {
+          ...booking,
+          status: 'checked_in',
+          adults: payload.adults,
+          children: payload.children,
+          guestNotes: cleanNotes,
+          idVerified: payload.idVerified ?? null,
+          checkInAt: timestamp,
+          meta: nextMeta,
+        };
+        if (updated.manualDetails) {
+          updated.manualDetails = {
+            ...updated.manualDetails,
+            adults: payload.adults,
+            children: payload.children,
+            guestNotes: cleanNotes,
+            idVerified: payload.idVerified ?? null,
+            checkInAt: timestamp,
+          };
+        }
+        return updated;
+      };
+
+      return {
+        ...prev,
+        upcomingAppointments: prev.upcomingAppointments.map(mapBooking),
+        completedAppointments: prev.completedAppointments.map(mapBooking),
+        outstandingBalances: prev.outstandingBalances.map(mapBooking),
+      };
+    });
+  }, []);
+
+  const applyLocalCheckOut = useCallback((
+    bookingId: number,
+    update: {
+      checkOutAt: Date;
+      totalAmount: number;
+      paidAmount: number;
+      balanceDue: number;
+      damageFees: number;
+      damageDescription: string | null;
+      finalNotes: string | null;
+      balanceCollected: number;
+    },
+  ) => {
+    setDashboardData(prev => {
+      if (!prev) {
+        return prev;
+      }
+      let updatedBooking: any = null;
+      const toCurrencyString = (value: number) => value.toFixed(2);
+
+      const transform = (booking: any) => {
+        if (booking?.id !== bookingId) {
+          return booking;
+        }
+        const nextMeta = {
+          ...(booking.meta ?? {}),
+          checkOut: {
+            ...((booking.meta ?? {}).checkOut ?? {}),
+            balanceCollected: update.balanceCollected,
+            damageFees: update.damageFees,
+            damageDescription: update.damageDescription,
+            finalNotes: update.finalNotes,
+            timestamp: update.checkOutAt.toISOString(),
+          },
+        };
+        const updated = {
+          ...booking,
+          status: 'completed',
+          checkOutAt: update.checkOutAt,
+          totalAmount: toCurrencyString(update.totalAmount),
+          paidAmount: toCurrencyString(update.paidAmount),
+          balanceDue: toCurrencyString(update.balanceDue),
+          damageFees: update.damageFees > 0 ? toCurrencyString(update.damageFees) : null,
+          damageDescription: update.damageDescription,
+          finalNotes: update.finalNotes,
+          meta: nextMeta,
+        };
+        if (updated.manualDetails) {
+          updated.manualDetails = {
+            ...updated.manualDetails,
+            checkOutAt: update.checkOutAt,
+            totalAmount: toCurrencyString(update.totalAmount),
+            paidAmount: toCurrencyString(update.paidAmount),
+            balanceDue: toCurrencyString(update.balanceDue),
+            damageFees: update.damageFees > 0 ? toCurrencyString(update.damageFees) : null,
+            damageDescription: update.damageDescription,
+            finalNotes: update.finalNotes,
+          };
+        }
+        updatedBooking = updated;
+        return updated;
+      };
+
+      const updatedUpcoming = prev.upcomingAppointments.map(transform);
+      const updatedOutstanding = prev.outstandingBalances.map(transform);
+
+      if (!updatedBooking) {
+        return prev;
+      }
+
+      const filteredUpcoming = updatedUpcoming.filter(booking => booking.id !== bookingId);
+      const filteredOutstanding = updatedOutstanding.filter(booking => booking.id !== bookingId);
+      const remainingCompleted = prev.completedAppointments.filter(booking => booking.id !== bookingId);
+      const completedAppointments = [...remainingCompleted, updatedBooking].sort(
+        (a, b) => ensureDate(a.appointmentDatetime ?? a.appointmentDate).getTime()
+          - ensureDate(b.appointmentDatetime ?? b.appointmentDate).getTime(),
+      );
+
+      return {
+        ...prev,
+        upcomingAppointments: filteredUpcoming,
+        outstandingBalances: filteredOutstanding,
+        completedAppointments,
+      };
+    });
+  }, []);
+
+  const handleSubmitCheckIn = useCallback(async (payload: {
+    adults: number;
+    children: number;
+    guestNotes?: string;
+    idVerified?: boolean;
+    primaryGuestDob?: string;
+    primaryGuestAddress?: string;
+    primaryGuestIdType?: string;
+    primaryGuestIdNumber?: string;
+    primaryGuestIdNotes?: string;
+    additionalGuests?: Array<{
+      name: string;
+      isAdult: boolean;
+      dateOfBirth?: string;
+      idType?: string;
+      idNumber?: string;
+    }>;
+  }) => {
+    if (!checkInState.booking || isProcessingCheckIn) {
+      return;
+    }
+    const booking = checkInState.booking;
+    const normalizedAdults = Number.isFinite(payload.adults) ? Math.max(0, Math.trunc(payload.adults)) : 0;
+    const normalizedChildren = Number.isFinite(payload.children) ? Math.max(0, Math.trunc(payload.children)) : 0;
+    const normalizedNotes = payload.guestNotes?.trim() || null;
+    const timestamp = new Date();
+
+    setIsProcessingCheckIn(true);
+    try {
+      if (booking.source !== 'dashboard_manual') {
+        const response = await checkInBooking(booking.bookingId, {
+          adults: normalizedAdults,
+          children: normalizedChildren,
+          guestNotes: normalizedNotes ?? undefined,
+          idVerified: payload.idVerified,
+          primaryGuestDob: payload.primaryGuestDob,
+          primaryGuestAddress: payload.primaryGuestAddress,
+          primaryGuestIdType: payload.primaryGuestIdType,
+          primaryGuestIdNumber: payload.primaryGuestIdNumber,
+          primaryGuestIdNotes: payload.primaryGuestIdNotes,
+          additionalGuests: payload.additionalGuests,
+        });
+        if (!response?.success) {
+          throw new Error(response?.error ?? 'Failed to check in booking.');
+        }
+      }
+
+      applyLocalCheckIn(
+        booking.bookingId,
+        {
+          adults: normalizedAdults,
+          children: normalizedChildren,
+          guestNotes: normalizedNotes,
+          idVerified: typeof payload.idVerified === 'boolean' ? payload.idVerified : null,
+          additionalGuests: payload.additionalGuests,
+        },
+        timestamp,
+      );
+      setToast({ message: 'Guest checked in successfully.', tone: 'success' });
+      setCheckInState({ open: false, booking: null });
+    } catch (error) {
+      console.error('[BusinessDashboard2] check-in failed', error);
+      setToast({ message: 'Could not complete check-in. Try again.', tone: 'error' });
+    } finally {
+      setIsProcessingCheckIn(false);
+    }
+  }, [applyLocalCheckIn, checkInState.booking, isProcessingCheckIn]);
+
+  const handleSubmitCheckOut = useCallback(async (payload: {
+    balanceCollected: number;
+    damageFees: number;
+    damageDescription?: string;
+    finalNotes?: string;
+  }) => {
+    if (!checkOutState.booking || isProcessingCheckOut) {
+      return;
+    }
+    const booking = checkOutState.booking;
+    const balanceCollected = Number.isFinite(payload.balanceCollected)
+      ? Math.max(0, Number(payload.balanceCollected))
+      : 0;
+    const damageFees = Number.isFinite(payload.damageFees)
+      ? Math.max(0, Number(payload.damageFees))
+      : 0;
+    const damageDescription = payload.damageDescription?.trim() || null;
+    const finalNotes = payload.finalNotes?.trim() || null;
+
+    const adjustedTotal = booking.totalAmount + damageFees;
+    const adjustedPaid = booking.paidAmount + balanceCollected;
+    const adjustedBalance = Math.max(0, adjustedTotal - adjustedPaid);
+    const timestamp = new Date();
+
+    setIsProcessingCheckOut(true);
+    try {
+      if (booking.source !== 'dashboard_manual') {
+        const response = await checkOutBooking(booking.bookingId, {
+          balanceCollected,
+          damageFees,
+          damageDescription: damageDescription ?? undefined,
+          finalNotes: finalNotes ?? undefined,
+        });
+        if (!response?.success) {
+          throw new Error(response?.error ?? 'Failed to check out booking.');
+        }
+      }
+
+      applyLocalCheckOut(booking.bookingId, {
+        checkOutAt: timestamp,
+        totalAmount: adjustedTotal,
+        paidAmount: adjustedPaid,
+        balanceDue: adjustedBalance,
+        damageFees,
+        damageDescription,
+        finalNotes,
+        balanceCollected,
+      });
+
+      if (balanceCollected > 0) {
+        setLatestPayments(prev => [
+          {
+            id: Date.now(),
+            customer: booking.customerName,
+            method: 'Offline',
+            amount: balanceCollected,
+          },
+          ...prev,
+        ].slice(0, 10));
+      }
+
+      setToast({ message: 'Checkout completed.', tone: 'success' });
+      setCheckOutState({ open: false, booking: null });
+    } catch (error) {
+      console.error('[BusinessDashboard2] check-out failed', error);
+      setToast({ message: 'Could not complete checkout.', tone: 'error' });
+    } finally {
+      setIsProcessingCheckOut(false);
+    }
+  }, [applyLocalCheckOut, checkOutState.booking, isProcessingCheckOut, setLatestPayments]);
+
   const serviceOptions = useMemo(() => {
     const values = new Set<string>();
     const collect = (booking: DashboardBooking) => {
@@ -2147,6 +3048,19 @@ export default function BusinessDashboard2() {
     (dashboardData?.completedAppointments ?? []).forEach(collect);
     return Array.from(values).sort((a, b) => a.localeCompare(b));
   }, [dashboardData?.upcomingAppointments, dashboardData?.completedAppointments]);
+
+  const handlePaymentsTabChange = useCallback((tab: 'overview' | 'refunds') => {
+    setActivePaymentsTab(tab);
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('section', 'payments');
+    if (tab === 'refunds') {
+      params.set('tab', 'refunds');
+    } else if (params.get('tab') === 'refunds') {
+      params.delete('tab');
+    }
+    const queryString = params.toString();
+    router.replace(`${pathname}${queryString ? `?${queryString}` : ''}`, { scroll: false });
+  }, [pathname, router, searchParams]);
 
   const staffOptions = useMemo(() => {
     const values = new Set<string>();
@@ -2163,6 +3077,12 @@ export default function BusinessDashboard2() {
 
   const roomOptions = useMemo(() => {
     const values = new Set<string>();
+    configuredRoomOptions.forEach(option => {
+      const trimmed = option.trim();
+      if (trimmed) {
+        values.add(trimmed);
+      }
+    });
     const collect = (booking: DashboardBooking) => {
       const metadata = (booking as any)?.manualDetails as { roomType?: string } | undefined;
       const bookingType = (booking as any)?.bookingType as ManualBookingType | undefined;
@@ -2183,7 +3103,127 @@ export default function BusinessDashboard2() {
       return DEFAULT_ROOM_OPTIONS;
     }
     return list.sort((a, b) => a.localeCompare(b));
-  }, [dashboardData?.upcomingAppointments, dashboardData?.completedAppointments]);
+  }, [configuredRoomOptions, dashboardData?.upcomingAppointments, dashboardData?.completedAppointments]);
+
+  const selectedRoomMeta = useMemo(() => {
+    if (!manualBookingForm.roomType.trim()) {
+      return null;
+    }
+    return roomPricing[manualBookingForm.roomType.trim().toLowerCase()] ?? null;
+  }, [manualBookingForm.roomType, roomPricing]);
+
+  const availableExtras = useMemo(() => {
+    if (!isHospitality || manualBookingForm.bookingType !== 'room') {
+      return [] as ManualBookingExtraDisplay[];
+    }
+    const roomId = selectedRoomMeta?.id;
+    return roomExtras
+      .filter(extra => {
+        if (!extra.isActive) {
+          return false;
+        }
+        if (extra.appliesToAll) {
+          return true;
+        }
+        if (!roomId) {
+          return false;
+        }
+        return extra.applicableRooms.includes(roomId);
+      })
+      .map<ManualBookingExtraDisplay>(extra => ({
+        id: extra.id,
+        name: extra.name,
+        description: extra.description,
+        price: Number(extra.price) || 0,
+        chargeType: extra.chargeType,
+        allowQuantity: Boolean(
+          (extra.meta && typeof extra.meta === 'object')
+            ? (extra.meta as any).allowQuantity ?? (extra.meta as any).supportsQuantity
+            : false,
+        ),
+      }));
+  }, [isHospitality, manualBookingForm.bookingType, manualBookingForm.roomType, roomExtras, selectedRoomMeta?.id]);
+
+  const stayNights = useMemo(
+    () => calculateNights(manualBookingForm.checkIn, manualBookingForm.checkOut),
+    [manualBookingForm.checkIn, manualBookingForm.checkOut],
+  );
+
+  const selectedExtrasWithMeta = useMemo(() => {
+    if (!availableExtras.length) {
+      return [];
+    }
+    const extrasMap = new Map(availableExtras.map(extra => [String(extra.id), extra]));
+    return manualBookingForm.selectedExtras
+      .map(selection => {
+        const option = extrasMap.get(selection.extraId);
+        if (!option) {
+          return null;
+        }
+        const quantity = Math.max(1, selection.quantity || 1);
+        return { option, quantity };
+      })
+      .filter(Boolean) as Array<{ option: ManualBookingExtraDisplay; quantity: number }>;
+  }, [availableExtras, manualBookingForm.selectedExtras]);
+
+  useEffect(() => {
+    if (!isHospitality || manualBookingForm.bookingType !== 'room') {
+      return;
+    }
+    const allowedIds = new Set(availableExtras.map(extra => String(extra.id)));
+    const quantityLookup = new Map(availableExtras.map(extra => [String(extra.id), extra.allowQuantity]));
+    setManualBookingForm(prev => {
+      let changed = false;
+      const filtered = prev.selectedExtras
+        .filter(item => {
+          const keep = allowedIds.has(item.extraId);
+          if (!keep) {
+            changed = true;
+          }
+          return keep;
+        })
+        .map(item => {
+          const allowQuantity = quantityLookup.get(item.extraId);
+          if (allowQuantity === false && item.quantity !== 1) {
+            changed = true;
+            return { ...item, quantity: 1 };
+          }
+          return item;
+        });
+      if (!changed) {
+        return prev;
+      }
+      return {
+        ...prev,
+        selectedExtras: filtered,
+      };
+    });
+  }, [availableExtras, isHospitality, manualBookingForm.bookingType]);
+
+  useEffect(() => {
+    if (!isHospitality || manualBookingForm.bookingType !== 'room') {
+      return;
+    }
+    const maxGuestsValue = selectedRoomMeta?.maxGuests;
+    if (!maxGuestsValue || maxGuestsValue <= 0) {
+      return;
+    }
+    setManualBookingForm(prev => {
+      const total = prev.adults + prev.children;
+      if (total <= maxGuestsValue) {
+        return prev;
+      }
+      const adjustedChildren = Math.max(0, maxGuestsValue - prev.adults);
+      if (adjustedChildren === prev.children) {
+        return prev;
+      }
+      return {
+        ...prev,
+        children: adjustedChildren,
+        selectedExtras: prev.selectedExtras,
+      };
+    });
+  }, [isHospitality, manualBookingForm.bookingType, manualBookingForm.adults, manualBookingForm.children, selectedRoomMeta?.maxGuests]);
 
   const manualAvailability = useMemo<ManualBookingAvailability>(() => {
     const staffName = manualBookingForm.staffName.trim().toLowerCase();
@@ -2251,7 +3291,7 @@ export default function BusinessDashboard2() {
     serviceSlotOptions,
   ]);
 
-  const handleSaveManualBooking = useCallback(() => {
+  const handleSaveManualBooking = useCallback(async () => {
     const trimmedCustomer = manualBookingForm.customerName.trim();
     const nextErrors: ManualBookingErrorMap = {};
 
@@ -2300,11 +3340,26 @@ export default function BusinessDashboard2() {
       ) {
         nextErrors.availability = 'Selected dates overlap with an existing booking.';
       }
+      if (isHospitality) {
+        if (manualBookingForm.adults < 1) {
+          nextErrors.adults = 'At least one adult is required.';
+        }
+        if (manualBookingForm.children < 0) {
+          nextErrors.children = 'Children cannot be negative.';
+        }
+        if (
+          selectedRoomMeta?.maxGuests
+          && manualBookingForm.adults + manualBookingForm.children > selectedRoomMeta.maxGuests
+        ) {
+          nextErrors.children = `Maximum ${selectedRoomMeta.maxGuests} guests allowed for this room.`;
+        }
+        // ID collection is only during check-in, not during booking
+      }
     }
 
     const totalAmount = parseNumber(manualBookingForm.totalPrice);
     if (totalAmount <= 0) {
-      nextErrors.totalPrice = 'Enter the total price.';
+      nextErrors.totalPrice = 'Total price is required.';
     }
 
     const amountPaid = parseNumber(manualBookingForm.amountPaid);
@@ -2320,223 +3375,106 @@ export default function BusinessDashboard2() {
       return;
     }
 
+    const derivedStatus: ManualBookingStatus = (isHospitality && manualBookingForm.bookingType === 'room')
+      ? deriveHospitalityStatus(manualBookingForm.checkIn, manualBookingForm.checkOut)
+      : manualBookingForm.status;
+
+    const extrasPayload = selectedExtrasWithMeta.map(({ option, quantity }) => ({
+      extraId: option.id,
+      name: option.name,
+      price: option.price,
+      chargeType: option.chargeType,
+      quantity,
+    }));
+
     setIsSavingManualBooking(true);
     try {
-      const bookingId = Date.now();
-      const now = new Date();
-      const balanceDue = Math.max(0, totalAmount - amountPaid);
-      const baseDate = manualBookingForm.bookingType === 'service'
-        ? new Date()
-        : manualBookingForm.checkIn
-          ? new Date(manualBookingForm.checkIn)
-          : new Date();
-
-      const slotLabel = manualBookingForm.bookingType === 'service'
-        ? manualAvailability.serviceSlots.find(slot => slot.value === manualBookingForm.time)?.label ?? 'Manual slot'
-        : 'All day';
-
-      const appointmentDatetime = manualBookingForm.bookingType === 'service' && manualBookingForm.time
-        ? combineDateAndTime(new Date(), manualBookingForm.time)
-        : combineDateAndTime(baseDate, '12:00');
-
-      const manualBooking = {
-        id: bookingId,
-        appointmentDate: baseDate,
-        appointmentTime: slotLabel,
-        appointmentDatetime,
-        totalAmount: totalAmount.toFixed(2),
-        paidAmount: amountPaid.toFixed(2),
-        balanceDue: balanceDue.toFixed(2),
-        status: manualBookingForm.status === 'completed' ? 'completed' : 'pending',
-        notes: 'Manual booking override created from dashboard.',
-        customer: {
-          id: bookingId,
-          name: trimmedCustomer,
-          email: null,
-          phone: null,
-        },
-        service: {
-          id: bookingId,
-          name: manualBookingForm.bookingType === 'service'
-            ? manualBookingForm.serviceName.trim() || 'Manual service'
-            : manualBookingForm.roomType.trim() || 'Manual room',
-        },
-        staff: {
-          id: manualBookingForm.bookingType === 'service' && manualBookingForm.staffName.trim() ? bookingId : null,
-          name: manualBookingForm.bookingType === 'service' ? manualBookingForm.staffName.trim() || null : null,
-        },
-        source: 'dashboard_manual' as const,
+      // Prepare payload for server action
+      const payload = {
         bookingType: manualBookingForm.bookingType,
-        manualDetails: manualBookingForm.bookingType === 'service'
+        customerName: trimmedCustomer,
+        customerEmail: null,
+        customerPhone: null,
+        totalPrice: totalAmount,
+        amountPaid,
+        status: derivedStatus,
+        adminNotes: manualBookingForm.adminNotes?.trim() || null,
+        extras: extrasPayload.length > 0 ? extrasPayload : undefined,
+        ...(manualBookingForm.bookingType === 'service'
           ? {
+              serviceName: manualBookingForm.serviceName.trim(),
               staffName: manualBookingForm.staffName.trim(),
-              timeValue: manualBookingForm.time,
-              createdAt: now.toISOString(),
+              time: manualBookingForm.time,
             }
           : {
               roomType: manualBookingForm.roomType.trim(),
               checkIn: manualBookingForm.checkIn,
               checkOut: manualBookingForm.checkOut,
-              createdAt: now.toISOString(),
-            },
-      } as DashboardBooking & {
-        source: 'dashboard_manual';
-        bookingType: ManualBookingType;
-        manualDetails?: Record<string, unknown>;
+              adults: manualBookingForm.adults,
+              children: manualBookingForm.children,
+              guestIdNumber: manualBookingForm.guestIdNumber?.trim(),
+            }),
       };
 
-      setDashboardData(prev => {
-        if (!prev) {
-          return {
-            stats: {
-              todayRevenue: manualBookingForm.status === 'completed' ? amountPaid : 0,
-              revenueChange: 0,
-              activeStaffCount: manualBookingForm.staffName.trim() ? 1 : 0,
-              todayAppointmentsCount: 1,
-              completedCount: manualBookingForm.status === 'completed' ? 1 : 0,
-              upcomingCount: manualBookingForm.status === 'upcoming' ? 1 : 0,
-              outstandingBalancesAmount: balanceDue,
-              outstandingBalancesCount: balanceDue > 0 ? 1 : 0,
-              cancellationsCount: 0,
-              noShowCount: 0,
-              cancelledCount: 0,
-            },
-            completedAppointments: manualBookingForm.status === 'completed' ? [manualBooking] : [],
-            upcomingAppointments: manualBookingForm.status === 'upcoming' ? [manualBooking] : [],
-            outstandingBalances: balanceDue > 0 ? [manualBooking] : [],
-            cancellations: [],
-          };
-        }
+      // Call server action to persist booking
+      const result = await createManualBooking(payload);
 
-        const nextStats = prev.stats
-          ? {
-              ...prev.stats,
-              todayAppointmentsCount: prev.stats.todayAppointmentsCount + 1,
-              completedCount: prev.stats.completedCount + (manualBookingForm.status === 'completed' ? 1 : 0),
-              upcomingCount: prev.stats.upcomingCount + (manualBookingForm.status === 'upcoming' ? 1 : 0),
-              outstandingBalancesAmount: prev.stats.outstandingBalancesAmount + balanceDue,
-              outstandingBalancesCount: prev.stats.outstandingBalancesCount + (balanceDue > 0 ? 1 : 0),
-            }
-          : prev.stats;
-
-        const nextCompleted = manualBookingForm.status === 'completed'
-          ? [manualBooking, ...prev.completedAppointments]
-          : prev.completedAppointments;
-        const nextUpcoming = manualBookingForm.status === 'upcoming'
-          ? [manualBooking, ...prev.upcomingAppointments]
-          : prev.upcomingAppointments;
-        const nextOutstanding = balanceDue > 0
-          ? [manualBooking, ...prev.outstandingBalances]
-          : prev.outstandingBalances;
-
-        return {
-          ...prev,
-          stats: nextStats,
-          completedAppointments: nextCompleted,
-          upcomingAppointments: nextUpcoming,
-          outstandingBalances: nextOutstanding,
-        };
-      });
-
-      if (manualBookingForm.status === 'completed' && amountPaid > 0) {
-        setLatestPayments(prev => {
-          const entry = {
-            id: manualBooking.id,
-            customer: manualBooking.customer.name,
-            method: manualBookingForm.paymentMethod,
-            amount: amountPaid,
-          };
-          const next = [entry, ...prev];
-          return next.slice(0, Math.max(prev.length || 3, 5));
+      if (!result.success) {
+        setToast({
+          message: result.error || 'Unable to create manual booking.',
+          tone: 'error',
         });
-
-        setPaymentStats(prev => {
-          if (!prev) {
-            return prev;
-          }
-          const serviceName = manualBooking.service?.name ?? 'Manual service';
-          const serviceCopy = [...prev.revenueByService];
-          const serviceIndex = serviceCopy.findIndex(item => item.service === serviceName);
-          if (serviceIndex >= 0 && serviceCopy[serviceIndex]) {
-            const current = serviceCopy[serviceIndex];
-            serviceCopy[serviceIndex] = {
-              ...current,
-              amount: current.amount + amountPaid,
-            };
-          } else {
-            serviceCopy.push({
-              service: serviceName,
-              amount: amountPaid,
-              percentage: 0,
-            });
-          }
-          const serviceTotal = serviceCopy.reduce((sum, item) => sum + item.amount, 0);
-          const serviceWithPct = serviceCopy.map(item => ({
-            ...item,
-            percentage: serviceTotal > 0 ? Number(((item.amount / serviceTotal) * 100).toFixed(1)) : 0,
-          }));
-
-          const paymentMethod = manualBookingForm.paymentMethod;
-          const methodCopy = [...prev.revenueByMethod];
-          const methodIndex = methodCopy.findIndex(item => item.method === paymentMethod);
-          if (methodIndex >= 0 && methodCopy[methodIndex]) {
-            const currentMethod = methodCopy[methodIndex];
-            methodCopy[methodIndex] = {
-              ...currentMethod,
-              amount: currentMethod.amount + amountPaid,
-            };
-          } else {
-            methodCopy.push({
-              method: paymentMethod,
-              amount: amountPaid,
-              percentage: 0,
-            });
-          }
-          const methodTotal = methodCopy.reduce((sum, item) => sum + item.amount, 0);
-          const methodWithPct = methodCopy.map(item => ({
-            ...item,
-            percentage: methodTotal > 0 ? Number(((item.amount / methodTotal) * 100).toFixed(1)) : 0,
-          }));
-
-          return {
-            ...prev,
-            todayRevenue: prev.todayRevenue + amountPaid,
-            last7DaysRevenue: prev.last7DaysRevenue + amountPaid,
-            thisMonthRevenue: prev.thisMonthRevenue + amountPaid,
-            revenueByService: serviceWithPct,
-            revenueByMethod: methodWithPct,
-          };
-        });
+        return;
       }
 
-      // TODO: Trigger WhatsApp confirmation flow when ready.
-      setToast({ message: 'Manual booking added', tone: 'success' });
+      // Reload dashboard data to get the real booking from database
+      const [dashboardResult, paymentResult, latestPaymentsResult] = await Promise.all([
+        getDashboardData(),
+        getPaymentStatistics(),
+        getLatestPayments(3),
+      ]);
+
+      if (dashboardResult.success && dashboardResult.data) {
+        setDashboardData(dashboardResult.data);
+      }
+
+      if (paymentResult.success && paymentResult.data) {
+        setPaymentStats(paymentResult.data);
+      }
+
+      if (latestPaymentsResult.success && Array.isArray(latestPaymentsResult.data)) {
+        setLatestPayments(latestPaymentsResult.data as LatestPayment[]);
+      }
+
+      setToast({ message: 'Manual booking created successfully', tone: 'success' });
       resetManualBookingForm();
       setManualBookingOpen(false);
     } catch (error) {
       console.error('[BusinessDashboard2] Failed to create manual booking', error);
-      setToast({ message: 'Unable to add manual booking right now.', tone: 'error' });
+      setToast({ message: 'Unable to create manual booking right now.', tone: 'error' });
     } finally {
       setIsSavingManualBooking(false);
     }
-  }, [manualAvailability, manualBookingForm, resetManualBookingForm]);
+  }, [manualAvailability, manualBookingForm, resetManualBookingForm, getDashboardData, getPaymentStatistics, getLatestPayments]);
 
   useEffect(() => {
     const section = searchParams.get('section');
-    const tab = searchParams.get('tab') as SettingsTab | null;
+    const tabParam = searchParams.get('tab');
 
     if (section === 'settings') {
       setActiveSection('settings');
     } else if (section === 'payments') {
       setActiveSection('payments');
+      setActivePaymentsTab(tabParam === 'refunds' ? 'refunds' : 'overview');
     } else if (section === 'reports') {
       setActiveSection('reports');
     } else {
       setActiveSection('overview');
+      setActivePaymentsTab('overview');
     }
 
-    if (tab && ['profile', 'services', 'availability', 'payment-methods', 'faqs'].includes(tab)) {
-      setActiveSettingsTab(tab);
+    if (tabParam && ['profile', 'services', 'availability', 'payment-methods', 'faqs'].includes(tabParam)) {
+      setActiveSettingsTab(tabParam as SettingsTab);
     }
   }, [searchParams]);
 
@@ -2547,10 +3485,27 @@ export default function BusinessDashboard2() {
       setLoading(true);
       setError(null);
       try {
-        const [dashboardResult, paymentResult, latestPaymentsResult] = await Promise.all([
+        const [
+          dashboardResult,
+          paymentResult,
+          latestPaymentsResult,
+          roomTypesResult,
+          roomExtrasResult,
+          guestRequirementsResult,
+        ] = await Promise.all([
           getDashboardData(),
           getPaymentStatistics(),
           getLatestPayments(3),
+          loadRoomTypes(),
+          loadRoomExtras(),
+          (async () => {
+            try {
+              const { loadGuestRequirements } = await import('@/app/actions/guest-requirements');
+              return await loadGuestRequirements();
+            } catch {
+              return { success: true, data: null };
+            }
+          })(),
         ]);
 
         if (!isMounted) {
@@ -2559,11 +3514,6 @@ export default function BusinessDashboard2() {
 
         if (dashboardResult.success && dashboardResult.data) {
           setDashboardData(dashboardResult.data);
-          if (Array.isArray(dashboardResult.data.cancellations)) {
-            setCancellations(dashboardResult.data.cancellations.map(mapCancellationToAppointment));
-          } else {
-            setCancellations([]);
-          }
         } else if (dashboardResult.error) {
           setError(prev => prev ?? dashboardResult.error ?? 'Failed to load dashboard data.');
         }
@@ -2576,6 +3526,48 @@ export default function BusinessDashboard2() {
 
         if (latestPaymentsResult.success && Array.isArray(latestPaymentsResult.data)) {
           setLatestPayments(latestPaymentsResult.data as LatestPayment[]);
+        }
+
+        if (roomTypesResult.success && Array.isArray(roomTypesResult.data)) {
+          const pricingMap: Record<string, RoomPricingMeta> = {};
+          const roomNames = new Set<string>();
+          roomTypesResult.data.forEach((room: any) => {
+            const name = typeof room?.name === 'string' ? room.name.trim() : '';
+            if (!name) {
+              return;
+            }
+            roomNames.add(name);
+            const lowerName = name.toLowerCase();
+            const config = (room?.config ?? {}) as Record<string, unknown>;
+            const price = Number(config.pricePerNight ?? room?.price_per_night ?? 0);
+            const maxGuests = Number.isFinite(config.maxGuests)
+              ? Number(config.maxGuests)
+              : Number.isFinite(room?.max_guests)
+                ? Number(room?.max_guests)
+                : null;
+            pricingMap[lowerName] = {
+              id: typeof room?.id === 'number' ? room.id : undefined,
+              pricePerNight: Number.isFinite(price) ? price : 0,
+              currency: (config.currency ?? room?.currency ?? null) as string | null,
+              maxGuests: maxGuests ?? null,
+            };
+          });
+          setRoomPricing(pricingMap);
+          setConfiguredRoomOptions(Array.from(roomNames).sort((a, b) => a.localeCompare(b)));
+        } else if (!roomTypesResult.success) {
+          setRoomPricing({});
+          setConfiguredRoomOptions([]);
+        }
+
+        if (roomExtrasResult.success && Array.isArray(roomExtrasResult.data)) {
+          const extrasList = (roomExtrasResult.data as RoomExtraOption[]).filter(extra => extra.isActive !== false);
+          setRoomExtras(extrasList);
+        } else if (!roomExtrasResult.success) {
+          setRoomExtras([]);
+        }
+
+        if (guestRequirementsResult.success && guestRequirementsResult.data) {
+          setGuestRequirements(guestRequirementsResult.data);
         }
       } catch (err) {
         console.error('[BusinessDashboard2] Failed to load data', err);
@@ -2667,6 +3659,8 @@ export default function BusinessDashboard2() {
           reportsData={reportsData}
           latestPayments={latestPayments}
           onOpenManualBooking={openManualBooking}
+          onOpenCheckIn={openCheckInModal}
+          onOpenCheckOut={openCheckOutModal}
         />
       )
     : undefined;
@@ -2700,8 +3694,10 @@ export default function BusinessDashboard2() {
         {activeSection === 'payments' && (
           <PaymentsSection
             paymentStats={paymentStats ?? null}
-            cancellations={cancellations}
-            latestPayments={latestPayments}
+            transactions={reportsData?.transactions ?? []}
+            isLoading={reportsLoading || loading}
+            initialTab={activePaymentsTab}
+            onTabChange={handlePaymentsTabChange}
           />
         )}
 
@@ -2731,13 +3727,689 @@ export default function BusinessDashboard2() {
         serviceOptions={serviceOptions}
         staffOptions={staffOptions}
         roomOptions={roomOptions}
+        isHospitality={isHospitality}
+        roomMeta={selectedRoomMeta}
+        extras={availableExtras}
+        selectedExtras={selectedExtrasWithMeta}
+        maxGuests={selectedRoomMeta?.maxGuests ?? null}
         errors={manualBookingErrors}
         isSaving={isSavingManualBooking}
         onClose={closeManualBooking}
         onChange={handleManualBookingChange}
         onSubmit={handleSaveManualBooking}
       />
+
+      <CheckInDrawer
+        isOpen={checkInState.open}
+        booking={checkInState.booking}
+        onClose={closeCheckInModal}
+        onSubmit={handleSubmitCheckIn}
+        isSaving={isProcessingCheckIn}
+        guestRequirements={guestRequirements}
+      />
+
+      <CheckOutDrawer
+        isOpen={checkOutState.open}
+        booking={checkOutState.booking}
+        onClose={closeCheckOutModal}
+        onSubmit={handleSubmitCheckOut}
+        isSaving={isProcessingCheckOut}
+      />
     </>
   );
 }
 
+type AdditionalGuest = {
+  id: string;
+  name: string;
+  isAdult: boolean;
+  dateOfBirth?: string; // YYYY-MM-DD format
+};
+
+type CheckInDrawerProps = {
+  isOpen: boolean;
+  booking: SchedulerBooking | null;
+  onClose: () => void;
+  onSubmit: (payload: { 
+    adults: number; 
+    children: number; 
+    guestNotes?: string; 
+    idVerified?: boolean;
+    primaryGuestDob?: string;
+    primaryGuestAddress?: string;
+    primaryGuestIdType?: string;
+    primaryGuestIdNumber?: string;
+    primaryGuestIdNotes?: string;
+    additionalGuests?: Array<{
+      name: string;
+      isAdult: boolean;
+      dateOfBirth?: string;
+      idType?: string;
+      idNumber?: string;
+    }>;
+  }) => void;
+  isSaving: boolean;
+  guestRequirements: import('@/types/AvailabilitySettings').GuestRequirements | null;
+};
+
+function CheckInDrawer({
+  isOpen,
+  booking,
+  onClose,
+  onSubmit,
+  isSaving,
+  guestRequirements,
+}: CheckInDrawerProps) {
+  // Use default values if guestRequirements is null - memoized to prevent infinite loops
+  const requirements = useMemo(() => {
+    if (guestRequirements) {
+      // Merge with defaults to ensure new fields are included even if missing from saved data
+      return {
+        requirementLevel: guestRequirements.requirementLevel ?? 'primary_on_checkin',
+        allowedTypes: guestRequirements.allowedTypes ?? ['passport', 'national_id', 'driver_license'],
+        captureMode: guestRequirements.captureMode ?? 'number_only',
+        requireVerificationCheckbox: guestRequirements.requireVerificationCheckbox ?? true,
+        allowIdNotes: guestRequirements.allowIdNotes ?? true,
+        collectDobForPrimary: guestRequirements.collectDobForPrimary ?? false,
+        collectDobForOtherAdults: guestRequirements.collectDobForOtherAdults ?? false,
+        collectDobForMinors: guestRequirements.collectDobForMinors ?? false,
+        collectAddressForPrimary: guestRequirements.collectAddressForPrimary ?? false,
+      };
+    }
+    // Default configuration when nothing is set
+    return {
+      requirementLevel: 'primary_on_checkin' as const,
+      allowedTypes: ['passport', 'national_id', 'driver_license'] as const,
+      captureMode: 'number_only' as const,
+      requireVerificationCheckbox: true,
+      allowIdNotes: true,
+      collectDobForPrimary: false,
+      collectDobForOtherAdults: false,
+      collectDobForMinors: false,
+      collectAddressForPrimary: false,
+    };
+  }, [guestRequirements]);
+
+  // Map ID type options based on allowedTypes - memoized to prevent infinite loops
+  const idTypeOptions = useMemo(() => {
+    const allOptions = [
+      { value: 'passport', label: 'Passport' },
+      { value: 'national_id', label: 'National ID' },
+      { value: 'driver_license', label: 'Driver License' },
+      { value: 'voter_id', label: 'Voter ID' },
+      { value: 'other', label: 'Other' },
+    ];
+    return allOptions.filter(option => requirements.allowedTypes.includes(option.value as any));
+  }, [requirements]);
+
+  // Show ID fields in check-in drawer if:
+  // - primary_on_checkin: show for primary guest
+  // - all_on_checkin: show for all guests
+  const shouldShowIdFields = 
+    requirements.requirementLevel === 'primary_on_checkin' || 
+    requirements.requirementLevel === 'all_on_checkin';
+  const shouldShowIdForAllGuests = requirements.requirementLevel === 'all_on_checkin';
+  const shouldShowIdType = shouldShowIdFields && requirements.captureMode === 'number_and_type';
+  const shouldShowVerificationCheckbox = shouldShowIdFields && requirements.requireVerificationCheckbox;
+  const shouldShowIdNotes = requirements.allowIdNotes;
+
+  // Debug logging (remove in production)
+  useEffect(() => {
+    if (isOpen) {
+      console.log('[CheckInDrawer] Guest Requirements Debug:', {
+        guestRequirements,
+        requirements,
+        shouldShowIdFields,
+        shouldShowIdType,
+        idTypeOptionsCount: idTypeOptions.length,
+        idTypeOptions,
+        requirementLevel: requirements.requirementLevel,
+        captureMode: requirements.captureMode,
+        allowedTypes: requirements.allowedTypes,
+        collectDobForPrimary: requirements.collectDobForPrimary,
+        collectDobForOtherAdults: requirements.collectDobForOtherAdults,
+        collectDobForMinors: requirements.collectDobForMinors,
+        collectAddressForPrimary: requirements.collectAddressForPrimary,
+      });
+      // Also log to help debug
+      if (!shouldShowIdFields) {
+        console.warn('[CheckInDrawer] ID fields are hidden because requirementLevel is:', requirements.requirementLevel);
+      }
+      if (shouldShowIdFields && !shouldShowIdType) {
+        console.info('[CheckInDrawer] ID Type dropdown is hidden because captureMode is:', requirements.captureMode);
+      }
+      if (!requirements.collectDobForPrimary && !requirements.collectDobForOtherAdults && !requirements.collectDobForMinors) {
+        console.info('[CheckInDrawer] DOB fields are hidden - all DOB collection options are disabled');
+      }
+      if (!requirements.collectAddressForPrimary) {
+        console.info('[CheckInDrawer] Address field is hidden - address collection is disabled');
+      }
+    }
+  }, [isOpen, guestRequirements, requirements, shouldShowIdFields, shouldShowIdType, idTypeOptions]);
+
+  const [primaryGuestName, setPrimaryGuestName] = useState(booking?.customerName ?? '');
+  const [primaryGuestIdType, setPrimaryGuestIdType] = useState<string>('passport');
+  const [primaryGuestIdNumber, setPrimaryGuestIdNumber] = useState('');
+  const [primaryGuestDob, setPrimaryGuestDob] = useState<string>('');
+  const [primaryGuestAddress, setPrimaryGuestAddress] = useState<string>('');
+  const [additionalGuests, setAdditionalGuests] = useState<Array<AdditionalGuest & { idType?: string; idNumber?: string }>>([]);
+  const [adults, setAdults] = useState(booking?.adults ?? 1);
+  const [children, setChildren] = useState(booking?.children ?? 0);
+  const [guestNotes, setGuestNotes] = useState(booking?.guestNotes ?? '');
+  const [idNotes, setIdNotes] = useState('');
+  const [idVerified, setIdVerified] = useState<boolean>(Boolean(booking?.idVerified));
+
+  useEffect(() => {
+    // Only update when drawer opens/closes or booking changes, not when idTypeOptions changes
+    if (isOpen && booking) {
+      const currentDefaultIdType = idTypeOptions.length > 0 && idTypeOptions[0] ? idTypeOptions[0].value : 'passport';
+      setPrimaryGuestName(booking.customerName ?? '');
+      setPrimaryGuestIdType(currentDefaultIdType);
+      setPrimaryGuestIdNumber('');
+      setPrimaryGuestDob('');
+      setPrimaryGuestAddress('');
+      setAdditionalGuests([]);
+      setAdults(Math.max(1, booking.adults ?? 1));
+      setChildren(Math.max(0, booking.children ?? 0));
+      setGuestNotes(booking.guestNotes ?? '');
+      setIdNotes('');
+      setIdVerified(Boolean(booking.idVerified));
+    } else if (!isOpen) {
+      const currentDefaultIdType = idTypeOptions.length > 0 && idTypeOptions[0] ? idTypeOptions[0].value : 'passport';
+      setPrimaryGuestName('');
+      setPrimaryGuestIdType(currentDefaultIdType);
+      setPrimaryGuestIdNumber('');
+      setPrimaryGuestDob('');
+      setPrimaryGuestAddress('');
+      setAdditionalGuests([]);
+      setAdults(1);
+      setChildren(0);
+      setGuestNotes('');
+      setIdNotes('');
+      setIdVerified(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [booking, isOpen]);
+
+  if (!booking) {
+    return null;
+  }
+
+  const handleClose = (open: boolean) => {
+    if (!open) {
+      onClose();
+    }
+  };
+
+  const handleAddGuest = () => {
+    const defaultIdType = idTypeOptions.length > 0 && idTypeOptions[0] ? idTypeOptions[0].value : undefined;
+    setAdditionalGuests(prev => [
+      ...prev,
+      {
+        id: Date.now().toString(),
+        name: '',
+        isAdult: true,
+        idType: defaultIdType,
+        idNumber: '',
+        dateOfBirth: undefined,
+      },
+    ]);
+  };
+
+  const handleRemoveGuest = (id: string) => {
+    setAdditionalGuests(prev => prev.filter(g => g.id !== id));
+  };
+
+  const handleGuestChange = (id: string, field: 'name' | 'isAdult' | 'idType' | 'idNumber' | 'dateOfBirth', value: string | boolean) => {
+    setAdditionalGuests(prev =>
+      prev.map(g => (g.id === id ? { ...g, [field]: value } : g)),
+    );
+  };
+
+  const handleSubmit = () => {
+    // Calculate adults/children from additional guests if overridden
+    const additionalAdults = additionalGuests.filter(g => g.isAdult).length;
+    const additionalChildren = additionalGuests.filter(g => !g.isAdult).length;
+    const finalAdults = Math.max(1, adults + additionalAdults);
+    const finalChildren = Math.max(0, children + additionalChildren);
+
+    // Build additional guests array with full data
+    const additionalGuestsData = additionalGuests.map(g => ({
+      name: g.name.trim(),
+      isAdult: g.isAdult,
+      ...((g.isAdult && requirements.collectDobForOtherAdults) || (!g.isAdult && requirements.collectDobForMinors)) && g.dateOfBirth
+        ? { dateOfBirth: g.dateOfBirth }
+        : {},
+      ...(shouldShowIdForAllGuests && g.idType && { idType: g.idType }),
+      ...(shouldShowIdForAllGuests && g.idNumber && { idNumber: g.idNumber.trim() }),
+    })).filter(g => g.name.length > 0); // Only include guests with names
+
+    onSubmit({
+      adults: finalAdults,
+      children: finalChildren,
+      guestNotes: guestNotes.trim() || undefined,
+      idVerified,
+      // Primary guest customer data
+      primaryGuestDob: requirements.collectDobForPrimary && primaryGuestDob ? primaryGuestDob : undefined,
+      primaryGuestAddress: requirements.collectAddressForPrimary && primaryGuestAddress ? primaryGuestAddress.trim() : undefined,
+      primaryGuestIdType: shouldShowIdFields && shouldShowIdType && primaryGuestIdType ? primaryGuestIdType : undefined,
+      primaryGuestIdNumber: shouldShowIdFields && primaryGuestIdNumber ? primaryGuestIdNumber.trim() : undefined,
+      primaryGuestIdNotes: shouldShowIdNotes && shouldShowIdFields && idNotes ? idNotes.trim() : undefined,
+      // Additional guests (booking-specific)
+      additionalGuests: additionalGuestsData.length > 0 ? additionalGuestsData : undefined,
+    });
+  };
+
+  return (
+    <Drawer open={isOpen} onOpenChange={handleClose}>
+      <DrawerContent className="bg-white/95 backdrop-blur-sm dark:bg-zinc-950/95">
+        <DrawerHeader className="border-b border-border bg-white/60 px-6 py-5 dark:bg-zinc-900/70">
+          <DrawerTitle className="text-lg font-semibold text-foreground">
+            Check In Guest
+          </DrawerTitle>
+          <DrawerDescription className="text-sm text-muted-foreground">
+            Confirm guest arrival details for {booking.customerName}.
+          </DrawerDescription>
+        </DrawerHeader>
+
+        <DrawerBody className="px-6 py-5">
+          <div className="space-y-6">
+            {/* Primary Guest Section */}
+            <div className="space-y-4 rounded-lg border border-border bg-muted/20 p-4">
+              <h4 className="text-sm font-semibold text-foreground">Primary Guest</h4>
+              <div>
+                <Label className="mb-1 block text-sm font-medium text-foreground">Full name</Label>
+                <Input
+                  type="text"
+                  value={primaryGuestName}
+                  onChange={event => setPrimaryGuestName(event.target.value)}
+                  placeholder="Guest full name"
+                />
+              </div>
+              {/* ID Fields - shown based on guest requirements */}
+              {shouldShowIdFields ? (
+                <div className={shouldShowIdType ? 'grid grid-cols-1 gap-4 sm:grid-cols-2' : 'space-y-4'}>
+                  {shouldShowIdType && idTypeOptions.length > 0 && (
+                    <div>
+                      <Label className="mb-1 block text-sm font-medium text-foreground">ID Type</Label>
+                      <select
+                        value={primaryGuestIdType}
+                        onChange={event => setPrimaryGuestIdType(event.target.value)}
+                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      >
+                        {idTypeOptions.map(option => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div>
+                    <Label className="mb-1 block text-sm font-medium text-foreground">
+                      ID Number{shouldShowIdType ? '' : ' (required)'}
+                    </Label>
+                    <Input
+                      type="text"
+                      value={primaryGuestIdNumber}
+                      onChange={event => setPrimaryGuestIdNumber(event.target.value)}
+                      placeholder="ID number"
+                      required={shouldShowIdFields}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="text-xs text-muted-foreground">
+                  ID fields are hidden (requirementLevel: {requirements.requirementLevel})
+                </div>
+              )}
+              
+              {/* Date of Birth for Primary Guest */}
+              {requirements.collectDobForPrimary && (
+                <div>
+                  <Label className="mb-1 block text-sm font-medium text-foreground">Date of Birth</Label>
+                  <Input
+                    type="date"
+                    value={primaryGuestDob}
+                    onChange={event => setPrimaryGuestDob(event.target.value)}
+                    className="text-sm"
+                  />
+                </div>
+              )}
+
+              {/* Address for Primary Guest */}
+              {requirements.collectAddressForPrimary && (
+                <div>
+                  <Label className="mb-1 block text-sm font-medium text-foreground">Address</Label>
+                  <Input
+                    type="text"
+                    value={primaryGuestAddress}
+                    onChange={event => setPrimaryGuestAddress(event.target.value)}
+                    placeholder="Street address"
+                    className="text-sm"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Additional Guests Section */}
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-foreground">Additional Guests</h4>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleAddGuest}
+                >
+                  Add Guest
+                </Button>
+              </div>
+              {additionalGuests.length > 0 && (
+                <div className="space-y-3">
+                  {additionalGuests.map(guest => (
+                    <div
+                      key={guest.id}
+                      className="flex flex-col gap-3 rounded-lg border border-border bg-muted/10 p-3 sm:flex-row sm:items-end"
+                    >
+                      <div className="flex-1">
+                        <Label className="mb-1 block text-xs font-medium text-foreground">Name</Label>
+                        <Input
+                          type="text"
+                          value={guest.name}
+                          onChange={event => handleGuestChange(guest.id, 'name', event.target.value)}
+                          placeholder="Guest name"
+                          className="text-sm"
+                        />
+                      </div>
+                      {shouldShowIdForAllGuests && (
+                        <>
+                          {shouldShowIdType && (
+                            <div className="flex-1">
+                              <Label className="mb-1 block text-xs font-medium text-foreground">ID Type</Label>
+                              <select
+                                value={guest.idType || (idTypeOptions.length > 0 && idTypeOptions[0] ? idTypeOptions[0].value : '')}
+                                onChange={event => handleGuestChange(guest.id, 'idType', event.target.value)}
+                                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                              >
+                                {idTypeOptions.map(option => (
+                                  <option key={option.value} value={option.value}>
+                                    {option.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          <div className="flex-1">
+                            <Label className="mb-1 block text-xs font-medium text-foreground">ID Number</Label>
+                            <Input
+                              type="text"
+                              value={guest.idNumber || ''}
+                              onChange={event => handleGuestChange(guest.id, 'idNumber', event.target.value)}
+                              placeholder="ID number"
+                              className="text-sm"
+                            />
+                          </div>
+                        </>
+                      )}
+                      
+                      {/* Date of Birth for Additional Guests */}
+                      {((guest.isAdult && requirements.collectDobForOtherAdults) || (!guest.isAdult && requirements.collectDobForMinors)) && (
+                        <div className="flex-1">
+                          <Label className="mb-1 block text-xs font-medium text-foreground">Date of Birth</Label>
+                          <Input
+                            type="date"
+                            value={guest.dateOfBirth || ''}
+                            onChange={event => handleGuestChange(guest.id, 'dateOfBirth', event.target.value)}
+                            className="text-sm"
+                          />
+                        </div>
+                      )}
+                      <div className="flex items-center gap-2 sm:w-auto">
+                        <label className="flex items-center gap-2 text-sm text-foreground">
+                          <input
+                            type="checkbox"
+                            checked={guest.isAdult}
+                            onChange={event => handleGuestChange(guest.id, 'isAdult', event.target.checked)}
+                            className="size-4 rounded border border-input text-primary focus:ring-primary/60"
+                          />
+                          <span className="text-xs">Adult</span>
+                        </label>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleRemoveGuest(guest.id)}
+                          className="text-xs"
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Guest Counters (with override capability) */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <Label className="mb-1 block text-sm font-medium text-foreground">Adults</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={adults}
+                  onChange={event => setAdults(Math.max(1, Number(event.target.value) || 1))}
+                />
+              </div>
+              <div>
+                <Label className="mb-1 block text-sm font-medium text-foreground">Children</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  value={children}
+                  onChange={event => setChildren(Math.max(0, Number(event.target.value) || 0))}
+                />
+              </div>
+            </div>
+
+            {/* Guest Notes */}
+            <div>
+              <Label className="mb-1 block text-sm font-medium text-foreground">Guest notes (optional)</Label>
+              <textarea
+                className="h-24 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                value={guestNotes}
+                onChange={event => setGuestNotes(event.target.value)}
+                placeholder="Early arrival, dietary needs, or other notes for the team."
+              />
+            </div>
+
+            {/* ID Notes - only show if allowIdNotes is true */}
+            {shouldShowIdNotes && shouldShowIdFields && (
+              <div>
+                <Label className="mb-1 block text-sm font-medium text-foreground">ID Notes (optional)</Label>
+                <textarea
+                  className="h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  value={idNotes}
+                  onChange={event => setIdNotes(event.target.value)}
+                  placeholder="Notes about the ID document (e.g., expiration date, special conditions)."
+                />
+              </div>
+            )}
+
+            {/* ID Verified Checkbox - only show if requireVerificationCheckbox is true */}
+            {shouldShowVerificationCheckbox && (
+              <label className="flex items-center gap-3 text-sm text-foreground">
+                <input
+                  type="checkbox"
+                  checked={idVerified}
+                  onChange={event => setIdVerified(event.target.checked)}
+                  className="size-4 rounded border border-input text-primary focus:ring-primary/60"
+                />
+                ID verified on arrival
+              </label>
+            )}
+          </div>
+        </DrawerBody>
+
+        <DrawerFooter className="flex flex-wrap items-center justify-end gap-3 border-t border-border bg-white/60 px-6 py-4 dark:bg-zinc-900/70">
+          <DrawerClose asChild>
+            <Button variant="outline" disabled={isSaving}>
+              Cancel
+            </Button>
+          </DrawerClose>
+          <Button onClick={handleSubmit} disabled={isSaving}>
+            {isSaving ? 'Checking in…' : 'Confirm Check In'}
+          </Button>
+        </DrawerFooter>
+      </DrawerContent>
+    </Drawer>
+  );
+}
+
+type CheckOutDrawerProps = {
+  isOpen: boolean;
+  booking: SchedulerBooking | null;
+  onClose: () => void;
+  onSubmit: (payload: { balanceCollected: number; damageFees: number; damageDescription?: string; finalNotes?: string }) => void;
+  isSaving: boolean;
+};
+
+function CheckOutDrawer({
+  isOpen,
+  booking,
+  onClose,
+  onSubmit,
+  isSaving,
+}: CheckOutDrawerProps) {
+  const outstanding = booking ? Math.max(0, booking.balanceDue) : 0;
+  const [balanceCollected, setBalanceCollected] = useState(outstanding);
+  const [damageFees, setDamageFees] = useState(0);
+  const [damageDescription, setDamageDescription] = useState('');
+  const [finalNotes, setFinalNotes] = useState('');
+
+  useEffect(() => {
+    if (isOpen && booking) {
+      const nextOutstanding = Math.max(0, booking.balanceDue);
+      setBalanceCollected(nextOutstanding);
+      setDamageFees(0);
+      setDamageDescription('');
+      setFinalNotes('');
+    } else if (!isOpen) {
+      setBalanceCollected(0);
+      setDamageFees(0);
+      setDamageDescription('');
+      setFinalNotes('');
+    }
+  }, [booking, isOpen]);
+
+  if (!booking) {
+    return null;
+  }
+
+  const handleClose = (open: boolean) => {
+    if (!open) {
+      onClose();
+    }
+  };
+
+  const handleSubmit = () => {
+    onSubmit({
+      balanceCollected,
+      damageFees,
+      damageDescription: damageDescription.trim() || undefined,
+      finalNotes: finalNotes.trim() || undefined,
+    });
+  };
+
+  return (
+    <Drawer open={isOpen} onOpenChange={handleClose}>
+      <DrawerContent className="bg-white/95 backdrop-blur-sm dark:bg-zinc-950/95">
+        <DrawerHeader className="border-b border-border bg-white/60 px-6 py-5 dark:bg-zinc-900/70">
+          <DrawerTitle className="text-lg font-semibold text-foreground">
+            Check Out Guest
+          </DrawerTitle>
+          <DrawerDescription className="text-sm text-muted-foreground">
+            Finalise departure for {booking.customerName}.
+          </DrawerDescription>
+        </DrawerHeader>
+
+        <DrawerBody className="px-6 py-5">
+          <div className="space-y-5">
+            <div className="rounded-lg border border-border bg-muted/20 p-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-muted-foreground">Outstanding balance</span>
+                <span className="text-base font-semibold text-foreground">{formatCurrency(outstanding)}</span>
+              </div>
+            </div>
+
+            <div>
+              <Label className="mb-1 block text-sm font-medium text-foreground">Collect balance</Label>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={balanceCollected}
+                  onChange={event => setBalanceCollected(Math.max(0, Number(event.target.value) || 0))}
+                  className="w-40"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setBalanceCollected(outstanding)}
+                  disabled={outstanding === 0}
+                >
+                  Collect full balance
+                </Button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <Label className="mb-1 block text-sm font-medium text-foreground">Damage / extras amount</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={damageFees}
+                  onChange={event => setDamageFees(Math.max(0, Number(event.target.value) || 0))}
+                />
+              </div>
+              <div>
+                <Label className="mb-1 block text-sm font-medium text-foreground">Damage / extras description</Label>
+                <Input
+                  type="text"
+                  value={damageDescription}
+                  onChange={event => setDamageDescription(event.target.value)}
+                  placeholder="Mini-bar, late checkout, etc."
+                />
+              </div>
+            </div>
+
+            <div>
+              <Label className="mb-1 block text-sm font-medium text-foreground">Final notes (optional)</Label>
+              <textarea
+                className="h-24 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                value={finalNotes}
+                onChange={event => setFinalNotes(event.target.value)}
+                placeholder="Great stay, follow-up requirements, or housekeeping notes."
+              />
+            </div>
+          </div>
+        </DrawerBody>
+
+        <DrawerFooter className="flex flex-wrap items-center justify-end gap-3 border-t border-border bg-white/60 px-6 py-4 dark:bg-zinc-900/70">
+          <DrawerClose asChild>
+            <Button variant="outline" disabled={isSaving}>
+              Cancel
+            </Button>
+          </DrawerClose>
+          <Button onClick={handleSubmit} disabled={isSaving}>
+            {isSaving ? 'Checking out…' : 'Confirm Check Out'}
+          </Button>
+        </DrawerFooter>
+      </DrawerContent>
+    </Drawer>
+  );
+}

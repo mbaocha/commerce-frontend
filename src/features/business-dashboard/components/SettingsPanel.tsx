@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 
 import FAQsForm from '@/features/onboarding/FAQsForm';
 import GeneralAvailabilityForm from '@/features/onboarding/GeneralAvailabilityForm';
+import GuestRequirementsForm from '@/features/onboarding/GuestRequirementsForm';
 import HotelAvailabilityForm from '@/features/onboarding/HotelAvailabilityForm';
 import PaymentMethodsForm from '@/features/onboarding/PaymentMethodsForm';
 import ProfileForm from '@/features/onboarding/ProfileForm';
@@ -23,21 +24,36 @@ const DEFAULT_CONTAINER_CLASSES = 'flex space-x-6 relative z-10 bg-card border b
 
 export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPanelProps) {
   const [businessCategory, setBusinessCategory] = useState<string | null>(null);
+  const [availabilitySettings, setAvailabilitySettings] = useState<any>(null);
   const [isLoadingCategory, setIsLoadingCategory] = useState(true);
 
   useEffect(() => {
     let isMounted = true;
 
-    const loadBusinessCategory = async () => {
+    const loadData = async () => {
       try {
-        const { loadOrganization } = await import('@/app/actions/organization');
-        const result = await loadOrganization();
-        if (isMounted && result.success && result.data?.businessCategory) {
-          setBusinessCategory(result.data.businessCategory);
-          console.log('[SettingsPanel] Loaded business category:', result.data.businessCategory);
+        const [
+          { loadOrganization },
+          { hasHotelSettings },
+        ] = await Promise.all([
+          import('@/app/actions/organization'),
+          import('@/app/actions/availability-settings'),
+        ]);
+
+        // Load business category
+        const orgResult = await loadOrganization();
+        if (isMounted && orgResult.success && orgResult.data?.businessCategory) {
+          setBusinessCategory(orgResult.data.businessCategory);
+          console.log('[SettingsPanel] Loaded business category:', orgResult.data.businessCategory);
+        }
+
+        // Check if hotel_settings exists
+        const hotelSettingsResult = await hasHotelSettings();
+        if (isMounted && hotelSettingsResult.success) {
+          setAvailabilitySettings(hotelSettingsResult.hasHotelSettings ? { config: { hotel_settings: {} } } : null);
         }
       } catch (error) {
-        console.error('[SettingsPanel] Error loading business category:', error);
+        console.error('[SettingsPanel] Error loading data:', error);
       } finally {
         if (isMounted) {
           setIsLoadingCategory(false);
@@ -45,7 +61,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
       }
     };
 
-    loadBusinessCategory();
+    loadData();
 
     return () => {
       isMounted = false;
@@ -57,12 +73,22 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
       || businessCategory.toLowerCase().includes('accommodation')
     : false;
 
+  // Check if hotel_settings exists (more accurate than just category)
+  const hasHotelSettings = availabilitySettings?.config?.hotel_settings !== undefined;
+
   return (
     <div className={className ?? DEFAULT_CONTAINER_CLASSES}>
       <div className="w-64 rounded-lg border border-border bg-card p-4">
         <h3 className="mb-4 text-lg font-semibold text-foreground">Settings</h3>
         <nav className="space-y-2">
-          {(['profile', 'services', 'availability', 'payment-methods', 'faqs'] as SettingsTab[]).map(tab => (
+          {([
+            'profile',
+            'services',
+            'availability',
+            ...(hasHotelSettings ? ['guest-requirements'] : []),
+            'payment-methods',
+            'faqs',
+          ] as SettingsTab[]).map(tab => (
             <button
               key={tab}
               onClick={() => onSelectTab(tab)}
@@ -74,7 +100,9 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
             >
               {tab === 'faqs'
                 ? 'FAQ Setup'
-                : tab.replace(/-/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase())}
+                : tab === 'guest-requirements'
+                  ? 'Guest Requirements'
+                  : tab.replace(/-/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase())}
             </button>
           ))}
         </nav>
@@ -106,6 +134,11 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
                 <GeneralAvailabilityForm mode="settings" />
               )}
             </div>
+            {hasHotelSettings && (
+              <div className={activeTab === 'guest-requirements' ? '' : 'hidden'}>
+                <GuestRequirementsForm mode="settings" />
+              </div>
+            )}
             <div className={activeTab === 'payment-methods' ? '' : 'hidden'}>
               <PaymentMethodsForm mode="settings" />
             </div>

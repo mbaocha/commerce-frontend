@@ -382,6 +382,13 @@ export const customersSchema = pgTable('customers', {
   name: varchar('name', { length: 255 }).notNull(),
   email: varchar('email', { length: 255 }),
   phone: varchar('phone', { length: 50 }),
+  dob: date('dob'),
+  meta: jsonb('meta').$type<{
+    address?: string;
+    idType?: 'passport' | 'national_id' | 'driver_license' | 'voter_id' | 'other';
+    idNumber?: string;
+    idNotes?: string;
+  }>().default(sql`'{}'::jsonb`).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
@@ -512,6 +519,17 @@ export const availabilitySettingsSchema = pgTable('availability_settings', {
         dateTo?: string | null;
         notes?: string;
       }>;
+      guestRequirements?: {
+        requirementLevel: 'none' | 'primary_on_checkin' | 'all_on_checkin';
+        allowedTypes: Array<'passport' | 'national_id' | 'driver_license' | 'voter_id' | 'other'>;
+        captureMode: 'number_only' | 'number_and_type';
+        requireVerificationCheckbox: boolean;
+        allowIdNotes: boolean;
+        collectDobForPrimary: boolean;
+        collectDobForOtherAdults: boolean;
+        collectDobForMinors: boolean;
+        collectAddressForPrimary: boolean;
+      };
     };
   }>().notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
