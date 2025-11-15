@@ -54,6 +54,7 @@ type BookingRow = {
   balanceDue: string;
   notes: string | null;
   meta: Record<string, unknown>;
+  bookingCode: string | null; // Top-level booking_code column
   createdAt: Date;
   updatedAt: Date;
   customerName: string;
@@ -372,10 +373,13 @@ export async function getCancellationQuote(organizationId: number, bookingCode: 
   const meta = normalizeMeta(row.meta);
   const now = new Date();
 
+  // Prioritize top-level bookingCode, fallback to meta for legacy data
+  const bookingCode = row.bookingCode || meta.booking_code || '';
+
   if (row.status === 'cancelled') {
     return {
       booking_type: row.bookingType,
-      booking_code: meta.booking_code,
+      booking_code: bookingCode,
       status: row.status,
       cancellable: false,
       reason: 'already_cancelled' as const,
@@ -386,7 +390,7 @@ export async function getCancellationQuote(organizationId: number, bookingCode: 
   if (['completed', 'checked_out'].includes(row.status.toLowerCase())) {
     return {
       booking_type: row.bookingType,
-      booking_code: meta.booking_code,
+      booking_code: bookingCode,
       status: row.status,
       cancellable: false,
       reason: 'completed' as const,
@@ -397,7 +401,7 @@ export async function getCancellationQuote(organizationId: number, bookingCode: 
   if (now >= row.startsAt) {
     return {
       booking_type: row.bookingType,
-      booking_code: meta.booking_code,
+      booking_code: bookingCode,
       status: row.status,
       cancellable: false,
       reason: 'past_start' as const,
@@ -410,7 +414,7 @@ export async function getCancellationQuote(organizationId: number, bookingCode: 
 
   return {
     booking_type: row.bookingType,
-    booking_code: meta.booking_code,
+    booking_code: bookingCode,
     status: row.status,
     cancellable: true,
     policy: {
@@ -493,6 +497,7 @@ async function fetchBookingWithRelations(
       balanceDue: bookingsSchema.balanceDue,
       notes: bookingsSchema.notes,
       meta: bookingsSchema.meta,
+      bookingCode: bookingsSchema.bookingCode, // Include top-level booking_code column
       createdAt: bookingsSchema.createdAt,
       updatedAt: bookingsSchema.updatedAt,
       customerName: customersSchema.name,
@@ -510,7 +515,9 @@ async function fetchBookingWithRelations(
     .where(
       and(
         eq(bookingsSchema.organizationId, organizationId),
-        sql`bookings.meta ->> 'booking_code' = ${bookingCode}`,
+        // Search in both top-level booking_code and meta.booking_code (for legacy data)
+        // Use OR condition to support both new and legacy booking codes
+        sql`(bookings.booking_code = ${bookingCode} OR bookings.meta ->> 'booking_code' = ${bookingCode})`,
       ),
     )
     .limit(1);
@@ -538,6 +545,7 @@ async function fetchBookingWithRelations(
     balanceDue: result.balanceDue,
     notes: result.notes ?? null,
     meta: (result.meta ?? {}) as Record<string, unknown>,
+    bookingCode: result.bookingCode ?? null, // Map top-level booking_code column
     createdAt: result.createdAt,
     updatedAt: result.updatedAt,
     customerName: result.customerName,
@@ -616,7 +624,7 @@ function serializeBooking(
 
   return {
     id: row.id,
-    booking_code: meta.booking_code,
+    booking_code: row.bookingCode || meta.booking_code || generateBookingCode('B'), // Prioritize top-level column, fallback to meta, then generate
     booking_type: row.bookingType,
     status: row.status,
     start: row.startsAt.toISOString(),
@@ -717,9 +725,12 @@ export async function cancelBookingByCode(
       throw new Error('Failed to record cancellation.');
     }
 
+    // Prioritize top-level bookingCode, fallback to meta for legacy data
+    const bookingCode = row.bookingCode || meta.booking_code || '';
+
     return {
       booking_type: row.bookingType,
-      booking_code: meta.booking_code,
+      booking_code: bookingCode,
       cancellation_type: cancellationRecord.cancellationType,
       reason: cancellationRecord.reason ?? null,
       cancelled_at: cancellationRecord.cancelledAt?.toISOString() ?? now.toISOString(),

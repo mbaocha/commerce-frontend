@@ -112,6 +112,9 @@ export const organizationsSchema = pgTable('organizations', {
   // Stripe: Payment Acceptance (accepting payments FROM customers via Connect)
   stripeConnectAccountId: varchar('stripe_connect_account_id', { length: 255 }),
   stripeConnectAccountStatus: varchar('stripe_connect_account_status', { length: 50 }), // e.g., 'active', 'pending', 'restricted'
+  // Booking code generation
+  bookingCodePrefix: varchar('booking_code_prefix', { length: 10 }), // e.g., 'POP', 'BLESS'
+  nextBookingNumber: integer('next_booking_number').default(1).notNull(), // Sequential counter for booking codes
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, table => ({
@@ -253,6 +256,7 @@ export const bookingsSchema = pgTable('bookings', {
   staffId: integer('staff_id')
     .references(() => staffSchema.id, { onDelete: 'set null' }),
   roomId: integer('room_id'),
+  bookingCode: varchar('booking_code', { length: 50 }), // Per-organization sequential booking code (e.g., POP-000001)
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, table => ({
@@ -260,6 +264,8 @@ export const bookingsSchema = pgTable('bookings', {
   bookingTypeIdx: index('bookings_booking_type_idx').on(table.bookingType),
   statusIdx: index('bookings_status_idx').on(table.status),
   timeWindowIdx: index('bookings_time_window_idx').on(table.startsAt, table.endsAt),
+  bookingCodeIdx: index('bookings_booking_code_idx').on(table.bookingCode),
+  orgCodeUnique: uniqueIndex('bookings_org_code_unique_idx').on(table.organizationId, table.bookingCode),
 }));
 
 export const whatsappIntegrationsSchema = pgTable('whatsapp_integrations', {

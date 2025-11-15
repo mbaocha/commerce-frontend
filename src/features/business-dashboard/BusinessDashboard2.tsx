@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
 import {
+  addCheckOutCharge,
   checkInBooking,
   checkOutBooking,
   createManualBooking,
@@ -11,7 +12,12 @@ import {
   getLatestPayments,
   getPaymentStatistics,
   getReportsData,
+  recordCheckInPayment,
+  recordCheckOutPayment,
+  removeCheckOutCharge,
   searchCustomersAction,
+  undoCheckInBooking,
+  updateBooking,
   type SearchCustomersResult,
 } from '@/app/actions/dashboard';
 import { loadRoomTypes } from '@/app/actions/room-types';
@@ -30,6 +36,12 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from '@/components/ui/drawer';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 
 import type {
   ManualBookingAvailability,
@@ -46,6 +58,10 @@ import ReportsSection from './components/ReportsSection';
 import SettingsPanel from './components/SettingsPanel';
 import { ManualBookingButton } from './components/ManualBookingButton';
 import { ManualBookingModal } from './components/ManualBookingModal';
+import { EarlyCheckInModal } from './components/EarlyCheckInModal';
+import { UndoCheckInModal } from './components/UndoCheckInModal';
+import { EditBookingDrawer } from './components/EditBookingDrawer';
+import { RecordPaymentModal } from './components/RecordPaymentModal';
 type ExtractData<T> = T extends { data?: infer D } ? NonNullable<D> : never;
 
 type DashboardDataPayload = ExtractData<Awaited<ReturnType<typeof getDashboardData>>>;
@@ -74,7 +90,7 @@ type RoomPricingMeta = {
 };
 
 type RoomExtraOption = {
-  id: number;
+  id: number | string;
   name: string;
   description?: string;
   price: number;
@@ -130,6 +146,11 @@ type SchedulerBooking = {
   bookingReference?: string | null;
   customerEmail?: string | null;
   customerPhone?: string | null;
+  bookedBy?: {
+    name: string;
+    email?: string | null;
+    phone?: string | null;
+  } | null;
 };
 
 type BookingGroup = {
@@ -445,6 +466,8 @@ const createInitialManualBookingForm = (type: ManualBookingType): ManualBookingF
   tomorrow.setDate(today.getDate() + 1);
   return {
     customerName: '',
+    customerEmail: '',
+    customerPhone: '',
     bookingType: type,
     serviceName: '',
     staffName: '',
@@ -456,7 +479,6 @@ const createInitialManualBookingForm = (type: ManualBookingType): ManualBookingF
     amountPaid: '',
     status: 'upcoming',
     paymentSource: 'offline',
-    guestIdNumber: '',
     adminNotes: '',
     adults: 1,
     children: 0,
@@ -469,12 +491,18 @@ function DashboardMain(props: {
   error: string | null;
   dashboardData: DashboardDataPayload | null;
   paymentStats: PaymentStatsPayload | null;
+  onOpenCheckIn?: (booking: SchedulerBooking) => void;
+  onOpenCheckOut?: (booking: SchedulerBooking) => void;
+  onOpenUndoCheckIn?: (booking: SchedulerBooking) => void;
 }) {
   const {
     loading,
     error,
     dashboardData,
     paymentStats,
+    onOpenCheckIn,
+    onOpenCheckOut,
+    onOpenUndoCheckIn,
   } = props;
   const cards = useMemo<DashboardCard[]>(() => {
     const stats = dashboardData?.stats;
@@ -904,6 +932,8 @@ function DashboardRightPanel({
   onOpenManualBooking,
   onOpenCheckIn,
   onOpenCheckOut,
+  onOpenUndoCheckIn,
+  onOpenEditBooking,
 }: {
   loading: boolean;
   error: string | null;
@@ -914,6 +944,8 @@ function DashboardRightPanel({
   onOpenManualBooking?: (customer?: SearchCustomersResult) => void;
   onOpenCheckIn?: (booking: SchedulerBooking) => void;
   onOpenCheckOut?: (booking: SchedulerBooking) => void;
+  onOpenUndoCheckIn?: (booking: SchedulerBooking) => void;
+  onOpenEditBooking?: (booking: SchedulerBooking) => void;
 }) {
   const toDate = useCallback((value: Date | string | null | undefined): Date => ensureDate(value), []);
 
@@ -941,6 +973,7 @@ function DashboardRightPanel({
   const [customerSearchLoading, setCustomerSearchLoading] = useState(false);
   const customerSearchDebounceTimerRef = React.useRef<NodeJS.Timeout | null>(null);
   const [selectedCustomerForFilter, setSelectedCustomerForFilter] = useState<SearchCustomersResult | null>(null);
+  const suppressCustomerSearchRef = React.useRef<boolean>(false);
 
   const PREVIEW_LIMIT = 10;
   const DRAWER_PAGE_SIZE = 20;
@@ -1001,6 +1034,14 @@ function DashboardRightPanel({
       const meta = (booking.meta ?? {}) as Record<string, any>;
       const metaCheckIn = typeof meta.checkIn === 'object' && meta.checkIn !== null ? meta.checkIn as Record<string, any> : null;
       const metaCheckOut = typeof meta.checkOut === 'object' && meta.checkOut !== null ? meta.checkOut as Record<string, any> : null;
+      
+      // Extract booked_by information from meta
+      const bookedByMeta = typeof meta.booked_by === 'object' && meta.booked_by !== null ? meta.booked_by as Record<string, any> : null;
+      const bookedBy = bookedByMeta ? {
+        name: typeof bookedByMeta.name === 'string' ? bookedByMeta.name : '',
+        email: typeof bookedByMeta.email === 'string' ? bookedByMeta.email : null,
+        phone: typeof bookedByMeta.phone === 'string' ? bookedByMeta.phone : null,
+      } : null;
 
       const resolveRoomLabel = () => {
         const manualRoom = manualDetails?.roomType?.trim();
@@ -1029,7 +1070,8 @@ function DashboardRightPanel({
       const checkOutDate = tryParseDate(scheduledCheckOut);
       const actualCheckIn = booking.checkInAt ?? manualDetails?.checkInAt ?? metaCheckIn?.timestamp ?? null;
       const actualCheckOut = booking.checkOutAt ?? manualDetails?.checkOutAt ?? metaCheckOut?.timestamp ?? null;
-      const bookingReference = ((booking as any)?.bookingCode ?? (booking as any)?.reference ?? null)
+      // Prioritize top-level booking_code column, then fallback to meta.booking_code for legacy data
+      const bookingReference = (booking as any)?.bookingCode 
         ?? (typeof (booking as any)?.meta === 'object' && (booking as any)?.meta?.booking_code
           ? String((booking as any)?.meta.booking_code)
           : null);
@@ -1128,6 +1170,7 @@ function DashboardRightPanel({
         bookingReference,
         customerEmail: booking.customer?.email ?? null,
         customerPhone: booking.customer?.phone ?? null,
+        bookedBy,
       };
     };
 
@@ -1408,10 +1451,32 @@ function DashboardRightPanel({
     return schedulerBookings.filter(booking => {
       // Filter by selected customer if one is selected
       if (selectedCustomerForFilter) {
+        const customerName = booking.customerName?.trim().toLowerCase() || '';
+        const filterName = selectedCustomerForFilter.name.trim().toLowerCase();
+        
         const customerMatches = 
-          booking.customerName.toLowerCase() === selectedCustomerForFilter.name.toLowerCase()
+          customerName === filterName
+          || customerName.includes(filterName)
+          || filterName.includes(customerName)
           || (selectedCustomerForFilter.email && booking.customerEmail?.toLowerCase() === selectedCustomerForFilter.email.toLowerCase())
           || (selectedCustomerForFilter.phone && booking.customerPhone?.replace(/\D/g, '') === selectedCustomerForFilter.phone.replace(/\D/g, ''));
+        
+        // Debug logging
+        if (process.env.NODE_ENV === 'development') {
+          console.log('[Drawer Filter] Checking booking:', {
+            bookingId: booking.bookingId,
+            bookingCustomerName: booking.customerName,
+            filterCustomerName: selectedCustomerForFilter.name,
+            customerNameLower: customerName,
+            filterNameLower: filterName,
+            customerMatches,
+            bookingEmail: booking.customerEmail,
+            filterEmail: selectedCustomerForFilter.email,
+            bookingPhone: booking.customerPhone,
+            filterPhone: selectedCustomerForFilter.phone,
+          });
+        }
+        
         if (!customerMatches) {
           return false;
         }
@@ -1438,8 +1503,10 @@ function DashboardRightPanel({
       }
 
       const bookingIdMatch = rawSearch && booking.bookingId.toString() === rawSearch;
+      // Search by booking code: supports full code (POP-000123), partial number (000123), or just number (123)
       const referenceMatch = booking.bookingReference
-        ? booking.bookingReference.toLowerCase() === normalizedSearch
+        ? booking.bookingReference.toLowerCase().includes(normalizedSearch) ||
+          booking.bookingReference.replace(/[^0-9]/g, '').includes(normalizedSearch.replace(/[^0-9]/g, ''))
         : false;
 
       const textFields = [
@@ -1448,15 +1515,40 @@ function DashboardRightPanel({
         booking.staffName ?? '',
         booking.roomLabel ?? '',
         booking.customerEmail ?? '',
+        // Include booker's name in search so bookings can be found by either booker or primary guest
+        booking.bookedBy?.name ?? '',
+        booking.bookedBy?.email ?? '',
       ];
       const textMatch = textFields.some(field => field.toLowerCase().includes(normalizedSearch));
 
       const phoneDigits = booking.customerPhone ? booking.customerPhone.replace(/\D/g, '') : '';
       const phoneMatch = numericSearch ? phoneDigits.includes(numericSearch) : false;
 
-      return bookingIdMatch || referenceMatch || textMatch || phoneMatch;
+      // Also search booker's phone if available
+      const bookerPhoneDigits = booking.bookedBy?.phone ? booking.bookedBy.phone.replace(/\D/g, '') : '';
+      const bookerPhoneMatch = numericSearch ? bookerPhoneDigits.includes(numericSearch) : false;
+
+      return bookingIdMatch || referenceMatch || textMatch || phoneMatch || bookerPhoneMatch;
     });
   }, [drawerSearch, drawerStatusFilter, schedulerBookings, drawerMode, selectedBookingId, selectedCustomerForFilter]);
+
+  // Debug: Log filtered bookings count
+  useEffect(() => {
+    if (process.env.NODE_ENV === 'development' && selectedCustomerForFilter) {
+      console.log('[Drawer Filter] Filtered bookings summary:', {
+        totalSchedulerBookings: schedulerBookings.length,
+        filteredBookingsCount: drawerFilteredBookings.length,
+        selectedCustomerFilter: selectedCustomerForFilter.name,
+        drawerSearch,
+        drawerStatusFilter,
+        filteredBookings: drawerFilteredBookings.map(b => ({
+          id: b.bookingId,
+          customerName: b.customerName,
+          status: b.status,
+        })),
+      });
+    }
+  }, [drawerFilteredBookings, selectedCustomerForFilter, drawerSearch, drawerStatusFilter, schedulerBookings.length]);
 
   const drawerVisibleBookings = useMemo(() => {
     // In single mode, show all filtered bookings (should be just one)
@@ -1477,6 +1569,14 @@ function DashboardRightPanel({
     }
 
     if (!query || query.length < 2) {
+      setCustomerSearchResults([]);
+      setCustomerSearchLoading(false);
+      suppressCustomerSearchRef.current = false;
+      return;
+    }
+
+    // Don't search for customers if we're suppressing (e.g., after booking creation)
+    if (suppressCustomerSearchRef.current) {
       setCustomerSearchResults([]);
       setCustomerSearchLoading(false);
       return;
@@ -1508,6 +1608,115 @@ function DashboardRightPanel({
       }
     };
   }, [drawerSearch]);
+
+  // Clear customer search results when dashboard data updates (e.g., after booking creation)
+  // This ensures bookings show instead of stale customer search results
+  useEffect(() => {
+    if (dashboardData && drawerSearch.trim().length >= 2 && !selectedCustomerForFilter) {
+      const searchQuery = drawerSearch.trim().toLowerCase();
+      
+      // If we have customer search results, try to find a matching customer
+      if (customerSearchResults.length > 0) {
+        const matchingCustomer = customerSearchResults.find(
+          c => {
+            const customerName = c.name.trim().toLowerCase();
+            return customerName === searchQuery || customerName.includes(searchQuery) || searchQuery.includes(customerName);
+          }
+        );
+        
+        if (matchingCustomer) {
+          // Set the customer as filter to show bookings instead of customer results
+          setSelectedCustomerForFilter(matchingCustomer);
+          // Suppress customer search to prevent it from re-running
+          suppressCustomerSearchRef.current = true;
+          setCustomerSearchResults([]);
+          // Re-enable after a delay
+          setTimeout(() => {
+            suppressCustomerSearchRef.current = false;
+          }, 2000);
+          return;
+        }
+      }
+      
+      // If no customer in search results but we have a search query,
+      // try to find a booking with matching customer name and use that
+      // This handles the case where a booking was just created
+      if (searchQuery.length >= 2 && schedulerBookings.length > 0) {
+        // Debug logging
+        if (process.env.NODE_ENV === 'development') {
+          console.log('[Auto Filter] Looking for booking match:', {
+            searchQuery,
+            totalBookings: schedulerBookings.length,
+            bookingCustomerNames: schedulerBookings.map(b => b.customerName),
+          });
+        }
+        
+        // Find a booking that matches the search query
+        const matchingBooking = schedulerBookings.find(booking => {
+          const bookingCustomerName = booking.customerName?.trim().toLowerCase() || '';
+          return bookingCustomerName.includes(searchQuery) || searchQuery.includes(bookingCustomerName);
+        });
+        
+        if (matchingBooking && matchingBooking.customerName) {
+          // Debug logging
+          if (process.env.NODE_ENV === 'development') {
+            console.log('[Auto Filter] Found matching booking, setting filter:', {
+              bookingId: matchingBooking.bookingId,
+              customerName: matchingBooking.customerName,
+              searchQuery,
+            });
+          }
+          
+          // Use the actual customer name from the booking
+          const syntheticCustomer: SearchCustomersResult = {
+            id: 0,
+            name: matchingBooking.customerName.trim(),
+            email: matchingBooking.customerEmail || null,
+            phone: matchingBooking.customerPhone || null,
+            dob: null,
+            meta: null,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          };
+          setSelectedCustomerForFilter(syntheticCustomer);
+          suppressCustomerSearchRef.current = true;
+          setCustomerSearchResults([]);
+          setTimeout(() => {
+            suppressCustomerSearchRef.current = false;
+          }, 2000);
+        } else {
+          // Debug logging
+          if (process.env.NODE_ENV === 'development') {
+            console.log('[Auto Filter] No matching booking found, using search query as filter:', {
+              searchQuery,
+              availableBookings: schedulerBookings.map(b => ({
+                id: b.bookingId,
+                customerName: b.customerName,
+              })),
+            });
+          }
+          
+          // Fallback: create synthetic customer from search query
+          const syntheticCustomer: SearchCustomersResult = {
+            id: 0,
+            name: drawerSearch.trim(),
+            email: null,
+            phone: null,
+            dob: null,
+            meta: null,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          };
+          setSelectedCustomerForFilter(syntheticCustomer);
+          suppressCustomerSearchRef.current = true;
+          setCustomerSearchResults([]);
+          setTimeout(() => {
+            suppressCustomerSearchRef.current = false;
+          }, 2000);
+        }
+      }
+    }
+  }, [dashboardData, customerSearchResults.length, drawerSearch, selectedCustomerForFilter, schedulerBookings]);
 
   // Handler to view customer's bookings
   const handleViewCustomerBookings = useCallback((customer: SearchCustomersResult) => {
@@ -1751,13 +1960,33 @@ function DashboardRightPanel({
         className="rounded-md border border-gray-100 bg-white/80 p-4 text-sm shadow-sm transition hover:border-indigo-200 dark:border-zinc-800 dark:bg-zinc-900/70 hover:dark:border-indigo-400"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1 flex-1">
             <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
               {booking.timeLabel}
             </span>
+            <div className="flex items-center gap-2">
             <p className="font-medium text-gray-900 dark:text-gray-100">
               {booking.customerName}
             </p>
+              {onOpenEditBooking && (
+                <button
+                  type="button"
+                  onClick={() => onOpenEditBooking(booking)}
+                  disabled={booking.status !== 'upcoming'}
+                  className="text-gray-400 hover:text-indigo-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                  title={booking.status !== 'upcoming' ? 'Cannot edit after check-in' : 'Edit booking'}
+                >
+                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                  </svg>
+                </button>
+              )}
+            </div>
+            {booking.bookingReference && (
+              <p className="text-xs text-gray-500 dark:text-gray-400 select-all">
+                {booking.bookingReference}
+              </p>
+            )}
           </div>
           <span
             className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
@@ -1818,19 +2047,63 @@ function DashboardRightPanel({
               </button>
             ) : null}
             {booking.status === 'checked_in' ? (
-              <button
-                type="button"
-                onClick={() => onOpenCheckOut?.(booking)}
-                className="flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-              >
-                Check Out
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenCheckOut?.(booking)}
+                  className="flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                >
+                  Check Out
+                </button>
+                {onOpenEditBooking && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenEditBooking(booking)}
+                    className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Edit Booking
+                  </button>
+                )}
+                {onOpenUndoCheckIn && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className="flex items-center justify-center rounded-md border border-input bg-background px-2 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        aria-label="More options"
+                      >
+                        <svg
+                          className="h-4 w-4"
+                          fill="none"
+                          stroke="currentColor"
+                          viewBox="0 0 24 24"
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            strokeWidth={2}
+                            d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"
+                          />
+                        </svg>
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        onClick={() => onOpenUndoCheckIn(booking)}
+                        className="text-red-600 focus:text-red-600 focus:bg-red-50 dark:focus:bg-red-900/20"
+                      >
+                        Undo Check-In
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+              </>
             ) : null}
           </div>
         ) : null}
       </div>
     );
-  }, [isHospitality, onOpenCheckIn, onOpenCheckOut]);
+  }, [isHospitality, onOpenCheckIn, onOpenCheckOut, onOpenUndoCheckIn, onOpenEditBooking, formatCurrency]);
 
   const emptyState = useMemo(() => {
     if (isHospitality) {
@@ -2273,132 +2546,133 @@ function DashboardRightPanel({
                         )}
                       </div>
                     </div>
-                    <div>
-                      <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                        Status
-                      </span>
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        {DRAWER_STATUS_OPTIONS.map(option => {
-                          const isActive = drawerStatusFilter === option.value;
-                          const count = drawerCounts[option.value];
-                          return (
-                            <button
-                              key={option.value}
-                              type="button"
-                              onClick={() => setDrawerStatusFilter(option.value)}
-                              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
-                                isActive
-                                  ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
-                                  : 'border-gray-300 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
-                              }`}
-                            >
-                              <span>{option.label}</span>
-                              <span
-                                className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
+                      <div>
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                          Status
+                        </span>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {DRAWER_STATUS_OPTIONS.map(option => {
+                            const isActive = drawerStatusFilter === option.value;
+                            const count = drawerCounts[option.value];
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                onClick={() => setDrawerStatusFilter(option.value)}
+                                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
                                   isActive
-                                    ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
-                                    : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
+                                    ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
+                                    : 'border-gray-300 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
                                 }`}
                               >
-                                {count}
-                              </span>
-                            </button>
-                          );
-                        })}
+                                <span>{option.label}</span>
+                                <span
+                                  className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
+                                    isActive
+                                      ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
+                                      : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
+                                  }`}
+                                >
+                                  {count}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
                   </div>
                 </div>
                 )}
 
                 {/* Customer Search Results - Shown inline when customers are found */}
-                {drawerMode === 'full' && drawerSearch.trim().length >= 2 && customerSearchResults.length > 0 && (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <p className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                {/* Don't show customer results if we're filtering by a specific customer */}
+                {drawerMode === 'full' && drawerSearch.trim().length >= 2 && customerSearchResults.length > 0 && !selectedCustomerForFilter && (
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <p className="text-sm font-medium text-gray-700 dark:text-gray-200">
                         Customers ({customerSearchResults.length})
-                      </p>
-                    </div>
-                    <div className="space-y-2">
-                      {customerSearchResults.map(customer => {
-                        const dob = customer.dob
-                          ? (typeof customer.dob === 'string' ? customer.dob : customer.dob.toISOString().split('T')[0])
-                          : null;
-                        const meta = customer.meta || {};
-                        
-                        return (
-                          <div
-                            key={customer.id}
-                            className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm transition hover:shadow-md dark:border-zinc-700 dark:bg-zinc-900"
-                          >
-                            <div className="flex items-start justify-between">
-                              <div className="flex-1">
-                                <h4 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                                  {customer.name}
-                                </h4>
-                                <div className="mt-2 space-y-1 text-sm text-gray-600 dark:text-gray-300">
-                                  {customer.email && (
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-gray-400">Email:</span>
-                                      <span>{customer.email}</span>
+                          </p>
+                        </div>
+                        <div className="space-y-2">
+                          {customerSearchResults.map(customer => {
+                            const dob = customer.dob
+                              ? (typeof customer.dob === 'string' ? customer.dob : customer.dob.toISOString().split('T')[0])
+                              : null;
+                            const meta = customer.meta || {};
+                            
+                            return (
+                              <div
+                                key={customer.id}
+                                className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm transition hover:shadow-md dark:border-zinc-700 dark:bg-zinc-900"
+                              >
+                                <div className="flex items-start justify-between">
+                                  <div className="flex-1">
+                                    <h4 className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                                      {customer.name}
+                                    </h4>
+                                    <div className="mt-2 space-y-1 text-sm text-gray-600 dark:text-gray-300">
+                                      {customer.email && (
+                                        <div className="flex items-center gap-2">
+                                          <span className="text-gray-400">Email:</span>
+                                          <span>{customer.email}</span>
+                                        </div>
+                                      )}
+                                      {customer.phone && (
+                                        <div className="flex items-center gap-2">
+                                          <span className="text-gray-400">Phone:</span>
+                                          <span>{customer.phone}</span>
+                                        </div>
+                                      )}
+                                      {dob && (
+                                        <div className="flex items-center gap-2">
+                                          <span className="text-gray-400">DOB:</span>
+                                          <span>{dob}</span>
+                                        </div>
+                                      )}
+                                      {meta.address && (
+                                        <div className="flex items-center gap-2">
+                                          <span className="text-gray-400">Address:</span>
+                                          <span>{meta.address}</span>
+                                        </div>
+                                      )}
+                                      {(meta.idType || meta.idNumber) && (
+                                        <div className="flex items-center gap-2">
+                                          <span className="text-gray-400">ID:</span>
+                                          <span>
+                                            {meta.idType && (
+                                              <span className="capitalize">{meta.idType.replace('_', ' ')}</span>
+                                            )}
+                                            {meta.idType && meta.idNumber && ' • '}
+                                            {meta.idNumber}
+                                          </span>
+                                        </div>
+                                      )}
                                     </div>
-                                  )}
-                                  {customer.phone && (
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-gray-400">Phone:</span>
-                                      <span>{customer.phone}</span>
-                                    </div>
-                                  )}
-                                  {dob && (
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-gray-400">DOB:</span>
-                                      <span>{dob}</span>
-                                    </div>
-                                  )}
-                                  {meta.address && (
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-gray-400">Address:</span>
-                                      <span>{meta.address}</span>
-                                    </div>
-                                  )}
-                                  {(meta.idType || meta.idNumber) && (
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-gray-400">ID:</span>
-                                      <span>
-                                        {meta.idType && (
-                                          <span className="capitalize">{meta.idType.replace('_', ' ')}</span>
-                                        )}
-                                        {meta.idType && meta.idNumber && ' • '}
-                                        {meta.idNumber}
-                                      </span>
-                                    </div>
-                                  )}
+                                  </div>
+                                  <div className="mt-3 flex flex-wrap gap-2">
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => handleViewCustomerBookings(customer)}
+                                      className="text-xs"
+                                    >
+                                      View Bookings
+                                    </Button>
+                                    {onOpenManualBooking && (
+                                      <Button
+                                        size="sm"
+                                        onClick={() => handleCreateBookingForCustomer(customer)}
+                                        className="text-xs"
+                                      >
+                                        Create Booking
+                                      </Button>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
-                              <div className="mt-3 flex flex-wrap gap-2">
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => handleViewCustomerBookings(customer)}
-                                  className="text-xs"
-                                >
-                                  View Bookings
-                                </Button>
-                                {onOpenManualBooking && (
-                                  <Button
-                                    size="sm"
-                                    onClick={() => handleCreateBookingForCustomer(customer)}
-                                    className="text-xs"
-                                  >
-                                    Create Booking
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                            );
+                          })}
+                        </div>
                   </div>
                 )}
 
@@ -2439,41 +2713,41 @@ function DashboardRightPanel({
                     ) : (
                       // Only show generic empty state if there are no customer results (to avoid redundancy)
                       !(drawerMode === 'full' && drawerSearch.trim().length >= 2 && customerSearchResults.length > 0) ? (
-                        <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
-                          <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                            {drawerMode === 'single' ? 'Booking not found' : 'No bookings match your filters'}
-                          </p>
-                          <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-                            {drawerMode === 'single'
-                              ? 'The selected booking could not be found.'
-                              : 'Try adjusting the status filter or add a manual booking.'}
-                          </p>
-                          {drawerMode === 'full' && (
-                            <div className="mt-4 flex flex-wrap justify-center gap-2">
-                              <Button variant="outline" size="sm" onClick={() => setDrawerSearch('')}>
-                                Clear search
-                              </Button>
-                              {onOpenManualBooking ? (
-                                <Button
-                                  size="sm"
-                                  onClick={() => {
-                                    closeDrawer();
-                                    onOpenManualBooking();
-                                  }}
-                                >
-                                  {isHospitality ? 'Create reservation' : 'Create booking'}
-                                </Button>
-                              ) : null}
-                            </div>
-                          )}
-                          {drawerMode === 'single' && (
-                            <div className="mt-4 flex flex-wrap justify-center gap-2">
-                              <Button variant="outline" size="sm" onClick={handleResetDrawer}>
-                                Show all reservations
-                              </Button>
-                            </div>
-                          )}
+                    <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
+                      <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                        {drawerMode === 'single' ? 'Booking not found' : 'No bookings match your filters'}
+                      </p>
+                      <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+                        {drawerMode === 'single'
+                          ? 'The selected booking could not be found.'
+                          : 'Try adjusting the status filter or add a manual booking.'}
+                      </p>
+                      {drawerMode === 'full' && (
+                        <div className="mt-4 flex flex-wrap justify-center gap-2">
+                          <Button variant="outline" size="sm" onClick={() => setDrawerSearch('')}>
+                            Clear search
+                          </Button>
+                          {onOpenManualBooking ? (
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                closeDrawer();
+                                onOpenManualBooking();
+                              }}
+                            >
+                              {isHospitality ? 'Create reservation' : 'Create booking'}
+                            </Button>
+                          ) : null}
                         </div>
+                      )}
+                      {drawerMode === 'single' && (
+                        <div className="mt-4 flex flex-wrap justify-center gap-2">
+                          <Button variant="outline" size="sm" onClick={handleResetDrawer}>
+                            Show all reservations
+                          </Button>
+                        </div>
+                      )}
+                    </div>
                       ) : null
                     )
                   ) : (
@@ -2584,6 +2858,8 @@ export default function BusinessDashboard2() {
   const [customDateRange, setCustomDateRange] = useState({ startDate: '', endDate: '' });
   const serviceSlotOptions = useMemo(() => createServiceSlotList(), []);
   const [manualBookingOpen, setManualBookingOpen] = useState(false);
+  const [createdManualBookingId, setCreatedManualBookingId] = useState<number | null>(null);
+  const [createdManualBookingCode, setCreatedManualBookingCode] = useState<string | null>(null);
   const [roomPricing, setRoomPricing] = useState<Record<string, RoomPricingMeta>>({});
   const [configuredRoomOptions, setConfiguredRoomOptions] = useState<string[]>([]);
   const [roomExtras, setRoomExtras] = useState<RoomExtraOption[]>([]);
@@ -2620,8 +2896,38 @@ export default function BusinessDashboard2() {
     open: false,
     booking: null,
   });
+  const [editBookingState, setEditBookingState] = useState<{ open: boolean; booking: SchedulerBooking | null }>({
+    open: false,
+    booking: null,
+  });
   const [isProcessingCheckIn, setIsProcessingCheckIn] = useState(false);
   const [isProcessingCheckOut, setIsProcessingCheckOut] = useState(false);
+  const [isProcessingEditBooking, setIsProcessingEditBooking] = useState(false);
+  const [earlyCheckInModal, setEarlyCheckInModal] = useState<{
+    open: boolean;
+    booking: SchedulerBooking | null;
+    scheduledCheckInDate: Date | null;
+    checkInTime: string;
+  }>({
+    open: false,
+    booking: null,
+    scheduledCheckInDate: null,
+    checkInTime: '14:00', // Default check-in time
+  });
+  
+  // Track when we're transitioning from early check-in modal to drawer
+  const [isTransitioningToDrawer, setIsTransitioningToDrawer] = React.useState(false);
+  
+  // Undo check-in modal state
+  const [undoCheckInModal, setUndoCheckInModal] = useState<{
+    open: boolean;
+    booking: SchedulerBooking | null;
+  }>({
+    open: false,
+    booking: null,
+  });
+  
+  const [isProcessingUndoCheckIn, setIsProcessingUndoCheckIn] = useState(false);
 
   const openCheckInModal = useCallback(async (booking: SchedulerBooking) => {
     // Ensure guest requirements are loaded before opening drawer
@@ -2636,6 +2942,62 @@ export default function BusinessDashboard2() {
         console.error('[BusinessDashboard2] Error loading guest requirements for check-in:', error);
       }
     }
+
+    // Check if this is an early check-in
+    if (booking.bookingType === 'room') {
+      try {
+        // Load hotel settings to get check-in time
+        const { loadHotelAvailability } = await import('@/app/actions/hotel-availability');
+        const hotelSettings = await loadHotelAvailability();
+        const checkInTime = hotelSettings.success && hotelSettings.data?.check_in_time
+          ? hotelSettings.data.check_in_time
+          : '14:00'; // Default to 2:00 PM
+
+        // Get scheduled check-in date - use checkInDate if available, otherwise use booking start date
+        const scheduledCheckInDateRaw = booking.checkInDate || booking.start;
+        if (!scheduledCheckInDateRaw) {
+          // No check-in date available, proceed with normal check-in
+          setCheckInState({ open: true, booking });
+          return;
+        }
+
+        // Calculate scheduled check-in datetime
+        const scheduledCheckInDate = new Date(scheduledCheckInDateRaw);
+        const [hours, minutes] = checkInTime.split(':');
+        scheduledCheckInDate.setHours(Number.parseInt(hours || '14', 10), Number.parseInt(minutes || '0', 10), 0, 0);
+
+        // Check if current time is before scheduled check-in
+        const now = new Date();
+        const isEarlyCheckIn = now.getTime() < scheduledCheckInDate.getTime();
+
+        console.log('[BusinessDashboard2] Early check-in check:', {
+          bookingId: booking.bookingId,
+          checkInDate: booking.checkInDate,
+          bookingStart: booking.start,
+          scheduledCheckInDateRaw,
+          scheduledCheckInDate: scheduledCheckInDate.toISOString(),
+          checkInTime,
+          now: now.toISOString(),
+          isEarlyCheckIn,
+        });
+
+        if (isEarlyCheckIn) {
+          // Show early check-in confirmation modal
+          setEarlyCheckInModal({
+            open: true,
+            booking,
+            scheduledCheckInDate,
+            checkInTime,
+          });
+          return;
+        }
+      } catch (error) {
+        console.error('[BusinessDashboard2] Error checking early check-in:', error);
+        // If error, proceed with normal check-in
+      }
+    }
+
+    // Normal check-in flow (not early or not a room booking)
     setCheckInState({ open: true, booking });
   }, [guestRequirements]);
 
@@ -2643,12 +3005,65 @@ export default function BusinessDashboard2() {
     setCheckInState({ open: false, booking: null });
   }, []);
 
+  const openUndoCheckInModal = useCallback((booking: SchedulerBooking) => {
+    // Only allow undo if booking is checked in and not checked out
+    if (booking.status === 'checked_in') {
+      setUndoCheckInModal({ open: true, booking });
+    }
+  }, []);
+
+  const closeUndoCheckInModal = useCallback(() => {
+    setUndoCheckInModal({ open: false, booking: null });
+  }, []);
+
+  const handleUndoCheckIn = useCallback(async () => {
+    if (!undoCheckInModal.booking) {
+      return;
+    }
+
+    setIsProcessingUndoCheckIn(true);
+    try {
+      const result = await undoCheckInBooking(undoCheckInModal.booking.bookingId);
+      if (result.success) {
+        // Refresh dashboard data to reflect the status change
+        const freshData = await getDashboardData();
+        if (freshData.success && freshData.data) {
+          setDashboardData(freshData.data);
+        }
+        closeUndoCheckInModal();
+      } else {
+        console.error('Failed to undo check-in:', result.error);
+        // TODO: Show error toast/notification
+        alert(`Failed to undo check-in: ${result.error}`); // Temporary error handling
+      }
+    } catch (error) {
+      console.error('Error undoing check-in:', error);
+      // TODO: Show error toast/notification
+      alert('An error occurred while undoing check-in. Please try again.'); // Temporary error handling
+    } finally {
+      setIsProcessingUndoCheckIn(false);
+    }
+  }, [undoCheckInModal.booking, closeUndoCheckInModal, setDashboardData]);
+
   const openCheckOutModal = useCallback((booking: SchedulerBooking) => {
     setCheckOutState({ open: true, booking });
   }, []);
 
   const closeCheckOutModal = useCallback(() => {
     setCheckOutState({ open: false, booking: null });
+  }, []);
+
+  const openEditBookingModal = useCallback((booking: SchedulerBooking) => {
+    // Only allow editing upcoming bookings
+    const normalizedStatus = booking.status.toLowerCase();
+    if (normalizedStatus !== 'upcoming' && normalizedStatus !== 'pending') {
+      return;
+    }
+    setEditBookingState({ open: true, booking });
+  }, []);
+
+  const closeEditBookingModal = useCallback(() => {
+    setEditBookingState({ open: false, booking: null });
   }, []);
 
   const searchParams = useSearchParams();
@@ -2674,10 +3089,8 @@ export default function BusinessDashboard2() {
     // Pre-fill customer data if provided
     if (customer) {
       initialForm.customerName = customer.name;
-      // Optionally pre-fill guest ID number if available
-      if (customer.meta?.idNumber) {
-        initialForm.guestIdNumber = customer.meta.idNumber;
-      }
+      initialForm.customerEmail = customer.email || '';
+      initialForm.customerPhone = customer.phone || '';
     }
     
     setManualBookingForm(initialForm);
@@ -2725,7 +3138,7 @@ export default function BusinessDashboard2() {
       if (field === 'staffName') {
         delete nextErrors.time;
       }
-      if (field === 'checkIn' || field === 'checkOut') {
+      if (field === 'checkIn' || field === 'checkOut' || field === 'roomType') {
         delete nextErrors.availability;
       }
       return nextErrors;
@@ -2902,6 +3315,7 @@ export default function BusinessDashboard2() {
     children: number;
     guestNotes?: string;
     idVerified?: boolean;
+    primaryGuestName?: string;
     primaryGuestDob?: string;
     primaryGuestAddress?: string;
     primaryGuestIdType?: string;
@@ -2932,6 +3346,7 @@ export default function BusinessDashboard2() {
           children: normalizedChildren,
           guestNotes: normalizedNotes ?? undefined,
           idVerified: payload.idVerified,
+          primaryGuestName: payload.primaryGuestName?.trim() || undefined,
           primaryGuestDob: payload.primaryGuestDob,
           primaryGuestAddress: payload.primaryGuestAddress,
           primaryGuestIdType: payload.primaryGuestIdType,
@@ -3036,6 +3451,132 @@ export default function BusinessDashboard2() {
     }
   }, [applyLocalCheckOut, checkOutState.booking, isProcessingCheckOut, setLatestPayments]);
 
+  const handleSubmitEditBooking = useCallback(async (payload: {
+    customerName?: string;
+    customerEmail?: string | null;
+    customerPhone?: string | null;
+    serviceName?: string;
+    staffName?: string;
+    time?: string;
+    roomType?: string;
+    checkIn?: string;
+    checkOut?: string;
+    adults?: number;
+    children?: number;
+    totalPrice?: number;
+    amountPaid?: number;
+    adminNotes?: string | null;
+    extras?: Array<{
+      extraId: number | string;
+      name: string;
+      price: number;
+      chargeType: 'per_night' | 'per_person' | 'one_time';
+      quantity: number;
+    }>;
+  }) => {
+    if (!editBookingState.booking || isProcessingEditBooking) {
+      return;
+    }
+    const booking = editBookingState.booking;
+
+    setIsProcessingEditBooking(true);
+    try {
+      const response = await updateBooking(booking.bookingId, payload);
+      if (!response?.success) {
+        throw new Error(response?.error ?? 'Failed to update booking.');
+      }
+
+      // Refresh dashboard data
+      const freshData = await getDashboardData();
+      if (freshData.success && freshData.data) {
+        setDashboardData(freshData.data);
+      }
+
+      setToast({ message: 'Booking updated successfully.', tone: 'success' });
+      setEditBookingState({ open: false, booking: null });
+    } catch (error) {
+      console.error('[BusinessDashboard2] edit booking failed', error);
+      setToast({ message: 'Could not update booking. Try again.', tone: 'error' });
+    } finally {
+      setIsProcessingEditBooking(false);
+    }
+  }, [editBookingState.booking, isProcessingEditBooking, setDashboardData]);
+
+  const handleRecordPaymentForEdit = useCallback(async (payload: {
+    amount: number;
+    paymentMethod: string;
+    notes?: string | null;
+  }) => {
+    if (!editBookingState.booking) {
+      console.error('[Edit Booking Payment] No booking selected');
+      return { success: false, error: 'No booking selected' };
+    }
+
+    const booking = editBookingState.booking;
+    try {
+      console.log('[Edit Booking Payment] Starting payment recording:', { bookingId: booking.bookingId, payload });
+      
+      // Use appropriate payment function based on booking status
+      const result = booking.status === 'checked_in' || booking.status === 'completed'
+        ? await recordCheckOutPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null)
+        : await recordCheckInPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null);
+      
+      console.log('[Edit Booking Payment] Server response:', result);
+      
+      if (result.success && result.data) {
+        // Refresh dashboard data to get updated booking
+        const freshData = await getDashboardData();
+        if (freshData.success && freshData.data) {
+          setDashboardData(freshData.data);
+          console.log('[Edit Booking Payment] Dashboard data refreshed');
+        }
+      }
+      
+      return result;
+    } catch (error) {
+      console.error('[Edit Booking Payment] Exception during payment recording:', error);
+      return { success: false, error: error instanceof Error ? error.message : 'Failed to record payment' };
+    }
+  }, [editBookingState.booking, isHospitality, setDashboardData]);
+
+  const handleRecordPaymentForManualBooking = useCallback(async (bookingId: number, payload: {
+    amount: number;
+    paymentMethod: string;
+    notes?: string | null;
+  }) => {
+    try {
+      console.log('[Record Payment] Starting payment recording:', { bookingId, payload });
+      const result = await recordCheckInPayment(bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'manual_booking');
+      console.log('[Record Payment] Server response:', result);
+      
+      if (result.success && result.data) {
+        // Refresh dashboard data to get updated booking
+        const freshData = await getDashboardData();
+        if (freshData.success && freshData.data) {
+          setDashboardData(freshData.data);
+          console.log('[Record Payment] Dashboard data refreshed');
+        }
+        return {
+          success: true,
+          data: {
+            paidAmount: result.data.paidAmount,
+            balanceDue: result.data.balanceDue,
+          },
+        };
+      } else {
+        console.error('[Record Payment] Payment recording failed:', result.error);
+        return result;
+      }
+    } catch (error) {
+      console.error('[Record Payment] Exception during payment recording:', error);
+      return { success: false, error: error instanceof Error ? error.message : 'Failed to record payment' };
+    }
+  }, [setDashboardData]);
+
+  const handleManualBookingPaymentSuccess = useCallback(() => {
+    setToast({ message: 'Payment recorded successfully.', tone: 'success' });
+  }, [setToast]);
+
   const serviceOptions = useMemo(() => {
     const values = new Set<string>();
     const collect = (booking: DashboardBooking) => {
@@ -3131,7 +3672,7 @@ export default function BusinessDashboard2() {
         return extra.applicableRooms.includes(roomId);
       })
       .map<ManualBookingExtraDisplay>(extra => ({
-        id: extra.id,
+        id: Number(extra.id),
         name: extra.name,
         description: extra.description,
         price: Number(extra.price) || 0,
@@ -3299,6 +3840,17 @@ export default function BusinessDashboard2() {
       nextErrors.customerName = 'Customer name is required.';
     }
 
+    // Validate phone number - required and must be valid E.164 format (at least +{code}{8digits})
+    if (!manualBookingForm.customerPhone || !manualBookingForm.customerPhone.trim()) {
+      nextErrors.customerPhone = 'Enter a valid phone number.';
+    } else {
+      // Check if it's a valid E.164 format (starts with + and has at least 8 digits after country code)
+      const phoneDigits = manualBookingForm.customerPhone.replace(/[^\d]/g, '');
+      if (phoneDigits.length < 10) { // +{1-3digits}{8digits} minimum = 10 digits total
+        nextErrors.customerPhone = 'Enter a valid phone number.';
+      }
+    }
+
     if (manualBookingForm.bookingType === 'service') {
       if (!manualBookingForm.serviceName.trim()) {
         nextErrors.serviceName = 'Service name is required.';
@@ -3362,12 +3914,8 @@ export default function BusinessDashboard2() {
       nextErrors.totalPrice = 'Total price is required.';
     }
 
-    const amountPaid = parseNumber(manualBookingForm.amountPaid);
-    if (amountPaid < 0) {
-      nextErrors.amountPaid = 'Amount paid cannot be negative.';
-    } else if (amountPaid > totalAmount) {
-      nextErrors.amountPaid = 'Amount paid cannot exceed the total.';
-    }
+    // Amount paid is no longer collected during booking creation
+    // Payments are recorded separately via the Record Payment modal
 
     if (Object.keys(nextErrors).length > 0) {
       setManualBookingErrors(nextErrors);
@@ -3393,10 +3941,10 @@ export default function BusinessDashboard2() {
       const payload = {
         bookingType: manualBookingForm.bookingType,
         customerName: trimmedCustomer,
-        customerEmail: null,
-        customerPhone: null,
+        customerEmail: manualBookingForm.customerEmail?.trim() || null,
+        customerPhone: manualBookingForm.customerPhone?.trim() || null,
         totalPrice: totalAmount,
-        amountPaid,
+        amountPaid: 0, // Payments are recorded separately via Record Payment modal after booking creation
         status: derivedStatus,
         adminNotes: manualBookingForm.adminNotes?.trim() || null,
         extras: extrasPayload.length > 0 ? extrasPayload : undefined,
@@ -3412,7 +3960,6 @@ export default function BusinessDashboard2() {
               checkOut: manualBookingForm.checkOut,
               adults: manualBookingForm.adults,
               children: manualBookingForm.children,
-              guestIdNumber: manualBookingForm.guestIdNumber?.trim(),
             }),
       };
 
@@ -3420,8 +3967,22 @@ export default function BusinessDashboard2() {
       const result = await createManualBooking(payload);
 
       if (!result.success) {
+        // Check if error is related to room availability/conflicts
+        const errorMessage = result.error || 'Unable to create manual booking.';
+        const isAvailabilityError = errorMessage.toLowerCase().includes('booked') 
+          || errorMessage.toLowerCase().includes('room')
+          || errorMessage.toLowerCase().includes('inventory')
+          || errorMessage.toLowerCase().includes('available');
+        
+        if (isAvailabilityError && manualBookingForm.bookingType === 'room') {
+          setManualBookingErrors(prev => ({
+            ...prev,
+            availability: errorMessage,
+          }));
+        }
+        
         setToast({
-          message: result.error || 'Unable to create manual booking.',
+          message: errorMessage,
           tone: 'error',
         });
         return;
@@ -3435,6 +3996,18 @@ export default function BusinessDashboard2() {
       ]);
 
       if (dashboardResult.success && dashboardResult.data) {
+        // Debug logging
+        if (process.env.NODE_ENV === 'development') {
+          console.log('[Booking Created] Dashboard data refreshed:', {
+            upcomingCount: dashboardResult.data.upcomingAppointments?.length || 0,
+            completedCount: dashboardResult.data.completedAppointments?.length || 0,
+            upcomingBookings: dashboardResult.data.upcomingAppointments?.map((b: any) => ({
+              id: b.id,
+              customerName: b.customerName,
+              bookingType: b.bookingType,
+            })) || [],
+          });
+        }
         setDashboardData(dashboardResult.data);
       }
 
@@ -3446,9 +4019,158 @@ export default function BusinessDashboard2() {
         setLatestPayments(latestPaymentsResult.data as LatestPayment[]);
       }
 
-      setToast({ message: 'Manual booking created successfully', tone: 'success' });
-      resetManualBookingForm();
-      setManualBookingOpen(false);
+      // Find the created booking in dashboard data and switch to Edit Booking mode
+      if (result.data?.bookingId && dashboardResult.success && dashboardResult.data) {
+        // Find the booking in the dashboard data
+        const allBookings = [
+          ...(dashboardResult.data.upcomingAppointments ?? []),
+          ...(dashboardResult.data.completedAppointments ?? []),
+        ];
+        const createdBooking = allBookings.find((b: any) => b.id === result.data.bookingId);
+        
+        if (createdBooking) {
+          // Convert to SchedulerBooking format using the same mapping logic
+          const toDate = (value: Date | string | null | undefined): Date => {
+            if (!value) return new Date();
+            const date = value instanceof Date ? value : new Date(value);
+            return Number.isNaN(date.getTime()) ? new Date() : date;
+          };
+          
+          const start = toDate(createdBooking.appointmentDatetime ?? createdBooking.appointmentDate ?? null);
+          const safeStart = Number.isNaN(start.getTime()) ? new Date() : start;
+          const timeLabel = createdBooking.appointmentTime
+            ?? safeStart.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+          const dateKey = [
+            safeStart.getFullYear(),
+            String(safeStart.getMonth() + 1).padStart(2, '0'),
+            String(safeStart.getDate()).padStart(2, '0'),
+          ].join('-');
+          const dateLabel = safeStart.toLocaleDateString('en-US', {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric',
+          });
+          const totalAmount = parseNumber(createdBooking.totalAmount);
+          const paidAmount = parseNumber(createdBooking.paidAmount);
+          const balanceSource = createdBooking.balanceDue ?? totalAmount - paidAmount;
+          const balanceDue = Math.max(0, parseNumber(balanceSource));
+          
+          const manualDetails = (createdBooking as any)?.manualDetails as any;
+          const bookingType = (createdBooking.bookingType ?? manualDetails?.source ?? 'service') as ManualBookingType;
+          const meta = (createdBooking.meta ?? {}) as Record<string, any>;
+          
+          const normalizedStatus = typeof createdBooking.status === 'string'
+            ? createdBooking.status.toLowerCase().replace(/-+/g, '_')
+            : '';
+          let resolvedStatus: SchedulerBookingStatus = 'upcoming';
+          if (normalizedStatus === 'checked_in') {
+            resolvedStatus = 'checked_in';
+          } else if (normalizedStatus === 'completed') {
+            resolvedStatus = 'completed';
+          } else if (normalizedStatus === 'cancelled' || normalizedStatus === 'canceled') {
+            resolvedStatus = 'cancelled';
+          } else if (normalizedStatus === 'no_show') {
+            resolvedStatus = 'no-show';
+          } else if (normalizedStatus === 'pending' || normalizedStatus === 'confirmed') {
+            resolvedStatus = 'upcoming';
+          }
+          
+          const tryParseDate = (input: string | Date | null | undefined) => {
+            if (!input) return null;
+            const date = input instanceof Date ? input : new Date(input);
+            return Number.isNaN(date.getTime()) ? null : date;
+          };
+          
+          const scheduledCheckIn = manualDetails?.checkIn ?? meta.reservedCheckIn ?? null;
+          const scheduledCheckOut = manualDetails?.checkOut ?? meta.reservedCheckOut ?? null;
+          const checkInDate = tryParseDate(scheduledCheckIn);
+          const checkOutDate = tryParseDate(scheduledCheckOut);
+          
+          const bookingReference = (createdBooking as any)?.bookingCode 
+            ?? (typeof (createdBooking as any)?.meta === 'object' && (createdBooking as any)?.meta?.booking_code
+              ? String((createdBooking as any)?.meta.booking_code)
+              : null);
+          
+          const schedulerBooking: SchedulerBooking = {
+            id: `${resolvedStatus}-${createdBooking.id}`,
+            bookingId: createdBooking.id,
+            start: safeStart,
+            dateKey,
+            dateLabel,
+            timeLabel,
+            groupKey: [
+              safeStart.getFullYear(),
+              safeStart.getMonth(),
+              safeStart.getDate(),
+              safeStart.getHours(),
+              safeStart.getMinutes(),
+            ].join('-'),
+            status: resolvedStatus,
+            bookingType,
+            customerName: createdBooking.customer?.name ?? 'Unknown',
+            serviceName: createdBooking.service?.name ?? 'Unknown',
+            staffName: createdBooking.staff?.name ?? null,
+            paidAmount,
+            totalAmount,
+            balanceDue,
+            source: (manualDetails?.source ?? (createdBooking as any)?.source ?? (typeof meta.source === 'string' ? meta.source : null)) as string | null,
+            roomLabel: manualDetails?.roomType?.trim() ?? createdBooking?.service?.name ?? null,
+            checkInDate,
+            checkOutDate,
+            checkInAt: tryParseDate(createdBooking.checkInAt ?? manualDetails?.checkInAt ?? null),
+            checkOutAt: tryParseDate(createdBooking.checkOutAt ?? manualDetails?.checkOutAt ?? null),
+            adults: typeof createdBooking.adults === 'number' ? createdBooking.adults : manualDetails?.adults ?? null,
+            children: typeof createdBooking.children === 'number' ? createdBooking.children : manualDetails?.children ?? null,
+            guestNotes: manualDetails?.guestNotes ?? createdBooking.guestNotes ?? null,
+            idVerified: typeof createdBooking.idVerified === 'boolean' ? createdBooking.idVerified : manualDetails?.idVerified ?? null,
+            damageFees: null,
+            damageDescription: null,
+            finalNotes: null,
+            extras: Array.isArray(manualDetails?.extras) ? manualDetails.extras.map((extra: any) => ({
+              id: extra?.extraId ?? extra?.id ?? null,
+              name: extra?.name ?? 'Extra',
+              quantity: Number.isFinite(extra?.quantity) ? Math.max(1, Number(extra.quantity)) : 1,
+              chargeType: (extra?.chargeType ?? 'one_time') as 'per_night' | 'per_person' | 'one_time',
+              price: Number.isFinite(extra?.price) ? Number(extra.price) : 0,
+            })) : [],
+            bookingReference,
+            customerEmail: createdBooking.customer?.email ?? null,
+            customerPhone: createdBooking.customer?.phone ?? null,
+            bookedBy: null,
+          };
+          
+          // Close Manual Booking drawer and reset form
+          resetManualBookingForm();
+          setManualBookingOpen(false);
+          setCreatedManualBookingId(null);
+          setCreatedManualBookingCode(null);
+          
+          // Open Edit Booking drawer with the created booking
+          setEditBookingState({ open: true, booking: schedulerBooking });
+          
+          setToast({ 
+            message: 'Booking created successfully. You can now edit details or record a payment.', 
+            tone: 'success' 
+          });
+        } else {
+          // Fallback if booking not found
+          resetManualBookingForm();
+          setManualBookingOpen(false);
+          setCreatedManualBookingId(null);
+          setCreatedManualBookingCode(null);
+          setToast({ message: 'Manual booking created successfully', tone: 'success' });
+        }
+      } else {
+        // If no booking ID, close and reset as before
+        resetManualBookingForm();
+        setManualBookingOpen(false);
+        setCreatedManualBookingId(null);
+        setCreatedManualBookingCode(null);
+        setToast({ message: 'Manual booking created successfully', tone: 'success' });
+      }
+      
+      // Note: Customer search results will be cleared by the useEffect that watches dashboardData
+      // This ensures bookings show instead of stale customer search results
     } catch (error) {
       console.error('[BusinessDashboard2] Failed to create manual booking', error);
       setToast({ message: 'Unable to create manual booking right now.', tone: 'error' });
@@ -3661,6 +4383,8 @@ export default function BusinessDashboard2() {
           onOpenManualBooking={openManualBooking}
           onOpenCheckIn={openCheckInModal}
           onOpenCheckOut={openCheckOutModal}
+          onOpenUndoCheckIn={openUndoCheckInModal}
+          onOpenEditBooking={openEditBookingModal}
         />
       )
     : undefined;
@@ -3734,9 +4458,53 @@ export default function BusinessDashboard2() {
         maxGuests={selectedRoomMeta?.maxGuests ?? null}
         errors={manualBookingErrors}
         isSaving={isSavingManualBooking}
-        onClose={closeManualBooking}
+        defaultCountryCode={dashboardData?.organization?.country || undefined}
+        onClose={() => {
+          closeManualBooking();
+          setCreatedManualBookingId(null);
+          setCreatedManualBookingCode(null);
+        }}
         onChange={handleManualBookingChange}
         onSubmit={handleSaveManualBooking}
+        onRecordPayment={handleRecordPaymentForManualBooking}
+        createdBookingId={createdManualBookingId}
+        createdBookingCode={createdManualBookingCode}
+        onPaymentSuccess={handleManualBookingPaymentSuccess}
+      />
+
+      <EarlyCheckInModal
+        isOpen={earlyCheckInModal.open}
+        checkInDate={earlyCheckInModal.scheduledCheckInDate || new Date()}
+        checkInTime={earlyCheckInModal.checkInTime}
+        onConfirm={() => {
+          if (earlyCheckInModal.booking) {
+            const bookingToOpen = earlyCheckInModal.booking;
+            // Mark that we're transitioning to prevent drawer from closing
+            setIsTransitioningToDrawer(true);
+            // Close modal first
+            setEarlyCheckInModal({ open: false, booking: null, scheduledCheckInDate: null, checkInTime: '14:00' });
+            // Open drawer immediately - the transition flag will prevent premature closing
+            // Use requestAnimationFrame to ensure modal state update is processed first
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                setCheckInState({ open: true, booking: bookingToOpen });
+                // Clear the transition flag after drawer has had time to fully open
+                setTimeout(() => {
+                  setIsTransitioningToDrawer(false);
+                }, 1000);
+              });
+            });
+          }
+        }}
+        onCancel={() => {
+          setEarlyCheckInModal({ open: false, booking: null, scheduledCheckInDate: null, checkInTime: '14:00' });
+        }}
+      />
+
+      <UndoCheckInModal
+        isOpen={undoCheckInModal.open}
+        onConfirm={handleUndoCheckIn}
+        onCancel={closeUndoCheckInModal}
       />
 
       <CheckInDrawer
@@ -3746,6 +4514,16 @@ export default function BusinessDashboard2() {
         onSubmit={handleSubmitCheckIn}
         isSaving={isProcessingCheckIn}
         guestRequirements={guestRequirements}
+        earlyCheckInModalOpen={earlyCheckInModal.open}
+        isTransitioningFromModal={isTransitioningToDrawer}
+        onPaymentRecorded={async () => {
+          // Refresh dashboard data to get updated booking with new payment amounts
+          const freshData = await getDashboardData();
+          if (freshData.success && freshData.data) {
+            setDashboardData(freshData.data);
+            // The booking object will be updated via the useEffect that watches booking.paidAmount
+          }
+        }}
       />
 
       <CheckOutDrawer
@@ -3754,6 +4532,60 @@ export default function BusinessDashboard2() {
         onClose={closeCheckOutModal}
         onSubmit={handleSubmitCheckOut}
         isSaving={isProcessingCheckOut}
+        onPaymentRecorded={async () => {
+          // Refresh dashboard data to get updated booking with new payment amounts
+          const freshData = await getDashboardData();
+          if (freshData.success && freshData.data) {
+            setDashboardData(freshData.data);
+          }
+        }}
+      />
+
+      <EditBookingDrawer
+        isOpen={editBookingState.open}
+        booking={editBookingState.booking}
+        onClose={closeEditBookingModal}
+        onSubmit={handleSubmitEditBooking}
+        isSaving={isProcessingEditBooking}
+        serviceOptions={serviceOptions}
+        staffOptions={staffOptions}
+        roomOptions={configuredRoomOptions}
+        roomPricing={roomPricing}
+        roomExtras={roomExtras}
+        isHospitality={isHospitality}
+        defaultCountryCode={dashboardData?.organization?.country || undefined}
+        onPaymentRecorded={async () => {
+          const freshData = await getDashboardData();
+          if (freshData.success && freshData.data) {
+            setDashboardData(freshData.data);
+            // Update the booking in editBookingState if drawer is open
+            if (editBookingState.open && editBookingState.booking) {
+              const allBookings = [
+                ...(freshData.data.upcomingAppointments ?? []),
+                ...(freshData.data.completedAppointments ?? []),
+              ];
+              const updatedBooking = allBookings.find((b: any) => b.id === editBookingState.booking?.bookingId);
+              if (updatedBooking) {
+                // Update payment amounts in the booking state
+                const totalAmount = parseNumber(updatedBooking.totalAmount);
+                const paidAmount = parseNumber(updatedBooking.paidAmount);
+                const balanceSource = updatedBooking.balanceDue ?? totalAmount - paidAmount;
+                const balanceDue = Math.max(0, parseNumber(balanceSource));
+                setEditBookingState(prev => ({
+                  ...prev,
+                  booking: prev.booking ? {
+                    ...prev.booking,
+                    paidAmount,
+                    totalAmount,
+                    balanceDue,
+                  } : null,
+                }));
+              }
+            }
+          }
+          setToast({ message: 'Payment recorded successfully.', tone: 'success' });
+        }}
+        onRecordPayment={handleRecordPaymentForEdit}
       />
     </>
   );
@@ -3775,6 +4607,7 @@ type CheckInDrawerProps = {
     children: number; 
     guestNotes?: string; 
     idVerified?: boolean;
+    primaryGuestName?: string;
     primaryGuestDob?: string;
     primaryGuestAddress?: string;
     primaryGuestIdType?: string;
@@ -3790,6 +4623,7 @@ type CheckInDrawerProps = {
   }) => void;
   isSaving: boolean;
   guestRequirements: import('@/types/AvailabilitySettings').GuestRequirements | null;
+  onPaymentRecorded?: () => Promise<void>;
 };
 
 function CheckInDrawer({
@@ -3799,7 +4633,10 @@ function CheckInDrawer({
   onSubmit,
   isSaving,
   guestRequirements,
-}: CheckInDrawerProps) {
+  earlyCheckInModalOpen = false,
+  isTransitioningFromModal = false,
+  onPaymentRecorded,
+}: CheckInDrawerProps & { earlyCheckInModalOpen?: boolean; isTransitioningFromModal?: boolean }) {
   // Use default values if guestRequirements is null - memoized to prevent infinite loops
   const requirements = useMemo(() => {
     if (guestRequirements) {
@@ -3898,12 +4735,23 @@ function CheckInDrawer({
   const [guestNotes, setGuestNotes] = useState(booking?.guestNotes ?? '');
   const [idNotes, setIdNotes] = useState('');
   const [idVerified, setIdVerified] = useState<boolean>(Boolean(booking?.idVerified));
+  
+  // Payment state
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [isRecordingPayment, setIsRecordingPayment] = useState(false);
+  const [currentBookingData, setCurrentBookingData] = useState<{
+    totalAmount: number;
+    paidAmount: number;
+    balanceDue: number;
+  } | null>(null);
 
   useEffect(() => {
     // Only update when drawer opens/closes or booking changes, not when idTypeOptions changes
     if (isOpen && booking) {
       const currentDefaultIdType = idTypeOptions.length > 0 && idTypeOptions[0] ? idTypeOptions[0].value : 'passport';
-      setPrimaryGuestName(booking.customerName ?? '');
+      // Primary guest name should be blank by default - do NOT pre-fill with customerName
+      // The customerName may be the booker, not the actual guest
+      setPrimaryGuestName('');
       setPrimaryGuestIdType(currentDefaultIdType);
       setPrimaryGuestIdNumber('');
       setPrimaryGuestDob('');
@@ -3914,6 +4762,13 @@ function CheckInDrawer({
       setGuestNotes(booking.guestNotes ?? '');
       setIdNotes('');
       setIdVerified(Boolean(booking.idVerified));
+      
+      // Initialize payment data from booking
+      setCurrentBookingData({
+        totalAmount: booking.totalAmount,
+        paidAmount: booking.paidAmount,
+        balanceDue: booking.balanceDue,
+      });
     } else if (!isOpen) {
       const currentDefaultIdType = idTypeOptions.length > 0 && idTypeOptions[0] ? idTypeOptions[0].value : 'passport';
       setPrimaryGuestName('');
@@ -3927,16 +4782,38 @@ function CheckInDrawer({
       setGuestNotes('');
       setIdNotes('');
       setIdVerified(false);
+      setCurrentBookingData(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [booking, isOpen]);
+  
+  // Update payment data when booking changes (e.g., after payment is recorded)
+  useEffect(() => {
+    if (booking && isOpen) {
+      setCurrentBookingData({
+        totalAmount: booking.totalAmount,
+        paidAmount: booking.paidAmount,
+        balanceDue: booking.balanceDue,
+      });
+    }
+  }, [booking?.totalAmount, booking?.paidAmount, booking?.balanceDue, isOpen]);
 
   if (!booking) {
     return null;
   }
 
   const handleClose = (open: boolean) => {
+    // Only close if explicitly requested
     if (!open) {
+      // Prevent closing if we're transitioning from early check-in modal
+      if (isTransitioningFromModal) {
+        // Don't close during transition - the transition flag will be cleared after drawer opens
+        return;
+      }
+      // Prevent closing if early check-in modal is still open
+      if (earlyCheckInModalOpen) {
+        return;
+      }
       onClose();
     }
   };
@@ -3966,6 +4843,48 @@ function CheckInDrawer({
     );
   };
 
+  const handleRecordPayment = async (payload: {
+    amount: number;
+    paymentMethod: string;
+    notes?: string | null;
+  }) => {
+    if (!booking || !currentBookingData) {
+      return;
+    }
+
+    setIsRecordingPayment(true);
+    try {
+      const result = await recordCheckInPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null);
+      if (result.success && result.data) {
+        // Update local state
+        setCurrentBookingData({
+          totalAmount: currentBookingData.totalAmount,
+          paidAmount: result.data.paidAmount,
+          balanceDue: result.data.balanceDue,
+        });
+        
+        // Update booking object to reflect new payment (mutation for immediate UI update)
+        if (booking) {
+          booking.paidAmount = result.data.paidAmount;
+          booking.balanceDue = result.data.balanceDue;
+        }
+        
+        // Close modal and refresh booking data
+        setIsPaymentModalOpen(false);
+        if (onPaymentRecorded) {
+          await onPaymentRecorded();
+        }
+      } else {
+        alert(result.error || 'Failed to record payment');
+      }
+    } catch (error) {
+      console.error('Error recording payment:', error);
+      alert('An error occurred while recording payment. Please try again.');
+    } finally {
+      setIsRecordingPayment(false);
+    }
+  };
+
   const handleSubmit = () => {
     // Calculate adults/children from additional guests if overridden
     const additionalAdults = additionalGuests.filter(g => g.isAdult).length;
@@ -3990,6 +4909,7 @@ function CheckInDrawer({
       guestNotes: guestNotes.trim() || undefined,
       idVerified,
       // Primary guest customer data
+      primaryGuestName: primaryGuestName.trim() !== (booking?.customerName ?? '').trim() ? primaryGuestName.trim() : undefined,
       primaryGuestDob: requirements.collectDobForPrimary && primaryGuestDob ? primaryGuestDob : undefined,
       primaryGuestAddress: requirements.collectAddressForPrimary && primaryGuestAddress ? primaryGuestAddress.trim() : undefined,
       primaryGuestIdType: shouldShowIdFields && shouldShowIdType && primaryGuestIdType ? primaryGuestIdType : undefined,
@@ -3999,6 +4919,23 @@ function CheckInDrawer({
       additionalGuests: additionalGuestsData.length > 0 ? additionalGuestsData : undefined,
     });
   };
+  
+  // Format currency helper
+  const formatCurrency = (amount: number) => {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount);
+  };
+  
+  // Get current payment data (use currentBookingData if available, otherwise fallback to booking)
+  const paymentData = currentBookingData || (booking ? {
+    totalAmount: booking.totalAmount,
+    paidAmount: booking.paidAmount,
+    balanceDue: booking.balanceDue,
+  } : null);
 
   return (
     <Drawer open={isOpen} onOpenChange={handleClose}>
@@ -4008,12 +4945,98 @@ function CheckInDrawer({
             Check In Guest
           </DrawerTitle>
           <DrawerDescription className="text-sm text-muted-foreground">
-            Confirm guest arrival details for {booking.customerName}.
+            Confirm guest arrival details for this reservation.
           </DrawerDescription>
         </DrawerHeader>
 
         <DrawerBody className="px-6 py-5">
           <div className="space-y-6">
+            {/* Booker Information Panel - Show only if booker differs from primary guest and check-in not completed */}
+            {(() => {
+              // Check if check-in has already been completed (check both checkInAt and meta.checkIn.timestamp)
+              const hasCheckInData = booking.checkInAt !== null && booking.checkInAt !== undefined;
+              
+              // Check if booker exists and differs from primary guest (customerName)
+              const bookedBy = booking.bookedBy;
+              
+              // Debug logging
+              if (isOpen) {
+                console.log('[CheckInDrawer] Booker Panel Debug:', {
+                  hasBookedBy: !!bookedBy,
+                  bookedBy,
+                  customerName: booking.customerName,
+                  checkInAt: booking.checkInAt,
+                  hasCheckInData,
+                });
+              }
+              
+              if (!bookedBy) {
+                return null;
+              }
+              
+              const bookerName = bookedBy.name?.trim() || '';
+              const primaryGuestName = booking.customerName?.trim() || '';
+              const bookerDiffersFromGuest = bookerName && 
+                bookerName.toLowerCase() !== primaryGuestName.toLowerCase();
+              
+              // Debug logging
+              if (isOpen) {
+                console.log('[CheckInDrawer] Booker Panel Conditions:', {
+                  bookerName,
+                  primaryGuestName,
+                  bookerDiffersFromGuest,
+                  hasCheckInData,
+                  shouldShow: bookerDiffersFromGuest && !hasCheckInData,
+                });
+              }
+              
+              // Show panel only if: booker exists, differs from guest, and check-in not completed
+              if (!bookerDiffersFromGuest || hasCheckInData) {
+                return null;
+              }
+              
+              return (
+                <div className="rounded-lg border border-blue-200/60 bg-blue-50/40 p-4 shadow-sm dark:border-blue-800/60 dark:bg-blue-950/10">
+                  <div className="flex items-start gap-3">
+                    {/* Info Icon */}
+                    <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400">
+                      <span className="text-xs font-semibold">ℹ️</span>
+                    </div>
+                    
+                    {/* Content */}
+                    <div className="flex-1 space-y-2">
+                      {/* Booker Name */}
+                      <div>
+                        <span className="text-sm font-semibold text-blue-900 dark:text-blue-100">
+                          Booked by: {bookedBy.name}
+                        </span>
+                      </div>
+                      
+                      {/* Contact Info */}
+                      {(bookedBy.email || bookedBy.phone) && (
+                        <div className="text-xs text-blue-700 dark:text-blue-300">
+                          {bookedBy.phone && (
+                            <span>{bookedBy.phone}</span>
+                          )}
+                          {bookedBy.phone && bookedBy.email && (
+                            <span className="mx-1.5">•</span>
+                          )}
+                          {bookedBy.email && (
+                            <span>{bookedBy.email}</span>
+                          )}
+                        </div>
+                      )}
+                      
+                      {/* Reminder Text */}
+                      <p className="text-xs leading-relaxed text-blue-600 dark:text-blue-400">
+                        This reservation was booked by a different person. Please confirm the identity of the guest checking in.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Primary Guest Section */}
             <div className="space-y-4 rounded-lg border border-border bg-muted/20 p-4">
               <h4 className="text-sm font-semibold text-foreground">Primary Guest</h4>
@@ -4249,6 +5272,49 @@ function CheckInDrawer({
                 ID verified on arrival
               </label>
             )}
+
+            {/* Payment Summary Card */}
+            {paymentData && (
+              <div className="rounded-lg border border-border bg-muted/30 p-4">
+                <h4 className="mb-3 text-sm font-semibold text-foreground">Payment Summary</h4>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-muted-foreground">Total Price:</span>
+                    <span className="font-medium text-foreground">{formatCurrency(paymentData.totalAmount)}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-muted-foreground">Paid:</span>
+                    <span className="font-medium text-foreground">{formatCurrency(paymentData.paidAmount)}</span>
+                  </div>
+                  <div className="flex items-center justify-between border-t border-border pt-2 text-sm">
+                    <span className="text-muted-foreground">Balance Due:</span>
+                    {paymentData.balanceDue > 0 ? (
+                      <span className="font-semibold text-amber-600 dark:text-amber-500">
+                        {formatCurrency(paymentData.balanceDue)}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
+                        ✓ Fully Paid
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Record Payment Button - Only show if balance > 0 */}
+            {paymentData && paymentData.balanceDue > 0 && (
+              <div className="rounded-lg border border-border bg-muted/20 p-4">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setIsPaymentModalOpen(true)}
+                  className="w-full"
+                >
+                  Record Payment
+                </Button>
+              </div>
+            )}
           </div>
         </DrawerBody>
 
@@ -4263,6 +5329,19 @@ function CheckInDrawer({
           </Button>
         </DrawerFooter>
       </DrawerContent>
+
+      {/* Record Payment Modal */}
+      {paymentData && (
+        <RecordPaymentModal
+          isOpen={isPaymentModalOpen}
+          onClose={() => setIsPaymentModalOpen(false)}
+          onRecord={handleRecordPayment}
+          balanceDue={paymentData.balanceDue}
+          totalAmount={paymentData.totalAmount}
+          paidAmount={paymentData.paidAmount}
+          isProcessing={isRecordingPayment}
+        />
+      )}
     </Drawer>
   );
 }
@@ -4273,6 +5352,16 @@ type CheckOutDrawerProps = {
   onClose: () => void;
   onSubmit: (payload: { balanceCollected: number; damageFees: number; damageDescription?: string; finalNotes?: string }) => void;
   isSaving: boolean;
+  onPaymentRecorded?: () => Promise<void>;
+};
+
+type CheckOutAdjustment = {
+  id: string;
+  type: 'charge' | 'discount';
+  description: string;
+  amount: number;
+  reason?: string;
+  addedAt: string;
 };
 
 function CheckOutDrawer({
@@ -4281,27 +5370,145 @@ function CheckOutDrawer({
   onClose,
   onSubmit,
   isSaving,
+  onPaymentRecorded,
 }: CheckOutDrawerProps) {
-  const outstanding = booking ? Math.max(0, booking.balanceDue) : 0;
-  const [balanceCollected, setBalanceCollected] = useState(outstanding);
-  const [damageFees, setDamageFees] = useState(0);
-  const [damageDescription, setDamageDescription] = useState('');
+  // Payment state
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [isRecordingPayment, setIsRecordingPayment] = useState(false);
+  
+  // Charge/Discount state
+  const [showAddCharge, setShowAddCharge] = useState(false);
+  const [showAddDiscount, setShowAddDiscount] = useState(false);
+  const [chargeDescription, setChargeDescription] = useState('');
+  const [chargeAmount, setChargeAmount] = useState('');
+  const [discountReason, setDiscountReason] = useState('goodwill');
+  const [discountAmount, setDiscountAmount] = useState('');
+  const [isAddingCharge, setIsAddingCharge] = useState(false);
+  
+  // Final notes
   const [finalNotes, setFinalNotes] = useState('');
 
+  // Current booking data (updated after charges/payments)
+  const [currentBookingData, setCurrentBookingData] = useState<{
+    totalAmount: number;
+    paidAmount: number;
+    balanceDue: number;
+    adjustments: CheckOutAdjustment[];
+  } | null>(null);
+
+  // Calculate nights stayed
+  const nightsStayed = useMemo(() => {
+    if (!booking) return 0;
+    const checkIn = booking.checkInDate || booking.start;
+    const checkOut = booking.checkOutDate || new Date();
+    if (!checkIn || !checkOut) return 0;
+    const diffTime = checkOut.getTime() - checkIn.getTime();
+    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    return Math.max(1, diffDays);
+  }, [booking]);
+
+  // Calculate room charges breakdown
+  const roomCharges = useMemo(() => {
+    if (!booking) return [];
+    const baseRate = booking.totalAmount / Math.max(1, nightsStayed);
+    return Array.from({ length: nightsStayed }, (_, i) => ({
+      night: i + 1,
+      amount: baseRate,
+    }));
+  }, [booking, nightsStayed]);
+
+  // Get adjustments from booking meta (accessing via any since meta is not in type but exists in data)
+  const adjustments = useMemo(() => {
+    if (!booking) return [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const bookingWithMeta = booking as any;
+    const meta = (bookingWithMeta.meta ?? {}) as Record<string, unknown>;
+    const checkoutAdjustments = Array.isArray(meta.checkout_adjustments) 
+      ? meta.checkout_adjustments as CheckOutAdjustment[]
+      : [];
+    return checkoutAdjustments;
+  }, [booking]);
+
+  // Initialize state when drawer opens
   useEffect(() => {
     if (isOpen && booking) {
-      const nextOutstanding = Math.max(0, booking.balanceDue);
-      setBalanceCollected(nextOutstanding);
-      setDamageFees(0);
-      setDamageDescription('');
+      setCurrentBookingData({
+        totalAmount: booking.totalAmount,
+        paidAmount: booking.paidAmount,
+        balanceDue: booking.balanceDue,
+        adjustments,
+      });
       setFinalNotes('');
+      setShowAddCharge(false);
+      setShowAddDiscount(false);
+      setChargeDescription('');
+      setChargeAmount('');
+      setDiscountAmount('');
     } else if (!isOpen) {
-      setBalanceCollected(0);
-      setDamageFees(0);
-      setDamageDescription('');
       setFinalNotes('');
+      setCurrentBookingData(null);
     }
-  }, [booking, isOpen]);
+  }, [booking, isOpen, adjustments]);
+
+  // Update when booking changes
+  useEffect(() => {
+    if (booking && isOpen) {
+      setCurrentBookingData(prev => {
+        if (!prev) return null;
+        return {
+          totalAmount: booking.totalAmount,
+          paidAmount: booking.paidAmount,
+          balanceDue: booking.balanceDue,
+          adjustments,
+        };
+      });
+    }
+  }, [booking?.totalAmount, booking?.paidAmount, booking?.balanceDue, adjustments, isOpen]);
+
+  // Calculate payment data (must be before early return)
+  const paymentData = useMemo(() => {
+    if (!booking) {
+      return {
+        totalAmount: 0,
+        paidAmount: 0,
+        balanceDue: 0,
+        adjustments: [],
+      };
+    }
+    return currentBookingData || {
+      totalAmount: booking.totalAmount,
+      paidAmount: booking.paidAmount,
+      balanceDue: booking.balanceDue,
+      adjustments: [],
+    };
+  }, [booking, currentBookingData]);
+
+  // Calculate base total (before adjustments) - must be before early return
+  const baseTotal = useMemo(() => {
+    let base = paymentData.totalAmount;
+    for (const adj of paymentData.adjustments) {
+      if (adj.type === 'charge') {
+        base -= adj.amount;
+      } else {
+        base += adj.amount;
+      }
+    }
+    return Math.max(0, base);
+  }, [paymentData.totalAmount, paymentData.adjustments]);
+
+  // Calculate extras total - must be before early return
+  const extrasTotal = useMemo(() => {
+    return paymentData.adjustments
+      .filter(adj => adj.type === 'charge')
+      .reduce((sum, adj) => sum + adj.amount, 0);
+  }, [paymentData.adjustments]);
+
+  // Calculate discounts total - must be before early return
+  const discountsTotal = useMemo(() => {
+    return paymentData.adjustments
+      .filter(adj => adj.type === 'discount')
+      .reduce((sum, adj) => sum + adj.amount, 0);
+  }, [paymentData.adjustments]);
 
   if (!booking) {
     return null;
@@ -4313,12 +5520,200 @@ function CheckOutDrawer({
     }
   };
 
+  const formatCurrency = (amount: number) => {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount);
+  };
+
+  const handleAddCharge = async () => {
+    if (!booking || !chargeDescription.trim() || !chargeAmount) {
+      return;
+    }
+
+    const amount = Number.parseFloat(chargeAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      alert('Please enter a valid charge amount');
+      return;
+    }
+
+    setIsAddingCharge(true);
+    try {
+      const result = await addCheckOutCharge(booking.bookingId, {
+        type: 'charge',
+        description: chargeDescription.trim(),
+        amount,
+      });
+      
+      if (result.success && result.data) {
+        setCurrentBookingData(prev => prev ? {
+          ...prev,
+          totalAmount: result.data!.totalAmount,
+          balanceDue: result.data!.balanceDue,
+          adjustments: [...prev.adjustments, result.data!.adjustment as CheckOutAdjustment],
+        } : null);
+        
+        // Update booking object
+        booking.totalAmount = result.data.totalAmount;
+        booking.balanceDue = result.data.balanceDue;
+        
+        setChargeDescription('');
+        setChargeAmount('');
+        setShowAddCharge(false);
+        
+        // Refresh booking data
+        if (onPaymentRecorded) {
+          await onPaymentRecorded();
+        }
+      } else {
+        alert(result.error || 'Failed to add charge');
+      }
+    } catch (error) {
+      console.error('Error adding charge:', error);
+      alert('An error occurred while adding charge. Please try again.');
+    } finally {
+      setIsAddingCharge(false);
+    }
+  };
+
+  const handleAddDiscount = async () => {
+    if (!booking || !discountAmount) {
+      return;
+    }
+
+    const amount = Number.parseFloat(discountAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      alert('Please enter a valid discount amount');
+      return;
+    }
+
+    setIsAddingCharge(true);
+    try {
+      const result = await addCheckOutCharge(booking.bookingId, {
+        type: 'discount',
+        description: `Discount (${discountReason})`,
+        amount,
+        reason: discountReason,
+      });
+      
+      if (result.success && result.data) {
+        setCurrentBookingData(prev => prev ? {
+          ...prev,
+          totalAmount: result.data!.totalAmount,
+          balanceDue: result.data!.balanceDue,
+          adjustments: [...prev.adjustments, result.data!.adjustment as CheckOutAdjustment],
+        } : null);
+        
+        booking.totalAmount = result.data.totalAmount;
+        booking.balanceDue = result.data.balanceDue;
+        
+        setDiscountAmount('');
+        setShowAddDiscount(false);
+        
+        if (onPaymentRecorded) {
+          await onPaymentRecorded();
+        }
+      } else {
+        alert(result.error || 'Failed to add discount');
+      }
+    } catch (error) {
+      console.error('Error adding discount:', error);
+      alert('An error occurred while adding discount. Please try again.');
+    } finally {
+      setIsAddingCharge(false);
+    }
+  };
+
+  const handleRemoveAdjustment = async (adjustmentId: string) => {
+    if (!booking) return;
+    
+    setIsAddingCharge(true);
+    try {
+      const result = await removeCheckOutCharge(booking.bookingId, adjustmentId);
+      if (result.success && result.data) {
+        setCurrentBookingData(prev => prev ? {
+          ...prev,
+          totalAmount: result.data!.totalAmount,
+          balanceDue: result.data!.balanceDue,
+          adjustments: prev.adjustments.filter(adj => adj.id !== adjustmentId),
+        } : null);
+        
+        booking.totalAmount = result.data.totalAmount;
+        booking.balanceDue = result.data.balanceDue;
+        
+        if (onPaymentRecorded) {
+          await onPaymentRecorded();
+        }
+      } else {
+        alert(result.error || 'Failed to remove adjustment');
+      }
+    } catch (error) {
+      console.error('Error removing adjustment:', error);
+      alert('An error occurred while removing adjustment. Please try again.');
+    } finally {
+      setIsAddingCharge(false);
+    }
+  };
+
+  const handleRecordPayment = async (payload: {
+    amount: number;
+    paymentMethod: string;
+    notes?: string | null;
+  }) => {
+    if (!booking || !currentBookingData) {
+      return;
+    }
+
+    setIsRecordingPayment(true);
+    try {
+      const result = await recordCheckOutPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null);
+      if (result.success && result.data) {
+        setCurrentBookingData({
+          ...currentBookingData,
+          paidAmount: result.data.paidAmount,
+          balanceDue: result.data.balanceDue,
+        });
+        
+        booking.paidAmount = result.data.paidAmount;
+        booking.balanceDue = result.data.balanceDue;
+        
+        // Close modal
+        setIsPaymentModalOpen(false);
+        
+        if (onPaymentRecorded) {
+          await onPaymentRecorded();
+        }
+      } else {
+        alert(result.error || 'Failed to record payment');
+      }
+    } catch (error) {
+      console.error('Error recording payment:', error);
+      alert('An error occurred while recording payment. Please try again.');
+    } finally {
+      setIsRecordingPayment(false);
+    }
+  };
+
   const handleSubmit = () => {
+    // Final balance collection is handled by the payment section
+    // Just submit with final notes
     onSubmit({
-      balanceCollected,
-      damageFees,
-      damageDescription: damageDescription.trim() || undefined,
+      balanceCollected: 0, // Payments are recorded separately
+      damageFees: 0, // Charges are added separately
       finalNotes: finalNotes.trim() || undefined,
+    });
+  };
+
+  const formatDate = (date: Date | null) => {
+    if (!date) return '—';
+    return date.toLocaleDateString('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
     });
   };
 
@@ -4330,63 +5725,315 @@ function CheckOutDrawer({
             Check Out Guest
           </DrawerTitle>
           <DrawerDescription className="text-sm text-muted-foreground">
-            Finalise departure for {booking.customerName}.
+            Finalise departure and collect payment.
           </DrawerDescription>
         </DrawerHeader>
 
         <DrawerBody className="px-6 py-5">
-          <div className="space-y-5">
-            <div className="rounded-lg border border-border bg-muted/20 p-4 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium text-muted-foreground">Outstanding balance</span>
-                <span className="text-base font-semibold text-foreground">{formatCurrency(outstanding)}</span>
+          <div className="space-y-6">
+            {/* Section 1: Guest & Stay Summary */}
+            <div className="rounded-lg border border-border bg-muted/30 p-4">
+              <h4 className="mb-3 text-sm font-semibold text-foreground">Guest & Stay Summary</h4>
+              <div className="space-y-2 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Guest:</span>
+                  <span className="font-medium text-foreground">{booking.customerName}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Room:</span>
+                  <span className="font-medium text-foreground">{booking.roomLabel || booking.serviceName}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Check-in:</span>
+                  <span className="font-medium text-foreground">{formatDate(booking.checkInDate || booking.start)}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Check-out:</span>
+                  <span className="font-medium text-foreground">{formatDate(booking.checkOutDate || new Date())}</span>
+                </div>
+                <div className="flex items-center justify-between border-t border-border pt-2">
+                  <span className="text-muted-foreground">Nights:</span>
+                  <span className="font-semibold text-foreground">{nightsStayed} {nightsStayed === 1 ? 'night' : 'nights'}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Status:</span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-100 px-2 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
+                    In-House
+                  </span>
+                </div>
               </div>
             </div>
 
+            {/* Section 2: Charges (Read-Only) */}
+            <div className="rounded-lg border border-border bg-muted/30 p-4">
+              <h4 className="mb-3 text-sm font-semibold text-foreground">Charges</h4>
+              <div className="space-y-3">
+                {/* Room Charges */}
+                {roomCharges.length > 0 && (
             <div>
-              <Label className="mb-1 block text-sm font-medium text-foreground">Collect balance</Label>
-              <div className="flex flex-wrap items-center gap-2">
+                    <div className="mb-1 text-xs font-medium text-muted-foreground">Room Charges</div>
+                    <div className="space-y-1">
+                      {roomCharges.map((charge, idx) => (
+                        <div key={idx} className="flex items-center justify-between text-sm">
+                          <span className="text-foreground">Night {charge.night}</span>
+                          <span className="font-medium text-foreground text-right">{formatCurrency(charge.amount)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Extras */}
+                {extrasTotal > 0 && (
+                  <div>
+                    <div className="mb-1 text-xs font-medium text-muted-foreground">Extras</div>
+                    <div className="space-y-1">
+                      {paymentData.adjustments
+                        .filter(adj => adj.type === 'charge')
+                        .map((adj) => (
+                          <div key={adj.id} className="flex items-center justify-between text-sm">
+                            <span className="text-foreground">{adj.description}</span>
+                            <span className="font-medium text-foreground text-right">{formatCurrency(adj.amount)}</span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Discounts */}
+                {discountsTotal > 0 && (
+                  <div>
+                    <div className="mb-1 text-xs font-medium text-muted-foreground">Discounts</div>
+                    <div className="space-y-1">
+                      {paymentData.adjustments
+                        .filter(adj => adj.type === 'discount')
+                        .map((adj) => (
+                          <div key={adj.id} className="flex items-center justify-between text-sm text-emerald-600 dark:text-emerald-400">
+                            <span>{adj.description}</span>
+                            <span className="font-medium text-right">-{formatCurrency(adj.amount)}</span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Total Charges */}
+                <div className="border-t border-border pt-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-foreground">Total Charges</span>
+                    <span className="text-lg font-bold text-foreground">{formatCurrency(paymentData.totalAmount)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 3: Manage Extras & Adjustments */}
+            <div className="rounded-lg border border-border bg-muted/20 p-4">
+              <h4 className="mb-3 text-sm font-semibold text-foreground">Manage Extras & Adjustments</h4>
+              <div className="space-y-3">
+                {/* Add Charge */}
+                {!showAddCharge ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowAddCharge(true)}
+                    className="w-full"
+                  >
+                    + Add Charge
+                  </Button>
+                ) : (
+                  <div className="space-y-2 rounded-md border border-border bg-background p-3">
+                    <div>
+                      <Label className="mb-1 block text-xs font-medium text-foreground">Description</Label>
+                      <Input
+                        type="text"
+                        value={chargeDescription}
+                        onChange={e => setChargeDescription(e.target.value)}
+                        placeholder="e.g., Mini-bar, Late checkout"
+                        className="text-sm"
+                      />
+                    </div>
+                    <div>
+                      <Label className="mb-1 block text-xs font-medium text-foreground">Amount</Label>
                 <Input
                   type="number"
-                  min={0}
+                        min="0.01"
                   step="0.01"
-                  value={balanceCollected}
-                  onChange={event => setBalanceCollected(Math.max(0, Number(event.target.value) || 0))}
-                  className="w-40"
-                />
+                        value={chargeAmount}
+                        onChange={e => setChargeAmount(e.target.value)}
+                        placeholder="0.00"
+                        className="text-sm"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        variant="default"
+                        size="sm"
+                        onClick={handleAddCharge}
+                        disabled={isAddingCharge || !chargeDescription.trim() || !chargeAmount}
+                        className="flex-1"
+                      >
+                        {isAddingCharge ? 'Adding…' : 'Add'}
+                      </Button>
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setBalanceCollected(outstanding)}
-                  disabled={outstanding === 0}
-                >
-                  Collect full balance
+                        size="sm"
+                        onClick={() => {
+                          setShowAddCharge(false);
+                          setChargeDescription('');
+                          setChargeAmount('');
+                        }}
+                        className="flex-1"
+                      >
+                        Cancel
                 </Button>
               </div>
             </div>
+                )}
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {/* Add Discount */}
+                {!showAddDiscount ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowAddDiscount(true)}
+                    className="w-full"
+                  >
+                    + Add Discount
+                  </Button>
+                ) : (
+                  <div className="space-y-2 rounded-md border border-border bg-background p-3">
               <div>
-                <Label className="mb-1 block text-sm font-medium text-foreground">Damage / extras amount</Label>
+                      <Label className="mb-1 block text-xs font-medium text-foreground">Reason</Label>
+                      <select
+                        value={discountReason}
+                        onChange={e => setDiscountReason(e.target.value)}
+                        className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      >
+                        <option value="goodwill">Goodwill</option>
+                        <option value="manual">Manual</option>
+                        <option value="corporate">Corporate</option>
+                      </select>
+                    </div>
+                    <div>
+                      <Label className="mb-1 block text-xs font-medium text-foreground">Amount</Label>
                 <Input
                   type="number"
-                  min={0}
+                        min="0.01"
                   step="0.01"
-                  value={damageFees}
-                  onChange={event => setDamageFees(Math.max(0, Number(event.target.value) || 0))}
+                        value={discountAmount}
+                        onChange={e => setDiscountAmount(e.target.value)}
+                        placeholder="0.00"
+                        className="text-sm"
                 />
               </div>
-              <div>
-                <Label className="mb-1 block text-sm font-medium text-foreground">Damage / extras description</Label>
-                <Input
-                  type="text"
-                  value={damageDescription}
-                  onChange={event => setDamageDescription(event.target.value)}
-                  placeholder="Mini-bar, late checkout, etc."
-                />
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        variant="default"
+                        size="sm"
+                        onClick={handleAddDiscount}
+                        disabled={isAddingCharge || !discountAmount}
+                        className="flex-1"
+                      >
+                        {isAddingCharge ? 'Adding…' : 'Add'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setShowAddDiscount(false);
+                          setDiscountAmount('');
+                        }}
+                        className="flex-1"
+                      >
+                        Cancel
+                      </Button>
+              </div>
+            </div>
+                )}
+
+                {/* List of adjustments with remove buttons */}
+                {paymentData.adjustments.length > 0 && (
+                  <div className="mt-3 space-y-2">
+                    {paymentData.adjustments.map((adj) => (
+                      <div key={adj.id} className="flex items-center justify-between rounded-md border border-border bg-background px-3 py-2 text-sm">
+                        <div className="flex-1">
+                          <div className="font-medium text-foreground">{adj.description}</div>
+                          {adj.reason && (
+                            <div className="text-xs text-muted-foreground">{adj.reason}</div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className={`font-medium ${adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground'}`}>
+                            {adj.type === 'discount' ? '-' : '+'}{formatCurrency(adj.amount)}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleRemoveAdjustment(adj.id)}
+                            disabled={isAddingCharge}
+                            className="h-6 w-6 p-0 text-red-600 hover:text-red-700 dark:text-red-400"
+                          >
+                            ×
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
+            {/* Section 4: Payment Summary + Receive Payment */}
+            <div className="rounded-lg border border-border bg-muted/30 p-4">
+              <h4 className="mb-3 text-sm font-semibold text-foreground">Payment Summary</h4>
+              <div className="space-y-2 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Total Charges:</span>
+                  <span className="font-medium text-foreground">{formatCurrency(paymentData.totalAmount)}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Paid so far:</span>
+                  <span className="font-medium text-foreground">{formatCurrency(paymentData.paidAmount)}</span>
+                </div>
+                <div className="flex items-center justify-between border-t border-border pt-2">
+                  <span className="text-muted-foreground">Balance due:</span>
+                  {paymentData.balanceDue > 0 ? (
+                    <span className="font-semibold text-amber-600 dark:text-amber-500">
+                      {formatCurrency(paymentData.balanceDue)}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
+                      ✓ Fully Paid
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Record Payment Button */}
+              {paymentData.balanceDue > 0 && (
+                <div className="mt-4">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setIsPaymentModalOpen(true)}
+                    className="w-full"
+                  >
+                    Record Payment
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            {/* Section 5: Final Notes */}
             <div>
               <Label className="mb-1 block text-sm font-medium text-foreground">Final notes (optional)</Label>
               <textarea
@@ -4405,11 +6052,24 @@ function CheckOutDrawer({
               Cancel
             </Button>
           </DrawerClose>
-          <Button onClick={handleSubmit} disabled={isSaving}>
-            {isSaving ? 'Checking out…' : 'Confirm Check Out'}
+          <Button onClick={handleSubmit} disabled={isSaving || !booking.customerName}>
+            {isSaving ? 'Checking out…' : 'Complete Check-Out'}
           </Button>
         </DrawerFooter>
       </DrawerContent>
+
+      {/* Record Payment Modal */}
+      {paymentData && (
+        <RecordPaymentModal
+          isOpen={isPaymentModalOpen}
+          onClose={() => setIsPaymentModalOpen(false)}
+          onRecord={handleRecordPayment}
+          balanceDue={paymentData.balanceDue}
+          totalAmount={paymentData.totalAmount}
+          paidAmount={paymentData.paidAmount}
+          isProcessing={isRecordingPayment}
+        />
+      )}
     </Drawer>
   );
 }

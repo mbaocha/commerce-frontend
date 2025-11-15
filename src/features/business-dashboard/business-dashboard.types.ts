@@ -39,6 +39,8 @@ export type ManualBookingStatus = 'completed' | 'upcoming' | 'checked_in';
 
 export type ManualBookingForm = {
   customerName: string;
+  customerEmail?: string;
+  customerPhone?: string;
   bookingType: ManualBookingType;
   serviceName: string;
   staffName: string;

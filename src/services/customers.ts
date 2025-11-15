@@ -9,24 +9,45 @@ import type {
 import {
   customersSchema,
 } from '@/models/Schema';
+import { normalizeToE164 } from '@/utils/phone';
 
 export type CustomerRecord = InferSelectModel<typeof customersSchema>;
+
+/**
+ * Normalizes phone number to E.164 format if it's not already
+ * If phone is already in E.164 format, returns as-is
+ */
+function normalizePhone(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  
+  // If already in E.164 format (starts with +), return as-is
+  if (phone.trim().startsWith('+')) {
+    return phone.trim();
+  }
+  
+  // Otherwise, try to normalize (requires phone code which we don't have here)
+  // For now, return as-is if not E.164 - frontend should send E.164
+  return phone.trim() || null;
+}
 
 export async function upsertCustomer(
   input: CustomerRegistrationInput,
 ): Promise<{ customer: CustomerRecord }> {
   const timestamp = new Date();
 
+  // Normalize phone to E.164 format
+  const normalizedPhone = normalizePhone(input.phone);
+
   const insertValues = {
     organizationId: input.organizationId,
     name: input.name,
-    phone: input.phone ?? null,
+    phone: normalizedPhone,
     email: input.email ?? null,
     createdAt: timestamp,
     updatedAt: timestamp,
   };
 
-  const query = input.phone
+  const query = normalizedPhone
     ? db
       .insert(customersSchema)
       .values(insertValues)
@@ -34,7 +55,7 @@ export async function upsertCustomer(
         target: [customersSchema.organizationId, customersSchema.phone],
         set: {
           name: input.name,
-          phone: input.phone ?? null,
+          phone: normalizedPhone,
           email: input.email ?? null,
           updatedAt: timestamp,
         },
@@ -46,7 +67,7 @@ export async function upsertCustomer(
         target: [customersSchema.organizationId, customersSchema.email],
         set: {
           name: input.name,
-          phone: input.phone ?? null,
+          phone: normalizedPhone,
           email: input.email ?? null,
           updatedAt: timestamp,
         },

@@ -11,6 +11,10 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from '@/components/ui/drawer';
+import { Button } from '@/components/ui/button';
+import { RecordPaymentModal } from './RecordPaymentModal';
+import { PhoneInput, usePhoneInput, PHONE_COUNTRIES } from '@/components/ui/PhoneInput';
+import { normalizeToE164 } from '@/utils/phone';
 
 import {
   type ManualBookingAvailability,
@@ -38,13 +42,33 @@ type ManualBookingModalProps = {
   maxGuests: number | null;
   errors?: Partial<Record<keyof ManualBookingForm | 'form' | 'availability', string>>;
   isSaving?: boolean;
+  defaultCountryCode?: string; // ISO country code from organization (e.g., 'NG', 'GB')
   onClose: () => void;
   onChange: <Field extends keyof ManualBookingForm>(field: Field, value: ManualBookingForm[Field]) => void;
   onSubmit: () => void;
+  onRecordPayment?: (bookingId: number, payload: {
+    amount: number;
+    paymentMethod: string;
+    notes?: string | null;
+  }) => Promise<{ success: boolean; data?: { paidAmount: number; balanceDue: number }; error?: string }>;
+  createdBookingId?: number | null;
+  createdBookingCode?: string | null;
+  onPaymentSuccess?: () => void;
 };
 
 const SECTION_CLASSES = 'rounded-xl border border-gray-200 bg-white/90 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/80';
 const DEFAULT_CURRENCY = 'GBP';
+
+const parseNumber = (value: number | string | null | undefined): number => {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value.trim());
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+};
 
 const formatCurrency = (value: number, currency = DEFAULT_CURRENCY) => {
   const amount = Number.isFinite(value) ? value : 0;
@@ -76,8 +100,50 @@ export function ManualBookingModal({
   onClose,
   onChange,
   onSubmit,
+  onRecordPayment,
+  createdBookingId,
+  createdBookingCode,
+  onPaymentSuccess,
+  defaultCountryCode,
 }: ManualBookingModalProps) {
   const firstFieldRef = useRef<HTMLInputElement>(null);
+  
+  // Phone input state - use hook to manage country code and local number
+  // Default to organization's country, fallback to GB if not provided
+  const phoneInput = usePhoneInput(defaultCountryCode || 'GB', form.customerPhone || null);
+  
+  // Payment state
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [isRecordingPayment, setIsRecordingPayment] = useState(false);
+  const [paidAmount, setPaidAmount] = useState(0);
+  const [balanceDue, setBalanceDue] = useState(parseNumber(form.totalPrice));
+  
+  // Reset payment state when drawer closes or booking ID changes
+  useEffect(() => {
+    if (!isOpen) {
+      setPaidAmount(0);
+      setBalanceDue(parseNumber(form.totalPrice));
+      setIsPaymentModalOpen(false);
+    }
+  }, [isOpen, form.totalPrice]);
+  
+  // Update balance when total price changes
+  useEffect(() => {
+    const total = parseNumber(form.totalPrice);
+    setBalanceDue(total - paidAmount);
+  }, [form.totalPrice, paidAmount]);
+  
+  // Auto-open payment modal when booking is created
+  useEffect(() => {
+    if (createdBookingId && onRecordPayment) {
+      // Payment data will be updated after payment is recorded
+      // For now, start with 0 paid amount
+      setPaidAmount(0);
+      setBalanceDue(parseNumber(form.totalPrice));
+      // Auto-open payment modal immediately after booking creation
+      setIsPaymentModalOpen(true);
+    }
+  }, [createdBookingId, form.totalPrice, onRecordPayment]);
   const [hasManualPriceOverride, setHasManualPriceOverride] = useState(false);
   const [autoPriceContextKey, setAutoPriceContextKey] = useState<string | null>(null);
   const [manualOverrideContextKey, setManualOverrideContextKey] = useState<string | null>(null);
@@ -300,7 +366,7 @@ export function ManualBookingModal({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="md:col-span-2">
                 <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
-                  Customer name
+                  Customer name <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -313,6 +379,55 @@ export function ManualBookingModal({
                 {errors?.customerName ? (
                   <p className="mt-1 text-xs text-rose-500">{errors.customerName}</p>
                 ) : null}
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                  Email <span className="text-xs text-gray-500">(optional)</span>
+                </label>
+                <input
+                  type="email"
+                  value={form.customerEmail || ''}
+                  onChange={event => onChange('customerEmail', event.target.value)}
+                  placeholder="customer@example.com"
+                  className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
+                />
+                {errors?.customerEmail ? (
+                  <p className="mt-1 text-xs text-rose-500">{errors.customerEmail}</p>
+                ) : null}
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                  Phone <span className="text-rose-500">*</span>
+                </label>
+                <PhoneInput
+                  value={phoneInput.localNumber}
+                  onChange={(localNumber) => {
+                    phoneInput.setLocalNumber(localNumber);
+                    // Normalize to E.164 when local number changes
+                    const e164 = normalizeToE164(phoneInput.phoneCode, localNumber);
+                    onChange('customerPhone', e164 || '');
+                  }}
+                  onPhoneCodeChange={(phoneCode) => {
+                    // Find country with matching phone code and update
+                    const matchedCountry = PHONE_COUNTRIES.find((c) => c.phoneCode === phoneCode);
+                    if (matchedCountry) {
+                      phoneInput.setCountryCode(matchedCountry.code);
+                    }
+                    // Normalize to E.164
+                    const e164 = normalizeToE164(phoneCode, phoneInput.localNumber);
+                    onChange('customerPhone', e164 || '');
+                  }}
+                  defaultCountryCode={phoneInput.countryCode}
+                  required={true}
+                  placeholder="8123456789"
+                  error={errors?.customerPhone}
+                  aria-label="Customer phone number"
+                />
+                {!errors?.customerPhone && (
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    Required for WhatsApp notifications
+                  </p>
+                )}
               </div>
 
               {form.bookingType === 'service' ? (
@@ -464,7 +579,9 @@ export function ManualBookingModal({
                   </div>
 
                   <div className="md:col-span-2">
-                    {activeRoomConflicts.length > 0 ? (
+                    {errors?.availability ? (
+                      <p className="text-xs text-rose-500">{errors.availability}</p>
+                    ) : activeRoomConflicts.length > 0 ? (
                       <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300">
                         <p className="font-semibold">Heads up: overlapping stays detected</p>
                         <ul className="mt-2 space-y-1">
@@ -484,9 +601,6 @@ export function ManualBookingModal({
                         Slot looks free. You can add a quick note in the booking later if needed.
                       </p>
                     )}
-                    {errors?.availability ? (
-                      <p className="mt-2 text-xs text-rose-500">{errors.availability}</p>
-                    ) : null}
                   </div>
                 </>
               )}
@@ -546,22 +660,36 @@ export function ManualBookingModal({
                 ) : null}
               </div>
 
-              <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
-                  Amount paid (optional)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.amountPaid}
-                  onChange={event => onChange('amountPaid', event.target.value as ManualBookingForm['amountPaid'])}
-                  placeholder="0.00"
-                  className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
-                />
-                {errors?.amountPaid ? (
-                  <p className="mt-1 text-xs text-rose-500">{errors.amountPaid}</p>
-                ) : null}
+              {/* Payment Summary - Read-only */}
+              <div className="md:col-span-2">
+                <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-zinc-700 dark:bg-zinc-800/50">
+                  <h4 className="mb-2 text-xs font-semibold text-gray-700 dark:text-gray-300">Payment Summary</h4>
+                  {createdBookingCode && (
+                    <div className="mb-2 rounded-md bg-emerald-50 px-2 py-1.5 text-xs dark:bg-emerald-900/20">
+                      <span className="font-medium text-emerald-700 dark:text-emerald-300">Booking Code: </span>
+                      <span className="font-mono font-semibold text-emerald-800 dark:text-emerald-200">{createdBookingCode}</span>
+                    </div>
+                  )}
+                  <div className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-600 dark:text-gray-400">Total Price:</span>
+                      <span className="font-medium text-gray-900 dark:text-gray-100">{formatCurrency(parseNumber(form.totalPrice))}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-600 dark:text-gray-400">Paid:</span>
+                      <span className="font-medium text-gray-900 dark:text-gray-100">{formatCurrency(paidAmount)}</span>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-gray-200 pt-1 dark:border-zinc-700">
+                      <span className="text-gray-600 dark:text-gray-400">Balance:</span>
+                      <span className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(balanceDue)}</span>
+                    </div>
+                  </div>
+                  {!createdBookingId && (
+                    <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                      You can record payments after saving the booking.
+                    </p>
+                  )}
+                </div>
               </div>
 
               {form.bookingType === 'service' || !isHospitality ? (
@@ -712,31 +840,6 @@ export function ManualBookingModal({
             </section>
           ) : null}
 
-          {isHospitality && form.bookingType === 'room' ? (
-            <section className={SECTION_CLASSES}>
-              <header className="mb-4">
-                <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Guest Identification</h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Capture the guest’s primary identification number. Stored securely.
-                </p>
-              </header>
-
-              <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
-                ID Number (passport or national ID) <span className="text-xs text-gray-500">(sensitive)</span>
-              </label>
-              <input
-                type="text"
-                value={form.guestIdNumber ?? ''}
-                onChange={event => onChange('guestIdNumber', event.target.value as ManualBookingForm['guestIdNumber'])}
-                placeholder="Document number"
-                className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
-              />
-              {errors?.guestIdNumber ? (
-                <p className="mt-1 text-xs text-rose-500">{errors.guestIdNumber}</p>
-              ) : null}
-            </section>
-          ) : null}
-
           {isHospitality ? (
             <section className={SECTION_CLASSES}>
               <header className="mb-2">
@@ -778,6 +881,54 @@ export function ManualBookingModal({
           </DrawerFooter>
         </div>
       </DrawerContent>
+
+      {/* Record Payment Modal */}
+      {createdBookingId && onRecordPayment && (
+        <RecordPaymentModal
+          isOpen={isPaymentModalOpen}
+          onClose={() => setIsPaymentModalOpen(false)}
+          onRecord={async (payload: {
+            amount: number;
+            paymentMethod: string;
+            notes?: string | null;
+          }) => {
+            if (!createdBookingId || !onRecordPayment) {
+              console.error('[ManualBookingModal] Missing createdBookingId or onRecordPayment:', { createdBookingId, hasOnRecordPayment: !!onRecordPayment });
+              alert('Cannot record payment: Booking ID is missing. Please save the booking first.');
+              return;
+            }
+            setIsRecordingPayment(true);
+            try {
+              console.log('[ManualBookingModal] Recording payment:', { createdBookingId, payload });
+              const result = await onRecordPayment(createdBookingId, payload);
+              console.log('[ManualBookingModal] Payment result:', result);
+              
+              if (result.success && result.data) {
+                setPaidAmount(result.data.paidAmount);
+                setBalanceDue(result.data.balanceDue);
+                setIsPaymentModalOpen(false);
+                // Show success toast
+                if (onPaymentSuccess) {
+                  onPaymentSuccess();
+                }
+              } else {
+                const errorMessage = result.error || 'Failed to record payment';
+                console.error('[ManualBookingModal] Payment failed:', errorMessage);
+                alert(errorMessage);
+              }
+            } catch (error) {
+              console.error('[ManualBookingModal] Exception during payment recording:', error);
+              alert(`An error occurred while recording payment: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`);
+            } finally {
+              setIsRecordingPayment(false);
+            }
+          }}
+          balanceDue={balanceDue}
+          totalAmount={parseNumber(form.totalPrice)}
+          paidAmount={paidAmount}
+          isProcessing={isRecordingPayment}
+        />
+      )}
     </Drawer>
   );
 }

@@ -199,6 +199,7 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
           id: bookingsSchema.id,
           bookingType: bookingsSchema.bookingType,
           meta: bookingsSchema.meta,
+          bookingCode: bookingsSchema.bookingCode, // Include top-level booking_code column
           customerName: customersSchema.name,
           customerEmail: customersSchema.email,
           customerPhone: customersSchema.phone,
@@ -251,9 +252,10 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
     for (const row of cancellationRows) {
       const bookingRecord = bookingById.get(row.bookingId);
       const meta = normalizeBookingMeta(bookingRecord?.meta);
-      const bookingCode = meta.booking_code && typeof meta.booking_code === 'string'
-        ? meta.booking_code
-        : `#${row.bookingId}`;
+      // Prioritize top-level bookingCode, fallback to meta, then use ID
+      const bookingCode = bookingRecord?.bookingCode 
+        || (meta.booking_code && typeof meta.booking_code === 'string' ? meta.booking_code : null)
+        || `#${row.bookingId}`;
 
       const bucketKey = (row.refundStatus as 'pending' | 'processed' | 'failed') ?? 'pending';
 
@@ -414,7 +416,7 @@ export async function listWebhookEvents(input: ListWebhookEventsInput = {}) {
           stripePaymentIntentId: paymentsSchema.stripePaymentIntentId,
           bookingType: paymentsSchema.bookingType,
           bookingId: paymentsSchema.bookingId,
-          bookingCode: sql<string>`(${bookingsSchema.meta} ->> 'booking_code')`.as('booking_code'),
+          bookingCode: bookingsSchema.bookingCode, // Use top-level booking_code column
         })
         .from(paymentsSchema)
         .leftJoin(
@@ -515,7 +517,8 @@ export async function searchBookingsAction(input: SearchBookingsInput) {
       eq(bookingsSchema.organizationId, organization.id),
       sql`
         (
-          (${bookingsSchema.meta} ->> 'booking_code') ILIKE ${searchTerm}
+          ${bookingsSchema.bookingCode} ILIKE ${searchTerm}
+          OR (${bookingsSchema.meta} ->> 'booking_code') ILIKE ${searchTerm}
           OR ${customersSchema.name} ILIKE ${searchTerm}
           OR ${customersSchema.email} ILIKE ${searchTerm}
           OR ${customersSchema.phone} ILIKE ${searchTerm}
@@ -536,16 +539,17 @@ export async function searchBookingsAction(input: SearchBookingsInput) {
     const bookingRows = await db
       .select({
         id: bookingsSchema.id,
-        bookingType: bookingsSchema.bookingType,
-        status: bookingsSchema.status,
-        startsAt: bookingsSchema.startsAt,
-        endsAt: bookingsSchema.endsAt,
-        meta: bookingsSchema.meta,
-        customerName: customersSchema.name,
-        customerEmail: customersSchema.email,
-        customerPhone: customersSchema.phone,
-        itemName: catalogItemsSchema.name,
-      })
+          bookingType: bookingsSchema.bookingType,
+          status: bookingsSchema.status,
+          startsAt: bookingsSchema.startsAt,
+          endsAt: bookingsSchema.endsAt,
+          meta: bookingsSchema.meta,
+          bookingCode: bookingsSchema.bookingCode, // Include top-level booking_code column
+          customerName: customersSchema.name,
+          customerEmail: customersSchema.email,
+          customerPhone: customersSchema.phone,
+          itemName: catalogItemsSchema.name,
+        })
       .from(bookingsSchema)
       .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
       .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
@@ -582,8 +586,13 @@ export async function searchBookingsAction(input: SearchBookingsInput) {
       const startIso = row.startsAt instanceof Date ? row.startsAt.toISOString() : new Date(row.startsAt).toISOString();
       const endIso = row.endsAt instanceof Date ? row.endsAt.toISOString() : new Date(row.endsAt).toISOString();
 
+      // Prioritize top-level bookingCode, fallback to meta, then use ID
+      const bookingCode = row.bookingCode 
+        || (typeof meta.booking_code === 'string' ? meta.booking_code : null)
+        || `#${row.id}`;
+
       return {
-        booking_code: typeof meta.booking_code === 'string' ? meta.booking_code : `#${row.id}`,
+        booking_code: bookingCode,
         booking_type: row.bookingType,
         status: row.status,
         customer: [row.customerName, row.customerEmail, row.customerPhone].filter(Boolean).join(' • '),
