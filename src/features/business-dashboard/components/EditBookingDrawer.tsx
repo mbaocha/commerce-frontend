@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Drawer,
   DrawerBody,
@@ -15,8 +15,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { RecordPaymentModal } from './RecordPaymentModal';
+import { ReversePaymentModal } from './ReversePaymentModal';
 import { PhoneInput, usePhoneInput, PHONE_COUNTRIES } from '@/components/ui/PhoneInput';
 import { normalizeToE164 } from '@/utils/phone';
+import { getBookingPayments, reversePayment } from '@/app/actions/dashboard';
+import { getUsersInfo } from '@/app/actions/users';
+import { formatUserName } from '@/utils/user';
 
 // SchedulerBooking type - must match the one in BusinessDashboard2.tsx
 type SchedulerBooking = {
@@ -130,6 +134,83 @@ export function EditBookingDrawer({
   // Payment modal state
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isRecordingPayment, setIsRecordingPayment] = useState(false);
+  
+  // Payments history state
+  const [payments, setPayments] = useState<Array<{
+    id: number;
+    amount: number;
+    paymentMethod: string;
+    paymentDate: Date;
+    source: string | null;
+    notes: string | null;
+    reversedPaymentId: number | null;
+    createdBy: string | null;
+    updatedBy: string | null;
+    createdAt: Date;
+  }>>([]);
+  const [isLoadingPayments, setIsLoadingPayments] = useState(false);
+  const [userNames, setUserNames] = useState<Record<string, { firstName: string | null; lastName: string | null; fullName: string; email: string | null }>>({});
+  
+  // Reverse payment modal state
+  const [isReverseModalOpen, setIsReverseModalOpen] = useState(false);
+  const [selectedPaymentForReversal, setSelectedPaymentForReversal] = useState<{
+    id: number;
+    amount: number;
+    paymentMethod: string;
+    source: string | null;
+    notes: string | null;
+  } | null>(null);
+  const [isReversingPayment, setIsReversingPayment] = useState(false);
+
+  // Fetch payments when drawer opens or booking changes
+  const fetchPayments = useCallback(async () => {
+    if (!booking || !isOpen) return;
+    
+    setIsLoadingPayments(true);
+    try {
+      const result = await getBookingPayments(booking.bookingId);
+      if (result.success && result.data) {
+        const paymentsData = result.data.map(p => ({
+          id: p.id,
+          amount: p.amount,
+          paymentMethod: p.paymentMethod,
+          paymentDate: p.paymentDate instanceof Date ? p.paymentDate : new Date(p.paymentDate),
+          source: p.source,
+          notes: p.notes,
+          reversedPaymentId: p.reversedPaymentId,
+          createdBy: p.createdBy || null,
+          updatedBy: p.updatedBy || null,
+          createdAt: p.createdAt instanceof Date ? p.createdAt : new Date(p.createdAt),
+        }));
+        setPayments(paymentsData);
+
+        // Fetch user names for all unique user IDs
+        const userIds = new Set<string>();
+        paymentsData.forEach(p => {
+          if (p.createdBy) userIds.add(p.createdBy);
+          if (p.updatedBy) userIds.add(p.updatedBy);
+        });
+        // Also add booking audit user IDs
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const bookingWithMeta = booking as any;
+        if (bookingWithMeta.createdBy) userIds.add(bookingWithMeta.createdBy);
+        if (bookingWithMeta.updatedBy) userIds.add(bookingWithMeta.updatedBy);
+
+        if (userIds.size > 0) {
+          const users = await getUsersInfo(Array.from(userIds));
+          setUserNames(users);
+        }
+      }
+    } catch (error) {
+      console.error('Error fetching payments:', error);
+    } finally {
+      setIsLoadingPayments(false);
+    }
+  }, [booking, isOpen]);
+
+  useEffect(() => {
+    fetchPayments();
+  }, [fetchPayments]);
 
   // Reset payment state when modal opens/closes
   useEffect(() => {
@@ -254,11 +335,16 @@ export function EditBookingDrawer({
         if (booking.checkOutDate) {
           const checkOutDate = booking.checkOutDate;
           setCheckOut(checkOutDate.toISOString().split('T')[0] || '');
-        } else if (booking.endsAt) {
-          const endsAt = booking.endsAt;
-          if (endsAt) {
+        } else {
+          // Fallback: try to get from booking data if checkOutDate is not set
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const bookingWithData = booking as any;
+          if (bookingWithData.endsAt) {
+            const endsAt = bookingWithData.endsAt;
             const endDate = endsAt instanceof Date ? endsAt : new Date(endsAt);
-            setCheckOut(endDate.toISOString().split('T')[0] || '');
+            if (!Number.isNaN(endDate.getTime())) {
+              setCheckOut(endDate.toISOString().split('T')[0] || '');
+            }
           }
         }
         setAdults(booking.adults || 1);
@@ -316,6 +402,7 @@ export function EditBookingDrawer({
   const handleAddExtra = () => {
     if (roomExtras.length === 0) return;
     const firstExtra = roomExtras[0];
+    if (!firstExtra) return;
     setSelectedExtras(prev => [...prev, {
       extraId: String(firstExtra.id),
       name: firstExtra.name,
@@ -397,7 +484,7 @@ export function EditBookingDrawer({
       if (hasPriceOverride) {
         payload.totalPrice = totalPrice;
       }
-      payload.amountPaid = amountPaid;
+      // Note: amountPaid is NOT included in payload - payments must be recorded via Payments section
       if (selectedExtras.length > 0) {
         payload.extras = selectedExtras;
       }
@@ -507,19 +594,51 @@ export function EditBookingDrawer({
                   </div>
                 )}
                 {booking.checkInAt && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-muted-foreground">Checked In:</span>
-                    <span className="font-medium text-foreground">
-                      {booking.checkInAt.toLocaleString()}
-                    </span>
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">Checked In:</span>
+                      <span className="font-medium text-foreground">
+                        {booking.checkInAt.toLocaleString()}
+                      </span>
+                    </div>
+                    {/* Check-in audit trail: who checked in (use updatedBy when status changed to checked_in) */}
+                    {(() => {
+                      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                      const bookingWithMeta = booking as any;
+                      const checkInUserId = bookingWithMeta.updatedBy && isCheckedIn ? bookingWithMeta.updatedBy : null;
+                      if (checkInUserId) {
+                        return (
+                          <div className="text-xs text-muted-foreground/70">
+                            Checked in by {formatUserName(userNames[checkInUserId], checkInUserId)}
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
                 )}
                 {booking.checkOutAt && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-muted-foreground">Checked Out:</span>
-                    <span className="font-medium text-foreground">
-                      {booking.checkOutAt.toLocaleString()}
-                    </span>
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">Checked Out:</span>
+                      <span className="font-medium text-foreground">
+                        {booking.checkOutAt.toLocaleString()}
+                      </span>
+                    </div>
+                    {/* Check-out audit trail: who checked out (use updatedBy when status changed to completed) */}
+                    {(() => {
+                      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                      const bookingWithMeta = booking as any;
+                      const checkOutUserId = bookingWithMeta.updatedBy && isCompleted ? bookingWithMeta.updatedBy : null;
+                      if (checkOutUserId) {
+                        return (
+                          <div className="text-xs text-muted-foreground/70">
+                            Checked out by {formatUserName(userNames[checkOutUserId], checkOutUserId)}
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
                 )}
               </div>
@@ -804,35 +923,98 @@ export function EditBookingDrawer({
                     className="w-full"
                   />
                 </div>
-                {isEditable && (
-                  <div>
-                    <Label className="mb-1 block text-sm font-medium text-foreground">Amount Paid</Label>
-                    <Input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={amountPaid}
-                      onChange={e => setAmountPaid(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full"
-                    />
-                  </div>
-                )}
+                <div className="rounded-md bg-amber-50/50 p-2 text-xs text-amber-800 dark:bg-amber-950/20 dark:text-amber-200">
+                  <strong>Note:</strong> Payment amounts cannot be edited directly. Use the Payments section below to record or reverse payments.
+                </div>
               </div>
             </div>
 
-            {/* Payment Summary (Read-Only) */}
+            {/* Payments Section */}
             <div className="rounded-lg border border-border bg-muted/30 p-4">
-              <h4 className="mb-3 text-sm font-semibold text-foreground">Payment Summary</h4>
-              <div className="space-y-2 text-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Total Amount:</span>
-                  <span className="font-medium text-foreground">{formatCurrency(totalPrice)}</span>
+              <div className="mb-3 flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-foreground">Payments</h4>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setIsPaymentModalOpen(true)}
+                >
+                  Record Payment
+                </Button>
+              </div>
+
+              {isLoadingPayments ? (
+                <div className="py-4 text-center text-sm text-muted-foreground">Loading payments...</div>
+              ) : payments.length === 0 ? (
+                <div className="py-4 text-center text-sm text-muted-foreground">No payments recorded</div>
+              ) : (
+                <div className="space-y-2">
+                  {payments.map((payment) => {
+                    const isReversal = payment.amount < 0 || payment.paymentMethod === 'reversal';
+                    const canReverse = !isReversal && payment.amount > 0 && booking.status !== 'cancelled';
+                    
+                    return (
+                      <div
+                        key={payment.id}
+                        className="flex items-center justify-between rounded-md border border-border bg-background p-3"
+                      >
+                        <div className="flex-1 space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className={`text-sm font-medium ${isReversal ? 'text-red-600 dark:text-red-400' : 'text-foreground'}`}>
+                              {isReversal ? '-' : ''}{formatCurrency(Math.abs(payment.amount))}
+                            </span>
+                            <span className="text-xs text-muted-foreground">
+                              {payment.paymentDate.toLocaleDateString()} {payment.paymentDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <span className="capitalize">{payment.paymentMethod || 'Offline'}</span>
+                            {payment.source && (
+                              <>
+                                <span>•</span>
+                                <span className="text-xs">{payment.source.replace(/_/g, ' ')}</span>
+                              </>
+                            )}
+                            {payment.notes && (
+                              <>
+                                <span>•</span>
+                                <span className="truncate">{payment.notes}</span>
+                              </>
+                            )}
+                          </div>
+                          {/* Audit trail: who recorded this payment */}
+                          {payment.createdBy && (
+                            <div className="text-xs text-muted-foreground/70">
+                              {isReversal ? 'Reversed' : 'Recorded'} by {formatUserName(userNames[payment.createdBy], payment.createdBy)} on {payment.createdAt.toLocaleDateString()} {payment.createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </div>
+                          )}
+                        </div>
+                        {canReverse && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setSelectedPaymentForReversal(payment);
+                              setIsReverseModalOpen(true);
+                            }}
+                            className="ml-2 h-8 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20"
+                          >
+                            Reverse
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
+              )}
+
+              <div className="mt-4 space-y-2 border-t border-border pt-3 text-sm">
                 <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Paid Amount:</span>
+                  <span className="text-muted-foreground">Total Paid:</span>
                   <span className="font-medium text-foreground">{formatCurrency(amountPaid)}</span>
                 </div>
-                <div className="flex items-center justify-between border-t border-border pt-2">
+                <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Balance Due:</span>
                   {balanceDue > 0 ? (
                     <span className="font-semibold text-amber-600 dark:text-amber-500">
@@ -845,19 +1027,6 @@ export function EditBookingDrawer({
                   )}
                 </div>
               </div>
-              {balanceDue > 0 && (
-                <div className="mt-3">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setIsPaymentModalOpen(true)}
-                    className="w-full"
-                  >
-                    Record Payment
-                  </Button>
-                </div>
-              )}
             </div>
 
             {/* Notes Section */}
@@ -870,6 +1039,39 @@ export function EditBookingDrawer({
                 placeholder="Internal notes about this booking"
               />
             </div>
+
+            {/* Booking Metadata Footer (Audit Trail) */}
+            {(() => {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              const bookingWithMeta = booking as any;
+              const createdBy = bookingWithMeta.createdBy;
+              const updatedBy = bookingWithMeta.updatedBy;
+              const createdAt = bookingWithMeta.createdAt;
+              const updatedAt = bookingWithMeta.updatedAt;
+              
+              if (createdBy || updatedBy) {
+                return (
+                  <div className="mt-4 border-t border-border pt-3">
+                    <div className="text-xs text-muted-foreground/60">
+                      {createdBy && (
+                        <span>
+                          Created by {formatUserName(userNames[createdBy], createdBy)}
+                          {createdAt && ` on ${new Date(createdAt).toLocaleDateString()}`}
+                        </span>
+                      )}
+                      {createdBy && updatedBy && <span> • </span>}
+                      {updatedBy && (
+                        <span>
+                          Last updated by {formatUserName(userNames[updatedBy], updatedBy)}
+                          {updatedAt && ` on ${new Date(updatedAt).toLocaleDateString()}`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+              return null;
+            })()}
           </div>
         </DrawerBody>
 
@@ -920,6 +1122,8 @@ export function EditBookingDrawer({
                 
                 if (result.success) {
                   setIsPaymentModalOpen(false);
+                  // Refresh payments list
+                  await fetchPayments();
                   if (onPaymentRecorded) {
                     await onPaymentRecorded();
                   }
@@ -940,6 +1144,46 @@ export function EditBookingDrawer({
             totalAmount={totalPrice}
             paidAmount={amountPaid}
             isProcessing={!!isRecordingPayment}
+          />
+        )}
+
+        {/* Reverse Payment Modal */}
+        {booking && selectedPaymentForReversal && (
+          <ReversePaymentModal
+            isOpen={isReverseModalOpen}
+            onClose={() => {
+              setIsReverseModalOpen(false);
+              setSelectedPaymentForReversal(null);
+            }}
+            onConfirm={async () => {
+              if (!booking || !selectedPaymentForReversal) return;
+              
+              setIsReversingPayment(true);
+              try {
+                const result = await reversePayment(booking.bookingId, selectedPaymentForReversal.id);
+                if (result.success) {
+                  // Refresh payments list
+                  await fetchPayments();
+                  // Update local state with new totals
+                  if (result.data) {
+                    setAmountPaid(result.data.paidAmount);
+                  }
+                  setIsReverseModalOpen(false);
+                  setSelectedPaymentForReversal(null);
+                  if (onPaymentRecorded) {
+                    await onPaymentRecorded();
+                  }
+                } else {
+                  throw new Error(result.error || 'Failed to reverse payment');
+                }
+              } catch (error) {
+                throw error;
+              } finally {
+                setIsReversingPayment(false);
+              }
+            }}
+            payment={selectedPaymentForReversal}
+            isProcessing={isReversingPayment}
           />
         )}
       </Drawer>

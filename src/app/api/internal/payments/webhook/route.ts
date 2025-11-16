@@ -201,7 +201,10 @@ async function confirmBooking(bookingId: number, bookingType: BookingType, inten
       amountMinor,
       currency,
       notes: buildPaymentNotes(intent),
-      raw: serializeStripeObject(intent),
+      raw: {
+        source: 'stripe_webhook',
+        ...serializeStripeObject(intent),
+      },
     });
   });
 }
@@ -319,15 +322,20 @@ async function paymentAlreadyRecorded(intentId: string | null | undefined) {
 
 function buildPaymentNotes(intent: Stripe.PaymentIntent) {
   try {
-    return JSON.stringify({
-      currency: intent.currency,
-      amount_received: intent.amount_received,
-      status: intent.status,
-      receipt_url: intent.charges?.data?.[0]?.receipt_url ?? null,
-      created: intent.created,
-    });
+    // Store structured data in raw field, but create human-readable notes
+    const receiptUrl = intent.charges?.data?.[0]?.receipt_url;
+    const parts: string[] = [];
+    
+    if (intent.status) {
+      parts.push(`Status: ${intent.status}`);
+    }
+    if (receiptUrl) {
+      parts.push(`Receipt: ${receiptUrl}`);
+    }
+    
+    return parts.length > 0 ? parts.join(' • ') : 'Stripe payment processed';
   } catch {
-    return null;
+    return 'Stripe payment processed';
   }
 }
 

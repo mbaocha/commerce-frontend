@@ -257,6 +257,8 @@ export const bookingsSchema = pgTable('bookings', {
     .references(() => staffSchema.id, { onDelete: 'set null' }),
   roomId: integer('room_id'),
   bookingCode: varchar('booking_code', { length: 50 }), // Per-organization sequential booking code (e.g., POP-000001)
+  createdBy: varchar('created_by', { length: 255 }), // Clerk user ID who created this booking
+  updatedBy: varchar('updated_by', { length: 255 }), // Clerk user ID who last updated this booking
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, table => ({
@@ -428,6 +430,8 @@ export const paymentsSchema = pgTable('payments', {
   status: varchar('status', { length: 20 }).default('succeeded'),
   raw: jsonb('raw').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
   notes: text('notes'),
+  createdBy: varchar('created_by', { length: 255 }), // Clerk user ID who recorded this payment
+  updatedBy: varchar('updated_by', { length: 255 }), // Clerk user ID who last updated this payment
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {
@@ -460,6 +464,8 @@ export const cancellationsSchema = pgTable('cancellations', {
   refundStatus: varchar('refund_status', { length: 20 }).default('not_applicable').notNull(),
   processorRef: varchar('processor_ref', { length: 255 }),
   processedAt: timestamp('processed_at', { mode: 'date' }),
+  createdBy: varchar('created_by', { length: 255 }), // Clerk user ID who created this cancellation
+  updatedBy: varchar('updated_by', { length: 255 }), // Clerk user ID who last updated this cancellation
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {

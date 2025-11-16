@@ -889,7 +889,7 @@ export function BusinessDashboardTabs(props: {
 
                     <div className="mt-6 grid grid-cols-1 gap-6 md:grid-cols-2">
                       <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-4 text-lg font-semibold text-foreground">Revenue by Service Type</h3>
+                        <h3 className="mb-4 text-lg font-semibold text-foreground">Revenue by Service (Today)</h3>
                         <div className="space-y-3">
                           {paymentStats.revenueByService.length > 0
                             ? (
@@ -929,7 +929,7 @@ export function BusinessDashboardTabs(props: {
                       </div>
 
                       <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-4 text-lg font-semibold text-foreground">Revenue by Payment Method</h3>
+                        <h3 className="mb-4 text-lg font-semibold text-foreground">Payment Methods (Today)</h3>
                         {paymentStats.revenueByMethod.length > 0
                           ? (
                               (() => {

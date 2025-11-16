@@ -143,6 +143,7 @@ type SchedulerBooking = {
   }>;
   cancellationReason?: string | null;
   cancellationType?: string | null;
+  bookingCode?: string | null;
   bookingReference?: string | null;
   customerEmail?: string | null;
   customerPhone?: string | null;
@@ -151,6 +152,7 @@ type SchedulerBooking = {
     email?: string | null;
     phone?: string | null;
   } | null;
+  createdAt?: Date | null;
 };
 
 type BookingGroup = {
@@ -744,9 +746,9 @@ function DashboardMain(props: {
         ))}
       </section>
 
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-gray-200 bg-white/80 p-6 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-          <h3 className="mb-4 font-semibold">Revenue by Service Type</h3>
+      <section className="grid grid-cols-1 gap-[18px] lg:grid-cols-2">
+        <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+          <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Revenue by Service (Today)</h3>
           {loading && !revenueByService.length ? (
             <LoadingState rows={3} />
           ) : revenueByService.length ? (
@@ -779,8 +781,8 @@ function DashboardMain(props: {
           )}
         </div>
 
-        <div className="rounded-xl border border-gray-200 bg-white/80 p-6 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-          <h3 className="mb-4 font-semibold">Revenue by Payment Method</h3>
+        <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+          <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Payment Methods (Today)</h3>
           {loading && !revenueByMethod.length ? (
             <LoadingState rows={3} />
           ) : revenueByMethod.length ? (
@@ -809,19 +811,19 @@ function DashboardMain(props: {
         </div>
       </section>
 
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-gray-200 bg-white/80 p-6 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-          <h3 className="mb-4 font-semibold">Top Services Today</h3>
+      <section className="grid grid-cols-1 gap-[18px] lg:grid-cols-2">
+        <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+          <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Top Services Today</h3>
           {loading && !topServices.length ? (
             <LoadingState rows={5} />
           ) : topServices.length ? (
             <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full">
             <thead>
                   <tr className="rounded-lg bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-zinc-800 dark:text-gray-300">
-                    <th className="rounded-l-lg py-3 pl-3 text-left">Service</th>
-                <th className="py-3 text-right">Revenue</th>
-                    <th className="rounded-r-lg py-3 pr-3 text-right">Share</th>
+                    <th className="rounded-l-lg py-2.5 pl-3 text-left">Service</th>
+                <th className="py-2.5 text-right">Revenue</th>
+                    <th className="rounded-r-lg py-2.5 pr-3 text-right">Share</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
@@ -830,13 +832,13 @@ function DashboardMain(props: {
                   key={item.service}
                       className="transition-colors duration-200 hover:bg-gray-50 dark:hover:bg-zinc-800/60"
                     >
-                      <td className="py-3 pl-3 font-medium text-gray-900 dark:text-gray-100">
+                      <td className="py-2.5 pl-3 text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
                         {item.service}
                       </td>
-                      <td className="py-3 text-right text-gray-600 dark:text-gray-300">
+                      <td className="py-2.5 text-right text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
                         {formatCurrency(item.amount)}
                   </td>
-                      <td className="py-3 pr-3 text-right text-gray-600 dark:text-gray-300">
+                      <td className="py-2.5 pr-3 text-right text-xs leading-tight text-gray-500 dark:text-gray-400">
                         {item.percentage}%
                   </td>
                 </tr>
@@ -849,9 +851,9 @@ function DashboardMain(props: {
           )}
         </div>
 
-        <div className="rounded-xl border border-gray-200 bg-white/80 p-6 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+        <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
           <div className="mb-4 flex items-center justify-between">
-            <h3 className="font-semibold">Cancellations &amp; Issues</h3>
+            <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Cancellations &amp; Issues</h3>
             {cancellations.length > 0 && (
               <span className="text-xs text-gray-500">{cancellations.length} logged</span>
             )}
@@ -860,13 +862,13 @@ function DashboardMain(props: {
             <LoadingState rows={4} />
           ) : cancellations.length ? (
             <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full">
             <thead>
                   <tr className="rounded-lg bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-zinc-800 dark:text-gray-300">
-                    <th className="rounded-l-lg py-3 pl-3 text-left">Customer</th>
-                <th className="py-3 text-left">Service</th>
-                <th className="py-3 text-left">Staff</th>
-                    <th className="rounded-r-lg py-3 pr-3 text-right">Reason</th>
+                    <th className="rounded-l-lg py-2.5 pl-3 text-left">Customer</th>
+                <th className="py-2.5 text-left">Service</th>
+                <th className="py-2.5 text-left">Staff</th>
+                    <th className="rounded-r-lg py-2.5 pr-3 text-right">Reason</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
@@ -884,22 +886,22 @@ function DashboardMain(props: {
                       }}
                       className="cursor-pointer transition-colors duration-200 hover:bg-gray-50 focus-visible:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:hover:bg-zinc-800/60 dark:focus-visible:bg-zinc-800/60 dark:focus-visible:ring-offset-zinc-900"
                     >
-                      <td className="py-3 pl-3">
-                        <p className="font-medium text-gray-900 dark:text-gray-100">
+                      <td className="py-2.5 pl-3">
+                        <p className="text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
                           {item.appointment.customer.name}
                         </p>
-                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                        <p className="mt-0.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
                           {formatDateTimeLabel(item.cancelledAt)}
                         </p>
                       </td>
-                      <td className="py-3 text-gray-600 dark:text-gray-300">
+                      <td className="py-2.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
                         {item.appointment.service.name}
                       </td>
-                      <td className="py-3 text-gray-600 dark:text-gray-300">
+                      <td className="py-2.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
                         {item.appointment.staff?.name ?? '—'}
                       </td>
                       <td
-                        className={`py-3 pr-3 text-right font-medium ${getCancellationTone(item.cancellationType, item.reason)}`}
+                        className={`py-2.5 pr-3 text-right text-xs font-medium leading-tight ${getCancellationTone(item.cancellationType, item.reason)}`}
                       >
                         {item.reason || item.cancellationType.replace('_', ' ')}
                   </td>
@@ -1065,7 +1067,7 @@ function DashboardRightPanel({
       };
       const roomLabel = resolveRoomLabel();
       const scheduledCheckIn = manualDetails?.checkIn ?? meta.reservedCheckIn ?? null;
-      const scheduledCheckOut = manualDetails?.checkOut ?? meta.reservedCheckOut ?? null;
+      const scheduledCheckOut = manualDetails?.checkOut ?? meta.reservedCheckOut ?? (booking as any)?.endsAt ?? null;
       const checkInDate = tryParseDate(scheduledCheckIn);
       const checkOutDate = tryParseDate(scheduledCheckOut);
       const actualCheckIn = booking.checkInAt ?? manualDetails?.checkInAt ?? metaCheckIn?.timestamp ?? null;
@@ -1153,7 +1155,7 @@ function DashboardRightPanel({
         paidAmount,
         totalAmount,
         balanceDue,
-        source,
+        source: manualDetails?.source ?? (booking as any)?.source ?? null,
         roomLabel,
         checkInDate,
         checkOutDate,
@@ -1167,10 +1169,12 @@ function DashboardRightPanel({
         damageDescription,
         finalNotes,
         extras,
+        bookingCode: bookingReference,
         bookingReference,
         customerEmail: booking.customer?.email ?? null,
         customerPhone: booking.customer?.phone ?? null,
         bookedBy,
+        createdAt: tryParseDate((booking as any)?.createdAt ?? null),
       };
     };
 
@@ -1968,13 +1972,12 @@ function DashboardRightPanel({
             <p className="font-medium text-gray-900 dark:text-gray-100">
               {booking.customerName}
             </p>
-              {onOpenEditBooking && (
+              {onOpenEditBooking && (booking.status === 'upcoming' || booking.status === 'checked_in') && (
                 <button
                   type="button"
                   onClick={() => onOpenEditBooking(booking)}
-                  disabled={booking.status !== 'upcoming'}
-                  className="text-gray-400 hover:text-indigo-600 disabled:opacity-50 disabled:cursor-not-allowed"
-                  title={booking.status !== 'upcoming' ? 'Cannot edit after check-in' : 'Edit booking'}
+                  className="text-gray-400 hover:text-indigo-600"
+                  title="Edit booking"
                 >
                   <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -2048,21 +2051,21 @@ function DashboardRightPanel({
             ) : null}
             {booking.status === 'checked_in' ? (
               <>
-                <button
-                  type="button"
-                  onClick={() => onOpenCheckOut?.(booking)}
-                  className="flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-                >
-                  Check Out
+              <button
+                type="button"
+                onClick={() => onOpenCheckOut?.(booking)}
+                className="flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                Check Out
                 </button>
                 {onOpenEditBooking && (
-                  <button
-                    type="button"
+              <button
+                type="button"
                     onClick={() => onOpenEditBooking(booking)}
                     className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
+              >
                     Edit Booking
-                  </button>
+              </button>
                 )}
                 {onOpenUndoCheckIn && (
                   <DropdownMenu>
@@ -2098,6 +2101,15 @@ function DashboardRightPanel({
                   </DropdownMenu>
                 )}
               </>
+            ) : null}
+            {booking.status === 'upcoming' && onOpenEditBooking ? (
+              <button
+                type="button"
+                onClick={() => onOpenEditBooking(booking)}
+                className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Edit Booking
+              </button>
             ) : null}
           </div>
         ) : null}
@@ -2242,233 +2254,331 @@ function DashboardRightPanel({
 
   return (
     <>
-    <aside className="space-y-6">
-      <div className="rounded-xl border border-gray-200 bg-white/80 p-6 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-          <div className="mb-4 flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-3">
-          <h3 className="font-semibold">
-            {isHospitality ? "Today's Check-ins & Check-outs" : "Today's Appointments"}
-          </h3>
-              <div className="flex items-center gap-2">
-          <span className="text-xs text-gray-500">{appointmentsDateLabel}</span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => handleOpenDrawer()}
-                >
-                  View all
-                </Button>
-        </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {filterOptions.map(option => {
-                const isActive = schedulerFilter === option.key;
-                const count = filterCounts[option.key];
-                  return (
-                  <button
-                    key={option.key}
-                    type="button"
-                    onClick={() => setSchedulerFilter(option.key)}
-                    className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
-                      isActive
-                        ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
-                        : 'border-gray-200 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
-                    }`}
-                  >
-                    <span>{option.label}</span>
-                        <span
-                      className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
-                        isActive
-                          ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
-                          : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
-                      }`}
-                    >
-                      {count}
-                        </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
 
-          {loading && !schedulerBookings.length ? (
-            <LoadingState rows={3} />
-          ) : hasSchedulerContent ? (
-            <>
-              {isHospitality ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-gray-200 text-xs uppercase text-gray-500 dark:border-zinc-800">
-                        <th className="py-2 text-left">Guest name</th>
-                        <th className="py-2 text-left">Room type</th>
-                        <th className="py-2 text-left">Status</th>
-                        <th className="py-2 text-left">Check-in date</th>
+
+
+
+
+
+
+
+
+
+
+
+
+<aside className="space-y-6">
+
+  {/* ---------------------------------------------- */}
+  {/* TODAY'S CHECK-INS & CHECK-OUTS (CLEAN VERSION) */}
+  {/* ---------------------------------------------- */}
+  <section className="rounded-xl border border-gray-200 bg-white/90 p-5 shadow-sm backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-900/80">
+
+    {/* Header */}
+    <header className="mb-4 flex items-start justify-between gap-3">
+      <div>
+        <h3 className="text-[15px] font-semibold text-gray-900 dark:text-gray-50">
+          {isHospitality ? "Today's Check-ins & Check-outs" : "Today's Appointments"}
+        </h3>
+        <p className="mt-1 text-[13px] text-gray-500 dark:text-gray-400">
+          Guests arriving today, staying in-house, or departing.
+        </p>
+      </div>
+
+      <div className="flex items-center gap-2 text-[13px] text-gray-500 dark:text-gray-400">
+        <span>{appointmentsDateLabel}</span>
+        <Button variant="outline" size="sm" onClick={() => handleOpenDrawer()}>
+          View all
+        </Button>
+      </div>
+    </header>
+
+    {/* Filter Pills */}
+    <div className="mb-4 flex flex-wrap items-center gap-2">
+      {filterOptions.map(option => {
+        const isActive = schedulerFilter === option.key;
+        const count = filterCounts[option.key];
+
+        return (
+          <button
+            key={option.key}
+            onClick={() => setSchedulerFilter(option.key)}
+            className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-[13px] font-medium border transition ${
+              isActive
+                ? "border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200"
+                : "border-gray-200 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200"
+            }`}
+          >
+            <span>{option.label}</span>
+            <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+              isActive
+                ? "bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200"
+                : "bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200"
+            }`}>
+              {count}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+
+    {/* Content */}
+    {loading && !schedulerBookings.length ? (
+      <LoadingState rows={3} />
+    ) : hasSchedulerContent ? (
+      <>
+        {/* Hospitality Table */}
+        {isHospitality ? (
+          <>
+            <div className="overflow-hidden rounded-lg border border-gray-200 bg-white/95 dark:border-zinc-800 dark:bg-zinc-900/80">
+
+              <div className="relative">
+                <div className="max-h-[350px] overflow-y-auto rounded-md scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-transparent">
+                  <table className="min-w-full w-full table-auto text-[11px]">
+                    <thead className="bg-gray-50 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:bg-zinc-900 dark:text-gray-400">
+                      <tr>
+                        <th className="px-3 py-2 text-left w-[40%]">Guest</th>
+                        <th className="px-3 py-2 text-left w-[40%]">Room type</th>
+                        <th className="px-3 py-2 text-right w-[20%]">Status</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
-                      {previewBookings.map(booking => {
-                        const badge = getStatusBadge(booking.status);
-                        const roomLabel = (booking.roomLabel ?? booking.serviceName ?? 'Reservation') || 'Reservation';
-                        const checkInDate = booking.checkInDate ?? booking.start;
-                        const formatDate = (date: Date) => date.toLocaleDateString('en-US', {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        });
-                      return (
-                          <tr
-                            key={booking.id}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => {
-                              handleOpenDrawer(booking.bookingId);
-                            }}
-                            onKeyDown={event => {
-                              if (event.key === 'Enter' || event.key === ' ') {
-                                event.preventDefault();
-                                handleOpenDrawer(booking.bookingId);
-                              }
-                            }}
-                            className="cursor-pointer transition-colors duration-200 hover:bg-gray-50 focus-visible:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:hover:bg-zinc-800/60 dark:focus-visible:bg-zinc-800/60 dark:focus-visible:ring-offset-zinc-900"
-                          >
-                            <td className="py-3 font-medium text-gray-900 dark:text-gray-100">
-                              {booking.customerName}
-                            </td>
-                            <td className="py-3 text-gray-600 dark:text-gray-300">
-                              {roomLabel}
-                            </td>
-                            <td className="py-3">
-                              <span
-                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
-                              >
-                                {badge.label}
-                                  </span>
-                            </td>
-                            <td className="py-3 text-gray-600 dark:text-gray-300">
-                              {formatDate(checkInDate)}
-                            </td>
-                          </tr>
-                        );
-                      })}
+
+                    <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
+                  {previewBookings.map(booking => {
+                    const badge = getStatusBadge(booking.status);
+                    const roomLabel = booking.roomLabel ?? booking.serviceName ?? "Reservation";
+
+                  // Guest name: title case across words, truncated to first 15 characters for display.
+                  const rawName = booking.customerName ?? '';
+                  const fullGuestName = rawName
+                    .trim()
+                    .toLowerCase()
+                    .split(/\s+/)
+                    .map(part => (part ? part.charAt(0).toUpperCase() + part.slice(1) : ''))
+                    .join(' ');
+                  const guestDisplay =
+                    fullGuestName.length > 15 ? `${fullGuestName.slice(0, 15)}…` : fullGuestName;
+
+                  // Booking reference / booking code (full, no trimming).
+                  const bookingCode = booking.bookingCode ?? booking.bookingReference ?? null;
+
+                  // Room type: sentence case, truncate to first 15 characters for display.
+                  const rawRoom = roomLabel ?? '';
+                  const fullRoomName = rawRoom
+                    .trim()
+                    .toLowerCase()
+                    .split(/\s+/)
+                    .map(part => (part ? part.charAt(0).toUpperCase() + part.slice(1) : ''))
+                    .join(' ');
+                  const roomDisplay =
+                    fullRoomName.length > 15 ? `${fullRoomName.slice(0, 15)}…` : fullRoomName;
+
+                  // Stay dates label for room column (full stay window with nights when possible).
+                  const checkInDate = booking.checkInDate ?? booking.start;
+                  const checkOutDate = booking.checkOutDate ?? null;
+                  let stayLabel: string | null = null;
+                  if (checkInDate) {
+                    if (checkOutDate) {
+                      const startStr = checkInDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+                      const endStr = checkOutDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+                      const startDay = new Date(checkInDate);
+                      startDay.setHours(0, 0, 0, 0);
+                      const endDay = new Date(checkOutDate);
+                      endDay.setHours(0, 0, 0, 0);
+                      const diff = Math.max(
+                        1,
+                        Math.round((endDay.getTime() - startDay.getTime()) / MS_IN_DAY) || 1,
+                      );
+                      const nightsLabel = `${diff} night${diff === 1 ? '' : 's'}`;
+                      stayLabel = `${startStr} – ${endStr} [${nightsLabel}]`;
+                    } else {
+                      stayLabel = checkInDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+                    }
+                  }
+
+                  // Per-row status helper text for hospitality context.
+                  let stayContext: string | null = null;
+                  if (booking.status === 'checked_in') {
+                    stayContext = 'In-house';
+                  } else if (booking.status === 'completed') {
+                    stayContext = 'Departed';
+                  }
+
+                    return (
+                      <tr
+                        key={booking.id}
+                        className="group cursor-pointer transition-colors even:bg-gray-50/50 dark:even:bg-zinc-900/30 hover:bg-indigo-50/60 dark:hover:bg-indigo-500/10"
+                        onClick={() => handleOpenDrawer(booking.bookingId)}
+                      >
+                      <td className="px-3 py-2">
+                        <div
+                          className="text-[12px] font-medium text-gray-900 dark:text-gray-100 truncate whitespace-nowrap"
+                          title={fullGuestName}
+                        >
+                          {guestDisplay}
+                        </div>
+                        {bookingCode ? (
+                          <div className="text-[11px] text-gray-400 dark:text-gray-500 font-mono">
+                            #{bookingCode}
+                          </div>
+                        ) : null}
+                        </td>
+
+                      <td
+                        className="px-3 py-2 text-[12px] text-gray-600 dark:text-gray-300 whitespace-nowrap overflow-hidden text-ellipsis"
+                        title={fullRoomName}
+                      >
+                        <div className="truncate max-w-[110px]">
+                          {roomDisplay}
+                        </div>
+                        {stayContext ? (
+                          <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                            {stayContext}
+                          </div>
+                        ) : null}
+                        {stayLabel ? (
+                          <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                            {stayLabel}
+                          </div>
+                        ) : null}
+                        </td>
+
+                      <td className="px-3 py-2 text-right">
+                        <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${badge.className}`}>
+                          {badge.label}
+                          <span className="ml-1 text-[10px] text-gray-400 opacity-0 transition group-hover:opacity-100">
+                            ›
+                          </span>
+                        </span>
+                      </td>
+                      </tr>
+                    );
+                  })}
                     </tbody>
                   </table>
                 </div>
-              ) : (
-                <div className="space-y-4">
-                  {previewGroups.map(group => (
-                      <div
-                        key={group.key}
-                        className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
-                      >
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                          <div className="sm:w-24">
-                            <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
-                              {group.timeLabel}
-                            </span>
-                          </div>
-                          <div className="flex-1 space-y-3">
-                            {group.items.map(item => renderBookingCard(item))}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
+
+                {/* Subtle bottom fade to indicate more scrollable content */}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-white dark:from-zinc-900 to-transparent" />
               </div>
-              )}
 
-              {hiddenCount > 0 ? (
-                <div className="mt-4 rounded-md bg-indigo-50/60 p-3 text-xs text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300">
-                  <span className="font-semibold">{hiddenCount}</span>
-                  {' '}
-                  more
-                  {' '}
-                  {isHospitality ? 'reservation' : 'booking'}
-                  {hiddenCount === 1 ? '' : 's'}
-                  {' '}
-                  await in the full schedule.
-                  <Button
-                    variant="link"
-                    size="sm"
-                    className="ml-1 px-0 align-middle"
-                    onClick={() => handleOpenDrawer()}
-                  >
-                    View all
-                  </Button>
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <div className="rounded-lg border border-dashed border-gray-300 bg-white/60 p-6 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-gray-300">
-              <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                {emptyState.title}
-              </p>
-              <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-                {emptyState.description}
-              </p>
-              {emptyState.action ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="mt-4"
-                  onClick={emptyState.action.onClick}
-                >
-                  {emptyState.action.label}
-                </Button>
-              ) : null}
             </div>
-          )}
-      </div>
 
-      <div className="rounded-xl border border-gray-200 bg-white/80 p-6 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-        <h3 className="mb-3 font-semibold">Recent Payments</h3>
-        <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-              <tr className="border-b border-gray-200 text-xs uppercase text-gray-500 dark:border-zinc-800">
-                <th className="py-2 text-left">Customer</th>
-                <th className="py-2 text-right">Amount</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
-              {loading && !recentPayments.length ? (
-            <tr>
-                  <td colSpan={2} className="py-6 text-center text-sm text-gray-500">
-                    Loading payments...
-              </td>
-            </tr>
-              ) : recentPayments.length ? (
-                recentPayments.map(payment => (
-                  <tr key={payment.id}>
-                    <td className="py-3">
-                      <p className="font-medium text-gray-900 dark:text-gray-100">
-                        {payment.customerName}
-                      </p>
-                      <p className="text-xs uppercase tracking-wide text-gray-500">
-                        {payment.methodLabel.toUpperCase()}
-                      </p>
-                    </td>
-                    <td className="py-3 text-right text-gray-700 dark:text-gray-200">
-                      {formatCurrency(payment.amount)}
-              </td>
-            </tr>
-                ))
-              ) : (
-            <tr>
-                  <td colSpan={2} className="py-6 text-center text-sm text-gray-500">
-                    No payments recorded today.
-              </td>
-            </tr>
-              )}
-          </tbody>
-        </table>
-      </div>
-        {error && (
-          <p className="mt-3 text-sm text-rose-500">
-            {error}
-          </p>
+            {/* ✔ Bottom “View all” button */}
+            <div className="mt-4 flex justify-center">
+              <Button variant="outline" size="sm" onClick={() => handleOpenDrawer()}>
+                View all
+              </Button>
+            </div>
+          </>
+        ) : (
+          /* Non-hospitality layout */
+          <div className="space-y-4">
+            {previewGroups.map(group => (
+              <div key={group.key} className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                  <div className="sm:w-24">
+                    <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
+                      {group.timeLabel}
+                    </span>
+                  </div>
+                  <div className="flex-1 space-y-3">
+                    {group.items.map(item => renderBookingCard(item))}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
         )}
+
+        {hiddenCount > 0 && (
+          <div className="mt-3 text-xs text-indigo-600 dark:text-indigo-300 text-center">
+            <span className="font-semibold">{hiddenCount}</span> more {isHospitality ? "reservation" : "booking"}{hiddenCount > 1 ? "s" : ""}.
+            <span className="ml-1 cursor-pointer underline" onClick={() => handleOpenDrawer()}>
+              View all
+            </span>
+          </div>
+        )}
+      </>
+    ) : (
+      <div className="rounded-lg border border-dashed border-gray-300 bg-white/60 p-6 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-gray-300">
+        <p className="text-base font-semibold text-gray-900 dark:text-gray-100">{emptyState.title}</p>
+        <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">{emptyState.description}</p>
+      </div>
+    )}
+  </section>
+
+  {/* ---------------------------------------------- */}
+  {/* RECENT PAYMENTS                                */}
+  {/* ---------------------------------------------- */}
+  <section className="rounded-xl border border-gray-200 bg-white/90 p-5 shadow-sm backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-900/80">
+    <h3 className="text-[15px] font-semibold text-gray-900 dark:text-gray-50 mb-4">
+      Recent Payments
+    </h3>
+
+    <div className="overflow-hidden rounded-lg border border-gray-200 bg-white/95 dark:border-zinc-800 dark:bg-zinc-900/80">
+      <table className="min-w-full table-auto text-[13px]">
+        <thead className="bg-gray-50 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:bg-zinc-900 dark:text-gray-400">
+          <tr>
+            <th className="px-3 py-2.5 text-left">Customer</th>
+            <th className="px-3 py-2.5 text-right">Amount</th>
+          </tr>
+        </thead>
+
+        <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
+          {recentPayments.map(payment => (
+            <tr key={payment.id} className="hover:bg-indigo-50/60 dark:hover:bg-indigo-500/10">
+              <td className="px-3 py-2.5">
+                <div className="text-sm font-medium text-gray-900 dark:text-gray-100">
+                  {payment.customerName}
+                </div>
+                <div className="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                  {payment.methodLabel}
+                </div>
+              </td>
+              <td className="px-3 py-2.5 text-right text-sm font-semibold text-gray-900 dark:text-gray-50">
+                {formatCurrency(payment.amount)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
-    </aside>
+
+    {error && (
+      <p className="mt-3 text-sm text-rose-500">
+        {error}
+      </p>
+    )}
+  </section>
+
+</aside>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
       <Drawer open={isDrawerOpen} onOpenChange={handleDrawerOpenChange}>
         <DrawerContent className="bg-gradient-to-br from-white via-white to-slate-50 dark:from-zinc-950 dark:via-zinc-900 dark:to-zinc-950">
@@ -2512,17 +2622,17 @@ function DashboardRightPanel({
               <div className="space-y-6">
                 {drawerMode === 'full' && (
                 <div className="space-y-4">
-                  <div className="grid gap-4 sm:grid-cols-[minmax(0,1.4fr),minmax(0,0.8fr)]">
-                    <div>
-                      <Label htmlFor="scheduler-search" className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                        Search
-                      </Label>
+                <div className="grid gap-4 sm:grid-cols-[minmax(0,1.4fr),minmax(0,0.8fr)]">
+                  <div>
+                    <Label htmlFor="scheduler-search" className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                      Search
+                    </Label>
                       <div className="mt-2 space-y-2">
-                        <Input
-                          id="scheduler-search"
-                          value={drawerSearch}
-                          onChange={event => setDrawerSearch(event.target.value)}
-                          placeholder="Search by booking ID, customer, contact, service, or staff"
+                    <Input
+                      id="scheduler-search"
+                      value={drawerSearch}
+                      onChange={event => setDrawerSearch(event.target.value)}
+                      placeholder="Search by booking ID, customer, contact, service, or staff"
                         />
                         {selectedCustomerForFilter && (
                           <div className="flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs dark:border-indigo-800 dark:bg-indigo-900/30">
@@ -2545,41 +2655,41 @@ function DashboardRightPanel({
                           <p className="text-xs text-gray-500 dark:text-gray-400">Searching...</p>
                         )}
                       </div>
-                    </div>
-                      <div>
-                        <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                          Status
-                        </span>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          {DRAWER_STATUS_OPTIONS.map(option => {
-                            const isActive = drawerStatusFilter === option.value;
-                            const count = drawerCounts[option.value];
-                            return (
-                              <button
-                                key={option.value}
-                                type="button"
-                                onClick={() => setDrawerStatusFilter(option.value)}
-                                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
-                                  isActive
-                                    ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
-                                    : 'border-gray-300 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
-                                }`}
-                              >
-                                <span>{option.label}</span>
-                                <span
-                                  className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
-                                    isActive
-                                      ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
-                                      : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
-                                  }`}
-                                >
-                                  {count}
-                                </span>
-                              </button>
-                            );
-                          })}
+                  </div>
+                  <div>
+                    <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                      Status
+                    </span>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {DRAWER_STATUS_OPTIONS.map(option => {
+                        const isActive = drawerStatusFilter === option.value;
+                        const count = drawerCounts[option.value];
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            onClick={() => setDrawerStatusFilter(option.value)}
+                            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
+                              isActive
+                                ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
+                                : 'border-gray-300 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
+                            }`}
+                          >
+                            <span>{option.label}</span>
+                            <span
+                              className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
+                                isActive
+                                  ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
+                                  : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
+                              }`}
+                            >
+                              {count}
+                            </span>
+                          </button>
+                        );
+                      })}
                         </div>
-                      </div>
+                    </div>
                   </div>
                 </div>
                 )}
@@ -2713,44 +2823,44 @@ function DashboardRightPanel({
                     ) : (
                       // Only show generic empty state if there are no customer results (to avoid redundancy)
                       !(drawerMode === 'full' && drawerSearch.trim().length >= 2 && customerSearchResults.length > 0) ? (
-                    <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
-                      <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                        {drawerMode === 'single' ? 'Booking not found' : 'No bookings match your filters'}
-                      </p>
-                      <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-                        {drawerMode === 'single'
-                          ? 'The selected booking could not be found.'
-                          : 'Try adjusting the status filter or add a manual booking.'}
-                      </p>
-                      {drawerMode === 'full' && (
-                        <div className="mt-4 flex flex-wrap justify-center gap-2">
-                          <Button variant="outline" size="sm" onClick={() => setDrawerSearch('')}>
-                            Clear search
-                          </Button>
-                          {onOpenManualBooking ? (
-                            <Button
-                              size="sm"
-                              onClick={() => {
-                                closeDrawer();
-                                onOpenManualBooking();
-                              }}
-                            >
-                              {isHospitality ? 'Create reservation' : 'Create booking'}
-                            </Button>
-                          ) : null}
-                        </div>
-                      )}
-                      {drawerMode === 'single' && (
-                        <div className="mt-4 flex flex-wrap justify-center gap-2">
-                          <Button variant="outline" size="sm" onClick={handleResetDrawer}>
-                            Show all reservations
-                          </Button>
-                        </div>
-                      )}
+                  <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
+                    <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                      {drawerMode === 'single' ? 'Booking not found' : 'No bookings match your filters'}
+                    </p>
+                    <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+                      {drawerMode === 'single'
+                        ? 'The selected booking could not be found.'
+                        : 'Try adjusting the status filter or add a manual booking.'}
+                    </p>
+                    {drawerMode === 'full' && (
+                    <div className="mt-4 flex flex-wrap justify-center gap-2">
+                      <Button variant="outline" size="sm" onClick={() => setDrawerSearch('')}>
+                        Clear search
+                      </Button>
+                      {onOpenManualBooking ? (
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            closeDrawer();
+                            onOpenManualBooking();
+                          }}
+                        >
+                          {isHospitality ? 'Create reservation' : 'Create booking'}
+                        </Button>
+                      ) : null}
                     </div>
+                    )}
+                    {drawerMode === 'single' && (
+                      <div className="mt-4 flex flex-wrap justify-center gap-2">
+                        <Button variant="outline" size="sm" onClick={handleResetDrawer}>
+                          Show all reservations
+                        </Button>
+                      </div>
+                    )}
+                  </div>
                       ) : null
                     )
-                  ) : (
+                ) : (
                   <div className="space-y-6">
                     {drawerCollections.map(collection => {
                       const bookingCount = collection.groups.reduce(
@@ -3054,9 +3164,9 @@ export default function BusinessDashboard2() {
   }, []);
 
   const openEditBookingModal = useCallback((booking: SchedulerBooking) => {
-    // Only allow editing upcoming bookings
+    // Only allow editing upcoming and checked_in bookings
     const normalizedStatus = booking.status.toLowerCase();
-    if (normalizedStatus !== 'upcoming' && normalizedStatus !== 'pending') {
+    if (normalizedStatus !== 'upcoming' && normalizedStatus !== 'pending' && normalizedStatus !== 'checked_in' && normalizedStatus !== 'checked-in') {
       return;
     }
     setEditBookingState({ open: true, booking });
@@ -3517,9 +3627,10 @@ export default function BusinessDashboard2() {
       console.log('[Edit Booking Payment] Starting payment recording:', { bookingId: booking.bookingId, payload });
       
       // Use appropriate payment function based on booking status
+      // Always use 'booking_edit_payment' as source when recording from Edit Booking
       const result = booking.status === 'checked_in' || booking.status === 'completed'
-        ? await recordCheckOutPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null)
-        : await recordCheckInPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null);
+        ? await recordCheckOutPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'booking_edit_payment')
+        : await recordCheckInPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'booking_edit_payment');
       
       console.log('[Edit Booking Payment] Server response:', result);
       
@@ -3565,7 +3676,7 @@ export default function BusinessDashboard2() {
         };
       } else {
         console.error('[Record Payment] Payment recording failed:', result.error);
-        return result;
+      return result;
       }
     } catch (error) {
       console.error('[Record Payment] Exception during payment recording:', error);
@@ -4158,12 +4269,12 @@ export default function BusinessDashboard2() {
           setManualBookingOpen(false);
           setCreatedManualBookingId(null);
           setCreatedManualBookingCode(null);
-          setToast({ message: 'Manual booking created successfully', tone: 'success' });
+      setToast({ message: 'Manual booking created successfully', tone: 'success' });
         }
       } else {
         // If no booking ID, close and reset as before
-        resetManualBookingForm();
-        setManualBookingOpen(false);
+      resetManualBookingForm();
+      setManualBookingOpen(false);
         setCreatedManualBookingId(null);
         setCreatedManualBookingCode(null);
         setToast({ message: 'Manual booking created successfully', tone: 'success' });
@@ -4951,86 +5062,84 @@ function CheckInDrawer({
 
         <DrawerBody className="px-6 py-5">
           <div className="space-y-6">
-            {/* Booker Information Panel - Show only if booker differs from primary guest and check-in not completed */}
+            {/* Booking Summary Panel */}
             {(() => {
-              // Check if check-in has already been completed (check both checkInAt and meta.checkIn.timestamp)
-              const hasCheckInData = booking.checkInAt !== null && booking.checkInAt !== undefined;
-              
-              // Check if booker exists and differs from primary guest (customerName)
-              const bookedBy = booking.bookedBy;
-              
-              // Debug logging
-              if (isOpen) {
-                console.log('[CheckInDrawer] Booker Panel Debug:', {
-                  hasBookedBy: !!bookedBy,
-                  bookedBy,
-                  customerName: booking.customerName,
-                  checkInAt: booking.checkInAt,
-                  hasCheckInData,
+              const bookingCode = booking.bookingCode ?? booking.bookingReference ?? null;
+              const createdAt = (booking as any).createdAt as Date | undefined | null;
+              const channelRaw = booking.source ?? null;
+
+              const fullBookerName = (booking.bookedBy?.name?.trim()
+                || booking.customerName?.trim()
+                || '') as string;
+
+              const shortenName = (name: string | undefined | null): string => {
+                if (!name) return '';
+                const parts = name.split(/\s+/).filter(Boolean);
+                if (parts.length === 0) return '';
+                if (parts.length === 1) return parts[0];
+                const last = parts[1] ?? '';
+                if (!last) return parts[0];
+                return `${parts[0]} ${last.charAt(0).toUpperCase()}.`;
+              };
+
+              const bookedByDisplay = shortenName(fullBookerName);
+
+              const primaryNameSource = (primaryGuestName ?? booking.customerName ?? '').trim();
+              const bookedBySomeoneElse = !!fullBookerName
+                && !!primaryNameSource
+                && fullBookerName.toLowerCase() !== primaryNameSource.toLowerCase();
+
+              const formatDate = (value: Date | string | null | undefined): string => {
+                if (!value) return '—';
+                const date = value instanceof Date ? value : new Date(value);
+                if (Number.isNaN(date.getTime())) return '—';
+                return date.toLocaleDateString('en-US', {
+                  year: 'numeric',
+                  month: 'short',
+                  day: 'numeric',
                 });
-              }
-              
-              if (!bookedBy) {
-                return null;
-              }
-              
-              const bookerName = bookedBy.name?.trim() || '';
-              const primaryGuestName = booking.customerName?.trim() || '';
-              const bookerDiffersFromGuest = bookerName && 
-                bookerName.toLowerCase() !== primaryGuestName.toLowerCase();
-              
-              // Debug logging
-              if (isOpen) {
-                console.log('[CheckInDrawer] Booker Panel Conditions:', {
-                  bookerName,
-                  primaryGuestName,
-                  bookerDiffersFromGuest,
-                  hasCheckInData,
-                  shouldShow: bookerDiffersFromGuest && !hasCheckInData,
-                });
-              }
-              
-              // Show panel only if: booker exists, differs from guest, and check-in not completed
-              if (!bookerDiffersFromGuest || hasCheckInData) {
-                return null;
-              }
-              
+              };
+
+              const channel = channelRaw
+                ? channelRaw.charAt(0).toUpperCase() + channelRaw.slice(1)
+                : '—';
+
               return (
-                <div className="rounded-lg border border-blue-200/60 bg-blue-50/40 p-4 shadow-sm dark:border-blue-800/60 dark:bg-blue-950/10">
-                  <div className="flex items-start gap-3">
-                    {/* Info Icon */}
-                    <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400">
-                      <span className="text-xs font-semibold">ℹ️</span>
+                <div className="space-y-1 rounded-md border border-gray-200 bg-gray-50 p-4">
+                  <div className="mb-1 flex items-center justify-between">
+                    <span className="text-sm font-semibold text-gray-900">
+                      Booking summary
+                    </span>
+                    {bookedBySomeoneElse && (
+                      <span className="inline-block text-[11px] bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 ml-2">
+                        Booked by someone else
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-1 text-sm text-gray-600">
+                    <div className="flex justify-between gap-3">
+                      <span className="text-gray-500">Booking ID</span>
+                      <span className="font-mono text-gray-800">
+                        {bookingCode ?? '—'}
+                      </span>
                     </div>
-                    
-                    {/* Content */}
-                    <div className="flex-1 space-y-2">
-                      {/* Booker Name */}
-                      <div>
-                        <span className="text-sm font-semibold text-blue-900 dark:text-blue-100">
-                          Booked by: {bookedBy.name}
-                        </span>
-                      </div>
-                      
-                      {/* Contact Info */}
-                      {(bookedBy.email || bookedBy.phone) && (
-                        <div className="text-xs text-blue-700 dark:text-blue-300">
-                          {bookedBy.phone && (
-                            <span>{bookedBy.phone}</span>
-                          )}
-                          {bookedBy.phone && bookedBy.email && (
-                            <span className="mx-1.5">•</span>
-                          )}
-                          {bookedBy.email && (
-                            <span>{bookedBy.email}</span>
-                          )}
-                        </div>
-                      )}
-                      
-                      {/* Reminder Text */}
-                      <p className="text-xs leading-relaxed text-blue-600 dark:text-blue-400">
-                        This reservation was booked by a different person. Please confirm the identity of the guest checking in.
-                      </p>
+                    <div className="flex justify-between gap-3">
+                      <span className="text-gray-500">Booked by</span>
+                      <span className="text-gray-700">
+                        {bookedByDisplay || '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <span className="text-gray-500">Booked on</span>
+                      <span className="text-gray-700">
+                        {formatDate(createdAt as any)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <span className="text-gray-500">Channel</span>
+                      <span className="text-gray-700">
+                        {channel}
+                      </span>
                     </div>
                   </div>
                 </div>

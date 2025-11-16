@@ -11,7 +11,6 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from '@/components/ui/drawer';
-import { Button } from '@/components/ui/button';
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { PhoneInput, usePhoneInput, PHONE_COUNTRIES } from '@/components/ui/PhoneInput';
 import { normalizeToE164 } from '@/utils/phone';
@@ -171,6 +170,8 @@ export function ManualBookingModal({
       setPendingRecalc(null);
       return;
     }
+    // Clear any stale errors when modal opens
+    // Errors will be set again by server validation if needed
     const timeout = window.setTimeout(() => {
       firstFieldRef.current?.focus({ preventScroll: true });
     }, 40);
@@ -529,19 +530,16 @@ export function ManualBookingModal({
                     <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                       Room type
                     </label>
-                    <input
-                      type="text"
-                      list="manual-booking-room-options"
+                    <select
                       value={form.roomType}
                       onChange={event => onChange('roomType', event.target.value as ManualBookingForm['roomType'])}
-                      placeholder="Room category"
                       className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
-                    />
-                    <datalist id="manual-booking-room-options">
+                    >
+                      <option value="">Select room type</option>
                       {roomOptions.map(option => (
-                        <option key={option} value={option} />
+                        <option key={option} value={option}>{option}</option>
                       ))}
-                    </datalist>
+                    </select>
                     {errors?.roomType ? (
                       <p className="mt-1 text-xs text-rose-500">{errors.roomType}</p>
                     ) : null}
@@ -604,120 +602,6 @@ export function ManualBookingModal({
                   </div>
                 </>
               )}
-            </div>
-          </section>
-
-          <section className={SECTION_CLASSES}>
-            <header className="mb-4 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Payment & Status</h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Capture the essentials so reporting stays in sync.
-                </p>
-              </div>
-            </header>
-
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
-                  Total price
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.totalPrice}
-                  onChange={event => handleTotalPriceChange(event.target.value)}
-                  placeholder="0.00"
-                  className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
-                />
-                {errors?.totalPrice ? (
-                  <p className="mt-1 text-xs text-rose-500">{errors.totalPrice}</p>
-                ) : null}
-                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                  Auto-calculated from room pricing. You may override it if needed.
-                </p>
-                {pendingRecalc ? (
-                  <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
-                    <p>Recalculate price based on room pricing?</p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={handleConfirmRecalculation}
-                        className="rounded-md bg-amber-500 px-3 py-1 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
-                      >
-                        Yes, recalculate
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleKeepManualPrice}
-                        className="rounded-md border border-amber-400 px-3 py-1 text-xs font-semibold text-amber-600 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/40"
-                      >
-                        No, keep my price
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-
-              {/* Payment Summary - Read-only */}
-              <div className="md:col-span-2">
-                <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-zinc-700 dark:bg-zinc-800/50">
-                  <h4 className="mb-2 text-xs font-semibold text-gray-700 dark:text-gray-300">Payment Summary</h4>
-                  {createdBookingCode && (
-                    <div className="mb-2 rounded-md bg-emerald-50 px-2 py-1.5 text-xs dark:bg-emerald-900/20">
-                      <span className="font-medium text-emerald-700 dark:text-emerald-300">Booking Code: </span>
-                      <span className="font-mono font-semibold text-emerald-800 dark:text-emerald-200">{createdBookingCode}</span>
-                    </div>
-                  )}
-                  <div className="space-y-1 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="text-gray-600 dark:text-gray-400">Total Price:</span>
-                      <span className="font-medium text-gray-900 dark:text-gray-100">{formatCurrency(parseNumber(form.totalPrice))}</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-gray-600 dark:text-gray-400">Paid:</span>
-                      <span className="font-medium text-gray-900 dark:text-gray-100">{formatCurrency(paidAmount)}</span>
-                    </div>
-                    <div className="flex items-center justify-between border-t border-gray-200 pt-1 dark:border-zinc-700">
-                      <span className="text-gray-600 dark:text-gray-400">Balance:</span>
-                      <span className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(balanceDue)}</span>
-                    </div>
-                  </div>
-                  {!createdBookingId && (
-                    <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                      You can record payments after saving the booking.
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {form.bookingType === 'service' || !isHospitality ? (
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
-                    Status
-                  </label>
-                  <div className="flex gap-2">
-                    {(['completed', 'upcoming'] as const).map(statusOption => {
-                      const isActive = form.status === statusOption;
-                      return (
-                        <button
-                          key={statusOption}
-                          type="button"
-                          onClick={() => onChange('status', statusOption)}
-                          className={`flex-1 rounded-md border px-3 py-2 text-sm font-medium capitalize transition ${
-                            isActive
-                              ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 shadow-sm dark:border-emerald-400 dark:bg-emerald-500/20 dark:text-emerald-200'
-                              : 'border-gray-300 text-gray-600 hover:border-emerald-300 hover:text-emerald-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-emerald-400 dark:hover:text-emerald-300'
-                          }`}
-                        >
-                          {statusOption}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
             </div>
           </section>
 
@@ -839,6 +723,120 @@ export function ManualBookingModal({
               </div>
             </section>
           ) : null}
+
+          <section className={SECTION_CLASSES}>
+            <header className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Payment & Status</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Capture the essentials so reporting stays in sync.
+                </p>
+              </div>
+            </header>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                  Total price
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.totalPrice}
+                  onChange={event => handleTotalPriceChange(event.target.value)}
+                  placeholder="0.00"
+                  className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
+                />
+                {errors?.totalPrice ? (
+                  <p className="mt-1 text-xs text-rose-500">{errors.totalPrice}</p>
+                ) : null}
+                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  Auto-calculated from room pricing. You may override it if needed.
+                </p>
+                {pendingRecalc ? (
+                  <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                    <p>Recalculate price based on room pricing?</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleConfirmRecalculation}
+                        className="rounded-md bg-amber-500 px-3 py-1 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
+                      >
+                        Yes, recalculate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleKeepManualPrice}
+                        className="rounded-md border border-amber-400 px-3 py-1 text-xs font-semibold text-amber-600 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/40"
+                      >
+                        No, keep my price
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Payment Summary - Read-only */}
+              <div className="md:col-span-2">
+                <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-zinc-700 dark:bg-zinc-800/50">
+                  <h4 className="mb-2 text-xs font-semibold text-gray-700 dark:text-gray-300">Payment Summary</h4>
+                  {createdBookingCode && (
+                    <div className="mb-2 rounded-md bg-emerald-50 px-2 py-1.5 text-xs dark:bg-emerald-900/20">
+                      <span className="font-medium text-emerald-700 dark:text-emerald-300">Booking Code: </span>
+                      <span className="font-mono font-semibold text-emerald-800 dark:text-emerald-200">{createdBookingCode}</span>
+                    </div>
+                  )}
+                  <div className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-600 dark:text-gray-400">Total Price:</span>
+                      <span className="font-medium text-gray-900 dark:text-gray-100">{formatCurrency(parseNumber(form.totalPrice))}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-600 dark:text-gray-400">Paid:</span>
+                      <span className="font-medium text-gray-900 dark:text-gray-100">{formatCurrency(paidAmount)}</span>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-gray-200 pt-1 dark:border-zinc-700">
+                      <span className="text-gray-600 dark:text-gray-400">Balance:</span>
+                      <span className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(balanceDue)}</span>
+                    </div>
+                  </div>
+                  {!createdBookingId && (
+                    <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                      You can record payments after saving the booking.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {form.bookingType === 'service' || !isHospitality ? (
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                    Status
+                  </label>
+                  <div className="flex gap-2">
+                    {(['completed', 'upcoming'] as const).map(statusOption => {
+                      const isActive = form.status === statusOption;
+                      return (
+                        <button
+                          key={statusOption}
+                          type="button"
+                          onClick={() => onChange('status', statusOption)}
+                          className={`flex-1 rounded-md border px-3 py-2 text-sm font-medium capitalize transition ${
+                            isActive
+                              ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 shadow-sm dark:border-emerald-400 dark:bg-emerald-500/20 dark:text-emerald-200'
+                              : 'border-gray-300 text-gray-600 hover:border-emerald-300 hover:text-emerald-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-emerald-400 dark:hover:text-emerald-300'
+                          }`}
+                        >
+                          {statusOption}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </section>
 
           {isHospitality ? (
             <section className={SECTION_CLASSES}>

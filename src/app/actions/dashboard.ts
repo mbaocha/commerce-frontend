@@ -1,5 +1,6 @@
 'use server';
 
+import { auth } from '@clerk/nextjs/server';
 import { and, desc, eq, gte, lt, gt, sql, inArray, notInArray } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
@@ -29,6 +30,8 @@ interface DashboardBooking {
   appointmentDate: Date;
   appointmentTime: string;
   appointmentDatetime: Date;
+  checkInDate?: Date | null;
+  checkOutDate?: Date | null;
   totalAmount: string;
   paidAmount: string;
   balanceDue: string;
@@ -45,6 +48,10 @@ interface DashboardBooking {
   damageDescription: string | null;
   finalNotes: string | null;
   meta: Record<string, unknown> | null;
+  createdBy: string | null;
+  updatedBy: string | null;
+  createdAt: Date | null;
+  updatedAt: Date | null;
   customer: {
     id: number;
     name: string;
@@ -313,6 +320,11 @@ export async function getDashboardData() {
 
 export async function markAppointmentNoShow(bookingId: number) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -342,6 +354,7 @@ export async function markAppointmentNoShow(bookingId: number) {
       .update(bookingsSchema)
       .set({
         status: 'no_show',
+        updatedBy: userId,
         updatedAt: now,
       })
       .where(eq(bookingsSchema.id, bookingId));
@@ -353,6 +366,10 @@ export async function markAppointmentNoShow(bookingId: number) {
       cancellationType: 'no_show',
       reason: 'Customer didn\'t arrive',
       cancelledAt: now,
+      createdBy: userId,
+      updatedBy: userId,
+      createdAt: now,
+      updatedAt: now,
     });
 
     return { success: true };
@@ -364,6 +381,11 @@ export async function markAppointmentNoShow(bookingId: number) {
 
 export async function collectBalance(bookingId: number, amount: number, paymentMethod: string) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -400,6 +422,7 @@ export async function collectBalance(bookingId: number, amount: number, paymentM
       .set({
         paidAmount: newPaidAmount.toFixed(2),
         balanceDue: newBalance.toFixed(2),
+        updatedBy: userId,
         updatedAt: now,
       })
       .where(eq(bookingsSchema.id, bookingId));
@@ -411,6 +434,10 @@ export async function collectBalance(bookingId: number, amount: number, paymentM
       amount: amount.toFixed(2),
       paymentMethod,
       paymentDate: now,
+      createdBy: userId,
+      updatedBy: userId,
+      createdAt: now,
+      updatedAt: now,
     });
 
     return { success: true };
@@ -444,6 +471,11 @@ type CheckInPayload = {
 
 export async function checkInBooking(bookingId: number, payload: CheckInPayload) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -576,6 +608,7 @@ export async function checkInBooking(bookingId: number, payload: CheckInPayload)
       .set({
         status: 'checked_in',
         meta: nextMeta,
+        updatedBy: userId,
         updatedAt: now,
       })
       .where(
@@ -594,6 +627,11 @@ export async function checkInBooking(bookingId: number, payload: CheckInPayload)
 
 export async function undoCheckInBooking(bookingId: number) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -627,19 +665,13 @@ export async function undoCheckInBooking(bookingId: number) {
     const now = new Date();
     const meta = (booking.meta ?? {}) as Record<string, unknown>;
     
-    // Get current user/staff ID for audit log (if available)
-    // For now, we'll use a placeholder - this can be enhanced later with actual auth
-    const staffId = null; // TODO: Get from session/auth when available
-    
     // Build check_in_log entry
     const checkInLog = (meta.check_in_log as Array<Record<string, unknown>>) || [];
     const undoEntry: Record<string, unknown> = {
       action: 'undo_check_in',
       reversed_at: now.toISOString(),
+      clerk_user_id: userId,
     };
-    if (staffId) {
-      undoEntry.staff_id = staffId;
-    }
     
     // Mark check_in as reversed (preserve original data for audit)
     const checkInData = meta.checkIn as Record<string, unknown> | undefined;
@@ -661,6 +693,7 @@ export async function undoCheckInBooking(bookingId: number) {
       .set({
         status: 'upcoming',
         meta: nextMeta,
+        updatedBy: userId,
         updatedAt: now,
       })
       .where(
@@ -679,6 +712,11 @@ export async function undoCheckInBooking(bookingId: number) {
 
 export async function recordCheckInPayment(bookingId: number, amount: number, paymentMethod?: string, notes?: string | null, source: string = 'check_in_payment') {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -738,6 +776,7 @@ export async function recordCheckInPayment(bookingId: number, amount: number, pa
       .set({
         paidAmount: newPaidAmount.toFixed(2),
         balanceDue: newBalanceDue.toFixed(2),
+        updatedBy: userId,
         updatedAt: now,
       })
       .where(
@@ -760,7 +799,9 @@ export async function recordCheckInPayment(bookingId: number, amount: number, pa
       reference: `CHECKIN-${bookingId}-${Date.now()}`,
       status: 'succeeded',
       raw: { source },
-      notes: notes?.trim() || 'Payment collected during check-in',
+      notes: notes?.trim() || (source === 'booking_edit_payment' ? 'Payment recorded from Edit Booking' : 'Payment collected during check-in'),
+      createdBy: userId,
+      updatedBy: userId,
       createdAt: now,
       updatedAt: now,
     });
@@ -799,6 +840,11 @@ export async function addCheckOutCharge(bookingId: number, charge: {
   reason?: string;
 }) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -871,6 +917,7 @@ export async function addCheckOutCharge(bookingId: number, charge: {
         totalAmount: newTotal.toFixed(2),
         balanceDue: newBalance.toFixed(2),
         meta: nextMeta,
+        updatedBy: userId,
         updatedAt: now,
       })
       .where(
@@ -896,6 +943,11 @@ export async function addCheckOutCharge(bookingId: number, charge: {
 
 export async function removeCheckOutCharge(bookingId: number, adjustmentId: string) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -974,6 +1026,7 @@ export async function removeCheckOutCharge(bookingId: number, adjustmentId: stri
         totalAmount: newTotal.toFixed(2),
         balanceDue: newBalance.toFixed(2),
         meta: nextMeta,
+        updatedBy: userId,
         updatedAt: now,
       })
       .where(
@@ -996,8 +1049,13 @@ export async function removeCheckOutCharge(bookingId: number, adjustmentId: stri
   }
 }
 
-export async function recordCheckOutPayment(bookingId: number, amount: number, paymentMethod: string, notes?: string | null) {
+export async function recordCheckOutPayment(bookingId: number, amount: number, paymentMethod: string, notes?: string | null, source: string = 'checkout_payment') {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -1057,6 +1115,7 @@ export async function recordCheckOutPayment(bookingId: number, amount: number, p
       .set({
         paidAmount: newPaidAmount.toFixed(2),
         balanceDue: newBalanceDue.toFixed(2),
+        updatedBy: userId,
         updatedAt: now,
       })
       .where(
@@ -1078,8 +1137,10 @@ export async function recordCheckOutPayment(bookingId: number, amount: number, p
       paymentDate: now,
       reference: `CHECKOUT-${bookingId}-${Date.now()}`,
       status: 'succeeded',
-      raw: { source: 'checkout_payment' },
-      notes: notes?.trim() || 'Payment collected during checkout',
+      raw: { source },
+      notes: notes?.trim() || (source === 'booking_edit_payment' ? 'Payment recorded from Edit Booking' : 'Payment collected during checkout'),
+      createdBy: userId,
+      updatedBy: userId,
       createdAt: now,
       updatedAt: now,
     });
@@ -1099,6 +1160,11 @@ export async function recordCheckOutPayment(bookingId: number, amount: number, p
 
 export async function checkOutBooking(bookingId: number, payload: CheckOutPayload) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -1180,6 +1246,7 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
         paidAmount: adjustedPaid.toFixed(2),
         balanceDue: adjustedBalance.toFixed(2),
         meta: nextMeta,
+        updatedBy: userId,
         updatedAt: now,
       })
       .where(
@@ -1199,6 +1266,10 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
         paymentMethod: payload.paymentMethod ?? 'cash',
         paymentDate: now,
         notes: 'Balance collected at checkout',
+        createdBy: userId,
+        updatedBy: userId,
+        createdAt: now,
+        updatedAt: now,
       });
     }
 
@@ -1218,6 +1289,11 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
 
 export async function revertNoShow(bookingId: number) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -1229,6 +1305,7 @@ export async function revertNoShow(bookingId: number) {
       .update(bookingsSchema)
       .set({
         status: 'pending',
+        updatedBy: userId,
         updatedAt: now,
       })
       .where(
@@ -1413,7 +1490,13 @@ export async function getPaymentStatistics() {
         and(
         eq(bookingsSchema.organizationId, organization.id),
         inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-          eq(bookingsSchema.status, COMPLETED_STATUS),
+          // Include payments from completed, checked_in, and upcoming bookings
+          inArray(bookingsSchema.status, ['completed', 'checked_in', 'pending', 'confirmed']),
+          // Only count bookings that have received at least one payment
+          sql`(${bookingsSchema.paidAmount})::numeric > 0`,
+          // Filter by today's date based on booking start date
+          gte(bookingsSchema.startsAt, today),
+          lt(bookingsSchema.startsAt, tomorrow),
         ),
       )
       .groupBy(catalogItemsSchema.id, catalogItemsSchema.name)
@@ -1435,10 +1518,17 @@ export async function getPaymentStatistics() {
       .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
       .where(
         and(
+        eq(paymentsSchema.organizationId, organization.id),
         eq(bookingsSchema.organizationId, organization.id),
         inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-          eq(bookingsSchema.status, COMPLETED_STATUS),
+          // Include payments from completed, checked_in, and upcoming bookings
+          inArray(bookingsSchema.status, ['completed', 'checked_in', 'pending', 'confirmed']),
         inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          // Only count successful payments
+          eq(paymentsSchema.status, 'succeeded'),
+          // Filter by today's date based on payment date
+          gte(paymentsSchema.paymentDate, today),
+          lt(paymentsSchema.paymentDate, tomorrow),
         ),
       )
       .groupBy(paymentsSchema.paymentMethod);
@@ -1759,6 +1849,10 @@ function bookingSelection() {
     notes: bookingsSchema.notes,
     meta: bookingsSchema.meta,
     bookingCode: bookingsSchema.bookingCode, // Include booking code in selection
+    createdBy: bookingsSchema.createdBy,
+    updatedBy: bookingsSchema.updatedBy,
+    createdAt: bookingsSchema.createdAt,
+    updatedAt: bookingsSchema.updatedAt,
     customerId: customersSchema.id,
     customerName: customersSchema.name,
     customerEmail: customersSchema.email,
@@ -1814,6 +1908,9 @@ function toDashboardBooking(row: any): DashboardBooking {
     appointmentDate: new Date(startsAt),
     appointmentTime: formatTimeFromDate(startsAt),
     appointmentDatetime: new Date(startsAt),
+    // Explicit check-in/check-out dates for dashboard/editor UIs
+    checkInDate: startsAt,
+    checkOutDate: toDateOrNull(row.endsAt),
     totalAmount: row.totalAmount ?? '0',
     paidAmount: row.paidAmount ?? '0',
     balanceDue: row.balanceDue ?? '0',
@@ -1830,6 +1927,10 @@ function toDashboardBooking(row: any): DashboardBooking {
     damageDescription: resolveString(checkOutMeta?.damageDescription),
     finalNotes: resolveString(checkOutMeta?.finalNotes),
     meta: row.meta ?? null,
+    createdBy: resolveString(row.createdBy) ?? null,
+    updatedBy: resolveString(row.updatedBy) ?? null,
+    createdAt: row.createdAt instanceof Date ? row.createdAt : (row.createdAt ? new Date(row.createdAt) : null),
+    updatedAt: row.updatedAt instanceof Date ? row.updatedAt : (row.updatedAt ? new Date(row.updatedAt) : null),
     customer: {
       id: row.customerId,
       name: row.customerName ?? 'Unknown',
@@ -1997,6 +2098,10 @@ function fallbackDashboardBooking(): DashboardBooking {
     damageDescription: null,
     finalNotes: null,
     meta: null,
+    createdBy: null,
+    updatedBy: null,
+    createdAt: null,
+    updatedAt: null,
     customer: {
       id: 0,
       name: 'Unknown',
@@ -2124,6 +2229,11 @@ export type UpdateBookingPayload = {
 
 export async function updateBooking(bookingId: number, payload: UpdateBookingPayload) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -2167,6 +2277,7 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
 
     const now = new Date();
     const updates: Record<string, unknown> = {
+      updatedBy: userId,
       updatedAt: now,
     };
 
@@ -2385,6 +2496,8 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
           status: 'succeeded',
           raw: { source: 'booking_edit' },
           notes: 'Payment updated during booking edit',
+          createdBy: userId,
+          updatedBy: userId,
           createdAt: now,
           updatedAt: now,
         });
@@ -2408,6 +2521,11 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
 
 export async function createManualBooking(payload: ManualBookingPayload) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
@@ -2570,7 +2688,10 @@ export async function createManualBooking(payload: ManualBookingPayload) {
     // Map UI status to database status: 'upcoming' -> 'pending', 'checked_in' -> 'checked_in', 'completed' -> 'completed'
     const status = payload.status === 'checked_in' ? 'checked_in' : payload.status === 'completed' ? 'completed' : 'pending';
 
-    // 6.5. Check for room conflicts (for room bookings only)
+    // Initialize room_id for room bookings
+    let selectedRoomId: number | null = null;
+
+    // 6.5. Check for room conflicts and select available room_id (for room bookings only)
     if (payload.bookingType === 'room' && catalogItemId) {
       // Fetch the catalog item to get inventory count
       const [roomType] = await db
@@ -2600,6 +2721,15 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         : 1;
 
       // Count all active bookings for this room type with overlapping dates
+      // We need to check:
+      // 1. For inventory = 1: room_id = catalogItemId
+      // 2. For inventory > 1: room_id in range [catalogItemId * 1000, catalogItemId * 1000 + inventoryCount)
+      //    OR room_id = catalogItemId (for backwards compatibility with old bookings)
+      const roomIdBase = catalogItemId * 1000;
+      const roomIdConditions = inventoryCount === 1
+        ? eq(bookingsSchema.roomId, catalogItemId)
+        : sql`(${bookingsSchema.roomId} = ${catalogItemId} OR (${bookingsSchema.roomId} >= ${roomIdBase} AND ${bookingsSchema.roomId} < ${roomIdBase + inventoryCount}))`;
+      
       const conflictingBookings = await db
         .select({
           id: bookingsSchema.id,
@@ -2607,6 +2737,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
           startsAt: bookingsSchema.startsAt,
           endsAt: bookingsSchema.endsAt,
           status: bookingsSchema.status,
+          roomId: bookingsSchema.roomId,
         })
         .from(bookingsSchema)
         .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
@@ -2614,7 +2745,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
           and(
             eq(bookingsSchema.organizationId, organization.id),
             eq(bookingsSchema.bookingType, 'room'),
-            eq(bookingsSchema.roomId, catalogItemId),
+            roomIdConditions,
             // Check for overlapping time ranges
             // A booking overlaps if: existing.startsAt < new.endsAt AND existing.endsAt > new.startsAt
             and(
@@ -2627,6 +2758,26 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         );
 
       const bookingsCount = conflictingBookings.length;
+
+      // Debug logging
+      if (process.env.NODE_ENV === 'development') {
+        console.log('[Room Conflict Check]', {
+          roomTypeName: roomType.name,
+          inventoryCount,
+          bookingsCount,
+          newBookingDates: {
+            startsAt: startsAt.toISOString(),
+            endsAt: endsAt.toISOString(),
+          },
+          conflictingBookings: conflictingBookings.map(b => ({
+            id: b.id,
+            customerName: b.customerName,
+            startsAt: b.startsAt instanceof Date ? b.startsAt.toISOString() : new Date(b.startsAt).toISOString(),
+            endsAt: b.endsAt instanceof Date ? b.endsAt.toISOString() : new Date(b.endsAt).toISOString(),
+            status: b.status,
+          })),
+        });
+      }
 
       // Check if room type is fully booked (bookings count >= inventory)
       if (bookingsCount >= inventoryCount && conflictingBookings.length > 0) {
@@ -2644,10 +2795,10 @@ export async function createManualBooking(payload: ManualBookingPayload) {
           : new Date(conflict.endsAt).toLocaleDateString();
         
         if (inventoryCount === 1) {
-          // Single room - show specific conflict
+          // Single room - show conflict without referencing specific guest
           return {
             success: false,
-            error: `This room type is already booked from ${conflictStart} to ${conflictEnd} for ${conflict.customerName}. Please choose different dates.`,
+            error: `This room type is already booked from ${conflictStart} to ${conflictEnd}. Please choose different dates.`,
           };
         } else {
           // Multiple rooms - show inventory exhaustion message
@@ -2658,6 +2809,61 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         }
       }
       // If bookingsCount < inventoryCount, there's availability - allow the booking
+      
+      // For room bookings with inventory > 1, we need to find an available room_id
+      // Since the system tracks inventory by room type, we'll use a strategy where:
+      // - If inventory = 1: use catalogItemId as room_id
+      // - If inventory > 1: find a room_id that's not already booked for these dates
+      // We'll use catalogItemId * 1000 + sequence number to create unique room_ids per room type
+      if (inventoryCount === 1) {
+        // Single room: use catalogItemId as room_id
+        selectedRoomId = catalogItemId;
+      } else {
+          // Multiple rooms: find an available room_id
+          // Check which room_ids (from 0 to inventoryCount-1) are available
+          const roomIdBase = catalogItemId * 1000; // Base for this room type
+          
+          // Get all booked room_ids for this room type and date range
+          const bookedRoomIds = await db
+            .select({ roomId: bookingsSchema.roomId })
+            .from(bookingsSchema)
+            .where(
+              and(
+                eq(bookingsSchema.organizationId, organization.id),
+                eq(bookingsSchema.bookingType, 'room'),
+                // Check for overlapping time ranges
+                and(
+                  lt(bookingsSchema.startsAt, endsAt),
+                  gt(bookingsSchema.endsAt, startsAt),
+                ),
+                // Only check active bookings
+                notInArray(bookingsSchema.status, ['cancelled', 'completed', 'no-show']),
+                // Room IDs for this room type are in the range [roomIdBase, roomIdBase + inventoryCount)
+                and(
+                  gte(bookingsSchema.roomId, roomIdBase),
+                  lt(bookingsSchema.roomId, roomIdBase + inventoryCount),
+                ),
+              ),
+            )
+            .then(results => new Set(results.map(r => r.roomId).filter((id): id is number => id !== null)));
+          
+          // Find the first available room_id
+          for (let i = 0; i < inventoryCount; i++) {
+            const candidateRoomId = roomIdBase + i;
+            if (!bookedRoomIds.has(candidateRoomId)) {
+              selectedRoomId = candidateRoomId;
+              break;
+            }
+          }
+          
+          // If all rooms are booked (shouldn't happen due to earlier check, but safety)
+          if (selectedRoomId === null) {
+            return {
+              success: false,
+              error: 'All rooms of this type are booked for these dates. Please choose different dates.',
+            };
+          }
+        }
     }
 
     // 7. Create booking
@@ -2681,8 +2887,10 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         notes: payload.adminNotes?.trim() || 'Manual booking created from dashboard.',
         meta,
         staffId,
-        roomId: payload.bookingType === 'room' ? catalogItemId : null,
+        roomId: payload.bookingType === 'room' ? selectedRoomId : null,
         bookingCode, // Store the generated booking code in the top-level column
+        createdBy: userId,
+        updatedBy: userId,
         createdAt: now,
         updatedAt: now,
       })
@@ -2707,6 +2915,8 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         status: 'succeeded',
         raw: { source: 'manual_booking' },
         notes: 'Payment collected during manual booking creation',
+        createdBy: userId,
+        updatedBy: userId,
         createdAt: now,
         updatedAt: now,
       });
@@ -2722,6 +2932,238 @@ export async function createManualBooking(payload: ManualBookingPayload) {
   } catch (error) {
     console.error('Error creating manual booking:', error);
     return { success: false, error: 'Failed to create manual booking' };
+  }
+}
+
+// Fetch payments for a booking
+export async function getBookingPayments(bookingId: number) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
+    // Verify booking belongs to organization
+    const [booking] = await db
+      .select({ id: bookingsSchema.id, status: bookingsSchema.status })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
+        ),
+      )
+      .limit(1);
+
+    if (!booking) {
+      return { success: false, error: 'Booking not found' };
+    }
+
+      // Fetch all payments for this booking, ordered by date (oldest first, chronological)
+      const payments = await db
+        .select({
+          id: paymentsSchema.id,
+          amount: paymentsSchema.amount,
+          amountMinor: paymentsSchema.amountMinor,
+          currency: paymentsSchema.currency,
+          paymentMethod: paymentsSchema.paymentMethod,
+          paymentDate: paymentsSchema.paymentDate,
+          reference: paymentsSchema.reference,
+          status: paymentsSchema.status,
+          raw: paymentsSchema.raw,
+          notes: paymentsSchema.notes,
+          createdAt: paymentsSchema.createdAt,
+          createdBy: paymentsSchema.createdBy,
+          updatedBy: paymentsSchema.updatedBy,
+        })
+        .from(paymentsSchema)
+        .where(
+          and(
+            eq(paymentsSchema.organizationId, organization.id),
+            eq(paymentsSchema.bookingId, bookingId),
+          ),
+        )
+        .orderBy(paymentsSchema.paymentDate);
+
+    // Parse amounts and format for frontend
+    const formattedPayments = payments.map(payment => ({
+      id: payment.id,
+      amount: parseNumeric(payment.amount),
+      amountMinor: payment.amountMinor,
+      currency: payment.currency || 'USD',
+      paymentMethod: payment.paymentMethod || 'offline',
+      paymentDate: payment.paymentDate,
+      reference: payment.reference || null,
+      status: payment.status || 'succeeded',
+      source: (payment.raw as any)?.source || null,
+      reversedPaymentId: (payment.raw as any)?.reversed_payment_id || null,
+      notes: payment.notes || null,
+      createdAt: payment.createdAt,
+      createdBy: payment.createdBy || null,
+      updatedBy: payment.updatedBy || null,
+    }));
+
+    return {
+      success: true,
+      data: formattedPayments,
+    };
+  } catch (error) {
+    console.error('Error fetching booking payments:', error);
+    return { success: false, error: 'Failed to fetch payments' };
+  }
+}
+
+// Reverse a payment
+export async function reversePayment(bookingId: number, paymentId: number) {
+  try {
+    const { userId } = await auth();
+    if (!userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
+    // Verify booking belongs to organization
+    const [booking] = await db
+      .select({
+        id: bookingsSchema.id,
+        status: bookingsSchema.status,
+        bookingType: bookingsSchema.bookingType,
+        totalAmount: bookingsSchema.totalAmount,
+        paidAmount: bookingsSchema.paidAmount,
+        balanceDue: bookingsSchema.balanceDue,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
+        ),
+      )
+      .limit(1);
+
+    if (!booking) {
+      return { success: false, error: 'Booking not found' };
+    }
+
+    // Check if booking is cancelled
+    const normalizedStatus = booking.status.toLowerCase();
+    if (normalizedStatus === 'cancelled') {
+      return { success: false, error: 'Cannot reverse payments for cancelled bookings' };
+    }
+
+    // Fetch the original payment
+    const [originalPayment] = await db
+      .select({
+        id: paymentsSchema.id,
+        amount: paymentsSchema.amount,
+        paymentMethod: paymentsSchema.paymentMethod,
+        raw: paymentsSchema.raw,
+      })
+      .from(paymentsSchema)
+      .where(
+        and(
+          eq(paymentsSchema.id, paymentId),
+          eq(paymentsSchema.organizationId, organization.id),
+          eq(paymentsSchema.bookingId, bookingId),
+        ),
+      )
+      .limit(1);
+
+    if (!originalPayment) {
+      return { success: false, error: 'Payment not found' };
+    }
+
+    const originalAmount = parseNumeric(originalPayment.amount);
+
+    // Validate: don't allow reversing a reversal or negative payment
+    if (originalAmount <= 0) {
+      return { success: false, error: 'Cannot reverse a reversal or negative payment' };
+    }
+
+    // Check if this is already a reversal
+    const paymentRaw = (originalPayment.raw ?? {}) as Record<string, unknown>;
+    if (paymentRaw.source === 'payment_reversal') {
+      return { success: false, error: 'Cannot reverse a reversal payment' };
+    }
+
+    // Calculate new totals
+    const totalAmount = parseNumeric(booking.totalAmount);
+    const currentPaid = parseNumeric(booking.paidAmount);
+    const newPaidAmount = currentPaid - originalAmount;
+    const newBalanceDue = totalAmount - newPaidAmount;
+
+    // Validate: don't allow reversal if it would create invalid balance
+    if (newBalanceDue < 0) {
+      return {
+        success: false,
+        error: 'Cannot reverse this payment because it would produce an invalid balance.',
+      };
+    }
+
+    const now = new Date();
+    const reversalAmount = -originalAmount;
+    const reversalAmountMinor = Math.round(reversalAmount * 100);
+
+    // Create reversal payment record
+    await db.insert(paymentsSchema).values({
+      organizationId: organization.id,
+      bookingType: booking.bookingType || 'service',
+      bookingId,
+      amount: reversalAmount.toFixed(2),
+      amountMinor: reversalAmountMinor,
+      currency: 'USD',
+      paymentMethod: 'reversal',
+      paymentDate: now,
+      reference: `REVERSAL-${paymentId}-${Date.now()}`,
+      status: 'succeeded',
+      raw: {
+        source: 'payment_reversal',
+        reversed_payment_id: paymentId,
+      },
+      notes: `Reversal of payment ID ${paymentId}`,
+      createdBy: userId,
+      updatedBy: userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Update booking totals
+    await db
+      .update(bookingsSchema)
+      .set({
+        paidAmount: newPaidAmount.toFixed(2),
+        balanceDue: newBalanceDue.toFixed(2),
+        updatedBy: userId,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
+        ),
+      );
+
+    // Fetch updated payments list
+    const paymentsResult = await getBookingPayments(bookingId);
+    if (!paymentsResult.success) {
+      return { success: false, error: paymentsResult.error };
+    }
+
+    return {
+      success: true,
+      data: {
+        paidAmount: newPaidAmount,
+        balanceDue: newBalanceDue,
+        payments: paymentsResult.data || [],
+      },
+    };
+  } catch (error) {
+    console.error('Error reversing payment:', error);
+    return { success: false, error: 'Failed to reverse payment' };
   }
 }
 
