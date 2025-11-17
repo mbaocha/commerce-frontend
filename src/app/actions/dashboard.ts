@@ -1,7 +1,7 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { and, desc, eq, gte, lt, gt, sql, inArray, notInArray } from 'drizzle-orm';
+import { and, desc, eq, gte, lt, gt, sql, inArray, notInArray, ne } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
@@ -1178,6 +1178,7 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
         paidAmount: bookingsSchema.paidAmount,
         balanceDue: bookingsSchema.balanceDue,
         meta: bookingsSchema.meta,
+        endsAt: bookingsSchema.endsAt,
       })
       .from(bookingsSchema)
       .where(
@@ -1238,6 +1239,14 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
       },
     };
 
+    // Derive a concrete checkout date so dashboards can reliably show when the guest departed.
+    // For room bookings, we treat the checkout date as "now" by default, even if the original
+    // reservation had a different planned end date or none at all.
+    const checkoutEndsAt =
+      booking.bookingType === 'room'
+        ? now
+        : (booking.endsAt as Date | null | undefined) ?? now;
+
     await db
       .update(bookingsSchema)
       .set({
@@ -1248,6 +1257,7 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
         meta: nextMeta,
         updatedBy: userId,
         updatedAt: now,
+        endsAt: checkoutEndsAt,
       })
       .where(
         and(
@@ -1910,7 +1920,18 @@ function toDashboardBooking(row: any): DashboardBooking {
     appointmentDatetime: new Date(startsAt),
     // Explicit check-in/check-out dates for dashboard/editor UIs
     checkInDate: startsAt,
-    checkOutDate: toDateOrNull(row.endsAt),
+    checkOutDate: (() => {
+      const checkOutDate = toDateOrNull(row.endsAt);
+      console.log('[toDashboardBooking] Checkout date mapping:', {
+        bookingId: row.id,
+        rawEndsAt: row.endsAt,
+        endsAtType: typeof row.endsAt,
+        endsAtInstance: row.endsAt instanceof Date,
+        mappedCheckOutDate: checkOutDate,
+        checkOutDateISO: checkOutDate?.toISOString(),
+      });
+      return checkOutDate;
+    })(),
     totalAmount: row.totalAmount ?? '0',
     paidAmount: row.paidAmount ?? '0',
     balanceDue: row.balanceDue ?? '0',
@@ -2378,25 +2399,47 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
     }
 
     // Update dates if provided
-    if (payload.checkIn || payload.checkOut) {
+    // Only update if the value is a non-empty string (preserve existing if empty/undefined)
+    const hasCheckIn = payload.checkIn && payload.checkIn.trim() !== '';
+    const hasCheckOut = payload.checkOut && payload.checkOut.trim() !== '';
+    
+    if (hasCheckIn || hasCheckOut) {
       let startsAt = booking.startsAt instanceof Date ? booking.startsAt : new Date(booking.startsAt ?? Date.now());
       let endsAt = booking.endsAt instanceof Date ? booking.endsAt : new Date(booking.endsAt ?? Date.now());
 
-      if (payload.checkIn) {
-        startsAt = new Date(payload.checkIn);
+      if (hasCheckIn) {
+        startsAt = new Date(payload.checkIn!);
         startsAt.setHours(14, 0, 0, 0); // Default check-in time
+        updates.startsAt = startsAt;
       }
-      if (payload.checkOut) {
-        endsAt = new Date(payload.checkOut);
+      
+      if (hasCheckOut) {
+        endsAt = new Date(payload.checkOut!);
         endsAt.setHours(11, 0, 0, 0); // Default check-out time
+        updates.endsAt = endsAt;
+        
+        // Log checkout date update for debugging
+        console.log('[updateBooking] Setting checkout date:', {
+          bookingId,
+          payloadCheckOut: payload.checkOut,
+          computedEndsAt: endsAt,
+          endsAtISO: endsAt.toISOString(),
+          endsAtType: typeof endsAt,
+        });
+      } else {
+        // Preserve existing endsAt if checkOut is not provided or empty
+        console.log('[updateBooking] Preserving existing checkout date:', {
+          bookingId,
+          existingEndsAt: endsAt,
+          existingEndsAtISO: endsAt.toISOString(),
+          payloadCheckOut: payload.checkOut,
+        });
+        // Don't update endsAt - keep existing value
       }
 
-      if (endsAt <= startsAt) {
+      if (hasCheckIn && hasCheckOut && endsAt <= startsAt) {
         return { success: false, error: 'Check-out date must be after check-in date' };
       }
-
-      updates.startsAt = startsAt;
-      updates.endsAt = endsAt;
     }
 
     // Update staff if service booking
@@ -2465,6 +2508,47 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
     // Update notes
     if (payload.adminNotes !== undefined) {
       updates.notes = payload.adminNotes?.trim() || 'Manual booking updated from dashboard.';
+    }
+
+    // Check for room booking conflicts before updating (exclude current booking)
+    if (booking.bookingType === 'room' && (updates.roomId !== undefined || updates.startsAt !== undefined || updates.endsAt !== undefined)) {
+      const currentRoomId = typeof booking.catalogItemId === 'number' ? booking.catalogItemId : null;
+      const finalRoomId = updates.roomId !== undefined ? (typeof updates.roomId === 'number' ? updates.roomId : currentRoomId) : currentRoomId;
+      
+      const currentStartsAt = booking.startsAt instanceof Date ? booking.startsAt : new Date(booking.startsAt);
+      const currentEndsAt = booking.endsAt instanceof Date ? booking.endsAt : new Date(booking.endsAt);
+      const finalStartsAt = updates.startsAt !== undefined 
+        ? (updates.startsAt instanceof Date ? updates.startsAt : (typeof updates.startsAt === 'string' || typeof updates.startsAt === 'number' ? new Date(updates.startsAt) : currentStartsAt))
+        : currentStartsAt;
+      const finalEndsAt = updates.endsAt !== undefined 
+        ? (updates.endsAt instanceof Date ? updates.endsAt : (typeof updates.endsAt === 'string' || typeof updates.endsAt === 'number' ? new Date(updates.endsAt) : currentEndsAt))
+        : currentEndsAt;
+
+      // Only check for conflicts if values are actually changing
+      const roomChanged = updates.roomId !== undefined && updates.roomId !== currentRoomId;
+      const datesChanged = (updates.startsAt !== undefined && finalStartsAt.getTime() !== currentStartsAt.getTime()) || 
+                          (updates.endsAt !== undefined && finalEndsAt.getTime() !== currentEndsAt.getTime());
+
+      if (finalRoomId && Number.isFinite(finalRoomId) && (roomChanged || datesChanged)) {
+        // Check for overlapping bookings with the same room, excluding the current booking
+        const conflictingBookings = await db
+          .select({ id: bookingsSchema.id })
+          .from(bookingsSchema)
+          .where(
+            and(
+              eq(bookingsSchema.organizationId, organization.id),
+              eq(bookingsSchema.bookingType, 'room'),
+              eq(bookingsSchema.roomId, finalRoomId),
+              ne(bookingsSchema.id, bookingId), // Exclude current booking
+              sql`tstzrange(${bookingsSchema.startsAt}, ${bookingsSchema.endsAt}, '[)') && tstzrange(${sql.raw(`'${finalStartsAt.toISOString()}'::timestamptz`)}, ${sql.raw(`'${finalEndsAt.toISOString()}'::timestamptz`)}, '[)')`, // Overlapping time ranges
+            ),
+          )
+          .limit(1);
+
+        if (conflictingBookings.length > 0) {
+          return { success: false, error: 'This room is already booked for the selected dates. Please choose different dates or a different room.' };
+        }
+      }
     }
 
     // Update booking

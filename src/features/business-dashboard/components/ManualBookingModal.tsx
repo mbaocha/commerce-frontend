@@ -109,7 +109,26 @@ export function ManualBookingModal({
   
   // Phone input state - use hook to manage country code and local number
   // Default to organization's country, fallback to GB if not provided
+  // Initialize with null for new bookings to ensure blank field
   const phoneInput = usePhoneInput(defaultCountryCode || 'GB', form.customerPhone || null);
+  
+  // Track if modal was just opened to reset phone input only once
+  const prevIsOpenRef = useRef(isOpen);
+  
+  // Reset phone input when modal opens for a new booking (form.customerPhone is empty or blank)
+  useEffect(() => {
+    // Only reset when modal transitions from closed to open
+    if (isOpen && !prevIsOpenRef.current) {
+      const hasPhoneValue = form.customerPhone && form.customerPhone.trim() !== '';
+      if (!hasPhoneValue) {
+        // Reset phone input to blank when opening modal for new booking
+        phoneInput.setLocalNumber('');
+        phoneInput.setCountryCode(defaultCountryCode || 'GB');
+      }
+    }
+    prevIsOpenRef.current = isOpen;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]); // Only depend on isOpen to avoid resetting while user types
   
   // Payment state
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);

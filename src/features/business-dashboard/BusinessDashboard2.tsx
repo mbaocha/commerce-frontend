@@ -62,6 +62,7 @@ import { EarlyCheckInModal } from './components/EarlyCheckInModal';
 import { UndoCheckInModal } from './components/UndoCheckInModal';
 import { EditBookingDrawer } from './components/EditBookingDrawer';
 import { RecordPaymentModal } from './components/RecordPaymentModal';
+import router from 'next/dist/shared/lib/router/router';
 type ExtractData<T> = T extends { data?: infer D } ? NonNullable<D> : never;
 
 type DashboardDataPayload = ExtractData<Awaited<ReturnType<typeof getDashboardData>>>;
@@ -152,6 +153,7 @@ type SchedulerBooking = {
     email?: string | null;
     phone?: string | null;
   } | null;
+  endsAt?: Date | null;
   createdAt?: Date | null;
 };
 
@@ -977,7 +979,7 @@ function DashboardRightPanel({
   const [selectedCustomerForFilter, setSelectedCustomerForFilter] = useState<SearchCustomersResult | null>(null);
   const suppressCustomerSearchRef = React.useRef<boolean>(false);
 
-  const PREVIEW_LIMIT = 10;
+  const PREVIEW_LIMIT = 20;
   const DRAWER_PAGE_SIZE = 20;
 
   const schedulerBookings = useMemo(() => {
@@ -1066,10 +1068,25 @@ function DashboardRightPanel({
         return Number.isNaN(date.getTime()) ? null : date;
       };
       const roomLabel = resolveRoomLabel();
-      const scheduledCheckIn = manualDetails?.checkIn ?? meta.reservedCheckIn ?? null;
-      const scheduledCheckOut = manualDetails?.checkOut ?? meta.reservedCheckOut ?? (booking as any)?.endsAt ?? null;
+      // Prioritize booking.checkOutDate (from database endsAt) over manualDetails or meta
+      // This ensures saved checkout dates are displayed correctly
+      const scheduledCheckIn = booking.checkInDate ?? manualDetails?.checkIn ?? meta.reservedCheckIn ?? null;
+      const scheduledCheckOut = booking.checkOutDate ?? manualDetails?.checkOut ?? meta.reservedCheckOut ?? (booking as any)?.endsAt ?? null;
       const checkInDate = tryParseDate(scheduledCheckIn);
       const checkOutDate = tryParseDate(scheduledCheckOut);
+      
+      // Log checkout date transformation for debugging
+      console.log('[BusinessDashboard2] Checkout date transformation:', {
+        bookingId: booking.id,
+        bookingCheckOutDate: booking.checkOutDate,
+        bookingCheckOutDateISO: booking.checkOutDate?.toISOString(),
+        manualDetailsCheckOut: manualDetails?.checkOut,
+        metaReservedCheckOut: meta.reservedCheckOut,
+        bookingEndsAt: (booking as any)?.endsAt,
+        scheduledCheckOut,
+        finalCheckOutDate: checkOutDate,
+        finalCheckOutDateISO: checkOutDate?.toISOString(),
+      });
       const actualCheckIn = booking.checkInAt ?? manualDetails?.checkInAt ?? metaCheckIn?.timestamp ?? null;
       const actualCheckOut = booking.checkOutAt ?? manualDetails?.checkOutAt ?? metaCheckOut?.timestamp ?? null;
       // Prioritize top-level booking_code column, then fallback to meta.booking_code for legacy data
@@ -1133,7 +1150,7 @@ function DashboardRightPanel({
       const finalNotes = booking.finalNotes ?? (metaCheckOut?.finalNotes as string ?? null);
       const source = (manualDetails?.source ?? (booking as any)?.source ?? (typeof meta.source === 'string' ? meta.source : null)) as string | null;
 
-      return {
+      const result: SchedulerBooking = {
         id: `${resolvedStatus}-${booking.id}`,
         bookingId: booking.id,
         start: safeStart,
@@ -1158,7 +1175,21 @@ function DashboardRightPanel({
         source: manualDetails?.source ?? (booking as any)?.source ?? null,
         roomLabel,
         checkInDate,
-        checkOutDate,
+        checkOutDate: (() => {
+          // Ensure checkOutDate is set correctly - log for debugging
+          const finalCheckOut = checkOutDate;
+          if (bookingType === 'room') {
+            console.log('[BusinessDashboard2] Assigning checkOutDate to SchedulerBooking:', {
+              bookingId: booking.id,
+              checkOutDateVariable: checkOutDate,
+              checkOutDateVariableType: typeof checkOutDate,
+              checkOutDateVariableISO: checkOutDate?.toISOString(),
+              scheduledCheckOut,
+              scheduledCheckOutType: typeof scheduledCheckOut,
+            });
+          }
+          return finalCheckOut;
+        })(),
         checkInAt: tryParseDate(actualCheckIn),
         checkOutAt: tryParseDate(actualCheckOut),
         adults,
@@ -1174,8 +1205,27 @@ function DashboardRightPanel({
         customerEmail: booking.customer?.email ?? null,
         customerPhone: booking.customer?.phone ?? null,
         bookedBy,
+        endsAt: checkOutDate, // Include endsAt for consistency and fallback in EditBookingDrawer
         createdAt: tryParseDate((booking as any)?.createdAt ?? null),
       };
+      
+      // Log the final object to verify checkOutDate is set correctly
+      if (bookingType === 'room') {
+        console.log('[BusinessDashboard2] Final SchedulerBooking object for room booking:', {
+          bookingId: result.bookingId,
+          checkOutDate: result.checkOutDate,
+          checkOutDateType: typeof result.checkOutDate,
+          checkOutDateISO: result.checkOutDate?.toISOString(),
+          checkOutDateValue: result.checkOutDate,
+          endsAt: result.endsAt,
+          endsAtISO: result.endsAt?.toISOString(),
+          endsAtValue: result.endsAt,
+          checkOutDateVariable: checkOutDate,
+          checkOutDateVariableISO: checkOutDate?.toISOString(),
+        });
+      }
+      
+      return result;
     };
 
     const upcoming = (dashboardData.upcomingAppointments ?? [])
@@ -2051,11 +2101,11 @@ function DashboardRightPanel({
             ) : null}
             {booking.status === 'checked_in' ? (
               <>
-              <button
-                type="button"
+                <button
+                  type="button"
                 onClick={() => onOpenCheckOut?.(booking)}
                 className="flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-              >
+                >
                 Check Out
                 </button>
                 {onOpenEditBooking && (
@@ -2267,7 +2317,7 @@ function DashboardRightPanel({
 
 
 
-<aside className="space-y-6">
+    <aside className="space-y-6">
 
   {/* ---------------------------------------------- */}
   {/* TODAY'S CHECK-INS & CHECK-OUTS (CLEAN VERSION) */}
@@ -2278,8 +2328,8 @@ function DashboardRightPanel({
     <header className="mb-4 flex items-start justify-between gap-3">
       <div>
         <h3 className="text-[15px] font-semibold text-gray-900 dark:text-gray-50">
-          {isHospitality ? "Today's Check-ins & Check-outs" : "Today's Appointments"}
-        </h3>
+            {isHospitality ? "Today's Check-ins & Check-outs" : "Today's Appointments"}
+          </h3>
         <p className="mt-1 text-[13px] text-gray-500 dark:text-gray-400">
           Guests arriving today, staying in-house, or departing.
         </p>
@@ -2288,224 +2338,207 @@ function DashboardRightPanel({
       <div className="flex items-center gap-2 text-[13px] text-gray-500 dark:text-gray-400">
         <span>{appointmentsDateLabel}</span>
         <Button variant="outline" size="sm" onClick={() => handleOpenDrawer()}>
-          View all
-        </Button>
-      </div>
+                  View all
+                </Button>
+        </div>
     </header>
 
     {/* Filter Pills */}
     <div className="mb-4 flex flex-wrap items-center gap-2">
-      {filterOptions.map(option => {
-        const isActive = schedulerFilter === option.key;
-        const count = filterCounts[option.key];
+              {filterOptions.map(option => {
+                const isActive = schedulerFilter === option.key;
+                const count = filterCounts[option.key];
 
-        return (
-          <button
-            key={option.key}
-            onClick={() => setSchedulerFilter(option.key)}
+                  return (
+                  <button
+                    key={option.key}
+                    onClick={() => setSchedulerFilter(option.key)}
             className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-[13px] font-medium border transition ${
-              isActive
+                      isActive
                 ? "border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200"
                 : "border-gray-200 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200"
-            }`}
-          >
-            <span>{option.label}</span>
+                    }`}
+                  >
+                    <span>{option.label}</span>
             <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-              isActive
+                        isActive
                 ? "bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200"
                 : "bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200"
             }`}>
-              {count}
-            </span>
-          </button>
-        );
-      })}
-    </div>
+                      {count}
+                        </span>
+                  </button>
+                );
+              })}
+          </div>
 
     {/* Content */}
-    {loading && !schedulerBookings.length ? (
-      <LoadingState rows={3} />
-    ) : hasSchedulerContent ? (
-      <>
+          {loading && !schedulerBookings.length ? (
+            <LoadingState rows={3} />
+          ) : hasSchedulerContent ? (
+            <>
         {/* Hospitality Table */}
-        {isHospitality ? (
+              {isHospitality ? (
           <>
             <div className="overflow-hidden rounded-lg border border-gray-200 bg-white/95 dark:border-zinc-800 dark:bg-zinc-900/80">
-
-              <div className="relative">
-                <div className="max-h-[350px] overflow-y-auto rounded-md scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-transparent">
-                  <table className="min-w-full w-full table-auto text-[11px]">
-                    <thead className="bg-gray-50 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:bg-zinc-900 dark:text-gray-400">
-                      <tr>
-                        <th className="px-3 py-2 text-left w-[40%]">Guest</th>
-                        <th className="px-3 py-2 text-left w-[40%]">Room type</th>
-                        <th className="px-3 py-2 text-right w-[20%]">Status</th>
+              <div className="max-h-[320px] overflow-y-auto">
+                <table className="min-w-full w-full table-auto text-[11px]">
+                <thead className="bg-gray-50 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:bg-zinc-900 dark:text-gray-400">
+                  <tr>
+                    <th className="px-3 py-2 text-left w-[40%]">Guest</th>
+                    <th className="px-3 py-2 text-left w-[40%]">Room type</th>
+                    <th className="px-3 py-2 text-right w-[20%]">Status</th>
                       </tr>
                     </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
+                      {previewBookings.map(booking => {
+                        const badge = getStatusBadge(booking.status);
+                    const roomLabel = booking.roomLabel ?? booking.serviceName ?? 'Reservation';
 
-                    <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
-                  {previewBookings.map(booking => {
-                    const badge = getStatusBadge(booking.status);
-                    const roomLabel = booking.roomLabel ?? booking.serviceName ?? "Reservation";
+                    // Guest name: sentence case, truncated to first 15 characters for display.
+                    const rawName = booking.customerName ?? '';
+                    const fullGuestName = rawName.trim();
+                    const sentenceGuestName = fullGuestName
+                      ? fullGuestName.charAt(0).toUpperCase() + fullGuestName.slice(1).toLowerCase()
+                      : '';
+                    const guestDisplay =
+                      sentenceGuestName.length > 15
+                        ? `${sentenceGuestName.slice(0, 15)}…`
+                        : sentenceGuestName;
 
-                  // Guest name: title case across words, truncated to first 15 characters for display.
-                  const rawName = booking.customerName ?? '';
-                  const fullGuestName = rawName
-                    .trim()
-                    .toLowerCase()
-                    .split(/\s+/)
-                    .map(part => (part ? part.charAt(0).toUpperCase() + part.slice(1) : ''))
-                    .join(' ');
-                  const guestDisplay =
-                    fullGuestName.length > 15 ? `${fullGuestName.slice(0, 15)}…` : fullGuestName;
+                    // Room type: sentence case, truncated to first 15 characters for display.
+                    const rawRoom = roomLabel ?? '';
+                    const fullRoomName = rawRoom.trim();
+                    const sentenceRoomName = fullRoomName
+                      ? fullRoomName.charAt(0).toUpperCase() + fullRoomName.slice(1).toLowerCase()
+                      : '';
+                    const roomDisplay =
+                      sentenceRoomName.length > 15
+                        ? `${sentenceRoomName.slice(0, 15)}…`
+                        : sentenceRoomName;
 
-                  // Booking reference / booking code (full, no trimming).
-                  const bookingCode = booking.bookingCode ?? booking.bookingReference ?? null;
-
-                  // Room type: sentence case, truncate to first 15 characters for display.
-                  const rawRoom = roomLabel ?? '';
-                  const fullRoomName = rawRoom
-                    .trim()
-                    .toLowerCase()
-                    .split(/\s+/)
-                    .map(part => (part ? part.charAt(0).toUpperCase() + part.slice(1) : ''))
-                    .join(' ');
-                  const roomDisplay =
-                    fullRoomName.length > 15 ? `${fullRoomName.slice(0, 15)}…` : fullRoomName;
-
-                  // Stay dates label for room column (full stay window with nights when possible).
-                  const checkInDate = booking.checkInDate ?? booking.start;
-                  const checkOutDate = booking.checkOutDate ?? null;
-                  let stayLabel: string | null = null;
-                  if (checkInDate) {
-                    if (checkOutDate) {
-                      const startStr = checkInDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-                      const endStr = checkOutDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-                      const startDay = new Date(checkInDate);
-                      startDay.setHours(0, 0, 0, 0);
-                      const endDay = new Date(checkOutDate);
-                      endDay.setHours(0, 0, 0, 0);
-                      const diff = Math.max(
-                        1,
-                        Math.round((endDay.getTime() - startDay.getTime()) / MS_IN_DAY) || 1,
-                      );
-                      const nightsLabel = `${diff} night${diff === 1 ? '' : 's'}`;
-                      stayLabel = `${startStr} – ${endStr} [${nightsLabel}]`;
-                    } else {
-                      stayLabel = checkInDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+                    // Stay dates label with duration: "Nov 3 • 3 nights" (start date + nights only).
+                        const checkInDate = booking.checkInDate ?? booking.start;
+                    const checkOutDate = booking.checkOutDate ?? null;
+                    let stayLabel: string | null = null;
+                    if (checkInDate) {
+                      const startDateFormatted = checkInDate.toLocaleDateString('en-US', {
+                          month: 'short',
+                          day: 'numeric',
+                      });
+                      
+                      if (checkOutDate) {
+                        const startDay = new Date(checkInDate);
+                        startDay.setHours(0, 0, 0, 0);
+                        const endDay = new Date(checkOutDate);
+                        endDay.setHours(0, 0, 0, 0);
+                        const nights = Math.max(
+                          1,
+                          Math.round((endDay.getTime() - startDay.getTime()) / MS_IN_DAY) || 1,
+                        );
+                        const nightsLabel = `${nights} night${nights === 1 ? '' : 's'}`;
+                        stayLabel = `${startDateFormatted} • ${nightsLabel}`;
+                      } else {
+                        stayLabel = startDateFormatted;
+                      }
                     }
-                  }
 
-                  // Per-row status helper text for hospitality context.
-                  let stayContext: string | null = null;
-                  if (booking.status === 'checked_in') {
-                    stayContext = 'In-house';
-                  } else if (booking.status === 'completed') {
-                    stayContext = 'Departed';
-                  }
-
-                    return (
-                      <tr
-                        key={booking.id}
+                      return (
+                          <tr
+                            key={booking.id}
                         className="group cursor-pointer transition-colors even:bg-gray-50/50 dark:even:bg-zinc-900/30 hover:bg-indigo-50/60 dark:hover:bg-indigo-500/10"
                         onClick={() => handleOpenDrawer(booking.bookingId)}
                       >
-                      <td className="px-3 py-2">
-                        <div
-                          className="text-[12px] font-medium text-gray-900 dark:text-gray-100 truncate whitespace-nowrap"
-                          title={fullGuestName}
+                        <td className="px-3 py-2">
+                          <div className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate whitespace-nowrap">
+                            {guestDisplay}
+                          </div>
+                          {booking.bookingReference ? (
+                            <div className="text-[11px] font-mono text-gray-500 dark:text-gray-400 truncate whitespace-nowrap">
+                              #{booking.bookingReference}
+                            </div>
+                          ) : null}
+                            </td>
+                        <td
+                          className="px-3 py-2 text-sm text-gray-800 dark:text-gray-200 whitespace-nowrap overflow-hidden text-ellipsis"
+                          title={fullRoomName || roomLabel}
                         >
-                          {guestDisplay}
-                        </div>
-                        {bookingCode ? (
-                          <div className="text-[11px] text-gray-400 dark:text-gray-500 font-mono">
-                            #{bookingCode}
-                          </div>
-                        ) : null}
+                          <div className="truncate max-w-[140px]">{roomDisplay}</div>
+                          {stayLabel ? (
+                            <div className="text-xs text-gray-500 dark:text-gray-500 truncate whitespace-nowrap">
+                              {stayLabel}
+                            </div>
+                          ) : null}
                         </td>
-
-                      <td
-                        className="px-3 py-2 text-[12px] text-gray-600 dark:text-gray-300 whitespace-nowrap overflow-hidden text-ellipsis"
-                        title={fullRoomName}
-                      >
-                        <div className="truncate max-w-[110px]">
-                          {roomDisplay}
-                        </div>
-                        {stayContext ? (
-                          <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                            {stayContext}
-                          </div>
-                        ) : null}
-                        {stayLabel ? (
-                          <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                            {stayLabel}
-                          </div>
-                        ) : null}
-                        </td>
-
-                      <td className="px-3 py-2 text-right">
-                        <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${badge.className}`}>
-                          {badge.label}
-                          <span className="ml-1 text-[10px] text-gray-400 opacity-0 transition group-hover:opacity-100">
-                            ›
-                          </span>
-                        </span>
-                      </td>
-                      </tr>
-                    );
-                  })}
+                        <td className="px-3 py-2 text-right">
+                          <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${badge.className}`}>
+                                {badge.label}
+                                  </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
+            </div>
 
-                {/* Subtle bottom fade to indicate more scrollable content */}
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-white dark:from-zinc-900 to-transparent" />
+            {hiddenCount > 0 && (
+              <div className="mt-4 rounded-md bg-indigo-50/60 p-3 text-xs text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300">
+                <span className="font-semibold">{hiddenCount}</span>{' '}
+                more {isHospitality ? 'reservation' : 'booking'}
+                {hiddenCount === 1 ? '' : 's'} await in the full schedule.
+                <Button
+                  variant="link"
+                  size="sm"
+                  className="ml-1 px-0 align-middle"
+                  onClick={() => handleOpenDrawer()}
+                >
+                  View all
+                </Button>
               </div>
-
-            </div>
-
-            {/* ✔ Bottom “View all” button */}
-            <div className="mt-4 flex justify-center">
-              <Button variant="outline" size="sm" onClick={() => handleOpenDrawer()}>
-                View all
-              </Button>
-            </div>
+            )}
           </>
         ) : (
           /* Non-hospitality layout */
-          <div className="space-y-4">
-            {previewGroups.map(group => (
-              <div key={group.key} className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                  <div className="sm:w-24">
-                    <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
-                      {group.timeLabel}
-                    </span>
-                  </div>
-                  <div className="flex-1 space-y-3">
-                    {group.items.map(item => renderBookingCard(item))}
-                  </div>
-                </div>
+                <div className="space-y-4">
+                  {previewGroups.map(group => (
+                      <div
+                        key={group.key}
+                        className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                          <div className="sm:w-24">
+                            <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
+                              {group.timeLabel}
+                            </span>
+                          </div>
+                          <div className="flex-1 space-y-3">
+                            {group.items.map(item => renderBookingCard(item))}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
               </div>
-            ))}
-          </div>
-        )}
+              )}
 
         {hiddenCount > 0 && (
           <div className="mt-3 text-xs text-indigo-600 dark:text-indigo-300 text-center">
-            <span className="font-semibold">{hiddenCount}</span> more {isHospitality ? "reservation" : "booking"}{hiddenCount > 1 ? "s" : ""}.
+            <span className="font-semibold">{hiddenCount}</span>{' '}
+            more {isHospitality ? 'reservation' : 'booking'}
+            {hiddenCount > 1 ? 's' : ''}.
             <span className="ml-1 cursor-pointer underline" onClick={() => handleOpenDrawer()}>
-              View all
+                    View all
             </span>
-          </div>
+                </div>
         )}
-      </>
-    ) : (
-      <div className="rounded-lg border border-dashed border-gray-300 bg-white/60 p-6 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-gray-300">
+            </>
+          ) : (
+            <div className="rounded-lg border border-dashed border-gray-300 bg-white/60 p-6 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-gray-300">
         <p className="text-base font-semibold text-gray-900 dark:text-gray-100">{emptyState.title}</p>
         <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">{emptyState.description}</p>
-      </div>
-    )}
+            </div>
+          )}
   </section>
 
   {/* ---------------------------------------------- */}
@@ -2522,7 +2555,7 @@ function DashboardRightPanel({
           <tr>
             <th className="px-3 py-2.5 text-left">Customer</th>
             <th className="px-3 py-2.5 text-right">Amount</th>
-          </tr>
+            </tr>
         </thead>
 
         <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
@@ -2530,29 +2563,29 @@ function DashboardRightPanel({
             <tr key={payment.id} className="hover:bg-indigo-50/60 dark:hover:bg-indigo-500/10">
               <td className="px-3 py-2.5">
                 <div className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                  {payment.customerName}
+                        {payment.customerName}
                 </div>
                 <div className="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
                   {payment.methodLabel}
                 </div>
-              </td>
+                    </td>
               <td className="px-3 py-2.5 text-right text-sm font-semibold text-gray-900 dark:text-gray-50">
-                {formatCurrency(payment.amount)}
+                      {formatCurrency(payment.amount)}
               </td>
             </tr>
           ))}
-        </tbody>
-      </table>
-    </div>
+          </tbody>
+        </table>
+      </div>
 
-    {error && (
-      <p className="mt-3 text-sm text-rose-500">
-        {error}
-      </p>
-    )}
+        {error && (
+          <p className="mt-3 text-sm text-rose-500">
+            {error}
+          </p>
+        )}
   </section>
 
-</aside>
+    </aside>
 
 
 
@@ -2622,17 +2655,17 @@ function DashboardRightPanel({
               <div className="space-y-6">
                 {drawerMode === 'full' && (
                 <div className="space-y-4">
-                <div className="grid gap-4 sm:grid-cols-[minmax(0,1.4fr),minmax(0,0.8fr)]">
-                  <div>
-                    <Label htmlFor="scheduler-search" className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                      Search
-                    </Label>
+                  <div className="grid gap-4 sm:grid-cols-[minmax(0,1.4fr),minmax(0,0.8fr)]">
+                    <div>
+                      <Label htmlFor="scheduler-search" className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                        Search
+                      </Label>
                       <div className="mt-2 space-y-2">
-                    <Input
-                      id="scheduler-search"
-                      value={drawerSearch}
-                      onChange={event => setDrawerSearch(event.target.value)}
-                      placeholder="Search by booking ID, customer, contact, service, or staff"
+                        <Input
+                          id="scheduler-search"
+                          value={drawerSearch}
+                          onChange={event => setDrawerSearch(event.target.value)}
+                          placeholder="Search by booking ID, customer, contact, service, or staff"
                         />
                         {selectedCustomerForFilter && (
                           <div className="flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs dark:border-indigo-800 dark:bg-indigo-900/30">
@@ -2655,41 +2688,41 @@ function DashboardRightPanel({
                           <p className="text-xs text-gray-500 dark:text-gray-400">Searching...</p>
                         )}
                       </div>
-                  </div>
-                  <div>
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                      Status
-                    </span>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {DRAWER_STATUS_OPTIONS.map(option => {
-                        const isActive = drawerStatusFilter === option.value;
-                        const count = drawerCounts[option.value];
-                        return (
-                          <button
-                            key={option.value}
-                            type="button"
-                            onClick={() => setDrawerStatusFilter(option.value)}
-                            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
-                              isActive
-                                ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
-                                : 'border-gray-300 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
-                            }`}
-                          >
-                            <span>{option.label}</span>
-                            <span
-                              className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
-                                isActive
-                                  ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
-                                  : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
-                              }`}
-                            >
-                              {count}
-                            </span>
-                          </button>
-                        );
-                      })}
-                        </div>
                     </div>
+                      <div>
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                          Status
+                        </span>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {DRAWER_STATUS_OPTIONS.map(option => {
+                            const isActive = drawerStatusFilter === option.value;
+                            const count = drawerCounts[option.value];
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                onClick={() => setDrawerStatusFilter(option.value)}
+                                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
+                                  isActive
+                                    ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
+                                    : 'border-gray-300 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
+                                }`}
+                              >
+                                <span>{option.label}</span>
+                                <span
+                                  className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
+                                    isActive
+                                      ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
+                                      : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
+                                  }`}
+                                >
+                                  {count}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                   </div>
                 </div>
                 )}
@@ -2823,44 +2856,44 @@ function DashboardRightPanel({
                     ) : (
                       // Only show generic empty state if there are no customer results (to avoid redundancy)
                       !(drawerMode === 'full' && drawerSearch.trim().length >= 2 && customerSearchResults.length > 0) ? (
-                  <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
-                    <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                      {drawerMode === 'single' ? 'Booking not found' : 'No bookings match your filters'}
-                    </p>
-                    <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-                      {drawerMode === 'single'
-                        ? 'The selected booking could not be found.'
-                        : 'Try adjusting the status filter or add a manual booking.'}
-                    </p>
-                    {drawerMode === 'full' && (
-                    <div className="mt-4 flex flex-wrap justify-center gap-2">
-                      <Button variant="outline" size="sm" onClick={() => setDrawerSearch('')}>
-                        Clear search
-                      </Button>
-                      {onOpenManualBooking ? (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            closeDrawer();
-                            onOpenManualBooking();
-                          }}
-                        >
-                          {isHospitality ? 'Create reservation' : 'Create booking'}
-                        </Button>
-                      ) : null}
+                    <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
+                      <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                        {drawerMode === 'single' ? 'Booking not found' : 'No bookings match your filters'}
+                      </p>
+                      <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+                        {drawerMode === 'single'
+                          ? 'The selected booking could not be found.'
+                          : 'Try adjusting the status filter or add a manual booking.'}
+                      </p>
+                      {drawerMode === 'full' && (
+                        <div className="mt-4 flex flex-wrap justify-center gap-2">
+                          <Button variant="outline" size="sm" onClick={() => setDrawerSearch('')}>
+                            Clear search
+                          </Button>
+                          {onOpenManualBooking ? (
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                closeDrawer();
+                                onOpenManualBooking();
+                              }}
+                            >
+                              {isHospitality ? 'Create reservation' : 'Create booking'}
+                            </Button>
+                          ) : null}
+                        </div>
+                      )}
+                      {drawerMode === 'single' && (
+                        <div className="mt-4 flex flex-wrap justify-center gap-2">
+                          <Button variant="outline" size="sm" onClick={handleResetDrawer}>
+                            Show all reservations
+                          </Button>
+                        </div>
+                      )}
                     </div>
-                    )}
-                    {drawerMode === 'single' && (
-                      <div className="mt-4 flex flex-wrap justify-center gap-2">
-                        <Button variant="outline" size="sm" onClick={handleResetDrawer}>
-                          Show all reservations
-                        </Button>
-                      </div>
-                    )}
-                  </div>
                       ) : null
                     )
-                ) : (
+                  ) : (
                   <div className="space-y-6">
                     {drawerCollections.map(collection => {
                       const bookingCount = collection.groups.reduce(
@@ -3164,13 +3197,178 @@ export default function BusinessDashboard2() {
   }, []);
 
   const openEditBookingModal = useCallback((booking: SchedulerBooking) => {
-    // Only allow editing upcoming and checked_in bookings
+    // Log booking data when opening edit modal
+    console.log('[BusinessDashboard2] Opening edit booking modal:', {
+      bookingId: booking.bookingId,
+      bookingCheckOutDate: booking.checkOutDate,
+      bookingCheckOutDateISO: booking.checkOutDate?.toISOString(),
+      bookingEndsAt: booking.endsAt,
+      bookingEndsAtISO: booking.endsAt?.toISOString(),
+      checkOutDateType: typeof booking.checkOutDate,
+      endsAtType: typeof booking.endsAt,
+      fullBooking: booking,
+    });
+    
+    // CRITICAL FIX: If both checkOutDate and endsAt are missing, this booking didn't go through mapBooking
+    // Look up the raw booking from dashboardData and transform it using the same logic as mapBooking
+    if (!booking.checkOutDate && !booking.endsAt && dashboardData) {
+      console.log('[BusinessDashboard2] Booking missing checkout date - transforming from raw dashboardData using mapBooking logic');
+      
+      const allBookings = [
+        ...(dashboardData.upcomingAppointments ?? []),
+        ...(dashboardData.completedAppointments ?? []),
+        ...(dashboardData.cancellations ?? []).map((c: any) => c.appointment),
+      ];
+      const rawBooking = allBookings.find((b: any) => b.id === booking.bookingId);
+      
+      if (rawBooking) {
+        // Determine fallback status based on which array the booking came from
+        let fallbackStatus: SchedulerBookingStatus = 'upcoming';
+        if (dashboardData.completedAppointments?.some((b: any) => b.id === booking.bookingId)) {
+          fallbackStatus = 'completed';
+        } else if (dashboardData.cancellations?.some((c: any) => c.appointment?.id === booking.bookingId)) {
+          const cancellation = dashboardData.cancellations.find((c: any) => c.appointment?.id === booking.bookingId);
+          fallbackStatus = cancellation?.cancellationType === 'no_show' ? 'no-show' : 'cancelled';
+        }
+        
+        // Transform using the exact same logic as mapBooking (replicating lines 1070-1076)
+        const tryParseDate = (input: string | Date | null | undefined) => {
+          if (!input) return null;
+          const date = input instanceof Date ? input : new Date(input);
+          return Number.isNaN(date.getTime()) ? null : date;
+        };
+        
+        const manualDetails = (rawBooking as any)?.manualDetails as {
+          checkOut?: string | Date;
+        } | undefined;
+        const meta = (rawBooking.meta ?? {}) as Record<string, any>;
+        const metaReservedCheckOut = meta.reservedCheckOut;
+        
+        // Exact same priority order as mapBooking line 1074:
+        // booking.checkOutDate ?? manualDetails?.checkOut ?? meta.reservedCheckOut ?? endsAt
+        const scheduledCheckOut = rawBooking.checkOutDate 
+          ?? manualDetails?.checkOut 
+          ?? metaReservedCheckOut 
+          ?? (rawBooking as any)?.endsAt 
+          ?? null;
+        
+        const transformedCheckOutDate = tryParseDate(scheduledCheckOut);
+        
+        console.log('[BusinessDashboard2] Transformed raw booking to SchedulerBooking using mapBooking logic:', {
+          bookingId: booking.bookingId,
+          fallbackStatus,
+          rawCheckOutDate: rawBooking.checkOutDate,
+          manualDetailsCheckOut: manualDetails?.checkOut,
+          metaReservedCheckOut,
+          rawEndsAt: (rawBooking as any)?.endsAt,
+          scheduledCheckOut,
+          transformedCheckOutDate,
+          transformedCheckOutDateISO: transformedCheckOutDate?.toISOString(),
+        });
+        
+        // Create a properly transformed SchedulerBooking with checkOutDate and endsAt set
+        // Preserve all other fields from the incoming booking
+        const transformedBooking: SchedulerBooking = {
+          ...booking,
+          checkOutDate: transformedCheckOutDate,
+          endsAt: transformedCheckOutDate, // Set both for consistency (same as mapBooking line 1208)
+        };
+        
+        // Continue with the transformed booking
+        const normalizedStatus = transformedBooking.status.toLowerCase();
+        if (normalizedStatus !== 'upcoming' && normalizedStatus !== 'pending' && normalizedStatus !== 'checked_in' && normalizedStatus !== 'checked-in') {
+          return;
+        }
+        setEditBookingState({ open: true, booking: transformedBooking });
+        return;
+      } else {
+        console.warn('[BusinessDashboard2] Could not find raw booking in dashboardData for bookingId:', booking.bookingId);
+      }
+    }
+    
+    // If the booking already has checkOutDate and endsAt, use it directly (it's already transformed)
+    if (booking.checkOutDate || booking.endsAt) {
     const normalizedStatus = booking.status.toLowerCase();
+      if (normalizedStatus !== 'upcoming' && normalizedStatus !== 'pending' && normalizedStatus !== 'checked_in' && normalizedStatus !== 'checked-in') {
+      return;
+    }
+      // Ensure both checkOutDate and endsAt are set for consistency
+      const bookingToUse = {
+        ...booking,
+        checkOutDate: booking.checkOutDate || booking.endsAt || null,
+        endsAt: booking.endsAt || booking.checkOutDate || null,
+      };
+      setEditBookingState({ open: true, booking: bookingToUse });
+      return;
+    }
+    
+    // If checkOutDate/endsAt are missing, rehydrate from dashboardData using the same fallback logic as mapBooking
+    let bookingToUse = booking;
+    
+    if (dashboardData) {
+      const allBookings = [
+        ...(dashboardData.upcomingAppointments ?? []),
+        ...(dashboardData.completedAppointments ?? []),
+        ...(dashboardData.cancellations ?? []).map((c: any) => c.appointment),
+      ];
+      const dashboardBooking = allBookings.find((b: any) => b.id === booking.bookingId);
+      
+      if (dashboardBooking) {
+        const tryParseDate = (input: string | Date | null | undefined) => {
+          if (!input) return null;
+          const date = input instanceof Date ? input : new Date(input);
+          return Number.isNaN(date.getTime()) ? null : date;
+        };
+        
+        // Use the same fallback logic as mapBooking (line 1074)
+        const manualDetails = (dashboardBooking as any)?.manualDetails as {
+          checkOut?: string | Date;
+        } | undefined;
+        const meta = (dashboardBooking.meta ?? {}) as Record<string, any>;
+        const metaReservedCheckOut = meta.reservedCheckOut;
+        
+        // Same priority order as mapBooking: booking.checkOutDate ?? manualDetails?.checkOut ?? meta.reservedCheckOut ?? endsAt
+        const scheduledCheckOut = dashboardBooking.checkOutDate 
+          ?? manualDetails?.checkOut 
+          ?? metaReservedCheckOut 
+          ?? (dashboardBooking as any)?.endsAt 
+          ?? null;
+        
+        const freshCheckOutDate = tryParseDate(scheduledCheckOut);
+        
+        console.log('[BusinessDashboard2] Rehydrating checkout date from dashboardData:', {
+          bookingId: booking.bookingId,
+          dashboardCheckOutDate: dashboardBooking.checkOutDate,
+          manualDetailsCheckOut: manualDetails?.checkOut,
+          metaReservedCheckOut,
+          dashboardEndsAt: (dashboardBooking as any)?.endsAt,
+          scheduledCheckOut,
+          freshCheckOutDate,
+          freshCheckOutDateISO: freshCheckOutDate?.toISOString(),
+        });
+        
+        // Update the booking with the rehydrated checkOutDate
+        bookingToUse = {
+          ...booking,
+          checkOutDate: freshCheckOutDate,
+          endsAt: freshCheckOutDate, // Set both for consistency
+        };
+      }
+    }
+    
+    // Final fallback: if checkOutDate is still null but endsAt is set, use endsAt
+    if (!bookingToUse.checkOutDate && bookingToUse.endsAt) {
+      console.log('[BusinessDashboard2] Final fallback: using endsAt for checkOutDate:', bookingToUse.endsAt);
+      bookingToUse = { ...bookingToUse, checkOutDate: bookingToUse.endsAt };
+    }
+    
+    // Only allow editing upcoming and checked_in bookings
+    const normalizedStatus = bookingToUse.status.toLowerCase();
     if (normalizedStatus !== 'upcoming' && normalizedStatus !== 'pending' && normalizedStatus !== 'checked_in' && normalizedStatus !== 'checked-in') {
       return;
     }
-    setEditBookingState({ open: true, booking });
-  }, []);
+    setEditBookingState({ open: true, booking: bookingToUse });
+  }, [dashboardData]);
 
   const closeEditBookingModal = useCallback(() => {
     setEditBookingState({ open: false, booking: null });
@@ -3600,10 +3798,66 @@ export default function BusinessDashboard2() {
       const freshData = await getDashboardData();
       if (freshData.success && freshData.data) {
         setDashboardData(freshData.data);
+        
+        // Find the updated booking in the fresh data and update checkOutDate in editBookingState
+        const allBookings = [
+          ...(freshData.data.upcomingAppointments ?? []),
+          ...(freshData.data.completedAppointments ?? []),
+          ...(freshData.data.cancellations ?? []).map((c: any) => c.appointment),
+        ];
+        const updatedDashboardBooking = allBookings.find((b: any) => b.id === booking.bookingId);
+        
+        if (updatedDashboardBooking && editBookingState.open) {
+          // Rehydrate checkOutDate using the same fallback logic as mapBooking
+          const tryParseDate = (input: string | Date | null | undefined) => {
+            if (!input) return null;
+            const date = input instanceof Date ? input : new Date(input);
+            return Number.isNaN(date.getTime()) ? null : date;
+          };
+          
+          // Use the same fallback logic as mapBooking (line 1074)
+          const manualDetails = (updatedDashboardBooking as any)?.manualDetails as {
+            checkOut?: string | Date;
+          } | undefined;
+          const meta = (updatedDashboardBooking.meta ?? {}) as Record<string, any>;
+          const metaReservedCheckOut = meta.reservedCheckOut;
+          
+          // Same priority order as mapBooking: booking.checkOutDate ?? manualDetails?.checkOut ?? meta.reservedCheckOut ?? endsAt
+          const scheduledCheckOut = updatedDashboardBooking.checkOutDate 
+            ?? manualDetails?.checkOut 
+            ?? metaReservedCheckOut 
+            ?? (updatedDashboardBooking as any)?.endsAt 
+            ?? null;
+          
+          const freshCheckOutDate = tryParseDate(scheduledCheckOut);
+          
+          console.log('[BusinessDashboard2] After save, rehydrating checkOutDate in editBookingState:', {
+            bookingId: booking.bookingId,
+            dashboardCheckOutDate: updatedDashboardBooking.checkOutDate,
+            manualDetailsCheckOut: manualDetails?.checkOut,
+            metaReservedCheckOut,
+            dashboardEndsAt: (updatedDashboardBooking as any)?.endsAt,
+            scheduledCheckOut,
+            freshCheckOutDate,
+            freshCheckOutDateISO: freshCheckOutDate?.toISOString(),
+            currentCheckOutDate: booking.checkOutDate,
+            currentCheckOutDateISO: booking.checkOutDate?.toISOString(),
+          });
+          
+          // Update the booking in editBookingState with the rehydrated checkOutDate
+          setEditBookingState(prev => ({
+            ...prev,
+            booking: prev.booking ? {
+              ...prev.booking,
+              checkOutDate: freshCheckOutDate,
+              endsAt: freshCheckOutDate, // Set both for consistency
+            } : null,
+          }));
+        }
       }
 
       setToast({ message: 'Booking updated successfully.', tone: 'success' });
-      setEditBookingState({ open: false, booking: null });
+      // Keep drawer open - booking has been updated in editBookingState
     } catch (error) {
       console.error('[BusinessDashboard2] edit booking failed', error);
       setToast({ message: 'Could not update booking. Try again.', tone: 'error' });
@@ -4192,8 +4446,10 @@ export default function BusinessDashboard2() {
             return Number.isNaN(date.getTime()) ? null : date;
           };
           
-          const scheduledCheckIn = manualDetails?.checkIn ?? meta.reservedCheckIn ?? null;
-          const scheduledCheckOut = manualDetails?.checkOut ?? meta.reservedCheckOut ?? null;
+          // Use the same fallback chain as mapBooking (line 1073-1074)
+          // Prioritize booking.checkOutDate (from database endsAt) over manualDetails or meta
+          const scheduledCheckIn = createdBooking.checkInDate ?? manualDetails?.checkIn ?? meta.reservedCheckIn ?? null;
+          const scheduledCheckOut = createdBooking.checkOutDate ?? manualDetails?.checkOut ?? meta.reservedCheckOut ?? (createdBooking as any)?.endsAt ?? null;
           const checkInDate = tryParseDate(scheduledCheckIn);
           const checkOutDate = tryParseDate(scheduledCheckOut);
           
@@ -4248,7 +4504,21 @@ export default function BusinessDashboard2() {
             customerEmail: createdBooking.customer?.email ?? null,
             customerPhone: createdBooking.customer?.phone ?? null,
             bookedBy: null,
+            endsAt: checkOutDate, // Include endsAt for consistency and fallback in EditBookingDrawer (same as mapBooking line 1208)
+            createdAt: tryParseDate((createdBooking as any)?.createdAt ?? null),
           };
+          
+          console.log('[BusinessDashboard2] Created SchedulerBooking from manual booking:', {
+            bookingId: schedulerBooking.bookingId,
+            checkOutDate: schedulerBooking.checkOutDate,
+            checkOutDateISO: schedulerBooking.checkOutDate?.toISOString(),
+            endsAt: schedulerBooking.endsAt,
+            endsAtISO: schedulerBooking.endsAt?.toISOString(),
+            createdBookingCheckOutDate: createdBooking.checkOutDate,
+            createdBookingEndsAt: (createdBooking as any)?.endsAt,
+            manualDetailsCheckOut: manualDetails?.checkOut,
+            metaReservedCheckOut: meta.reservedCheckOut,
+          });
           
           // Close Manual Booking drawer and reset form
           resetManualBookingForm();
@@ -5103,7 +5373,7 @@ function CheckInDrawer({
               const channel = channelRaw
                 ? channelRaw.charAt(0).toUpperCase() + channelRaw.slice(1)
                 : '—';
-
+              
               return (
                 <div className="space-y-1 rounded-md border border-gray-200 bg-gray-50 p-4">
                   <div className="mb-1 flex items-center justify-between">
@@ -5115,20 +5385,20 @@ function CheckInDrawer({
                         Booked by someone else
                       </span>
                     )}
-                  </div>
+                    </div>
                   <div className="space-y-1 text-sm text-gray-600">
                     <div className="flex justify-between gap-3">
                       <span className="text-gray-500">Booking ID</span>
                       <span className="font-mono text-gray-800">
                         {bookingCode ?? '—'}
-                      </span>
-                    </div>
+                        </span>
+                      </div>
                     <div className="flex justify-between gap-3">
                       <span className="text-gray-500">Booked by</span>
                       <span className="text-gray-700">
                         {bookedByDisplay || '—'}
                       </span>
-                    </div>
+                        </div>
                     <div className="flex justify-between gap-3">
                       <span className="text-gray-500">Booked on</span>
                       <span className="text-gray-700">

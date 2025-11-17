@@ -280,6 +280,13 @@ export function EditBookingDrawer({
 
   // Initialize form from booking
   useEffect(() => {
+    console.log('[EditBookingDrawer] useEffect triggered:', {
+      isOpen,
+      hasBooking: !!booking,
+      bookingId: booking?.bookingId,
+      bookingType: booking?.bookingType,
+    });
+    
     if (isOpen && booking) {
       // Get booking meta for additional data
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -332,20 +339,36 @@ export function EditBookingDrawer({
         } else if (booking.start) {
           setCheckIn(booking.start.toISOString().split('T')[0] || '');
         }
+        // Log booking data for debugging checkout date
+        console.log('[EditBookingDrawer] Initializing checkout date from booking:', {
+          bookingId: booking.bookingId,
+          bookingCheckOutDate: booking.checkOutDate,
+          bookingCheckOutDateType: typeof booking.checkOutDate,
+          bookingCheckOutDateISO: booking.checkOutDate?.toISOString?.(),
+          bookingEndsAt: (booking as any)?.endsAt,
+          bookingEndsAtType: typeof (booking as any)?.endsAt,
+          bookingEndsAtISO: (booking as any)?.endsAt?.toISOString?.(),
+          fullBooking: booking,
+        });
+        
+        // Try to get checkout date from checkOutDate first, then endsAt as fallback
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const bookingWithData = booking as any;
+        let checkOutDateToUse: Date | null = null;
+        
         if (booking.checkOutDate) {
-          const checkOutDate = booking.checkOutDate;
-          setCheckOut(checkOutDate.toISOString().split('T')[0] || '');
+          checkOutDateToUse = booking.checkOutDate instanceof Date ? booking.checkOutDate : new Date(booking.checkOutDate);
+        } else if (bookingWithData.endsAt) {
+          checkOutDateToUse = bookingWithData.endsAt instanceof Date ? bookingWithData.endsAt : new Date(bookingWithData.endsAt);
+        }
+        
+        if (checkOutDateToUse && !Number.isNaN(checkOutDateToUse.getTime())) {
+          const dateString = checkOutDateToUse.toISOString().split('T')[0] || '';
+          const source = booking.checkOutDate ? 'booking.checkOutDate' : 'booking.endsAt';
+          console.log(`[EditBookingDrawer] Setting checkout from ${source}:`, dateString);
+          setCheckOut(dateString);
         } else {
-          // Fallback: try to get from booking data if checkOutDate is not set
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const bookingWithData = booking as any;
-          if (bookingWithData.endsAt) {
-            const endsAt = bookingWithData.endsAt;
-            const endDate = endsAt instanceof Date ? endsAt : new Date(endsAt);
-            if (!Number.isNaN(endDate.getTime())) {
-              setCheckOut(endDate.toISOString().split('T')[0] || '');
-            }
-          }
+          console.log('[EditBookingDrawer] No valid checkout date found in booking.checkOutDate or booking.endsAt');
         }
         setAdults(booking.adults || 1);
         setChildren(booking.children || 0);

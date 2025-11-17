@@ -1,5 +1,5 @@
 import type { InferSelectModel } from 'drizzle-orm';
-import { and, eq, ilike, or } from 'drizzle-orm';
+import { and, eq, ilike, or, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import type {
@@ -38,6 +38,55 @@ export async function upsertCustomer(
   // Normalize phone to E.164 format
   const normalizedPhone = normalizePhone(input.phone);
 
+  // First, try to find an existing customer by email or phone
+  // This prevents unique constraint violations when both email and phone are provided
+  // Note: Email comparison must be case-insensitive to match the unique constraint (LOWER(email))
+  const existingCustomerConditions = [];
+  if (input.email) {
+    existingCustomerConditions.push(
+      and(
+        eq(customersSchema.organizationId, input.organizationId),
+        sql`LOWER(${customersSchema.email}) = LOWER(${input.email})`,
+      ),
+    );
+  }
+  if (normalizedPhone) {
+    existingCustomerConditions.push(
+      and(
+        eq(customersSchema.organizationId, input.organizationId),
+        eq(customersSchema.phone, normalizedPhone),
+      ),
+    );
+  }
+
+  let existingCustomer: CustomerRecord | null = null;
+  if (existingCustomerConditions.length > 0) {
+    const [found] = await db
+      .select()
+      .from(customersSchema)
+      .where(or(...existingCustomerConditions)!)
+      .limit(1);
+    existingCustomer = found ?? null;
+  }
+
+  if (existingCustomer) {
+    // Update existing customer
+    const [updated] = await db
+      .update(customersSchema)
+      .set({
+        name: input.name,
+        phone: normalizedPhone ?? existingCustomer.phone,
+        email: input.email ?? existingCustomer.email,
+        updatedAt: timestamp,
+      })
+      .where(eq(customersSchema.id, existingCustomer.id))
+      .returning();
+
+    return { customer: updated };
+  }
+
+  // No existing customer found, insert new one
+  // Use conflict resolution based on what we have
   const insertValues = {
     organizationId: input.organizationId,
     name: input.name,
@@ -60,18 +109,20 @@ export async function upsertCustomer(
           updatedAt: timestamp,
         },
       })
-    : db
-      .insert(customersSchema)
-      .values(insertValues)
-      .onConflictDoUpdate({
-        target: [customersSchema.organizationId, customersSchema.email],
-        set: {
-          name: input.name,
-          phone: normalizedPhone,
-          email: input.email ?? null,
-          updatedAt: timestamp,
-        },
-      });
+    : input.email
+      ? db
+        .insert(customersSchema)
+        .values(insertValues)
+        .onConflictDoUpdate({
+          target: [customersSchema.organizationId, customersSchema.email],
+          set: {
+            name: input.name,
+            phone: normalizedPhone,
+            email: input.email ?? null,
+            updatedAt: timestamp,
+          },
+        })
+      : db.insert(customersSchema).values(insertValues);
 
   const [customer] = await query.returning();
 
