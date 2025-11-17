@@ -339,17 +339,6 @@ export function EditBookingDrawer({
         } else if (booking.start) {
           setCheckIn(booking.start.toISOString().split('T')[0] || '');
         }
-        // Log booking data for debugging checkout date
-        console.log('[EditBookingDrawer] Initializing checkout date from booking:', {
-          bookingId: booking.bookingId,
-          bookingCheckOutDate: booking.checkOutDate,
-          bookingCheckOutDateType: typeof booking.checkOutDate,
-          bookingCheckOutDateISO: booking.checkOutDate?.toISOString?.(),
-          bookingEndsAt: (booking as any)?.endsAt,
-          bookingEndsAtType: typeof (booking as any)?.endsAt,
-          bookingEndsAtISO: (booking as any)?.endsAt?.toISOString?.(),
-          fullBooking: booking,
-        });
         
         // Try to get checkout date from checkOutDate first, then endsAt as fallback
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -364,11 +353,7 @@ export function EditBookingDrawer({
         
         if (checkOutDateToUse && !Number.isNaN(checkOutDateToUse.getTime())) {
           const dateString = checkOutDateToUse.toISOString().split('T')[0] || '';
-          const source = booking.checkOutDate ? 'booking.checkOutDate' : 'booking.endsAt';
-          console.log(`[EditBookingDrawer] Setting checkout from ${source}:`, dateString);
           setCheckOut(dateString);
-        } else {
-          console.log('[EditBookingDrawer] No valid checkout date found in booking.checkOutDate or booking.endsAt');
         }
         setAdults(booking.adults || 1);
         setChildren(booking.children || 0);

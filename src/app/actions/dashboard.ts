@@ -1920,18 +1920,7 @@ function toDashboardBooking(row: any): DashboardBooking {
     appointmentDatetime: new Date(startsAt),
     // Explicit check-in/check-out dates for dashboard/editor UIs
     checkInDate: startsAt,
-    checkOutDate: (() => {
-      const checkOutDate = toDateOrNull(row.endsAt);
-      console.log('[toDashboardBooking] Checkout date mapping:', {
-        bookingId: row.id,
-        rawEndsAt: row.endsAt,
-        endsAtType: typeof row.endsAt,
-        endsAtInstance: row.endsAt instanceof Date,
-        mappedCheckOutDate: checkOutDate,
-        checkOutDateISO: checkOutDate?.toISOString(),
-      });
-      return checkOutDate;
-    })(),
+    checkOutDate: toDateOrNull(row.endsAt),
     totalAmount: row.totalAmount ?? '0',
     paidAmount: row.paidAmount ?? '0',
     balanceDue: row.balanceDue ?? '0',
@@ -2417,23 +2406,8 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
         endsAt = new Date(payload.checkOut!);
         endsAt.setHours(11, 0, 0, 0); // Default check-out time
         updates.endsAt = endsAt;
-        
-        // Log checkout date update for debugging
-        console.log('[updateBooking] Setting checkout date:', {
-          bookingId,
-          payloadCheckOut: payload.checkOut,
-          computedEndsAt: endsAt,
-          endsAtISO: endsAt.toISOString(),
-          endsAtType: typeof endsAt,
-        });
       } else {
         // Preserve existing endsAt if checkOut is not provided or empty
-        console.log('[updateBooking] Preserving existing checkout date:', {
-          bookingId,
-          existingEndsAt: endsAt,
-          existingEndsAtISO: endsAt.toISOString(),
-          payloadCheckOut: payload.checkOut,
-        });
         // Don't update endsAt - keep existing value
       }
 

@@ -1074,19 +1074,6 @@ function DashboardRightPanel({
       const scheduledCheckOut = booking.checkOutDate ?? manualDetails?.checkOut ?? meta.reservedCheckOut ?? (booking as any)?.endsAt ?? null;
       const checkInDate = tryParseDate(scheduledCheckIn);
       const checkOutDate = tryParseDate(scheduledCheckOut);
-      
-      // Log checkout date transformation for debugging
-      console.log('[BusinessDashboard2] Checkout date transformation:', {
-        bookingId: booking.id,
-        bookingCheckOutDate: booking.checkOutDate,
-        bookingCheckOutDateISO: booking.checkOutDate?.toISOString(),
-        manualDetailsCheckOut: manualDetails?.checkOut,
-        metaReservedCheckOut: meta.reservedCheckOut,
-        bookingEndsAt: (booking as any)?.endsAt,
-        scheduledCheckOut,
-        finalCheckOutDate: checkOutDate,
-        finalCheckOutDateISO: checkOutDate?.toISOString(),
-      });
       const actualCheckIn = booking.checkInAt ?? manualDetails?.checkInAt ?? metaCheckIn?.timestamp ?? null;
       const actualCheckOut = booking.checkOutAt ?? manualDetails?.checkOutAt ?? metaCheckOut?.timestamp ?? null;
       // Prioritize top-level booking_code column, then fallback to meta.booking_code for legacy data
@@ -1175,21 +1162,7 @@ function DashboardRightPanel({
         source: manualDetails?.source ?? (booking as any)?.source ?? null,
         roomLabel,
         checkInDate,
-        checkOutDate: (() => {
-          // Ensure checkOutDate is set correctly - log for debugging
-          const finalCheckOut = checkOutDate;
-          if (bookingType === 'room') {
-            console.log('[BusinessDashboard2] Assigning checkOutDate to SchedulerBooking:', {
-              bookingId: booking.id,
-              checkOutDateVariable: checkOutDate,
-              checkOutDateVariableType: typeof checkOutDate,
-              checkOutDateVariableISO: checkOutDate?.toISOString(),
-              scheduledCheckOut,
-              scheduledCheckOutType: typeof scheduledCheckOut,
-            });
-          }
-          return finalCheckOut;
-        })(),
+        checkOutDate,
         checkInAt: tryParseDate(actualCheckIn),
         checkOutAt: tryParseDate(actualCheckOut),
         adults,
@@ -1208,22 +1181,6 @@ function DashboardRightPanel({
         endsAt: checkOutDate, // Include endsAt for consistency and fallback in EditBookingDrawer
         createdAt: tryParseDate((booking as any)?.createdAt ?? null),
       };
-      
-      // Log the final object to verify checkOutDate is set correctly
-      if (bookingType === 'room') {
-        console.log('[BusinessDashboard2] Final SchedulerBooking object for room booking:', {
-          bookingId: result.bookingId,
-          checkOutDate: result.checkOutDate,
-          checkOutDateType: typeof result.checkOutDate,
-          checkOutDateISO: result.checkOutDate?.toISOString(),
-          checkOutDateValue: result.checkOutDate,
-          endsAt: result.endsAt,
-          endsAtISO: result.endsAt?.toISOString(),
-          endsAtValue: result.endsAt,
-          checkOutDateVariable: checkOutDate,
-          checkOutDateVariableISO: checkOutDate?.toISOString(),
-        });
-      }
       
       return result;
     };
@@ -3197,23 +3154,9 @@ export default function BusinessDashboard2() {
   }, []);
 
   const openEditBookingModal = useCallback((booking: SchedulerBooking) => {
-    // Log booking data when opening edit modal
-    console.log('[BusinessDashboard2] Opening edit booking modal:', {
-      bookingId: booking.bookingId,
-      bookingCheckOutDate: booking.checkOutDate,
-      bookingCheckOutDateISO: booking.checkOutDate?.toISOString(),
-      bookingEndsAt: booking.endsAt,
-      bookingEndsAtISO: booking.endsAt?.toISOString(),
-      checkOutDateType: typeof booking.checkOutDate,
-      endsAtType: typeof booking.endsAt,
-      fullBooking: booking,
-    });
-    
     // CRITICAL FIX: If both checkOutDate and endsAt are missing, this booking didn't go through mapBooking
     // Look up the raw booking from dashboardData and transform it using the same logic as mapBooking
     if (!booking.checkOutDate && !booking.endsAt && dashboardData) {
-      console.log('[BusinessDashboard2] Booking missing checkout date - transforming from raw dashboardData using mapBooking logic');
-      
       const allBookings = [
         ...(dashboardData.upcomingAppointments ?? []),
         ...(dashboardData.completedAppointments ?? []),
@@ -3254,18 +3197,6 @@ export default function BusinessDashboard2() {
         
         const transformedCheckOutDate = tryParseDate(scheduledCheckOut);
         
-        console.log('[BusinessDashboard2] Transformed raw booking to SchedulerBooking using mapBooking logic:', {
-          bookingId: booking.bookingId,
-          fallbackStatus,
-          rawCheckOutDate: rawBooking.checkOutDate,
-          manualDetailsCheckOut: manualDetails?.checkOut,
-          metaReservedCheckOut,
-          rawEndsAt: (rawBooking as any)?.endsAt,
-          scheduledCheckOut,
-          transformedCheckOutDate,
-          transformedCheckOutDateISO: transformedCheckOutDate?.toISOString(),
-        });
-        
         // Create a properly transformed SchedulerBooking with checkOutDate and endsAt set
         // Preserve all other fields from the incoming booking
         const transformedBooking: SchedulerBooking = {
@@ -3281,8 +3212,6 @@ export default function BusinessDashboard2() {
         }
         setEditBookingState({ open: true, booking: transformedBooking });
         return;
-      } else {
-        console.warn('[BusinessDashboard2] Could not find raw booking in dashboardData for bookingId:', booking.bookingId);
       }
     }
     
@@ -3336,17 +3265,6 @@ export default function BusinessDashboard2() {
         
         const freshCheckOutDate = tryParseDate(scheduledCheckOut);
         
-        console.log('[BusinessDashboard2] Rehydrating checkout date from dashboardData:', {
-          bookingId: booking.bookingId,
-          dashboardCheckOutDate: dashboardBooking.checkOutDate,
-          manualDetailsCheckOut: manualDetails?.checkOut,
-          metaReservedCheckOut,
-          dashboardEndsAt: (dashboardBooking as any)?.endsAt,
-          scheduledCheckOut,
-          freshCheckOutDate,
-          freshCheckOutDateISO: freshCheckOutDate?.toISOString(),
-        });
-        
         // Update the booking with the rehydrated checkOutDate
         bookingToUse = {
           ...booking,
@@ -3358,7 +3276,6 @@ export default function BusinessDashboard2() {
     
     // Final fallback: if checkOutDate is still null but endsAt is set, use endsAt
     if (!bookingToUse.checkOutDate && bookingToUse.endsAt) {
-      console.log('[BusinessDashboard2] Final fallback: using endsAt for checkOutDate:', bookingToUse.endsAt);
       bookingToUse = { ...bookingToUse, checkOutDate: bookingToUse.endsAt };
     }
     
@@ -3830,19 +3747,6 @@ export default function BusinessDashboard2() {
             ?? null;
           
           const freshCheckOutDate = tryParseDate(scheduledCheckOut);
-          
-          console.log('[BusinessDashboard2] After save, rehydrating checkOutDate in editBookingState:', {
-            bookingId: booking.bookingId,
-            dashboardCheckOutDate: updatedDashboardBooking.checkOutDate,
-            manualDetailsCheckOut: manualDetails?.checkOut,
-            metaReservedCheckOut,
-            dashboardEndsAt: (updatedDashboardBooking as any)?.endsAt,
-            scheduledCheckOut,
-            freshCheckOutDate,
-            freshCheckOutDateISO: freshCheckOutDate?.toISOString(),
-            currentCheckOutDate: booking.checkOutDate,
-            currentCheckOutDateISO: booking.checkOutDate?.toISOString(),
-          });
           
           // Update the booking in editBookingState with the rehydrated checkOutDate
           setEditBookingState(prev => ({
@@ -4507,18 +4411,6 @@ export default function BusinessDashboard2() {
             endsAt: checkOutDate, // Include endsAt for consistency and fallback in EditBookingDrawer (same as mapBooking line 1208)
             createdAt: tryParseDate((createdBooking as any)?.createdAt ?? null),
           };
-          
-          console.log('[BusinessDashboard2] Created SchedulerBooking from manual booking:', {
-            bookingId: schedulerBooking.bookingId,
-            checkOutDate: schedulerBooking.checkOutDate,
-            checkOutDateISO: schedulerBooking.checkOutDate?.toISOString(),
-            endsAt: schedulerBooking.endsAt,
-            endsAtISO: schedulerBooking.endsAt?.toISOString(),
-            createdBookingCheckOutDate: createdBooking.checkOutDate,
-            createdBookingEndsAt: (createdBooking as any)?.endsAt,
-            manualDetailsCheckOut: manualDetails?.checkOut,
-            metaReservedCheckOut: meta.reservedCheckOut,
-          });
           
           // Close Manual Booking drawer and reset form
           resetManualBookingForm();
