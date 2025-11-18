@@ -13,6 +13,7 @@ declare module 'recharts' {
   export const Cell: any;
   export const BarChart: any;
   export const Bar: any;
+  export const ReferenceLine: any;
 }
 
 

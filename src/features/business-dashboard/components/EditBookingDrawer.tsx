@@ -163,12 +163,26 @@ export function EditBookingDrawer({
   const [isReversingPayment, setIsReversingPayment] = useState(false);
 
   // Fetch payments when drawer opens or booking changes
+  // ✅ FIX: Use booking.bookingId (primitive) instead of booking (object) in dependencies
   const fetchPayments = useCallback(async () => {
-    if (!booking || !isOpen) return;
+    if (!isOpen || !booking?.bookingId) return;
+    
+    console.log('[EditBookingDrawer] fetchPayments called:', {
+      bookingId: booking.bookingId,
+      isOpen,
+      currentPaymentsCount: payments.length,
+    });
     
     setIsLoadingPayments(true);
     try {
       const result = await getBookingPayments(booking.bookingId);
+      console.log('[EditBookingDrawer] getBookingPayments result:', {
+        bookingId: booking.bookingId,
+        success: result.success,
+        paymentCount: result.data?.length || 0,
+        payments: result.data?.map(p => ({ id: p.id, amount: p.amount, bookingId: booking.bookingId })) || [],
+      });
+      
       if (result.success && result.data) {
         const paymentsData = result.data.map(p => ({
           id: p.id,
@@ -182,6 +196,11 @@ export function EditBookingDrawer({
           updatedBy: p.updatedBy || null,
           createdAt: p.createdAt instanceof Date ? p.createdAt : new Date(p.createdAt),
         }));
+        console.log('[EditBookingDrawer] Setting payments state:', {
+          bookingId: booking.bookingId,
+          paymentsCount: paymentsData.length,
+          paymentIds: paymentsData.map(p => p.id),
+        });
         setPayments(paymentsData);
 
         // Fetch user names for all unique user IDs
@@ -206,11 +225,20 @@ export function EditBookingDrawer({
     } finally {
       setIsLoadingPayments(false);
     }
-  }, [booking, isOpen]);
+  }, [booking?.bookingId, isOpen]); // ✅ FIX: Use booking.bookingId (primitive) instead of booking (object)
 
   useEffect(() => {
-    fetchPayments();
-  }, [fetchPayments]);
+    console.log('[EditBookingDrawer] useEffect triggered for fetchPayments:', {
+      bookingId: booking?.bookingId,
+      isOpen,
+      paymentsCount: payments.length,
+    });
+    // Clear payments when booking changes to prevent stale data
+    setPayments([]);
+    if (isOpen && booking?.bookingId) {
+      fetchPayments();
+    }
+  }, [booking?.bookingId, isOpen, fetchPayments]); // ✅ FIX: Depend on bookingId and isOpen directly
 
   // Reset payment state when modal opens/closes
   useEffect(() => {
@@ -547,7 +575,7 @@ export function EditBookingDrawer({
   };
 
   return (
-    <Drawer open={isOpen} onOpenChange={handleClose}>
+    <Drawer key={booking?.bookingId} open={isOpen} onOpenChange={handleClose}>
       <DrawerContent className="bg-white/95 backdrop-blur-sm dark:bg-zinc-950/95">
         <DrawerHeader className="border-b border-border bg-white/60 px-6 py-5 dark:bg-zinc-900/70">
           <DrawerTitle className="text-lg font-semibold text-foreground">
@@ -958,8 +986,41 @@ export function EditBookingDrawer({
               ) : (
                 <div className="space-y-2">
                   {payments.map((payment) => {
-                    const isReversal = payment.amount < 0 || payment.paymentMethod === 'reversal';
-                    const canReverse = !isReversal && payment.amount > 0 && booking.status !== 'cancelled';
+                    // A payment is a reversal if:
+                    // 1. Amount is negative
+                    // 2. Payment method is 'reversal'
+                    // 3. reversedPaymentId is set (this payment reversed another payment)
+                    const isReversal = payment.amount < 0 
+                      || payment.paymentMethod === 'reversal' 
+                      || payment.reversedPaymentId !== null;
+                    
+                    // Check if this payment has already been reversed
+                    // (i.e., there's another payment that reversed this one)
+                    // A payment has been reversed if another payment has reversedPaymentId pointing to this payment's ID
+                    const hasBeenReversed = payments.some(p => p.reversedPaymentId === payment.id);
+                    
+                    // Debug logging - check if payment belongs to this booking
+                    console.log('[EditBookingDrawer] Payment analysis:', {
+                      bookingId: booking.bookingId,
+                      paymentId: payment.id,
+                      amount: payment.amount,
+                      paymentMethod: payment.paymentMethod,
+                      reversedPaymentId: payment.reversedPaymentId,
+                      isReversal,
+                      hasBeenReversed,
+                      bookingStatus: booking.status,
+                      allPayments: payments.map(p => ({ id: p.id, amount: p.amount, bookingId: booking.bookingId })),
+                    });
+                    
+                    // Only show reverse button if:
+                    // 1. Payment is not already a reversal
+                    // 2. Payment amount is positive (payment has been made)
+                    // 3. Booking is not cancelled
+                    // 4. This payment hasn't been reversed by another payment
+                    const canReverse = !isReversal 
+                      && payment.amount > 0 
+                      && booking.status !== 'cancelled'
+                      && !hasBeenReversed;
                     
                     return (
                       <div
@@ -983,12 +1044,21 @@ export function EditBookingDrawer({
                                 <span className="text-xs">{payment.source.replace(/_/g, ' ')}</span>
                               </>
                             )}
-                            {payment.notes && (
-                              <>
-                                <span>•</span>
-                                <span className="truncate">{payment.notes}</span>
-                              </>
-                            )}
+                            {payment.notes && (() => {
+                              // Check if notes is JSON (technical data from Stripe webhooks)
+                              const isJson = payment.notes.trim().startsWith('{') || payment.notes.trim().startsWith('[');
+                              // Hide JSON notes as they're technical metadata, not user-facing information
+                              if (isJson) {
+                                return null;
+                              }
+                              // Show non-JSON notes (user-entered notes)
+                              return (
+                                <>
+                                  <span>•</span>
+                                  <span className="truncate">{payment.notes}</span>
+                                </>
+                              );
+                            })()}
                           </div>
                           {/* Audit trail: who recorded this payment */}
                           {payment.createdBy && (

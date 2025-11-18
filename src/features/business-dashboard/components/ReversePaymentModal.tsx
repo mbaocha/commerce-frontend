@@ -82,14 +82,66 @@ export function ReversePaymentModal({
                   {payment.paymentMethod || 'Offline'}
                 </span>
               </div>
-              {payment.notes && (
-                <div className="flex justify-between">
-                  <span className="text-gray-600 dark:text-gray-400">Notes:</span>
-                  <span className="font-medium text-gray-900 dark:text-gray-100">
-                    {payment.notes}
-                  </span>
-                </div>
-              )}
+              {payment.notes && (() => {
+                // Check if notes is JSON (technical data from Stripe webhooks)
+                const isJson = payment.notes.trim().startsWith('{') || payment.notes.trim().startsWith('[');
+                
+                // Parse JSON notes to extract human-readable information
+                if (isJson) {
+                  try {
+                    const parsed = JSON.parse(payment.notes);
+                    const parts: string[] = [];
+                    
+                    // Extract useful information from JSON
+                    if (parsed.status) {
+                      parts.push(`Status: ${parsed.status}`);
+                    }
+                    if (parsed.receipt_url) {
+                      parts.push(`Receipt: ${parsed.receipt_url}`);
+                    }
+                    if (parsed.amount_received) {
+                      const amount = typeof parsed.amount_received === 'number' 
+                        ? parsed.amount_received / 100 
+                        : parsed.amount_received;
+                      parts.push(`Amount received: ${formatCurrency(amount)}`);
+                    }
+                    if (parsed.currency) {
+                      parts.push(`Currency: ${parsed.currency.toUpperCase()}`);
+                    }
+                    
+                    const readableNotes = parts.length > 0 ? parts.join(' • ') : 'Stripe payment processed';
+                    
+                    return (
+                      <div className="flex justify-between">
+                        <span className="text-gray-600 dark:text-gray-400">Notes:</span>
+                        <span className="font-medium text-gray-900 dark:text-gray-100 text-right max-w-[70%]">
+                          {readableNotes}
+                        </span>
+                      </div>
+                    );
+                  } catch {
+                    // If JSON parsing fails, fall back to showing the raw notes
+                    return (
+                      <div className="flex justify-between">
+                        <span className="text-gray-600 dark:text-gray-400">Notes:</span>
+                        <span className="font-medium text-gray-900 dark:text-gray-100">
+                          {payment.notes}
+                        </span>
+                      </div>
+                    );
+                  }
+                }
+                
+                // Show non-JSON notes (user-entered notes) as-is
+                return (
+                  <div className="flex justify-between">
+                    <span className="text-gray-600 dark:text-gray-400">Notes:</span>
+                    <span className="font-medium text-gray-900 dark:text-gray-100">
+                      {payment.notes}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>

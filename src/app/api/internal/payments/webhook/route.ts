@@ -89,13 +89,31 @@ async function handlePaymentIntentSucceeded(intent: Stripe.PaymentIntent) {
   const bookingType = bookingTypeRaw as BookingType;
 
   if (!Number.isFinite(bookingId) || !['room', 'service'].includes(bookingType)) {
-    console.warn('payment_intent.succeeded missing metadata; skipping.', metadata);
+    console.warn('[Stripe Webhook] payment_intent.succeeded missing metadata; skipping.', {
+      intentId: intent.id,
+      metadata,
+      bookingIdRaw,
+      bookingTypeRaw,
+    });
     return;
   }
 
+  // Check if this payment intent was already recorded for ANY booking
+  // This prevents duplicate payments if webhook is called multiple times
   if (await paymentAlreadyRecorded(intent.id)) {
+    console.warn('[Stripe Webhook] Payment intent already recorded, skipping duplicate:', {
+      intentId: intent.id,
+      bookingId,
+    });
     return;
   }
+
+  console.log('[Stripe Webhook] Processing payment_intent.succeeded:', {
+    intentId: intent.id,
+    bookingId,
+    bookingType,
+    amount: intent.amount_received || intent.amount,
+  });
 
   await confirmBooking(bookingId, bookingType, intent);
 }
@@ -311,11 +329,24 @@ async function paymentAlreadyRecorded(intentId: string | null | undefined) {
     return false;
   }
 
+  // Check if this payment intent was already recorded for ANY booking
+  // This is important because the same payment intent should only create ONE payment record
   const existing = await db
-    .select({ id: paymentsSchema.id })
+    .select({ 
+      id: paymentsSchema.id,
+      bookingId: paymentsSchema.bookingId,
+      amount: paymentsSchema.amount,
+    })
     .from(paymentsSchema)
     .where(eq(paymentsSchema.stripePaymentIntentId, intentId))
     .limit(1);
+
+  if (existing.length > 0) {
+    console.log('[Stripe Webhook] Payment intent already exists:', {
+      intentId,
+      existingPayment: existing[0],
+    });
+  }
 
   return existing.length > 0;
 }

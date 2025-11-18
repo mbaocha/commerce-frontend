@@ -10,6 +10,7 @@ import {
   customersSchema,
 } from '@/models/Schema';
 import { normalizeToE164 } from '@/utils/phone';
+import { toNamecase } from '@/utils/namecase';
 
 export type CustomerRecord = InferSelectModel<typeof customersSchema>;
 
@@ -71,10 +72,11 @@ export async function upsertCustomer(
 
   if (existingCustomer) {
     // Update existing customer
+    const namecasedName = toNamecase(input.name);
     const [updated] = await db
       .update(customersSchema)
       .set({
-        name: input.name,
+        name: namecasedName,
         phone: normalizedPhone ?? existingCustomer.phone,
         email: input.email ?? existingCustomer.email,
         updatedAt: timestamp,
@@ -87,9 +89,10 @@ export async function upsertCustomer(
 
   // No existing customer found, insert new one
   // Use conflict resolution based on what we have
+  const namecasedName = toNamecase(input.name);
   const insertValues = {
     organizationId: input.organizationId,
-    name: input.name,
+    name: namecasedName,
     phone: normalizedPhone,
     email: input.email ?? null,
     createdAt: timestamp,
@@ -103,7 +106,7 @@ export async function upsertCustomer(
       .onConflictDoUpdate({
         target: [customersSchema.organizationId, customersSchema.phone],
         set: {
-          name: input.name,
+          name: namecasedName,
           phone: normalizedPhone,
           email: input.email ?? null,
           updatedAt: timestamp,
@@ -116,7 +119,7 @@ export async function upsertCustomer(
         .onConflictDoUpdate({
           target: [customersSchema.organizationId, customersSchema.email],
           set: {
-            name: input.name,
+            name: namecasedName,
             phone: normalizedPhone,
             email: input.email ?? null,
             updatedAt: timestamp,
