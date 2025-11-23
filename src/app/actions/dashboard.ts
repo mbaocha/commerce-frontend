@@ -1,7 +1,7 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { and, desc, eq, gte, lt, gt, sql, inArray, notInArray, ne } from 'drizzle-orm';
+import { and, desc, eq, gte, lt, gt, sql, inArray, notInArray, ne, or } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
@@ -167,6 +167,7 @@ export async function getDashboardData() {
     const tomorrow = addDays(today, 1);
     const yesterday = addDays(today, -1);
 
+    // Fetch bookings that START today OR CHECK OUT today (for departures)
     const todayBookingRows = await db
       .select(bookingSelection())
       .from(bookingsSchema)
@@ -177,8 +178,17 @@ export async function getDashboardData() {
         and(
           eq(bookingsSchema.organizationId, organization.id),
           inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-          gte(bookingsSchema.startsAt, today),
-          lt(bookingsSchema.startsAt, tomorrow),
+          // Include bookings that start today OR checkout today
+          or(
+            and(
+              gte(bookingsSchema.startsAt, today),
+              lt(bookingsSchema.startsAt, tomorrow),
+            ),
+            and(
+              gte(bookingsSchema.endsAt, today),
+              lt(bookingsSchema.endsAt, tomorrow),
+            ),
+          )!,
         ),
       )
       .orderBy(bookingsSchema.startsAt);
@@ -1777,6 +1787,72 @@ export async function getReportsData(
         category: 'cancellations',
       });
     }
+
+    // Fetch outstanding balances (bookings with balanceDue > 0)
+    const outstandingRows = await db
+      .select({
+        bookingId: bookingsSchema.id,
+        startsAt: bookingsSchema.startsAt,
+        balanceDue: bookingsSchema.balanceDue,
+        totalAmount: bookingsSchema.totalAmount,
+        paidAmount: bookingsSchema.paidAmount,
+        serviceName: catalogItemsSchema.name,
+        customerName: customersSchema.name,
+        customerEmail: customersSchema.email,
+        customerPhone: customersSchema.phone,
+        bookingCode: bookingsSchema.bookingCode,
+        status: bookingsSchema.status,
+      })
+      .from(bookingsSchema)
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          sql`(${bookingsSchema.balanceDue})::numeric > 0`,
+          // Include bookings that started or are scheduled within the date range
+          or(
+            and(
+              gte(bookingsSchema.startsAt, startDate),
+              lt(bookingsSchema.startsAt, endDate),
+            ),
+            and(
+              gte(bookingsSchema.endsAt, startDate),
+              lt(bookingsSchema.endsAt, endDate),
+            ),
+            // Also include bookings that are currently active (started before range, ends after range)
+            and(
+              lt(bookingsSchema.startsAt, endDate),
+              sql`(${bookingsSchema.endsAt} IS NULL OR ${bookingsSchema.endsAt} >= ${startDate})`,
+            ),
+          )!,
+        ),
+      )
+      .orderBy(desc(bookingsSchema.startsAt));
+
+    outstandingRows.forEach((row) => {
+      const bookingDate = row.startsAt instanceof Date ? row.startsAt : new Date(row.startsAt ?? Date.now());
+      const [transactionDate] = bookingDate.toISOString().split('T');
+      const serviceName = row.serviceName ?? 'Unknown';
+      const balanceDue = parseNumeric(row.balanceDue ?? 0);
+
+      if (balanceDue > 0) {
+        transactions.push({
+          id: row.bookingId,
+          date: transactionDate ?? '',
+          service: serviceName,
+          method: 'Outstanding', // Special marker for outstanding balances
+          amount: balanceDue,
+          type: 'Payment', // Treat as payment type for display consistency
+          customer: row.customerName ?? 'Unknown',
+          customerEmail: row.customerEmail ?? null,
+          customerPhone: row.customerPhone ?? null,
+          bookingReference: row.bookingCode ?? String(row.bookingId),
+          category: 'outstandings',
+        });
+      }
+    });
 
     transactions.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 

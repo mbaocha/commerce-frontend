@@ -1337,7 +1337,8 @@ function DashboardRightPanel({
         }
       }
 
-      // CHECK-OUTS TAB: check-out date = today (exactly today, NOT future)
+      // CHECK-OUTS TAB: check-out date = today (departures today, even if not checked out yet)
+      // Include bookings scheduled to check out today regardless of status
       if (checkOutDate && isSameDay(checkOutDate, startOfToday)) {
         const checkOutTime = checkOutDate.getTime();
         const todayStartTime = startOfToday.getTime();
@@ -1391,6 +1392,7 @@ function DashboardRightPanel({
         checkOutDate.getTime() > todayStartTime;
       
       // 3. Checking out today: check-out must be today (same day) AND within today's time range
+      // Includes all departures today, even if not checked out yet (status can be pending, checked_in, etc.)
       const isCheckingOutToday = checkOutDate && 
         isSameDay(checkOutDate, startOfToday) &&
         checkOutDate.getTime() >= todayStartTime && 
@@ -2235,8 +2237,8 @@ function DashboardRightPanel({
           description: 'Add a reservation to occupy rooms.',
         },
         completed: {
-          title: 'No check-outs today',
-          description: "You're all set for departures.",
+          title: 'No departures today',
+          description: 'No guests scheduled to check out today.',
         },
         cancelled: {
           title: 'No cancellations logged',

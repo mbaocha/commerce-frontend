@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 
 import type { ReportsFilter, ReportsPeriod } from '../business-dashboard.types';
 
@@ -98,6 +98,9 @@ export default function ReportsSection({
       }
       if (filter === 'cancellations') {
         return category === 'cancellations';
+      }
+      if (filter === 'outstandings') {
+        return category === 'outstandings';
       }
       if (filter === 'other') {
         return category === 'other';
@@ -224,6 +227,7 @@ export default function ReportsSection({
             <option value="payments">Payments</option>
             <option value="refunds">Refunds</option>
             <option value="cancellations">Cancellations</option>
+            <option value="outstandings">Outstandings</option>
             <option value="other">Other</option>
           </select>
           <button

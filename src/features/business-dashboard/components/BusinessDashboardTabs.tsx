@@ -1594,6 +1594,7 @@ export function BusinessDashboardTabs(props: {
               <option value="payments">Payments</option>
               <option value="refunds">Refunds</option>
               <option value="cancellations">Cancellations</option>
+              <option value="outstandings">Outstandings</option>
               <option value="other">Other</option>
             </select>
             <button onClick={() => exportToCSV(reportsPeriod, reportsFilter, customDateRange)} className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/90">Export CSV</button>

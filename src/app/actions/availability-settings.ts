@@ -193,6 +193,142 @@ export async function saveAvailabilitySettingsAction(config: {
 }
 
 /**
+ * Load availability settings action
+ * Converts storage format to form format for general availability
+ */
+export async function loadAvailabilitySettingsAction() {
+  try {
+    const org = await getOrganization();
+    if (!org) {
+      return { success: true, data: null };
+    }
+
+    const settings = await getAvailabilitySettings(org.id);
+
+    if (!settings) {
+      return { success: true, data: null };
+    }
+
+    const config = settings.config;
+
+    // Transform booking rules from hours to form format with units
+    const earliestBookingHours = config.booking_rules.earliestBookingHours;
+    const latestBookingHours = config.booking_rules.latestBookingHours;
+
+    // Determine earliest booking unit (hours or days)
+    const earliestBookingValue = earliestBookingHours < 24
+      ? earliestBookingHours
+      : Math.round(earliestBookingHours / 24);
+    const earliestBookingUnit: 'hours' | 'days' = earliestBookingHours < 24 ? 'hours' : 'days';
+
+    // Determine latest booking unit (days, weeks, or months)
+    let latestBookingValue: number;
+    let latestBookingUnit: 'days' | 'weeks' | 'months';
+    const latestBookingDays = latestBookingHours / 24;
+    if (latestBookingDays < 7) {
+      latestBookingValue = Math.round(latestBookingDays);
+      latestBookingUnit = 'days';
+    } else if (latestBookingDays < 30) {
+      latestBookingValue = Math.round(latestBookingDays / 7);
+      latestBookingUnit = 'weeks';
+    } else {
+      latestBookingValue = Math.round(latestBookingDays / 30);
+      latestBookingUnit = 'months';
+    }
+
+    // Transform cancellation rules from storage format to form format
+    const cancellationRules = {
+      policy: config.cancellation_rules.refundType as 'free' | 'partial' | 'none',
+      timeLimit: config.cancellation_rules.cancelBeforeHours,
+      refundPercentage: config.cancellation_rules.refundPercent,
+      reschedulingPolicy: config.rescheduling_policy.type === 'always'
+        ? 'allowed' as const
+        : config.rescheduling_policy.type === 'not_allowed'
+          ? 'notAllowed' as const
+          : 'timeLimit' as const,
+      reschedulingTimeLimit: config.rescheduling_policy.rescheduleBeforeHours || 4,
+    };
+
+    // Transform business hours (structure is the same, just need to ensure camelCase)
+    const businessHours = config.business_hours.map(h => ({
+      dayOfWeek: h.dayOfWeek,
+      isOpen: h.isOpen,
+      startTime: h.startTime,
+      endTime: h.endTime,
+    }));
+
+    return {
+      success: true,
+      data: {
+        businessHours,
+        bookingRules: {
+          earliestBookingValue,
+          earliestBookingUnit,
+          latestBookingValue,
+          latestBookingUnit,
+        },
+        cancellationRules,
+      },
+    };
+  } catch (error) {
+    console.error('[availability-settings.loadAvailabilitySettingsAction] error:', error);
+    return { success: false, error: 'Failed to load availability settings' };
+  }
+}
+
+/**
+ * Load hotel availability settings action
+ * Converts storage format to form format for hotel availability
+ */
+export async function loadHotelAvailabilityAction() {
+  try {
+    const org = await getOrganization();
+    if (!org) {
+      return { success: true, data: null };
+    }
+
+    const settings = await getAvailabilitySettings(org.id);
+
+    if (!settings || !settings.config.hotel_settings) {
+      return { success: true, data: null };
+    }
+
+    const config = settings.config;
+    const hotelSettings = config.hotel_settings;
+
+    // Transform storage format to form format
+    return {
+      success: true,
+      data: {
+        checkInTime: hotelSettings.checkInTime,
+        checkOutTime: hotelSettings.checkOutTime,
+        bookingLimits: {
+          earliestBookingHours: config.booking_rules.earliestBookingHours,
+          latestBookingDays: Math.round(config.booking_rules.latestBookingHours / 24),
+        },
+        blackoutDates: hotelSettings.blackoutDates.map(bd => ({
+          dateFrom: bd.dateFrom,
+          dateTo: bd.dateTo || null,
+          notes: bd.notes,
+        })),
+        cancellationPolicy: {
+          refundType: config.cancellation_rules.refundType,
+          cancelBeforeHours: config.cancellation_rules.cancelBeforeHours,
+          refundPercent: config.cancellation_rules.refundPercent,
+        },
+        reschedulingPolicy: {
+          type: config.rescheduling_policy.type === 'always' ? 'always' as const : 'allowed_until' as const,
+          rescheduleBeforeHours: config.rescheduling_policy.rescheduleBeforeHours,
+        },
+      },
+    };
+  } catch (error) {
+    console.error('[availability-settings.loadHotelAvailabilityAction] error:', error);
+    return { success: false, error: 'Failed to load hotel availability' };
+  }
+}
+
+/**
  * Save hotel availability settings action
  * Used by HotelAvailabilityForm
  */

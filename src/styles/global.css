@@ -144,3 +144,36 @@
   display: none !important;
   visibility: hidden !important;
 }
+
+/* Fix for native date picker not showing in drawers/modals */
+/* Native date pickers are rendered by the browser and should work, but sometimes need help */
+input[type="date"] {
+  position: relative;
+}
+
+/* Ensure date picker calendar popup can appear above drawer content */
+/* The native picker is rendered in a separate layer, but we ensure the input is clickable */
+[data-vaul-drawer] input[type="date"],
+[data-vaul-drawer-wrapper] input[type="date"],
+[role="dialog"] input[type="date"] {
+  position: relative;
+}
+
+/* Make the calendar picker indicator clickable and visible */
+input[type="date"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 1;
+  width: 20px;
+  height: 20px;
+}
+
+/* For Firefox */
+input[type="date"]::-moz-calendar-picker-indicator {
+  cursor: pointer;
+}
+
+/* Ensure date inputs are not blocked by pointer-events */
+input[type="date"]:focus {
+  z-index: 1000;
+  position: relative;
+}
