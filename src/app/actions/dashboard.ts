@@ -1,8 +1,10 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { and, desc, eq, gte, lt, gt, sql, inArray, notInArray, ne, or } from 'drizzle-orm';
+import { format } from 'date-fns';
+import { and, desc, eq, gt, gte, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 
+import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
 import { db } from '@/libs/DB';
 import {
   bookingsSchema,
@@ -13,11 +15,9 @@ import {
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
-import { getOrganization } from '@/utils/organization';
-import { upsertCustomer, searchCustomers, type SearchCustomersResult } from '@/services/customers';
-import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
-import { format } from 'date-fns';
+import { searchCustomers, type SearchCustomersResult, upsertCustomer } from '@/services/customers';
 import { toNamecase } from '@/utils/namecase';
+import { getOrganization } from '@/utils/organization';
 
 // Re-export for use in components
 export type { SearchCustomersResult } from '@/services/customers';
@@ -26,7 +26,7 @@ const COMPLETED_STATUS = 'completed';
 const UPCOMING_STATUSES = ['pending', 'confirmed', 'checked_in'];
 const DASHBOARD_BOOKING_TYPES: ('service' | 'room')[] = ['service', 'room'];
 
-interface DashboardBooking {
+type DashboardBooking = {
   id: number;
   bookingType: 'service' | 'room';
   appointmentDate: Date;
@@ -68,9 +68,9 @@ interface DashboardBooking {
     id: number | null;
     name: string | null;
   };
-}
+};
 
-interface DashboardStats {
+type DashboardStats = {
   todayRevenue: number;
   revenueChange: number;
   activeStaffCount: number;
@@ -82,9 +82,9 @@ interface DashboardStats {
   cancellationsCount: number;
   noShowCount: number;
   cancelledCount: number;
-}
+};
 
-interface DashboardCancellation {
+type DashboardCancellation = {
   id: number;
   bookingType: string;
   cancellationType: string;
@@ -92,26 +92,26 @@ interface DashboardCancellation {
   cancelledAt: Date;
   notes: string | null;
   appointment: DashboardBooking;
-}
+};
 
-interface DashboardOrganizationSummary {
+type DashboardOrganizationSummary = {
   id: number;
   name: string | null;
   businessCategory: string | null;
   businessType: string | null;
   country: string | null;
-}
+};
 
-interface DashboardData {
+type DashboardData = {
   stats: DashboardStats;
   completedAppointments: DashboardBooking[];
   upcomingAppointments: DashboardBooking[];
   outstandingBalances: DashboardBooking[];
   cancellations: DashboardCancellation[];
   organization: DashboardOrganizationSummary | null;
-}
+};
 
-interface PaymentStats {
+type PaymentStats = {
   todayRevenue: number;
   todayChange: number;
   last7DaysRevenue: number;
@@ -131,9 +131,9 @@ interface PaymentStats {
     weekly: number[];
     monthly: number[];
   };
-}
+};
 
-interface ReportTransaction {
+type ReportTransaction = {
   id: number;
   date: string;
   service: string;
@@ -145,16 +145,16 @@ interface ReportTransaction {
   customerEmail?: string | null;
   customerPhone?: string | null;
   bookingReference?: string | null;
-}
+};
 
-interface ReportsData {
+type ReportsData = {
   transactions: ReportTransaction[];
   summary: {
     totalRevenue: number;
     appointments: number;
     refunds: number;
   };
-}
+};
 
 export async function getDashboardData() {
   try {
@@ -214,10 +214,10 @@ export async function getDashboardData() {
       .orderBy(bookingsSchema.startsAt);
 
     const futureAppointments = futureBookingRows.map(toDashboardBooking);
-    
+
     // Combine today's and future appointments, removing duplicates by booking ID
     const allAppointmentsMap = new Map<number, DashboardBooking>();
-    [...todayAppointments, ...futureAppointments].forEach(booking => {
+    [...todayAppointments, ...futureAppointments].forEach((booking) => {
       allAppointmentsMap.set(booking.id, booking);
     });
     const allAppointments = Array.from(allAppointmentsMap.values());
@@ -518,7 +518,7 @@ export async function checkInBooking(bookingId: number, payload: CheckInPayload)
     const safeChildren = Number.isFinite(payload.children) ? Math.max(0, Math.trunc(payload.children)) : 0;
     const cleanedNotes = payload.guestNotes?.trim() || null;
     const meta = (booking.meta ?? {}) as Record<string, unknown>;
-    
+
     // Build checkIn meta with additional guests
     const checkInData: Record<string, unknown> = {
       adults: safeAdults,
@@ -527,7 +527,7 @@ export async function checkInBooking(bookingId: number, payload: CheckInPayload)
       idVerified: payload.idVerified ?? null,
       timestamp: now.toISOString(),
     };
-    
+
     // Add additional guests if provided
     if (payload.additionalGuests && payload.additionalGuests.length > 0) {
       checkInData.additionalGuests = payload.additionalGuests.map(guest => ({
@@ -538,7 +538,7 @@ export async function checkInBooking(bookingId: number, payload: CheckInPayload)
         ...(guest.idNumber && { idNumber: guest.idNumber }),
       }));
     }
-    
+
     const nextMeta = {
       ...meta,
       checkIn: checkInData,
@@ -569,7 +569,7 @@ export async function checkInBooking(bookingId: number, payload: CheckInPayload)
           idNumber?: string;
           idNotes?: string;
         };
-        
+
         const updatedMeta: typeof existingMeta = {
           ...existingMeta,
           ...(payload.primaryGuestAddress && { address: payload.primaryGuestAddress.trim() }),
@@ -676,7 +676,7 @@ export async function undoCheckInBooking(bookingId: number) {
 
     const now = new Date();
     const meta = (booking.meta ?? {}) as Record<string, unknown>;
-    
+
     // Build check_in_log entry
     const checkInLog = (meta.check_in_log as Array<Record<string, unknown>>) || [];
     const undoEntry: Record<string, unknown> = {
@@ -684,15 +684,17 @@ export async function undoCheckInBooking(bookingId: number) {
       reversed_at: now.toISOString(),
       clerk_user_id: userId,
     };
-    
+
     // Mark check_in as reversed (preserve original data for audit)
     const checkInData = meta.checkIn as Record<string, unknown> | undefined;
-    const updatedCheckIn = checkInData ? {
-      ...checkInData,
-      reversed: true,
-      reversed_at: now.toISOString(),
-    } : undefined;
-    
+    const updatedCheckIn = checkInData
+      ? {
+          ...checkInData,
+          reversed: true,
+          reversed_at: now.toISOString(),
+        }
+      : undefined;
+
     const nextMeta = {
       ...meta,
       ...(updatedCheckIn && { checkIn: updatedCheckIn }),
@@ -899,7 +901,7 @@ export async function addCheckOutCharge(bookingId: number, charge: {
     const now = new Date();
     const currentTotal = parseNumeric(booking.totalAmount);
     const currentPaid = parseNumeric(booking.paidAmount);
-    
+
     // Calculate new total (add charge, subtract discount)
     const adjustment = charge.type === 'charge' ? chargeAmount : -chargeAmount;
     const newTotal = Math.max(0, currentTotal + adjustment);
@@ -908,7 +910,7 @@ export async function addCheckOutCharge(bookingId: number, charge: {
     // Store charge in meta.checkout_adjustments
     const meta = (booking.meta ?? {}) as Record<string, unknown>;
     const adjustments = Array.isArray(meta.checkout_adjustments) ? meta.checkout_adjustments as Array<Record<string, unknown>> : [];
-    
+
     const newAdjustment = {
       id: Date.now().toString(),
       type: charge.type,
@@ -917,7 +919,7 @@ export async function addCheckOutCharge(bookingId: number, charge: {
       ...(charge.reason && { reason: charge.reason.trim() }),
       addedAt: now.toISOString(),
     };
-    
+
     const nextMeta = {
       ...meta,
       checkout_adjustments: [...adjustments, newAdjustment],
@@ -995,7 +997,7 @@ export async function removeCheckOutCharge(bookingId: number, adjustmentId: stri
 
     const meta = (booking.meta ?? {}) as Record<string, unknown>;
     const adjustments = Array.isArray(meta.checkout_adjustments) ? meta.checkout_adjustments as Array<Record<string, unknown>> : [];
-    
+
     const adjustmentToRemove = adjustments.find((adj: any) => adj.id === adjustmentId);
     if (!adjustmentToRemove) {
       return { success: false, error: 'Adjustment not found' };
@@ -1003,16 +1005,16 @@ export async function removeCheckOutCharge(bookingId: number, adjustmentId: stri
 
     // Remove the adjustment and recalculate totals
     const filteredAdjustments = adjustments.filter((adj: any) => adj.id !== adjustmentId);
-    
+
     // Recalculate total from base amount + remaining adjustments
     const currentPaid = parseNumeric(booking.paidAmount);
-    
+
     // Get base total (original total before any adjustments)
     const baseTotal = parseNumeric(booking.totalAmount);
     const adjustmentAmount = Number.isFinite(adjustmentToRemove.amount) ? Number(adjustmentToRemove.amount) : 0;
     const adjustmentValue = adjustmentToRemove.type === 'charge' ? -adjustmentAmount : adjustmentAmount;
     const newBaseTotal = baseTotal - adjustmentValue;
-    
+
     // Recalculate with remaining adjustments
     let newTotal = newBaseTotal;
     for (const adj of filteredAdjustments) {
@@ -1219,7 +1221,7 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
     const damageDescription = payload.damageDescription?.trim() || null;
     const finalNotes = payload.finalNotes?.trim() || null;
 
-    let adjustedTotal = originalTotal + damageFees;
+    const adjustedTotal = originalTotal + damageFees;
     let adjustedPaid = originalPaid;
     let adjustedBalance = Math.max(0, originalBalance + damageFees);
 
@@ -1254,8 +1256,8 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
     // Derive a concrete checkout date so dashboards can reliably show when the guest departed.
     // For room bookings, we treat the checkout date as "now" by default, even if the original
     // reservation had a different planned end date or none at all.
-    const checkoutEndsAt =
-      booking.bookingType === 'room'
+    const checkoutEndsAt
+      = booking.bookingType === 'room'
         ? now
         : (booking.endsAt as Date | null | undefined) ?? now;
 
@@ -1510,8 +1512,8 @@ export async function getPaymentStatistics() {
       .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
       .where(
         and(
-        eq(bookingsSchema.organizationId, organization.id),
-        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
           // Include payments from completed, checked_in, and upcoming bookings
           inArray(bookingsSchema.status, ['completed', 'checked_in', 'pending', 'confirmed']),
           // Only count bookings that have received at least one payment
@@ -1540,12 +1542,12 @@ export async function getPaymentStatistics() {
       .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
       .where(
         and(
-        eq(paymentsSchema.organizationId, organization.id),
-        eq(bookingsSchema.organizationId, organization.id),
-        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(paymentsSchema.organizationId, organization.id),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
           // Include payments from completed, checked_in, and upcoming bookings
           inArray(bookingsSchema.status, ['completed', 'checked_in', 'pending', 'confirmed']),
-        inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
           // Only count successful payments
           eq(paymentsSchema.status, 'succeeded'),
           // Filter by today's date based on payment date
@@ -1556,7 +1558,7 @@ export async function getPaymentStatistics() {
       .groupBy(paymentsSchema.paymentMethod);
 
     const totalRevenueByMethod = revenueByMethodRows.reduce((sum, row) => sum + parseNumeric(row.total ?? '0'), 0);
-    const revenueByMethod = revenueByMethodRows.map(row => {
+    const revenueByMethod = revenueByMethodRows.map((row) => {
       const amount = parseNumeric(row.total ?? 0);
       return {
         method: mapPaymentMethod(row.paymentMethod),
@@ -1571,8 +1573,8 @@ export async function getPaymentStatistics() {
       const dayEnd = addDays(dayStart, 1);
       const total = await sumPaidAmount(
         and(
-        eq(bookingsSchema.organizationId, organization.id),
-        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
           eq(bookingsSchema.status, COMPLETED_STATUS),
           gte(bookingsSchema.startsAt, dayStart),
           lt(bookingsSchema.startsAt, dayEnd),
@@ -1587,8 +1589,8 @@ export async function getPaymentStatistics() {
       const weekStart = addDays(weekEnd, -7);
       const total = await sumPaidAmount(
         and(
-        eq(bookingsSchema.organizationId, organization.id),
-        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
           eq(bookingsSchema.status, COMPLETED_STATUS),
           gte(bookingsSchema.startsAt, weekStart),
           lt(bookingsSchema.startsAt, weekEnd),
@@ -1603,8 +1605,8 @@ export async function getPaymentStatistics() {
       const nextMonth = new Date(today.getFullYear(), today.getMonth() - i + 1, 1);
       const total = await sumPaidAmount(
         and(
-        eq(bookingsSchema.organizationId, organization.id),
-        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
           eq(bookingsSchema.status, COMPLETED_STATUS),
           gte(bookingsSchema.startsAt, monthStart),
           lt(bookingsSchema.startsAt, nextMonth),
@@ -1618,9 +1620,9 @@ export async function getPaymentStatistics() {
       data: {
         todayRevenue: todayRevenueAmount,
         todayChange,
-        last7DaysRevenue: last7DaysRevenue,
+        last7DaysRevenue,
         last7DaysChange,
-        thisMonthRevenue: thisMonthRevenue,
+        thisMonthRevenue,
         thisMonthChange,
         pendingPayments,
         pendingPaymentsCount,
@@ -1758,15 +1760,15 @@ export async function getReportsData(
     for (const cancellation of cancellationRows) {
       const [paymentMethodRow] = await db
         .select({ paymentMethod: paymentsSchema.paymentMethod })
-          .from(paymentsSchema)
-          .where(
-            and(
+        .from(paymentsSchema)
+        .where(
+          and(
             eq(paymentsSchema.bookingId, cancellation.bookingId),
             inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-            ),
-          )
-          .orderBy(desc(paymentsSchema.paymentDate))
-          .limit(1);
+          ),
+        )
+        .orderBy(desc(paymentsSchema.paymentDate))
+        .limit(1);
 
       const cancelledDate = cancellation.cancelledAt instanceof Date
         ? cancellation.cancelledAt
@@ -1880,13 +1882,13 @@ export async function getReportsData(
   }
 }
 
-export interface UtilizationPoint {
-  date: string;        // ISO date, e.g. "2025-11-17"
-  label: string;       // Short label for X-axis, e.g. "Nov 17"
-  occupied: number;    // Number of occupied rooms on that day
-  total: number;       // Total rooms in the property
+export type UtilizationPoint = {
+  date: string; // ISO date, e.g. "2025-11-17"
+  label: string; // Short label for X-axis, e.g. "Nov 17"
+  occupied: number; // Number of occupied rooms on that day
+  total: number; // Total rooms in the property
   utilization: number; // Occupancy rate (0.0–1.0)
-}
+};
 
 export async function get7DayUtilization() {
   try {
@@ -1967,7 +1969,7 @@ export async function get7DayUtilization() {
       const dateEnd = addDays(dateStart, 1);
 
       // Count rooms occupied on this day
-      const occupied = roomBookings.filter(booking => {
+      const occupied = roomBookings.filter((booking) => {
         const bookingStart = booking.startsAt;
         const bookingEnd = booking.endsAt || booking.startsAt; // If no end date, assume same day
 
@@ -2268,12 +2270,12 @@ function defaultPaymentStats(): PaymentStats {
 
 function defaultReportsData(): ReportsData {
   return {
-        transactions: [],
-        summary: {
-          totalRevenue: 0,
-          appointments: 0,
-          refunds: 0,
-        },
+    transactions: [],
+    summary: {
+      totalRevenue: 0,
+      appointments: 0,
+      refunds: 0,
+    },
   };
 }
 
@@ -2326,7 +2328,7 @@ function fallbackDashboardBooking(): DashboardBooking {
  * Generate a sequential booking code for an organization.
  * This function is transactional and ensures thread-safe sequential numbering.
  * Format: {ORG_PREFIX}-{SEQUENCE_PADDED} (e.g., POP-000001)
- * 
+ *
  * @param organizationId - The organization ID
  * @returns The generated booking code
  */
@@ -2339,7 +2341,7 @@ async function generateBookingCode(organizationId: number): Promise<string> {
       sql`SELECT booking_code_prefix, next_booking_number 
           FROM organizations 
           WHERE id = ${organizationId} 
-          FOR UPDATE`
+          FOR UPDATE`,
     );
 
     // Drizzle execute returns rows array
@@ -2352,10 +2354,10 @@ async function generateBookingCode(organizationId: number): Promise<string> {
 
     // Determine prefix: use booking_code_prefix or fallback to ORG{id}
     const prefix = org.booking_code_prefix || `ORG${organizationId}`;
-    
+
     // Get current sequence number
     const sequence = org.next_booking_number || 1;
-    
+
     // Generate code: PREFIX-000001 format (6 digits padded)
     const paddedSequence = String(sequence).padStart(6, '0');
     const bookingCode = `${prefix}-${paddedSequence}`;
@@ -2511,7 +2513,7 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
           }
           // If trimmed but not E.164, keep existing phone (frontend should send E.164)
         }
-        
+
         // Update the existing customer record linked to this booking
         await db
           .update(customersSchema)
@@ -2584,7 +2586,7 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
     // Only update if the value is a non-empty string (preserve existing if empty/undefined)
     const hasCheckIn = payload.checkIn && payload.checkIn.trim() !== '';
     const hasCheckOut = payload.checkOut && payload.checkOut.trim() !== '';
-    
+
     if (hasCheckIn || hasCheckOut) {
       let startsAt = booking.startsAt instanceof Date ? booking.startsAt : new Date(booking.startsAt ?? Date.now());
       let endsAt = booking.endsAt instanceof Date ? booking.endsAt : new Date(booking.endsAt ?? Date.now());
@@ -2594,7 +2596,7 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
         startsAt.setHours(14, 0, 0, 0); // Default check-in time
         updates.startsAt = startsAt;
       }
-      
+
       if (hasCheckOut) {
         endsAt = new Date(payload.checkOut!);
         endsAt.setHours(11, 0, 0, 0); // Default check-out time
@@ -2681,20 +2683,20 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
     if (booking.bookingType === 'room' && (updates.roomId !== undefined || updates.startsAt !== undefined || updates.endsAt !== undefined)) {
       const currentRoomId = typeof booking.catalogItemId === 'number' ? booking.catalogItemId : null;
       const finalRoomId = updates.roomId !== undefined ? (typeof updates.roomId === 'number' ? updates.roomId : currentRoomId) : currentRoomId;
-      
+
       const currentStartsAt = booking.startsAt instanceof Date ? booking.startsAt : new Date(booking.startsAt);
       const currentEndsAt = booking.endsAt instanceof Date ? booking.endsAt : new Date(booking.endsAt);
-      const finalStartsAt = updates.startsAt !== undefined 
+      const finalStartsAt = updates.startsAt !== undefined
         ? (updates.startsAt instanceof Date ? updates.startsAt : (typeof updates.startsAt === 'string' || typeof updates.startsAt === 'number' ? new Date(updates.startsAt) : currentStartsAt))
         : currentStartsAt;
-      const finalEndsAt = updates.endsAt !== undefined 
+      const finalEndsAt = updates.endsAt !== undefined
         ? (updates.endsAt instanceof Date ? updates.endsAt : (typeof updates.endsAt === 'string' || typeof updates.endsAt === 'number' ? new Date(updates.endsAt) : currentEndsAt))
         : currentEndsAt;
 
       // Only check for conflicts if values are actually changing
       const roomChanged = updates.roomId !== undefined && updates.roomId !== currentRoomId;
-      const datesChanged = (updates.startsAt !== undefined && finalStartsAt.getTime() !== currentStartsAt.getTime()) || 
-                          (updates.endsAt !== undefined && finalEndsAt.getTime() !== currentEndsAt.getTime());
+      const datesChanged = (updates.startsAt !== undefined && finalStartsAt.getTime() !== currentStartsAt.getTime())
+        || (updates.endsAt !== undefined && finalEndsAt.getTime() !== currentEndsAt.getTime());
 
       if (finalRoomId && Number.isFinite(finalRoomId) && (roomChanged || datesChanged)) {
         // Check for overlapping bookings with the same room, excluding the current booking
@@ -2967,8 +2969,8 @@ export async function createManualBooking(payload: ManualBookingPayload) {
 
       // Get inventory count from config (default to 1 if not set)
       const config = (roomType.config ?? {}) as Record<string, unknown>;
-      const inventoryCount = typeof config.inventoryCount === 'number' 
-        ? Math.max(1, config.inventoryCount) 
+      const inventoryCount = typeof config.inventoryCount === 'number'
+        ? Math.max(1, config.inventoryCount)
         : 1;
 
       // Count all active bookings for this room type with overlapping dates
@@ -2980,7 +2982,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
       const roomIdConditions = inventoryCount === 1
         ? eq(bookingsSchema.roomId, catalogItemId)
         : sql`(${bookingsSchema.roomId} = ${catalogItemId} OR (${bookingsSchema.roomId} >= ${roomIdBase} AND ${bookingsSchema.roomId} < ${roomIdBase + inventoryCount}))`;
-      
+
       const conflictingBookings = await db
         .select({
           id: bookingsSchema.id,
@@ -3037,18 +3039,18 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         if (!conflict) {
           return { success: false, error: 'Room type is fully booked for these dates. Please choose different dates.' };
         }
-        
-        const conflictStart = conflict.startsAt instanceof Date 
-          ? conflict.startsAt.toLocaleDateString() 
+
+        const conflictStart = conflict.startsAt instanceof Date
+          ? conflict.startsAt.toLocaleDateString()
           : new Date(conflict.startsAt).toLocaleDateString();
-        const conflictEnd = conflict.endsAt instanceof Date 
-          ? conflict.endsAt.toLocaleDateString() 
+        const conflictEnd = conflict.endsAt instanceof Date
+          ? conflict.endsAt.toLocaleDateString()
           : new Date(conflict.endsAt).toLocaleDateString();
-        
+
         if (inventoryCount === 1) {
           // Single room - show conflict without referencing specific guest
-        return {
-          success: false,
+          return {
+            success: false,
             error: `This room type is already booked from ${conflictStart} to ${conflictEnd}. Please choose different dates.`,
           };
         } else {
@@ -3060,7 +3062,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         }
       }
       // If bookingsCount < inventoryCount, there's availability - allow the booking
-      
+
       // For room bookings with inventory > 1, we need to find an available room_id
       // Since the system tracks inventory by room type, we'll use a strategy where:
       // - If inventory = 1: use catalogItemId as room_id
@@ -3070,51 +3072,51 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         // Single room: use catalogItemId as room_id
         selectedRoomId = catalogItemId;
       } else {
-          // Multiple rooms: find an available room_id
-          // Check which room_ids (from 0 to inventoryCount-1) are available
-          const roomIdBase = catalogItemId * 1000; // Base for this room type
-          
-          // Get all booked room_ids for this room type and date range
-          const bookedRoomIds = await db
-            .select({ roomId: bookingsSchema.roomId })
-            .from(bookingsSchema)
-            .where(
+        // Multiple rooms: find an available room_id
+        // Check which room_ids (from 0 to inventoryCount-1) are available
+        const roomIdBase = catalogItemId * 1000; // Base for this room type
+
+        // Get all booked room_ids for this room type and date range
+        const bookedRoomIds = await db
+          .select({ roomId: bookingsSchema.roomId })
+          .from(bookingsSchema)
+          .where(
+            and(
+              eq(bookingsSchema.organizationId, organization.id),
+              eq(bookingsSchema.bookingType, 'room'),
+              // Check for overlapping time ranges
               and(
-                eq(bookingsSchema.organizationId, organization.id),
-                eq(bookingsSchema.bookingType, 'room'),
-                // Check for overlapping time ranges
-                and(
-                  lt(bookingsSchema.startsAt, endsAt),
-                  gt(bookingsSchema.endsAt, startsAt),
-                ),
-                // Only check active bookings
-                notInArray(bookingsSchema.status, ['cancelled', 'completed', 'no-show']),
-                // Room IDs for this room type are in the range [roomIdBase, roomIdBase + inventoryCount)
-                and(
-                  gte(bookingsSchema.roomId, roomIdBase),
-                  lt(bookingsSchema.roomId, roomIdBase + inventoryCount),
-                ),
+                lt(bookingsSchema.startsAt, endsAt),
+                gt(bookingsSchema.endsAt, startsAt),
               ),
-            )
-            .then(results => new Set(results.map(r => r.roomId).filter((id): id is number => id !== null)));
-          
-          // Find the first available room_id
-          for (let i = 0; i < inventoryCount; i++) {
-            const candidateRoomId = roomIdBase + i;
-            if (!bookedRoomIds.has(candidateRoomId)) {
-              selectedRoomId = candidateRoomId;
-              break;
-            }
-          }
-          
-          // If all rooms are booked (shouldn't happen due to earlier check, but safety)
-          if (selectedRoomId === null) {
-            return {
-              success: false,
-              error: 'All rooms of this type are booked for these dates. Please choose different dates.',
-            };
+              // Only check active bookings
+              notInArray(bookingsSchema.status, ['cancelled', 'completed', 'no-show']),
+              // Room IDs for this room type are in the range [roomIdBase, roomIdBase + inventoryCount)
+              and(
+                gte(bookingsSchema.roomId, roomIdBase),
+                lt(bookingsSchema.roomId, roomIdBase + inventoryCount),
+              ),
+            ),
+          )
+          .then(results => new Set(results.map(r => r.roomId).filter((id): id is number => id !== null)));
+
+        // Find the first available room_id
+        for (let i = 0; i < inventoryCount; i++) {
+          const candidateRoomId = roomIdBase + i;
+          if (!bookedRoomIds.has(candidateRoomId)) {
+            selectedRoomId = candidateRoomId;
+            break;
           }
         }
+
+        // If all rooms are booked (shouldn't happen due to earlier check, but safety)
+        if (selectedRoomId === null) {
+          return {
+            success: false,
+            error: 'All rooms of this type are booked for these dates. Please choose different dates.',
+          };
+        }
+      }
     }
 
     // 7. Create booking
@@ -3210,135 +3212,135 @@ export async function getBookingPayments(bookingId: number) {
       return { success: false, error: 'Booking not found' };
     }
 
-      // Fetch all payments for this booking, ordered by date (oldest first, chronological)
-      const payments = await db
-        .select({
-          id: paymentsSchema.id,
-          amount: paymentsSchema.amount,
-          amountMinor: paymentsSchema.amountMinor,
-          currency: paymentsSchema.currency,
-          paymentMethod: paymentsSchema.paymentMethod,
-          paymentDate: paymentsSchema.paymentDate,
-          reference: paymentsSchema.reference,
-          status: paymentsSchema.status,
-          raw: paymentsSchema.raw,
-          notes: paymentsSchema.notes,
-          createdAt: paymentsSchema.createdAt,
-          createdBy: paymentsSchema.createdBy,
-          updatedBy: paymentsSchema.updatedBy,
-          bookingId: paymentsSchema.bookingId, // Include bookingId for debugging
-          stripePaymentIntentId: paymentsSchema.stripePaymentIntentId, // Include to check for duplicates
-        })
-        .from(paymentsSchema)
-        .where(
-          and(
-            eq(paymentsSchema.organizationId, organization.id),
-            eq(paymentsSchema.bookingId, bookingId),
-          ),
-        )
-        .orderBy(paymentsSchema.paymentDate);
-      
-      // Debug: Log payment details to diagnose why payments appear for wrong bookings
-      if (payments.length > 0) {
-        console.log('[getBookingPayments] Payment query result:', {
-          requestedBookingId: bookingId,
-          paymentCount: payments.length,
-          payments: payments.map(p => ({
-            id: p.id,
-            amount: p.amount,
-            bookingId: p.bookingId,
-            paymentMethod: p.paymentMethod,
-            source: (p.raw as any)?.source,
-            stripeIntentId: (p.raw as any)?.id,
-            stripePaymentIntentId: (p as any).stripePaymentIntentId,
-          })),
-        });
-        
-        // Check if any of these payments have the same Stripe payment intent but different bookingIds
-        for (const payment of payments) {
-          const stripeIntentId = payment.stripePaymentIntentId || (payment.raw as any)?.id;
-          if (stripeIntentId) {
-            const duplicatePayments = await db
+    // Fetch all payments for this booking, ordered by date (oldest first, chronological)
+    const payments = await db
+      .select({
+        id: paymentsSchema.id,
+        amount: paymentsSchema.amount,
+        amountMinor: paymentsSchema.amountMinor,
+        currency: paymentsSchema.currency,
+        paymentMethod: paymentsSchema.paymentMethod,
+        paymentDate: paymentsSchema.paymentDate,
+        reference: paymentsSchema.reference,
+        status: paymentsSchema.status,
+        raw: paymentsSchema.raw,
+        notes: paymentsSchema.notes,
+        createdAt: paymentsSchema.createdAt,
+        createdBy: paymentsSchema.createdBy,
+        updatedBy: paymentsSchema.updatedBy,
+        bookingId: paymentsSchema.bookingId, // Include bookingId for debugging
+        stripePaymentIntentId: paymentsSchema.stripePaymentIntentId, // Include to check for duplicates
+      })
+      .from(paymentsSchema)
+      .where(
+        and(
+          eq(paymentsSchema.organizationId, organization.id),
+          eq(paymentsSchema.bookingId, bookingId),
+        ),
+      )
+      .orderBy(paymentsSchema.paymentDate);
+
+    // Debug: Log payment details to diagnose why payments appear for wrong bookings
+    if (payments.length > 0) {
+      console.log('[getBookingPayments] Payment query result:', {
+        requestedBookingId: bookingId,
+        paymentCount: payments.length,
+        payments: payments.map(p => ({
+          id: p.id,
+          amount: p.amount,
+          bookingId: p.bookingId,
+          paymentMethod: p.paymentMethod,
+          source: (p.raw as any)?.source,
+          stripeIntentId: (p.raw as any)?.id,
+          stripePaymentIntentId: (p as any).stripePaymentIntentId,
+        })),
+      });
+
+      // Check if any of these payments have the same Stripe payment intent but different bookingIds
+      for (const payment of payments) {
+        const stripeIntentId = payment.stripePaymentIntentId || (payment.raw as any)?.id;
+        if (stripeIntentId) {
+          const duplicatePayments = await db
+            .select({
+              id: paymentsSchema.id,
+              bookingId: paymentsSchema.bookingId,
+              amount: paymentsSchema.amount,
+              paymentMethod: paymentsSchema.paymentMethod,
+            })
+            .from(paymentsSchema)
+            .where(
+              and(
+                eq(paymentsSchema.organizationId, organization.id),
+                eq(paymentsSchema.stripePaymentIntentId, stripeIntentId),
+              ),
+            );
+
+          console.log('[getBookingPayments] Checking for duplicate Stripe payments:', {
+            stripeIntentId,
+            foundPayments: duplicatePayments.length,
+            payments: duplicatePayments.map(p => ({
+              paymentId: p.id,
+              bookingId: p.bookingId,
+              amount: p.amount,
+              paymentMethod: p.paymentMethod,
+            })),
+          });
+
+          // Also check for multiple payments with same amount and method (could be duplicates without same intent ID)
+          if (duplicatePayments.length === 1) {
+            const similarPayments = await db
               .select({
                 id: paymentsSchema.id,
                 bookingId: paymentsSchema.bookingId,
                 amount: paymentsSchema.amount,
                 paymentMethod: paymentsSchema.paymentMethod,
+                stripePaymentIntentId: paymentsSchema.stripePaymentIntentId,
               })
               .from(paymentsSchema)
               .where(
                 and(
                   eq(paymentsSchema.organizationId, organization.id),
-                  eq(paymentsSchema.stripePaymentIntentId, stripeIntentId),
+                  eq(paymentsSchema.amount, payment.amount),
+                  eq(paymentsSchema.paymentMethod, 'stripe'),
                 ),
               );
-            
-            console.log('[getBookingPayments] Checking for duplicate Stripe payments:', {
-              stripeIntentId,
-              foundPayments: duplicatePayments.length,
-              payments: duplicatePayments.map(p => ({
-                paymentId: p.id,
-                bookingId: p.bookingId,
-                amount: p.amount,
-                paymentMethod: p.paymentMethod,
-              })),
-            });
-            
-            // Also check for multiple payments with same amount and method (could be duplicates without same intent ID)
-            if (duplicatePayments.length === 1) {
-              const similarPayments = await db
-                .select({
-                  id: paymentsSchema.id,
-                  bookingId: paymentsSchema.bookingId,
-                  amount: paymentsSchema.amount,
-                  paymentMethod: paymentsSchema.paymentMethod,
-                  stripePaymentIntentId: paymentsSchema.stripePaymentIntentId,
-                })
-                .from(paymentsSchema)
-                .where(
-                  and(
-                    eq(paymentsSchema.organizationId, organization.id),
-                    eq(paymentsSchema.amount, payment.amount),
-                    eq(paymentsSchema.paymentMethod, 'stripe'),
-                  ),
-                );
-              
-              if (similarPayments.length > 1) {
-                console.warn('[getBookingPayments] Found multiple $300 Stripe payments for different bookings:', {
-                  amount: payment.amount,
-                  similarPayments: similarPayments.map(p => ({
-                    paymentId: p.id,
-                    bookingId: p.bookingId,
-                    stripePaymentIntentId: p.stripePaymentIntentId,
-                  })),
-                });
-              }
-            }
-            
-            if (duplicatePayments.length > 1) {
-              console.error('[getBookingPayments] CRITICAL: Same Stripe payment intent found for multiple bookings!', {
-                stripeIntentId,
-                paymentId: payment.id,
-                requestedBookingId: bookingId,
-                allBookingsWithThisPayment: duplicatePayments.map(p => ({
+
+            if (similarPayments.length > 1) {
+              console.warn('[getBookingPayments] Found multiple $300 Stripe payments for different bookings:', {
+                amount: payment.amount,
+                similarPayments: similarPayments.map(p => ({
                   paymentId: p.id,
                   bookingId: p.bookingId,
-                  amount: p.amount,
+                  stripePaymentIntentId: p.stripePaymentIntentId,
                 })),
               });
             }
           }
-        }
-        
-        // Check for payments with wrong bookingId (should never happen with correct query)
-        const wrongBookings = payments.filter(p => p.bookingId !== bookingId);
-        if (wrongBookings.length > 0) {
-          console.error('[getBookingPayments] CRITICAL: Found payments with wrong bookingId!', {
-            requestedBookingId: bookingId,
-            wrongPayments: wrongBookings.map(p => ({ id: p.id, amount: p.amount, bookingId: p.bookingId })),
-          });
+
+          if (duplicatePayments.length > 1) {
+            console.error('[getBookingPayments] CRITICAL: Same Stripe payment intent found for multiple bookings!', {
+              stripeIntentId,
+              paymentId: payment.id,
+              requestedBookingId: bookingId,
+              allBookingsWithThisPayment: duplicatePayments.map(p => ({
+                paymentId: p.id,
+                bookingId: p.bookingId,
+                amount: p.amount,
+              })),
+            });
+          }
         }
       }
+
+      // Check for payments with wrong bookingId (should never happen with correct query)
+      const wrongBookings = payments.filter(p => p.bookingId !== bookingId);
+      if (wrongBookings.length > 0) {
+        console.error('[getBookingPayments] CRITICAL: Found payments with wrong bookingId!', {
+          requestedBookingId: bookingId,
+          wrongPayments: wrongBookings.map(p => ({ id: p.id, amount: p.amount, bookingId: p.bookingId })),
+        });
+      }
+    }
 
     // Parse amounts and format for frontend
     const formattedPayments = payments.map(payment => ({
@@ -3522,10 +3524,10 @@ export async function reversePayment(bookingId: number, paymentId: number) {
   }
 }
 
-export interface SearchCustomersActionInput {
+export type SearchCustomersActionInput = {
   query: string;
   limit?: number;
-}
+};
 
 export async function searchCustomersAction(
   input: SearchCustomersActionInput,
