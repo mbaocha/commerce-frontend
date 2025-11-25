@@ -3,6 +3,7 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   date,
   index,
   integer,
@@ -31,6 +32,21 @@ import {
 
 // Need a database for production? Check out https://www.prisma.io/?via=saasboilerplatesrc
 // Tested and compatible with Next.js Boilerplate
+
+// Custom vector type for pgvector (768 dimensions for gte-base embeddings)
+const vector = customType<{ data: number[] | null; driverData: string | null }>({
+  dataType: () => 'vector(768)',
+  toDriver: (value: number[] | null) => {
+    if (!value) return null;
+    return `[${value.join(',')}]`;
+  },
+  fromDriver: (value: string | null) => {
+    if (!value) return null;
+    // Parse '[0.1,0.2,0.3]' to number[]
+    const cleaned = value.replace(/[\[\]]/g, '');
+    return cleaned.split(',').map(parseFloat);
+  },
+});
 
 // ============================================================================
 // DEPRECATED: organization table (singular) - NOT USED IN CODE
@@ -362,15 +378,21 @@ export const faqTemplatesSchema = pgTable('faq_templates', {
 });
 
 // FAQ Answers - Each business's responses to templates + custom FAQs
+// question is always stored for all FAQs (both template-based and custom)
+// This makes faq_answers a complete, per-organization FAQ table ready for vector search
 export const faqAnswersSchema = pgTable('faq_answers', {
   id: serial('id').primaryKey(),
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   faqTemplateId: integer('faq_template_id').references(() => faqTemplatesSchema.id, { onDelete: 'set null' }),
-  question: text('question').notNull(), // Used for custom FAQs
+  question: text('question').notNull(), // Always stored for vector search compatibility
   answer: text('answer').notNull(),
   category: varchar('category', { length: 100 }),
   displayOrder: integer('display_order').default(0),
   isVisible: boolean('is_visible').default(true).notNull(),
+  embedding: vector('embedding'), // 384-dimensional embedding for vector search
+  answerVariants: jsonb('answer_variants').default('[]').notNull(), // WhatsApp-friendly variants
+  tone: varchar('tone', { length: 50 }), // Optional tone for answer variants
+  emojiLevel: varchar('emoji_level', { length: 20 }), // Optional emoji level for variants
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, (table) => {

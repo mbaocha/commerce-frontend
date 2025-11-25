@@ -36,6 +36,11 @@ export async function GET(_request: Request, context: RouteContext) {
       availability: details.availability,
     });
   } catch (err) {
+    console.error('[GET /api/internal/organizations/[id]/details] Error:', err);
+    if (err instanceof Error) {
+      console.error('Error message:', err.message);
+      console.error('Error stack:', err.stack);
+    }
     return errorResponse(err);
   }
 }

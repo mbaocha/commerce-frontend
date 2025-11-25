@@ -52,7 +52,14 @@ export async function POST(request: Request) {
       return fail('Only pending bookings can create payment intents.', 409);
     }
 
-    if (bookingExpired(bookingRecord.holdExpiresAt, bookingRecord.createdAt)) {
+    const isExpired = bookingExpired(bookingRecord.holdExpiresAt, bookingRecord.createdAt);
+    if (isExpired) {
+      console.log('[Payment Intent] Booking hold expired:', {
+        bookingId,
+        holdExpiresAt: bookingRecord.holdExpiresAt?.toISOString(),
+        createdAt: bookingRecord.createdAt?.toISOString(),
+        now: new Date().toISOString(),
+      });
       return fail('Booking hold has expired.', 409);
     }
 
@@ -275,6 +282,14 @@ function parseHoldExpiry(meta: Record<string, unknown>) {
     if (!Number.isNaN(parsed.getTime())) {
       return parsed;
     }
+  }
+  // Log if we can't parse it for debugging
+  if (raw !== undefined && raw !== null) {
+    console.log('[parseHoldExpiry] Could not parse hold_expires_at:', {
+      raw,
+      type: typeof raw,
+      metaKeys: Object.keys(meta),
+    });
   }
   return null;
 }

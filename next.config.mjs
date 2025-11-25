@@ -27,7 +27,7 @@ export default withSentryConfig(
       // Avoid double-invocation of effects and mounts in development
       // See: https://react.dev/reference/react/StrictMode#fixing-bugs-found-by-double-rendering-in-development
       reactStrictMode: process.env.NODE_ENV === 'production',
-      serverExternalPackages: ['@electric-sql/pglite'],
+      serverExternalPackages: ['@electric-sql/pglite', '@xenova/transformers'],
       experimental: {
         // Optimize compilation
         optimizePackageImports: ['lucide-react', '@radix-ui/react-icons'],

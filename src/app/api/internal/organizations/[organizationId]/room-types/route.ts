@@ -1,0 +1,43 @@
+import { error as errorResponse, fail, ok } from '@/libs/http/responses';
+import { getRoomTypes } from '@/services/roomTypes';
+
+type RouteContext = {
+  params: Promise<{
+    organizationId: string;
+  }>;
+};
+
+export async function GET(request: Request, context: RouteContext) {
+  try {
+    const params = await context.params;
+    const organizationIdRaw = params.organizationId;
+
+    if (!organizationIdRaw) {
+      return fail('organization_id is required.', 422);
+    }
+
+    const organizationId = Number(organizationIdRaw);
+    if (!Number.isInteger(organizationId) || organizationId <= 0) {
+      return fail('organization_id must be a positive integer.', 422);
+    }
+
+    const url = new URL(request.url);
+    const isActiveRaw = url.searchParams.get('is_active');
+    const category = url.searchParams.get('category') ?? undefined;
+
+    const isActive = isActiveRaw !== null ? isActiveRaw === 'true' : undefined;
+
+    const roomTypes = await getRoomTypes(organizationId, {
+      isActive,
+      category,
+    });
+
+    return ok({ room_types: roomTypes }, 200);
+  } catch (err) {
+    if (err instanceof Error) {
+      return fail(err.message, 422);
+    }
+    return errorResponse(err);
+  }
+}
+

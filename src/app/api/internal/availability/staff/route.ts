@@ -1,0 +1,30 @@
+import type { ZodError } from 'zod';
+
+import { error as errorResponse, fail, ok } from '@/libs/http/responses';
+import { validateStaffAvailabilityQuery } from '@/libs/validation/staff-availability';
+import { getStaffAvailability } from '@/services/staffAvailability';
+
+export async function GET(request: Request) {
+  try {
+    const url = new URL(request.url);
+    const rawParams = Object.fromEntries(url.searchParams.entries());
+
+    const parsed = validateStaffAvailabilityQuery(rawParams);
+
+    if (!parsed.success) {
+      const message = formatValidationMessage(parsed.error);
+      return fail(message, 422, parsed.error.flatten());
+    }
+
+    const result = await getStaffAvailability(parsed.data);
+
+    return ok(result, 200);
+  } catch (err) {
+    return errorResponse(err);
+  }
+}
+
+function formatValidationMessage(error: ZodError) {
+  return error.issues.map(issue => issue.message).join('; ') || 'Validation error';
+}
+
