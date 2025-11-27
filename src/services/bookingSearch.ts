@@ -76,10 +76,20 @@ export async function searchBookings(
     );
   } else {
     if (input.date_from) {
-      conditions.push(gte(bookingsSchema.startsAt, new Date(input.date_from)));
+      const dateFrom = new Date(input.date_from);
+      // If it's just a date (YYYY-MM-DD), set to start of day
+      if (input.date_from.match(/^\d{4}-\d{2}-\d{2}$/)) {
+        dateFrom.setHours(0, 0, 0, 0);
+      }
+      conditions.push(gte(bookingsSchema.startsAt, dateFrom));
     }
     if (input.date_to) {
-      conditions.push(lte(bookingsSchema.startsAt, new Date(input.date_to)));
+      const dateTo = new Date(input.date_to);
+      // If it's just a date (YYYY-MM-DD), set to end of day
+      if (input.date_to.match(/^\d{4}-\d{2}-\d{2}$/)) {
+        dateTo.setHours(23, 59, 59, 999);
+      }
+      conditions.push(lte(bookingsSchema.startsAt, dateTo));
     }
   }
 

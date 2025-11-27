@@ -240,6 +240,58 @@ This document lists all API endpoints exposed by the DialogCart application.
   - `offset` (number, optional, default: 0): Pagination offset
 - **Validation:** Either `customerId` (path param) OR `customer_phone`/`customer_email` (query param) must be provided
 
+#### `/api/internal/organizations/[organizationId]/bookings/search`
+- **Method:** `GET`
+- **Description:** Universal booking search endpoint - flexible search across all bookings with customer, date, and status filters
+- **Access:** Public (internal API)
+- **Query Params:**
+  - **Customer Filters** (at least one optional):
+    - `customer_id` (number, optional): Customer ID
+    - `customer_phone` (string, optional): Customer phone number
+    - `customer_email` (string, optional): Customer email
+  - **Date Filters** (optional):
+    - `date` (YYYY-MM-DD, optional): Single date - finds bookings that overlap with this date
+    - `date_from` (ISO datetime or YYYY-MM-DD, optional): Start date filter
+    - `date_to` (ISO datetime or YYYY-MM-DD, optional): End date filter
+  - **Status Filters** (optional):
+    - `status` (enum, optional): Single status (`upcoming`, `completed`, `cancelled`, `no-show`, `pending`, `confirmed`)
+    - `status_in` (string, optional): Comma-separated list of statuses (e.g., "upcoming,confirmed")
+    - `upcoming_only` (boolean, optional): Quick filter for upcoming bookings only
+  - **Other Filters** (optional):
+    - `booking_type` (enum, optional): Filter by type (`service`, `room`)
+    - `has_balance_due` (boolean, optional): Only bookings with outstanding balance
+  - **Pagination** (optional):
+    - `limit` (number, optional, default: 20, max: 100): Number of results per page
+    - `offset` (number, optional, default: 0): Pagination offset
+  - **Sorting** (optional):
+    - `sort_by` (enum, optional, default: `starts_at`): Sort field (`starts_at`, `created_at`, `booking_code`)
+    - `sort_order` (enum, optional, default: `desc`): Sort direction (`asc`, `desc`)
+- **Response:**
+  - `bookings`: Array of booking results with:
+    - `id`: Booking ID
+    - `booking_code`: Booking code
+    - `booking_type`: 'service' or 'room'
+    - `status`: Booking status
+    - `starts_at`, `ends_at`: Booking time range (ISO timestamps)
+    - `service_name` or `room_type_name`: Item name
+    - `staff_name`: Staff member name (for services)
+    - `total_amount`, `paid_amount`, `balance_due`: Payment amounts
+    - `currency`: Currency code
+    - `customer`: Customer details (id, name, phone, email)
+    - `created_at`: Booking creation timestamp
+  - `total`: Total number of matching bookings
+  - `has_more`: Boolean indicating if more results available
+  - `limit`, `offset`: Pagination parameters
+- **Use Cases:**
+  - "Do I have anything booked today?" → `?date=2024-01-15&customer_phone=+1234567890`
+  - "List all future bookings for this phone number" → `?customer_phone=+1234567890&date_from=2024-01-15&status=upcoming`
+  - "Did I book anything last month?" → `?customer_phone=+1234567890&date_from=2024-01-01&date_to=2024-01-31`
+  - "Find all bookings for +23480XXXXXXX" → `?customer_phone=+23480XXXXXXX`
+  - "Next upcoming booking" → `?customer_phone=+1234567890&upcoming_only=true&limit=1&sort_by=starts_at&sort_order=asc`
+  - "Calendar view for today" → `?date=2024-01-15`
+  - "All unpaid bookings" → `?has_balance_due=true`
+- **Note:** All filters are optional - can search all bookings for organization if no filters provided. This is the most flexible booking search endpoint.
+
 #### `/api/internal/customers/[customerId]/financial-summary`
 - **Method:** `GET`
 - **Description:** Get comprehensive financial summary for a customer across all bookings

@@ -3,6 +3,10 @@ import type { ZodError } from 'zod';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { validateCustomerBookingsQuery } from '@/libs/validation/customer-bookings';
 import { getCustomerBookings } from '@/services/customerBookings';
+import {
+  formatBookingSummaryShort,
+  getOrganizationTimezone,
+} from '@/utils/whatsapp-formatting';
 
 type RouteContext = {
   params: Promise<{
@@ -15,6 +19,7 @@ export async function GET(request: Request, context: RouteContext) {
   try {
     const params = await context.params;
     const url = new URL(request.url);
+    const formatWhatsApp = url.searchParams.get('format') === 'whatsapp';
 
     const rawParams = {
       organization_id: params.organizationId,
@@ -39,15 +44,47 @@ export async function GET(request: Request, context: RouteContext) {
 
     const result = await getCustomerBookings(parsed.data);
 
-    return ok(
-      {
-        bookings: result.bookings,
-        total: result.total,
-        limit: parsed.data.limit,
-        offset: parsed.data.offset,
-      },
-      200,
-    );
+    const responseData: {
+      bookings: typeof result.bookings;
+      total: number;
+      limit: number;
+      offset: number;
+    } = {
+      bookings: result.bookings,
+      total: result.total,
+      limit: parsed.data.limit,
+      offset: parsed.data.offset,
+    };
+
+    // Add WhatsApp formatting if requested
+    if (formatWhatsApp) {
+      const timezone = await getOrganizationTimezone(parsed.data.organization_id);
+      responseData.bookings = result.bookings.map(booking => {
+        const itemName = booking.service_name || booking.room_type_name || 'Unknown';
+        const bookingData = {
+          booking_code: booking.booking_code,
+          booking_type: booking.booking_type,
+          status: booking.status,
+          start: booking.starts_at.toISOString(),
+          end: booking.ends_at.toISOString(),
+          item_name: itemName,
+          staff_name: booking.staff_name,
+          total: Number(booking.total_amount),
+          paid: Number(booking.paid_amount),
+          balance_due: Number(booking.balance_due),
+          currency: booking.currency || 'USD',
+          customer: booking.customer.name,
+          cancellation: null, // Customer bookings don't include cancellation info
+        };
+
+        return {
+          ...booking,
+          formatted: formatBookingSummaryShort(bookingData, timezone),
+        };
+      });
+    }
+
+    return ok(responseData, 200);
   } catch (err) {
     return errorResponse(err);
   }
