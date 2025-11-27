@@ -1,4 +1,5 @@
 CREATE EXTENSION IF NOT EXISTS btree_gist;
+CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE IF NOT EXISTS organizations (
   id SERIAL PRIMARY KEY,
@@ -22,6 +23,8 @@ CREATE TABLE IF NOT EXISTS organizations (
   stripe_subscription_current_period_end BIGINT,
   stripe_connect_account_id VARCHAR(255),
   stripe_connect_account_status VARCHAR(50),
+  booking_code_prefix VARCHAR(10),
+  next_booking_number INT DEFAULT 1 NOT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -50,6 +53,10 @@ CREATE TABLE IF NOT EXISTS faq_answers (
   category VARCHAR(100),
   display_order INT DEFAULT 0,
   is_visible BOOLEAN DEFAULT TRUE NOT NULL,
+  embedding vector(768),
+  answer_variants JSONB DEFAULT '[]'::jsonb NOT NULL,
+  tone VARCHAR(50),
+  emoji_level VARCHAR(20),
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   UNIQUE (organization_id, faq_template_id),
@@ -57,6 +64,8 @@ CREATE TABLE IF NOT EXISTS faq_answers (
   FOREIGN KEY (faq_template_id) REFERENCES faq_templates(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS faq_answers_organization_idx ON faq_answers(organization_id);
+CREATE INDEX IF NOT EXISTS faq_answers_embedding_idx ON faq_answers USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
+CREATE INDEX IF NOT EXISTS faq_answers_org_embedding_idx ON faq_answers(organization_id) WHERE embedding IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS catalog_items (
   id SERIAL PRIMARY KEY,
@@ -194,6 +203,8 @@ CREATE TABLE IF NOT EXISTS payments (
   status VARCHAR(20) DEFAULT 'succeeded',
   raw JSONB DEFAULT '{}'::jsonb NOT NULL,
   notes TEXT,
+  created_by VARCHAR(255),
+  updated_by VARCHAR(255),
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
@@ -204,6 +215,8 @@ CREATE INDEX IF NOT EXISTS payments_date_idx ON payments(payment_date);
 CREATE INDEX IF NOT EXISTS payments_organization_id_idx ON payments(organization_id);
 CREATE UNIQUE INDEX IF NOT EXISTS payments_unique_stripe_intent
   ON payments(organization_id, booking_type, booking_id, stripe_payment_intent_id);
+CREATE INDEX IF NOT EXISTS payments_created_by_idx ON payments(created_by);
+CREATE INDEX IF NOT EXISTS payments_updated_by_idx ON payments(updated_by);
 
 CREATE TABLE IF NOT EXISTS cancellations (
   id SERIAL PRIMARY KEY,
@@ -220,6 +233,8 @@ CREATE TABLE IF NOT EXISTS cancellations (
   refund_status VARCHAR(20) DEFAULT 'not_applicable' NOT NULL,
   processor_ref VARCHAR(255),
   processed_at TIMESTAMP,
+  created_by VARCHAR(255),
+  updated_by VARCHAR(255),
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT cancellations_refund_status_check CHECK (refund_status IN ('not_applicable','pending','processed','failed')),
@@ -230,8 +245,9 @@ CREATE INDEX IF NOT EXISTS cancellations_booking_idx ON cancellations(booking_ty
 CREATE INDEX IF NOT EXISTS cancellations_date_idx ON cancellations(cancelled_at);
 CREATE INDEX IF NOT EXISTS cancellations_organization_id_idx ON cancellations(organization_id);
 CREATE INDEX IF NOT EXISTS cancellations_refund_status_processed_idx ON cancellations(refund_status, processed_at);
+CREATE INDEX IF NOT EXISTS cancellations_created_by_idx ON cancellations(created_by);
+CREATE INDEX IF NOT EXISTS cancellations_updated_by_idx ON cancellations(updated_by);
 
-CREATE TABLE IF NOT EXISTS availability_settings (
 CREATE TABLE IF NOT EXISTS webhook_events (
   id SERIAL PRIMARY KEY,
   stripe_event_id VARCHAR(255) UNIQUE NOT NULL,
@@ -240,6 +256,7 @@ CREATE TABLE IF NOT EXISTS webhook_events (
   raw JSONB NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS availability_settings (
   id UUID PRIMARY KEY,
   organization_id INT NOT NULL UNIQUE,
   config JSONB NOT NULL,
@@ -265,6 +282,9 @@ CREATE TABLE IF NOT EXISTS bookings (
   meta JSONB DEFAULT '{}'::jsonb NOT NULL,
   staff_id INT,
   room_id INT,
+  booking_code VARCHAR(50),
+  created_by VARCHAR(255),
+  updated_by VARCHAR(255),
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CHECK (booking_type IN ('service','room')),
@@ -288,6 +308,10 @@ CREATE INDEX IF NOT EXISTS bookings_booking_type_idx ON bookings(booking_type);
 CREATE INDEX IF NOT EXISTS bookings_status_idx ON bookings(status);
 CREATE INDEX IF NOT EXISTS bookings_time_window_idx ON bookings(starts_at, ends_at);
 CREATE INDEX IF NOT EXISTS bookings_time_range_idx ON bookings USING GIST (tstzrange(starts_at, ends_at, '[)'));
+CREATE INDEX IF NOT EXISTS bookings_booking_code_idx ON bookings(booking_code);
+CREATE UNIQUE INDEX IF NOT EXISTS bookings_org_code_unique_idx ON bookings(organization_id, booking_code);
+CREATE INDEX IF NOT EXISTS bookings_created_by_idx ON bookings(created_by);
+CREATE INDEX IF NOT EXISTS bookings_updated_by_idx ON bookings(updated_by);
 
 ALTER TABLE bookings
   ADD CONSTRAINT bookings_staff_time_excl

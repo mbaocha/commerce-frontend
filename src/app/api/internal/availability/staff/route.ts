@@ -3,11 +3,13 @@ import type { ZodError } from 'zod';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { validateStaffAvailabilityQuery } from '@/libs/validation/staff-availability';
 import { getStaffAvailability } from '@/services/staffAvailability';
+import { formatAvailabilitySlots, getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const rawParams = Object.fromEntries(url.searchParams.entries());
+    const formatWhatsApp = url.searchParams.get('format') === 'whatsapp';
 
     const parsed = validateStaffAvailabilityQuery(rawParams);
 
@@ -17,6 +19,49 @@ export async function GET(request: Request) {
     }
 
     const result = await getStaffAvailability(parsed.data);
+
+    // Add WhatsApp formatting if requested
+    if (formatWhatsApp) {
+      const timezone = await getOrganizationTimezone(parsed.data.organizationId);
+      const formattedStaff = result.staff.map(staff => {
+        if (staff.availability.available_slots.length === 0) {
+          return {
+            ...staff,
+            formatted: `No available slots for ${staff.name} on ${result.date}.`,
+          };
+        }
+
+        // Convert HH:MM format slots to ISO strings for formatting
+        const slots = staff.availability.available_slots.map(slot => {
+          const [hours, minutes] = slot.start_time.split(':').map(Number);
+          const date = new Date(parsed.data.date);
+          date.setHours(hours, minutes, 0, 0);
+          return {
+            start_time: date.toISOString(),
+            end_time: slot.end_time,
+            staff: { id: staff.id, name: staff.name },
+          };
+        });
+
+        const formatted = formatAvailabilitySlots(
+          slots,
+          result.date,
+          timezone,
+          staff.name,
+        );
+
+        return {
+          ...staff,
+          formatted: formatted.formatted,
+          formatted_slots: formatted.slots,
+        };
+      });
+
+      return ok({
+        ...result,
+        staff: formattedStaff,
+      }, 200);
+    }
 
     return ok(result, 200);
   } catch (err) {

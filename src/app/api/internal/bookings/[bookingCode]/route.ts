@@ -4,6 +4,11 @@ import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { validateBookingReschedule } from '@/libs/validation/booking-reschedule';
 import { getBookingByCode } from '@/services/bookings';
 import { rescheduleBooking } from '@/services/rescheduleBooking';
+import {
+  formatBookingSummaryFull,
+  formatBookingSummaryShort,
+  getOrganizationTimezone,
+} from '@/utils/whatsapp-formatting';
 
 type RouteContext = {
   params: Promise<{
@@ -21,6 +26,7 @@ export async function GET(request: Request, context: RouteContext) {
 
     const url = new URL(request.url);
     const organizationIdRaw = url.searchParams.get('organization_id');
+    const formatWhatsApp = url.searchParams.get('format') === 'whatsapp';
 
     if (!organizationIdRaw) {
       return fail('organization_id is required.', 422);
@@ -37,7 +43,34 @@ export async function GET(request: Request, context: RouteContext) {
       return fail('Booking not found.', 404);
     }
 
-    return ok({ booking });
+    const responseData: { booking: typeof booking; formatted?: string; formatted_short?: string } = {
+      booking,
+    };
+
+    // Add WhatsApp formatting if requested
+    if (formatWhatsApp) {
+      const timezone = await getOrganizationTimezone(organizationId);
+      const bookingData = {
+        booking_code: booking.booking_code,
+        booking_type: booking.booking_type,
+        status: booking.status,
+        start: booking.start,
+        end: booking.end,
+        item_name: booking.item_name,
+        staff_name: booking.staff_name,
+        total: booking.total,
+        paid: booking.paid,
+        balance_due: booking.balance_due,
+        currency: booking.currency,
+        customer: booking.customer,
+        cancellation: booking.cancellation,
+      };
+
+      responseData.formatted = formatBookingSummaryFull(bookingData, timezone);
+      responseData.formatted_short = formatBookingSummaryShort(bookingData, timezone);
+    }
+
+    return ok(responseData);
   } catch (err) {
     if (err instanceof Error) {
       return fail(err.message, 422);

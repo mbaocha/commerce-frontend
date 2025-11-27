@@ -1,5 +1,9 @@
+import { eq } from 'drizzle-orm';
 import { format, parseISO } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
+
+import { db } from '@/libs/DB';
+import { organizationsSchema } from '@/models/Schema';
 
 /**
  * WhatsApp-friendly formatting utilities
@@ -42,7 +46,7 @@ export function formatWhatsAppTime(date: Date | string, timezone: string = 'UTC'
   
   try {
     // Use date-fns-tz for timezone-aware formatting
-    return tzFormat(dateObj, 'h:mm a', { timeZone: timezone });
+    return formatInTimeZone(dateObj, timezone, 'h:mm a');
   } catch {
     // Fallback to UTC if timezone is invalid
     return format(dateObj, 'h:mm a');
@@ -56,7 +60,7 @@ export function formatWhatsAppDate(date: Date | string, timezone: string = 'UTC'
   const dateObj = typeof date === 'string' ? parseISO(date) : date;
   
   try {
-    return tzFormat(dateObj, 'EEEE, MMMM d', { timeZone: timezone });
+    return formatInTimeZone(dateObj, timezone, 'EEEE, MMMM d');
   } catch {
     return format(dateObj, 'EEEE, MMMM d');
   }
@@ -69,7 +73,7 @@ export function formatWhatsAppWeekday(date: Date | string, timezone: string = 'U
   const dateObj = typeof date === 'string' ? parseISO(date) : date;
   
   try {
-    return tzFormat(dateObj, 'EEEE', { timeZone: timezone });
+    return formatInTimeZone(dateObj, timezone, 'EEEE');
   } catch {
     return format(dateObj, 'EEEE');
   }
@@ -84,9 +88,9 @@ export function getDateContext(date: Date | string, timezone: string = 'UTC'): '
   
   try {
     // Get dates in the specified timezone
-    const tzDate = tzFormat(dateObj, 'yyyy-MM-dd', { timeZone: timezone });
-    const tzNow = tzFormat(now, 'yyyy-MM-dd', { timeZone: timezone });
-    const tzTomorrow = tzFormat(new Date(now.getTime() + 24 * 60 * 60 * 1000), 'yyyy-MM-dd', { timeZone: timezone });
+    const tzDate = formatInTimeZone(dateObj, timezone, 'yyyy-MM-dd');
+    const tzNow = formatInTimeZone(now, timezone, 'yyyy-MM-dd');
+    const tzTomorrow = formatInTimeZone(new Date(now.getTime() + 24 * 60 * 60 * 1000), timezone, 'yyyy-MM-dd');
     
     if (tzDate === tzNow) return 'today';
     if (tzDate === tzTomorrow) return 'tomorrow';
@@ -261,11 +265,56 @@ export function formatBookingSummaryFull(
 }
 
 /**
- * Get organization timezone (defaults to UTC if not configured)
- * TODO: Store timezone in organization or availability_settings
+ * Map country code to timezone
  */
-export function getOrganizationTimezone(organizationId: number): Promise<string> {
-  // For now, return UTC. In the future, this should query the organization's timezone setting
-  return Promise.resolve('UTC');
+function countryToTimezone(country: string | null): string {
+  if (!country) return 'UTC';
+  
+  const countryTimezoneMap: Record<string, string> = {
+    // Major countries
+    US: 'America/New_York', // Eastern Time
+    GB: 'Europe/London',
+    CA: 'America/Toronto',
+    AU: 'Australia/Sydney',
+    IN: 'Asia/Kolkata',
+    JP: 'Asia/Tokyo',
+    CN: 'Asia/Shanghai',
+    DE: 'Europe/Berlin',
+    FR: 'Europe/Paris',
+    IT: 'Europe/Rome',
+    ES: 'Europe/Madrid',
+    BR: 'America/Sao_Paulo',
+    MX: 'America/Mexico_City',
+    ZA: 'Africa/Johannesburg',
+    AE: 'Asia/Dubai',
+    SG: 'Asia/Singapore',
+    HK: 'Asia/Hong_Kong',
+    NZ: 'Pacific/Auckland',
+    // Add more as needed
+  };
+  
+  return countryTimezoneMap[country.toUpperCase()] || 'UTC';
+}
+
+/**
+ * Get organization timezone based on country
+ * Falls back to UTC if organization not found or country not set
+ */
+export async function getOrganizationTimezone(organizationId: number): Promise<string> {
+  try {
+    const [organization] = await db
+      .select({ country: organizationsSchema.country })
+      .from(organizationsSchema)
+      .where(eq(organizationsSchema.id, organizationId))
+      .limit(1);
+    
+    if (organization?.country) {
+      return countryToTimezone(organization.country);
+    }
+  } catch (error) {
+    console.warn('[getOrganizationTimezone] Error fetching organization:', error);
+  }
+  
+  return 'UTC';
 }
 

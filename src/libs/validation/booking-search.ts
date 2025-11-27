@@ -7,8 +7,8 @@ export const bookingSearchSchema = z.object({
   customer_phone: z.string().min(1).max(50).optional(),
   customer_email: z.string().email().max(255).optional(),
   // Date filters
-  date_from: z.string().datetime().optional(),
-  date_to: z.string().datetime().optional(),
+  date_from: z.string().optional(), // ISO datetime or YYYY-MM-DD
+  date_to: z.string().optional(), // ISO datetime or YYYY-MM-DD
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), // YYYY-MM-DD format
   // Status filters
   status: z.enum(['upcoming', 'completed', 'cancelled', 'no-show', 'pending', 'confirmed']).optional(),
@@ -24,26 +24,7 @@ export const bookingSearchSchema = z.object({
   // Special filters
   upcoming_only: z.coerce.boolean().optional(),
   has_balance_due: z.coerce.boolean().optional(), // Only bookings with balance_due > 0
-}).refine(
-  (data) => {
-    // At least one filter must be provided (customer, date, or status)
-    return (
-      data.customer_id !== undefined ||
-      data.customer_phone !== undefined ||
-      data.customer_email !== undefined ||
-      data.date_from !== undefined ||
-      data.date_to !== undefined ||
-      data.date !== undefined ||
-      data.status !== undefined ||
-      data.status_in !== undefined ||
-      data.upcoming_only !== undefined ||
-      data.has_balance_due !== undefined
-    );
-  },
-  {
-    message: 'At least one search filter must be provided (customer, date, status, or upcoming_only)',
-  },
-);
+// Note: All filters are optional - can search all bookings for organization if no filters provided
 
 export type BookingSearchInput = z.infer<typeof bookingSearchSchema>;
 

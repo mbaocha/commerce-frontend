@@ -3,11 +3,13 @@ import type { ZodError } from 'zod';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { validateServiceAvailabilityParams } from '@/libs/validation/availability';
 import { findAvailableServiceSlots } from '@/services/serviceAvailability';
+import { formatAvailabilitySlots, getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const rawParams = Object.fromEntries(url.searchParams.entries());
+    const formatWhatsApp = url.searchParams.get('format') === 'whatsapp';
 
     const parsed = validateServiceAvailabilityParams(rawParams);
     if (!parsed.success) {
@@ -21,7 +23,23 @@ export async function GET(request: Request) {
       return fail(result.violation, 422);
     }
 
-    return ok(result.data, 200, result.message ?? null);
+    const responseData = { ...result.data };
+
+    // Add WhatsApp formatting if requested
+    if (formatWhatsApp && result.data.available_slots) {
+      const timezone = await getOrganizationTimezone(parsed.data.organizationId);
+      const formatted = formatAvailabilitySlots(
+        result.data.available_slots,
+        result.data.date,
+        timezone,
+        result.data.available_slots[0]?.staff?.name ?? null,
+      );
+      
+      responseData.formatted = formatted.formatted;
+      responseData.formatted_slots = formatted.slots;
+    }
+
+    return ok(responseData, 200, result.message ?? null);
   } catch (err) {
     return errorResponse(err);
   }
