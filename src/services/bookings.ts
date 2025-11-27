@@ -9,6 +9,7 @@ import {
   cancellationsSchema,
   catalogItemsSchema,
   customersSchema,
+  organizationsSchema,
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
@@ -192,7 +193,9 @@ async function createServiceBooking(
   }, 0);
   const totalAmount = roundCurrency(basePrice + addonsTotal);
   const holdExpiresAt = computeHoldExpiry(options.holdMinutes);
-  const bookingCode = generateBookingCode('S');
+  
+  // Generate sequential booking code (same as manual booking)
+  const bookingCode = await generateSequentialBookingCode(payload.organizationId);
 
   const meta: BookingMeta = {
     booking_code: bookingCode,
@@ -216,6 +219,7 @@ async function createServiceBooking(
     meta: meta as Record<string, unknown>,
     staffId: payload.staffId,
     roomId: null,
+    bookingCode: bookingCode, // Set top-level booking_code column
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -245,6 +249,18 @@ async function createRoomBooking(
   payload: Extract<BookingPayload, { type: 'room' }>,
   options: BookingOptions,
 ): Promise<CreateBookingResult> {
+  // Validate availability rules before creating booking
+  const { findAvailableLodging } = await import('@/services/lodgingAvailability');
+  const availability = await findAvailableLodging({
+    organizationId: payload.organizationId,
+    checkIn: payload.checkIn,
+    checkOut: payload.checkOut,
+  });
+
+  if (availability.violation) {
+    throw new Error(availability.violation);
+  }
+
   const [roomItem] = await db
     .select()
     .from(catalogItemsSchema)
@@ -301,7 +317,9 @@ async function createRoomBooking(
   }, 0);
   const totalAmount = roundCurrency(baseTotal + extrasTotal);
   const holdExpiresAt = computeHoldExpiry(options.holdMinutes);
-  const bookingCode = generateBookingCode('R');
+  
+  // Generate sequential booking code (same as manual booking)
+  const bookingCode = await generateSequentialBookingCode(payload.organizationId);
 
   const meta: BookingMeta = {
     booking_code: bookingCode,
@@ -326,6 +344,7 @@ async function createRoomBooking(
     meta: meta as Record<string, unknown>,
     staffId: null,
     roomId: payload.itemId,
+    bookingCode: bookingCode, // Set top-level booking_code column
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -374,12 +393,12 @@ export async function getCancellationQuote(organizationId: number, bookingCode: 
   const now = new Date();
 
   // Prioritize top-level bookingCode, fallback to meta for legacy data
-  const bookingCode = row.bookingCode || meta.booking_code || '';
+  const resolvedBookingCode = row.bookingCode || meta.booking_code || '';
 
   if (row.status === 'cancelled') {
     return {
       booking_type: row.bookingType,
-      booking_code: bookingCode,
+      booking_code: resolvedBookingCode,
       status: row.status,
       cancellable: false,
       reason: 'already_cancelled' as const,
@@ -390,7 +409,7 @@ export async function getCancellationQuote(organizationId: number, bookingCode: 
   if (['completed', 'checked_out'].includes(row.status.toLowerCase())) {
     return {
       booking_type: row.bookingType,
-      booking_code: bookingCode,
+      booking_code: resolvedBookingCode,
       status: row.status,
       cancellable: false,
       reason: 'completed' as const,
@@ -401,7 +420,7 @@ export async function getCancellationQuote(organizationId: number, bookingCode: 
   if (now >= row.startsAt) {
     return {
       booking_type: row.bookingType,
-      booking_code: bookingCode,
+      booking_code: resolvedBookingCode,
       status: row.status,
       cancellable: false,
       reason: 'past_start' as const,
@@ -414,7 +433,7 @@ export async function getCancellationQuote(organizationId: number, bookingCode: 
 
   return {
     booking_type: row.bookingType,
-    booking_code: bookingCode,
+    booking_code: resolvedBookingCode,
     status: row.status,
     cancellable: true,
     policy: {
@@ -433,6 +452,63 @@ export async function getCancellationQuote(organizationId: number, bookingCode: 
   };
 }
 
+/**
+ * Generate a sequential booking code for an organization.
+ * This function is transactional and ensures thread-safe sequential numbering.
+ * Format: {ORG_PREFIX}-{SEQUENCE_PADDED} (e.g., ORG1-000050)
+ *
+ * @param organizationId - The organization ID
+ * @returns The generated booking code
+ */
+export async function generateSequentialBookingCode(organizationId: number): Promise<string> {
+  // Use a transaction to ensure atomicity
+  return await db.transaction(async (tx) => {
+    // Lock the organization row for update to prevent concurrent access
+    const orgResult = await tx.execute(
+      sql`SELECT booking_code_prefix, next_booking_number 
+          FROM organizations 
+          WHERE id = ${organizationId} 
+          FOR UPDATE`,
+    );
+
+    // Drizzle execute returns rows array
+    const rows = orgResult.rows || (Array.isArray(orgResult) ? orgResult : []);
+    const org = rows[0] as { booking_code_prefix: string | null; next_booking_number: number } | undefined;
+
+    if (!org) {
+      throw new Error(`Organization ${organizationId} not found`);
+    }
+
+    // Determine prefix: use booking_code_prefix or fallback to ORG{id}
+    const prefix = org.booking_code_prefix || `ORG${organizationId}`;
+
+    // Get current sequence number
+    const sequence = org.next_booking_number || 1;
+
+    // Generate code: PREFIX-000001 format (6 digits padded)
+    const paddedSequence = String(sequence).padStart(6, '0');
+    const bookingCode = `${prefix}-${paddedSequence}`;
+
+    // Increment the counter for next booking
+    await tx
+      .update(organizationsSchema)
+      .set({
+        nextBookingNumber: sequence + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(organizationsSchema.id, organizationId));
+
+    return bookingCode;
+  });
+}
+
+/**
+ * Generate a random booking code (fallback for legacy data or when organizationId is not available).
+ * Format: {PREFIX}-{RANDOM_UUID} (e.g., R-9C5EE290)
+ *
+ * @param prefix - The prefix for the booking code (e.g., 'R' for room, 'S' for service)
+ * @returns The generated booking code
+ */
 function generateBookingCode(prefix: string) {
   const uuid = randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();
   return `${prefix}-${uuid}`;
@@ -726,11 +802,11 @@ export async function cancelBookingByCode(
     }
 
     // Prioritize top-level bookingCode, fallback to meta for legacy data
-    const bookingCode = row.bookingCode || meta.booking_code || '';
+    const resolvedBookingCode = row.bookingCode || meta.booking_code || '';
 
     return {
       booking_type: row.bookingType,
-      booking_code: bookingCode,
+      booking_code: resolvedBookingCode,
       cancellation_type: cancellationRecord.cancellationType,
       reason: cancellationRecord.reason ?? null,
       cancelled_at: cancellationRecord.cancelledAt?.toISOString() ?? now.toISOString(),

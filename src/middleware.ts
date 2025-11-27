@@ -86,6 +86,11 @@ export default function middleware(
         return NextResponse.redirect(orgSelection);
       }
 
+      // Allow Clerk API routes to pass through without i18n middleware
+      if (req.nextUrl.pathname.startsWith('/api/auth')) {
+        return NextResponse.next();
+      }
+
       if (req.nextUrl.pathname.startsWith('/api/')) {
         return NextResponse.next();
       }
@@ -101,6 +106,7 @@ export const config = {
   matcher: [
     '/((?!.+[\\.][\\w]+$|_next|monitoring|api).*)',
     '/',
+    '/api/auth(.*)', // Allow Clerk API routes
     '/api/stripe/create-checkout-session',
     '/:locale/api/stripe/create-checkout-session',
     '/api/payments/save-plan',

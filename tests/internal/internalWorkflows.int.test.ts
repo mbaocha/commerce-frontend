@@ -91,11 +91,29 @@ const createCustomer = async (overrides = {}) => {
     .set('Content-Type', 'application/json');
 
   if (![200, 201].includes(response.status)) {
+    // Try to get the response text in case body parsing failed
+    let responseText = '';
+    try {
+      responseText = response.text || '';
+    } catch (e) {
+      // Ignore if text is not available
+    }
+    
     console.error('Customer creation failed', {
       status: response.status,
-      body: JSON.stringify(response.body, null, 2),
+      body: response.body ? JSON.stringify(response.body, null, 2) : 'No body object',
+      text: responseText || 'No text',
       payload,
+      headers: response.headers,
     });
+    // Log the actual error if available
+    if (response.body?.error || response.body?.message) {
+      console.error('Error details:', response.body.error || response.body.message);
+    }
+    // Also log the full error if it's an Error object
+    if (response.body && typeof response.body === 'object') {
+      console.error('Full response body:', JSON.stringify(response.body, null, 2));
+    }
   }
 
   expect([200, 201]).toContain(response.status);
@@ -369,22 +387,40 @@ const fireInvalidStripeWebhook = async (params, signature = 't=1,v1=deadbeef') =
 /**
  * @param {string} bookingCode
  */
-const expireBookingHold = async (bookingCode) => {
-  console.log('Expiring booking hold', bookingCode);
+const expireBookingHold = async (bookingId) => {
+  console.log('Expiring booking hold', bookingId);
   const client = getPgClient();
   await client.connect();
-  await client.query(
+  const expiredTime = subMinutes(new Date(), 1).toISOString();
+  // Set hold_expires_at as a plain string value in JSONB
+  // Using to_jsonb converts the text to a JSONB string value
+  // Search by ID since booking_code might be in meta or top-level column
+  const result = await client.query(
     `
-      UPDATE room_reservations
-      SET hold_expires_at = $1, updated_at = NOW() - INTERVAL '16 minutes'
-      WHERE booking_code = $2
+      UPDATE bookings
+      SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{hold_expires_at}', to_jsonb($1::text)),
+          created_at = NOW() - INTERVAL '16 minutes',
+          updated_at = NOW() - INTERVAL '16 minutes'
+      WHERE id = $2
+      RETURNING id, booking_code, meta->>'hold_expires_at' as hold_expires_at, meta->>'booking_code' as meta_booking_code, created_at
     `,
-    [subMinutes(new Date(), 1), bookingCode],
+    [expiredTime, bookingId],
   );
+  if (result.rowCount === 0) {
+    throw new Error(`No booking found with id: ${bookingId}`);
+  }
+  console.log('Updated hold_expires_at:', {
+    bookingId: result.rows[0].id,
+    bookingCode: result.rows[0].booking_code || result.rows[0].meta_booking_code,
+    holdExpiresAt: result.rows[0].hold_expires_at,
+    createdAt: result.rows[0].created_at,
+  });
   await client.end();
 };
 
-const buildStayRange = (nights = 2, offsetMinutes = 60 * 24) => {
+const buildStayRange = (nights = 2, offsetMinutes = 60 * 26) => {
+  // Use 26 hours instead of 24 to ensure we're well above the "at least 24 hours" requirement
+  // The check uses diffHours < earliest, so we need diffHours >= 24
   const checkIn = addMinutes(new Date(), offsetMinutes);
   const checkOut = addMinutes(checkIn, 60 * 24 * nights);
   const checkInIso = checkIn.toISOString();
@@ -429,6 +465,102 @@ let primaryRoomTypeId = null;
 let fallbackRoomTypeId = null;
 let serviceCatalogId = null;
 let extraCatalogId = null;
+
+const ensureOrganization = async () => {
+  const client = getPgClient();
+  await client.connect();
+  try {
+    // Check if organization with ID 1 exists
+    const existing = await client.query(
+      `SELECT id, business_name FROM organizations WHERE id = $1 LIMIT 1`,
+      [ORG_ID],
+    );
+    if (existing.rowCount === 0) {
+      // Try to create organization - PostgreSQL sequences make it hard to set ID to 1
+      // So we'll try to create one and see what ID we get
+      const result = await client.query(
+        `INSERT INTO organizations (user_id, business_name, business_type, country)
+         VALUES ($1, $2, $3, $4) RETURNING id`,
+        [`test-user-${Date.now()}`, 'Test Organization', 'company', 'US'],
+      );
+      const createdId = result.rows[0].id;
+      if (createdId !== ORG_ID) {
+        console.warn(`⚠️  Created organization with ID ${createdId} instead of ${ORG_ID}`);
+        console.warn(`⚠️  Please either:`);
+        console.warn(`   1. Update ORG_ID constant in test file to ${createdId}, or`);
+        console.warn(`   2. Manually create organization with ID ${ORG_ID} in database`);
+        throw new Error(`Organization ID mismatch: expected ${ORG_ID}, got ${createdId}. Please update ORG_ID or create org ${ORG_ID} manually.`);
+      }
+      console.log(`✓ Created test organization with ID ${ORG_ID}`);
+    } else {
+      console.log(`✓ Organization ${ORG_ID} (${existing.rows[0].business_name}) already exists`);
+    }
+  } finally {
+    await client.end();
+  }
+};
+
+const ensureAvailabilitySettings = async () => {
+  const client = getPgClient();
+  await client.connect();
+  try {
+    // Check if availability settings exist
+    const existing = await client.query(
+      `SELECT id FROM availability_settings WHERE organization_id = $1 LIMIT 1`,
+      [ORG_ID],
+    );
+    
+    if (existing.rowCount === 0) {
+      // Create permissive availability settings for testing
+      // Set earliest booking to 1 hour so tests can run with 26 hour offset
+      // Note: Individual tests that need 24 hour validation will override this
+      const settings = {
+        business_hours: [
+          { dayOfWeek: 0, isOpen: false, startTime: '', endTime: '' },
+          { dayOfWeek: 1, isOpen: true, startTime: '09:00', endTime: '17:00' },
+          { dayOfWeek: 2, isOpen: true, startTime: '09:00', endTime: '17:00' },
+          { dayOfWeek: 3, isOpen: true, startTime: '09:00', endTime: '17:00' },
+          { dayOfWeek: 4, isOpen: true, startTime: '09:00', endTime: '17:00' },
+          { dayOfWeek: 5, isOpen: true, startTime: '09:00', endTime: '17:00' },
+          { dayOfWeek: 6, isOpen: false, startTime: '', endTime: '' },
+        ],
+        booking_rules: {
+          earliestBookingHours: 1, // Allow bookings 1 hour in advance for testing
+          latestBookingHours: 720, // Allow bookings up to 30 days in advance
+        },
+        cancellation_rules: {
+          refundType: 'free',
+          cancelBeforeHours: 24,
+          refundPercent: 100,
+        },
+        rescheduling_policy: {
+          type: 'always',
+        },
+      };
+      
+      await client.query(
+        `INSERT INTO availability_settings (id, organization_id, config)
+         VALUES (gen_random_uuid(), $1, $2::jsonb)`,
+        [ORG_ID, JSON.stringify(settings)],
+      );
+      console.log(`✓ Created permissive availability settings for organization ${ORG_ID}`);
+    } else {
+      // Update existing settings to be more permissive for testing
+      await client.query(
+        `UPDATE availability_settings 
+         SET config = jsonb_set(
+           jsonb_set(config, '{booking_rules,earliestBookingHours}', '1'),
+           '{booking_rules,latestBookingHours}', '720'
+         )
+         WHERE organization_id = $1`,
+        [ORG_ID],
+      );
+      console.log(`✓ Updated availability settings for organization ${ORG_ID} to be more permissive`);
+    }
+  } finally {
+    await client.end();
+  }
+};
 
 const ensureCatalogData = async () => {
   const client = getPgClient();
@@ -485,7 +617,7 @@ const clearRoomReservations = async () => {
   const client = getPgClient();
   await client.connect();
   try {
-    await client.query(`DELETE FROM room_reservations WHERE organization_id = $1`, [ORG_ID]);
+    await client.query(`DELETE FROM bookings WHERE organization_id = $1`, [ORG_ID]);
   } finally {
     await client.end();
   }
@@ -507,7 +639,27 @@ const runScenario = async (label, fn) => {
 
 describe('Internal API integration workflows', () => {
   beforeAll(async () => {
+    console.log('Setting up test data...');
+    await ensureOrganization();
+    await ensureAvailabilitySettings();
     await ensureCatalogData();
+    
+    // Verify organization exists
+    const client = getPgClient();
+    await client.connect();
+    try {
+      const orgCheck = await client.query(
+        `SELECT id, business_name FROM organizations WHERE id = $1`,
+        [ORG_ID],
+      );
+      if (orgCheck.rowCount === 0) {
+        throw new Error(`Organization ${ORG_ID} does not exist. Please create it manually or update ORG_ID constant.`);
+      }
+      console.log(`✓ Verified organization ${ORG_ID} exists: ${orgCheck.rows[0].business_name}`);
+    } finally {
+      await client.end();
+    }
+    
     primaryRoomTypeId = await getCatalogItemId(ROOM_TYPE_NAME, 'room_type');
     fallbackRoomTypeId = await getCatalogItemId(FALLBACK_ROOM_NAME, 'room_type');
     serviceCatalogId = await getCatalogItemId(SERVICE_NAME, 'service');
@@ -521,6 +673,7 @@ describe('Internal API integration workflows', () => {
     if (!fallbackRoomTypeId) {
       fallbackRoomTypeId = primaryRoomTypeId;
     }
+    console.log('✓ Test data setup complete');
   });
 
   beforeEach(async () => {
@@ -530,9 +683,22 @@ describe('Internal API integration workflows', () => {
   it('Happy path: lodging booking through payment confirmation', async () => {
     await runScenario('happy path', async () => {
       // Validate organization details before booking flow
-    const orgDetails = await request(BASE_URL).get(
-      `/api/internal/organizations/${ORG_ID}/details`,
-    );
+    const orgDetails = await request(BASE_URL)
+      .get(`/api/internal/organizations/${ORG_ID}/details`)
+      .expect('Content-Type', /json/);
+    
+    if (orgDetails.status !== 200) {
+      console.error('Organization details request failed:', {
+        status: orgDetails.status,
+        body: orgDetails.body,
+        text: typeof orgDetails.text === 'function' ? 'N/A' : orgDetails.text,
+        headers: orgDetails.headers,
+      });
+      // Try to get error message from body
+      if (orgDetails.body && typeof orgDetails.body === 'object') {
+        console.error('Error from response:', orgDetails.body.message || orgDetails.body.error || 'No error message');
+      }
+    }
     expect(orgDetails.status).toBe(200);
     expect(orgDetails.body).toEqual(
       expect.objectContaining({
@@ -603,7 +769,7 @@ describe('Internal API integration workflows', () => {
       type: 'payment_intent.succeeded',
       bookingId,
       bookingCode,
-      bookingType: 'lodging',
+      bookingType: 'room', // Use 'room' instead of 'lodging' to match webhook handler expectations
       paymentIntentId,
       chargeId,
       amountMinor,
@@ -631,6 +797,20 @@ describe('Internal API integration workflows', () => {
 
   it('Booking creation fails when earliest booking window is violated (422)', async () => {
     await runScenario('booking earliest rule validation', async () => {
+      // Temporarily set earliest booking to 24 hours for this test
+      const client = getPgClient();
+      await client.connect();
+      try {
+        await client.query(
+          `UPDATE availability_settings 
+           SET config = jsonb_set(config, '{booking_rules,earliestBookingHours}', '24')
+           WHERE organization_id = $1`,
+          [ORG_ID],
+        );
+      } finally {
+        await client.end();
+      }
+
       const { customerId } = await createCustomer();
 
       const checkIn = addMinutes(new Date(), 60).toISOString();
@@ -692,7 +872,10 @@ describe('Internal API integration workflows', () => {
       const bookingId = booking.id;
       const totalAmount = Number(booking.total_amount);
 
-      await expireBookingHold(bookingCode);
+      await expireBookingHold(bookingId);
+
+      // Small delay to ensure the database update is committed
+      await new Promise(resolve => setTimeout(resolve, 100));
 
       const { response: intentResponse } = await createPaymentIntent(
         bookingId,
@@ -751,7 +934,7 @@ describe('Internal API integration workflows', () => {
         type: 'payment_intent.succeeded',
         bookingId,
         bookingCode,
-        bookingType: 'lodging',
+        bookingType: 'room', // Use 'room' instead of 'lodging' to match webhook handler expectations
         paymentIntentId,
         chargeId,
         amountMinor,
@@ -764,7 +947,7 @@ describe('Internal API integration workflows', () => {
         type: 'payment_intent.succeeded',
         bookingId,
         bookingCode,
-        bookingType: 'lodging',
+        bookingType: 'room', // Use 'room' instead of 'lodging' to match webhook handler expectations
         paymentIntentId,
         chargeId,
         amountMinor,
@@ -825,7 +1008,7 @@ describe('Internal API integration workflows', () => {
         type: 'payment_intent.succeeded',
         bookingId,
         bookingCode,
-        bookingType: 'lodging',
+        bookingType: 'room', // Use 'room' instead of 'lodging' to match webhook handler expectations
         paymentIntentId,
         chargeId,
         amountMinor,
@@ -890,7 +1073,7 @@ describe('Internal API integration workflows', () => {
         type: 'payment_intent.payment_failed',
         bookingId,
         bookingCode,
-        bookingType: 'lodging',
+        bookingType: 'room', // Use 'room' instead of 'lodging' to match webhook handler expectations
         paymentIntentId,
         chargeId,
         amountMinor,

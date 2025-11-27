@@ -100,11 +100,27 @@ async function handlePaymentIntentSucceeded(intent: Stripe.PaymentIntent) {
 
   // Check if this payment intent was already recorded for ANY booking
   // This prevents duplicate payments if webhook is called multiple times
-  if (await paymentAlreadyRecorded(intent.id)) {
+  const alreadyRecorded = await paymentAlreadyRecorded(intent.id);
+  if (alreadyRecorded) {
     console.warn('[Stripe Webhook] Payment intent already recorded, skipping duplicate:', {
       intentId: intent.id,
       bookingId,
     });
+    // Even if payment was already recorded, we should still try to confirm the booking
+    // in case the booking status wasn't updated in a previous webhook call
+    const booking = await db
+      .select({ status: bookingsSchema.status })
+      .from(bookingsSchema)
+      .where(eq(bookingsSchema.id, bookingId))
+      .limit(1);
+    
+    if (booking[0]?.status === 'pending') {
+      console.log('[Stripe Webhook] Payment already recorded but booking still pending, confirming booking:', {
+        intentId: intent.id,
+        bookingId,
+      });
+      await confirmBooking(bookingId, bookingType, intent);
+    }
     return;
   }
 

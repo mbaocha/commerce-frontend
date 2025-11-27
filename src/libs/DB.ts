@@ -55,4 +55,4 @@ if (process.env.NEXT_PHASE !== PHASE_PRODUCTION_BUILD) {
 // Migrations should be run manually via CLI: npm run db:migrate
 // Do NOT run migrations automatically on DB initialization
 
-export { db };
+export { db, connection };

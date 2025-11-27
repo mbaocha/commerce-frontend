@@ -1,11 +1,12 @@
 'use server';
 
-import { auth } from '@clerk/nextjs/server';
 import { and, eq, or } from 'drizzle-orm';
 
 import { defaultConfig } from '@/config/defaults';
 import { db } from '@/libs/DB';
-import { faqAnswersSchema, faqTemplatesSchema, organizationsSchema } from '@/models/Schema';
+import { faqAnswersSchema, faqTemplatesSchema } from '@/models/Schema';
+import { generateQuestionEmbedding } from '@/utils/faq-embeddings';
+import { getOrganization } from '@/utils/organization';
 
 // Initialize FAQ templates in database (run this once during setup)
 export async function initializeFAQTemplates() {
@@ -86,17 +87,8 @@ export async function loadFAQTemplates(businessCategory: string) {
 // Load FAQ answers for an organization
 export async function loadFAQAnswers() {
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      throw new Error('Unauthorized');
-    }
-
-    // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    // Get organization using the utility function (handles Clerk org context)
+    const organization = await getOrganization();
 
     if (!organization) {
       return {
@@ -127,17 +119,8 @@ export async function loadFAQAnswers() {
 // Save FAQ answers (both template-based and custom)
 export async function saveFAQAnswers(answers: any[]) {
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      throw new Error('Unauthorized');
-    }
-
-    // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    // Get organization using the utility function (handles Clerk org context)
+    const organization = await getOrganization();
 
     if (!organization) {
       throw new Error('Organization not found');
@@ -149,17 +132,34 @@ export async function saveFAQAnswers(answers: any[]) {
       .where(eq(faqAnswersSchema.organizationId, organization.id));
 
     // Insert new answers (only if answer is not empty)
-    const answersToInsert = answers
-      .filter(answer => answer.answer && answer.answer.trim() !== '')
-      .map(answer => ({
-        organizationId: organization.id,
-        faqTemplateId: answer.faqTemplateId || null,
-        question: answer.question,
-        answer: answer.answer,
-        category: answer.category || null,
-        displayOrder: answer.displayOrder || 0,
-        isVisible: answer.isVisible !== undefined ? answer.isVisible : true,
-      }));
+    // Generate embeddings for all FAQs (non-blocking - FAQ saves even if embedding fails)
+    const answersToInsert = await Promise.all(
+      answers
+        .filter(answer => answer.answer && answer.answer.trim() !== '')
+        .map(async (answer) => {
+          // Generate embedding asynchronously (non-blocking)
+          // Embed just the question for better search matching (users search by question, not answer)
+          let embedding: number[] | null = null;
+          try {
+            embedding = await generateQuestionEmbedding(answer.question);
+          } catch (error) {
+            console.error('Failed to generate embedding for FAQ:', error);
+            // Continue without embedding - don't block FAQ save
+          }
+
+          return {
+            organizationId: organization.id,
+            faqTemplateId: answer.faqTemplateId || null,
+            question: answer.question, // Always store question for vector search compatibility
+            answer: answer.answer,
+            category: answer.category || null,
+            displayOrder: answer.displayOrder || 0,
+            isVisible: answer.isVisible !== undefined ? answer.isVisible : true,
+            embedding: embedding, // Vector type handles conversion to pgvector format
+            answerVariants: [], // Default empty array for WhatsApp variants
+          };
+        })
+    );
 
     if (answersToInsert.length > 0) {
       await db.insert(faqAnswersSchema).values(answersToInsert);
@@ -181,17 +181,8 @@ export async function saveFAQAnswers(answers: any[]) {
 // Delete a single FAQ answer
 export async function deleteFAQAnswer(answerId: number) {
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      throw new Error('Unauthorized');
-    }
-
-    // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    // Get organization using the utility function (handles Clerk org context)
+    const organization = await getOrganization();
 
     if (!organization) {
       throw new Error('Organization not found');
@@ -223,17 +214,8 @@ export async function deleteFAQAnswer(answerId: number) {
 // Get merged FAQs for display (templates + answers)
 export async function getMergedFAQs(businessCategory: string) {
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      throw new Error('Unauthorized');
-    }
-
-    // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    // Get organization using the utility function (handles Clerk org context)
+    const organization = await getOrganization();
 
     if (!organization) {
       return {
@@ -275,11 +257,12 @@ export async function getMergedFAQs(businessCategory: string) {
       );
 
     // Merge: templates with their answers
+    // Use stored question from faq_answers (for vector search compatibility)
     const mergedFAQs = templates.map((template) => {
       const answer = answers.find(a => a.faqTemplateId === template.id);
       return {
         templateId: template.id,
-        question: template.question,
+        question: answer?.question || template.question, // Use stored question when available
         answer: answer?.answer || null,
         answerId: answer?.id || null,
         category: template.category,

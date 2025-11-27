@@ -21,6 +21,11 @@ export async function POST(request: Request) {
     const result = await upsertCustomer(parsed.data);
     return ok({ customer: result.customer }, 201);
   } catch (err) {
+    console.error('[POST /api/internal/customers] Error:', err);
+    if (err instanceof Error) {
+      console.error('Error message:', err.message);
+      console.error('Error stack:', err.stack);
+    }
     if (err instanceof SyntaxError) {
       return fail('Invalid JSON payload', 400);
     }
