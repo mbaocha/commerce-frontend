@@ -71,12 +71,19 @@ export async function upsertCustomer(
   }
 
   if (existingCustomer) {
-    // Update existing customer
+    // Only update customer name if it's empty or a placeholder
+    // This prevents overwriting existing customer names when creating new bookings
     const namecasedName = toNamecase(input.name);
+    const currentName = existingCustomer.name?.trim() || '';
+    const isPlaceholderName = currentName.length === 0 
+      || currentName.toLowerCase() === 'unknown' 
+      || currentName.toLowerCase() === 'guest';
+    
     const [updated] = await db
       .update(customersSchema)
       .set({
-        name: namecasedName,
+        // Only update name if current name is empty or placeholder
+        name: isPlaceholderName ? namecasedName : existingCustomer.name,
         phone: normalizedPhone ?? existingCustomer.phone,
         email: input.email ?? existingCustomer.email,
         updatedAt: timestamp,

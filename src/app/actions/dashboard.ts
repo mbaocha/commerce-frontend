@@ -14,7 +14,7 @@ import {
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
-import { searchCustomers, type SearchCustomersResult, upsertCustomer } from '@/services/customers';
+import { searchCustomers, type SearchCustomersResult, upsertCustomer, type CustomerRecord } from '@/services/customers';
 import { generateSequentialBookingCode } from '@/services/bookings';
 import { toNamecase } from '@/utils/namecase';
 import { getOrganization } from '@/utils/organization';
@@ -526,6 +526,9 @@ export async function checkInBooking(bookingId: number, payload: CheckInPayload)
       guestNotes: cleanedNotes,
       idVerified: payload.idVerified ?? null,
       timestamp: now.toISOString(),
+      // Store primary guest name in booking meta to preserve per-booking name
+      // This prevents name overwrites when the same customer has multiple bookings
+      ...(payload.primaryGuestName?.trim() && { primaryGuestName: payload.primaryGuestName.trim() }),
     };
 
     // Add additional guests if provided
@@ -598,9 +601,17 @@ export async function checkInBooking(bookingId: number, payload: CheckInPayload)
           }
         }
 
-        // Update customer name if provided and different from current name
+        // Only update customer name if:
+        // 1. A new name is provided AND
+        // 2. The current customer name is empty/null/whitespace OR
+        // 3. The current customer name is a placeholder like "Unknown" or "Guest"
+        // This prevents overwriting existing customer names when checking in multiple bookings
         const updatedName = payload.primaryGuestName?.trim();
-        const shouldUpdateName = updatedName && updatedName !== customer.name;
+        const currentName = customer.name?.trim() || '';
+        const isPlaceholderName = currentName.length === 0 
+          || currentName.toLowerCase() === 'unknown' 
+          || currentName.toLowerCase() === 'guest';
+        const shouldUpdateName = updatedName && isPlaceholderName;
 
         await db
           .update(customersSchema)
@@ -2041,6 +2052,235 @@ export async function getLatestPayments(limit = 3) {
   }
 }
 
+export async function getPaymentsWithFilters(
+  limit = 20,
+  offset = 0,
+  period?: 'today' | 'last7days' | 'last30days' | 'all',
+) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: true, data: [], total: 0 };
+    }
+
+    // Build date filter conditions
+    const now = new Date();
+    const today = startOfDay(now);
+    let dateFilter = undefined;
+
+    if (period === 'today') {
+      const tomorrow = addDays(today, 1);
+      dateFilter = and(
+        gte(paymentsSchema.paymentDate, today),
+        lt(paymentsSchema.paymentDate, tomorrow),
+      );
+    } else if (period === 'last7days') {
+      const sevenDaysAgo = addDays(today, -7);
+      dateFilter = gte(paymentsSchema.paymentDate, sevenDaysAgo);
+    } else if (period === 'last30days') {
+      const thirtyDaysAgo = addDays(today, -30);
+      dateFilter = gte(paymentsSchema.paymentDate, thirtyDaysAgo);
+    }
+    // 'all' or undefined means no date filter
+
+    const baseConditions = [
+      eq(bookingsSchema.organizationId, organization.id),
+      inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+      eq(paymentsSchema.status, 'succeeded'),
+    ];
+
+    const whereConditions = dateFilter
+      ? and(...baseConditions, dateFilter)
+      : and(...baseConditions);
+
+    // Get total count
+    const [countResult] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(paymentsSchema)
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .where(whereConditions);
+
+    const total = Number(countResult?.count ?? 0);
+
+    // Get paginated payments
+    const rows = await db
+      .select({
+        paymentId: paymentsSchema.id,
+        bookingId: bookingsSchema.id,
+        paymentDate: paymentsSchema.paymentDate,
+        amount: paymentsSchema.amount,
+        paymentMethod: paymentsSchema.paymentMethod,
+        serviceName: catalogItemsSchema.name,
+        customerName: customersSchema.name,
+        bookingCode: bookingsSchema.bookingCode,
+        // Add raw customer ID for debugging
+        customerId: customersSchema.id,
+      })
+      .from(paymentsSchema)
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .where(whereConditions)
+      .orderBy(desc(paymentsSchema.paymentDate))
+      .limit(limit)
+      .offset(offset);
+
+    // Debug logging
+    console.log('[getPaymentsWithFilters] Query executed:', {
+      period,
+      limit,
+      offset,
+      rowCount: rows.length,
+    });
+
+    if (rows.length > 0 && rows[0]) {
+      const firstRow = rows[0];
+      console.log('[getPaymentsWithFilters] First row raw data:', {
+        paymentId: firstRow.paymentId,
+        bookingId: firstRow.bookingId,
+        customerId: firstRow.customerId,
+        customerName: firstRow.customerName,
+        serviceName: firstRow.serviceName,
+        amount: firstRow.amount,
+        paymentMethod: firstRow.paymentMethod,
+      });
+
+      console.log('[getPaymentsWithFilters] All customer names:', rows.map(r => ({
+        paymentId: r.paymentId,
+        bookingId: r.bookingId,
+        customerId: r.customerId,
+        customerName: r.customerName,
+      })));
+
+      // Check for duplicates
+      const uniqueCustomerNames = new Set(rows.map(r => r.customerName));
+      const uniqueCustomerIds = new Set(rows.map(r => r.customerId));
+      console.log('[getPaymentsWithFilters] Unique customer names:', Array.from(uniqueCustomerNames));
+      console.log('[getPaymentsWithFilters] Unique customer IDs:', Array.from(uniqueCustomerIds));
+      console.log('[getPaymentsWithFilters] Total rows:', rows.length, 'Unique customers:', uniqueCustomerNames.size);
+    }
+
+    const payments = rows.map(row => ({
+      id: row.paymentId,
+      bookingId: row.bookingId,
+      customer: row.customerName ?? 'Unknown',
+      method: mapPaymentMethod(row.paymentMethod),
+      amount: parseNumeric(row.amount),
+      paymentDate: row.paymentDate instanceof Date ? row.paymentDate : new Date(row.paymentDate ?? Date.now()),
+      serviceName: row.serviceName,
+      bookingCode: row.bookingCode,
+    }));
+
+    console.log('[getPaymentsWithFilters] Mapped payments:', payments.map(p => ({
+      id: p.id,
+      bookingId: p.bookingId,
+      customer: p.customer,
+      amount: p.amount,
+    })));
+
+    return {
+      success: true,
+      data: payments,
+      total,
+    };
+  } catch (error) {
+    console.error('Error fetching payments with filters:', error);
+    return { success: false, error: 'Failed to fetch payments', data: [], total: 0 };
+  }
+}
+
+export async function getPaymentCounts() {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return {
+        success: true,
+        data: {
+          today: 0,
+          last7days: 0,
+          last30days: 0,
+          all: 0,
+        },
+      };
+    }
+
+    const now = new Date();
+    const today = startOfDay(now);
+    const tomorrow = addDays(today, 1);
+    const sevenDaysAgo = addDays(today, -7);
+    const thirtyDaysAgo = addDays(today, -30);
+
+    const baseConditions = [
+      eq(bookingsSchema.organizationId, organization.id),
+      inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+      eq(paymentsSchema.status, 'succeeded'),
+    ];
+
+    // Get counts for each period
+    const [todayResult] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(paymentsSchema)
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .where(
+        and(
+          ...baseConditions,
+          gte(paymentsSchema.paymentDate, today),
+          lt(paymentsSchema.paymentDate, tomorrow),
+        ),
+      );
+
+    const [last7DaysResult] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(paymentsSchema)
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .where(
+        and(
+          ...baseConditions,
+          gte(paymentsSchema.paymentDate, sevenDaysAgo),
+        ),
+      );
+
+    const [last30DaysResult] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(paymentsSchema)
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .where(
+        and(
+          ...baseConditions,
+          gte(paymentsSchema.paymentDate, thirtyDaysAgo),
+        ),
+      );
+
+    const [allResult] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(paymentsSchema)
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .where(and(...baseConditions));
+
+    return {
+      success: true,
+      data: {
+        today: Number(todayResult?.count ?? 0),
+        last7days: Number(last7DaysResult?.count ?? 0),
+        last30days: Number(last30DaysResult?.count ?? 0),
+        all: Number(allResult?.count ?? 0),
+      },
+    };
+  } catch (error) {
+    console.error('Error fetching payment counts:', error);
+    return {
+      success: false,
+      error: 'Failed to fetch payment counts',
+      data: {
+        today: 0,
+        last7days: 0,
+        last30days: 0,
+        all: 0,
+      },
+    };
+  }
+}
+
 function bookingSelection() {
   return {
     id: bookingsSchema.id,
@@ -2329,6 +2569,7 @@ type ManualBookingPayload = {
   customerName: string;
   customerEmail?: string | null;
   customerPhone?: string | null;
+  customerId?: number; // If provided, use this customer directly instead of lookup
   // Service booking fields
   serviceName?: string;
   staffName?: string;
@@ -2734,12 +2975,35 @@ export async function createManualBooking(payload: ManualBookingPayload) {
     }
 
     // 1. Find or create customer
-    const { customer } = await upsertCustomer({
-      organizationId: organization.id,
-      name: toNamecase(payload.customerName),
-      email: payload.customerEmail?.trim() || undefined,
-      phone: payload.customerPhone?.trim() || undefined,
-    });
+    let customer: CustomerRecord;
+    if (payload.customerId) {
+      // If customerId is provided, use it directly (customer was selected from search)
+      const [foundCustomer] = await db
+        .select()
+        .from(customersSchema)
+        .where(
+          and(
+            eq(customersSchema.id, payload.customerId),
+            eq(customersSchema.organizationId, organization.id),
+          ),
+        )
+        .limit(1);
+      
+      if (!foundCustomer) {
+        return { success: false, error: 'Customer not found' };
+      }
+      
+      customer = foundCustomer;
+    } else {
+      // No customerId provided, find or create by email/phone
+      const result = await upsertCustomer({
+        organizationId: organization.id,
+        name: toNamecase(payload.customerName),
+        email: payload.customerEmail?.trim() || undefined,
+        phone: payload.customerPhone?.trim() || undefined,
+      });
+      customer = result.customer;
+    }
 
     // 2. Find or create catalog item (service or room)
     let catalogItemId: number;
@@ -3073,6 +3337,15 @@ export async function createManualBooking(payload: ManualBookingPayload) {
     const paidAmount = Number(payload.amountPaid.toFixed(2));
     const balanceDue = Math.max(0, totalAmount - paidAmount);
 
+    // Store booking-specific customer name in meta to preserve per-booking names
+    // This prevents name overwrites when the same customer has multiple bookings
+    const bookingMeta: Record<string, unknown> = {
+      ...meta,
+      // Store the customer name used when creating this booking
+      // This will be used for display instead of the customer record name
+      customerName: payload.customerName.trim(),
+    };
+
     const [booking] = await db
       .insert(bookingsSchema)
       .values({
@@ -3087,7 +3360,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         paidAmount: paidAmount.toFixed(2),
         balanceDue: balanceDue.toFixed(2),
         notes: payload.adminNotes?.trim() || 'Manual booking created from dashboard.',
-        meta,
+        meta: bookingMeta,
         staffId,
         roomId: payload.bookingType === 'room' ? selectedRoomId : null,
         bookingCode, // Store the generated booking code in the top-level column

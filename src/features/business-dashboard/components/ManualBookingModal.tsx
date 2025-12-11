@@ -11,6 +11,7 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from '@/components/ui/drawer';
+import { DateInput } from '@/components/ui/date-input';
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { PhoneInput, usePhoneInput, PHONE_COUNTRIES } from '@/components/ui/PhoneInput';
 import { normalizeToE164 } from '@/utils/phone';
@@ -568,8 +569,7 @@ export function ManualBookingModal({
                     <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                       Check-in
                     </label>
-                    <input
-                      type="date"
+                    <DateInput
                       value={form.checkIn}
                       onChange={event => onChange('checkIn', event.target.value as ManualBookingForm['checkIn'])}
                       className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
@@ -583,8 +583,7 @@ export function ManualBookingModal({
                     <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                       Check-out
                     </label>
-                    <input
-                      type="date"
+                    <DateInput
                       value={form.checkOut}
                       min={form.checkIn}
                       onChange={event => onChange('checkOut', event.target.value as ManualBookingForm['checkOut'])}

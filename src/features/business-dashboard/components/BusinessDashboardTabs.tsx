@@ -1,6 +1,7 @@
 'use client';
 import React, { useState } from 'react';
 
+import { DateInput } from '@/components/ui/date-input';
 import type {
   Appointment,
   Period,
@@ -1625,11 +1626,22 @@ export function BusinessDashboardTabs(props: {
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-sm font-medium text-muted-foreground">Start Date</label>
-                  <input type="date" value={customDateRange.startDate} onChange={e => handleCustomDateChange('startDate', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground" max={new Date().toISOString().split('T')[0]} />
+                  <DateInput
+                    value={customDateRange.startDate}
+                    onChange={e => handleCustomDateChange('startDate', e.target.value)}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
+                    max={new Date().toISOString().split('T')[0]}
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block text-sm font-medium text-muted-foreground">End Date</label>
-                  <input type="date" value={customDateRange.endDate} onChange={e => handleCustomDateChange('endDate', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground" max={new Date().toISOString().split('T')[0]} min={customDateRange.startDate} />
+                  <DateInput
+                    value={customDateRange.endDate}
+                    onChange={e => handleCustomDateChange('endDate', e.target.value)}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
+                    max={new Date().toISOString().split('T')[0]}
+                    min={customDateRange.startDate}
+                  />
                 </div>
               </div>
               {customDateRange.startDate && customDateRange.endDate && (

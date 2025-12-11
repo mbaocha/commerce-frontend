@@ -41,6 +41,7 @@ export type ManualBookingForm = {
   customerName: string;
   customerEmail?: string;
   customerPhone?: string;
+  customerId?: number; // ID of selected customer (if any)
   bookingType: ManualBookingType;
   serviceName: string;
   staffName: string;
