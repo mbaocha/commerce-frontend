@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 
+import { DateInput } from '@/components/ui/date-input';
 import type { ReportsFilter, ReportsPeriod } from '../business-dashboard.types';
 
 type ReportTransaction = {
@@ -270,8 +271,7 @@ export default function ReportsSection({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-sm font-medium text-muted-foreground">Start Date</label>
-                  <input
-                    type="date"
+                  <DateInput
                     value={customDateRange.startDate}
                     onChange={event => onChangeDateRange('startDate', event.target.value)}
                     className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
@@ -280,8 +280,7 @@ export default function ReportsSection({
                 </div>
                 <div>
                   <label className="mb-1 block text-sm font-medium text-muted-foreground">End Date</label>
-                  <input
-                    type="date"
+                  <DateInput
                     value={customDateRange.endDate}
                     onChange={event => onChangeDateRange('endDate', event.target.value)}
                     className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"

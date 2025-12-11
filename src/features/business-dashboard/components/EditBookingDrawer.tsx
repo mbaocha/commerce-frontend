@@ -12,6 +12,7 @@ import {
   DrawerTitle,
 } from '@/components/ui/drawer';
 import { Button } from '@/components/ui/button';
+import { DateInput } from '@/components/ui/date-input';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { RecordPaymentModal } from './RecordPaymentModal';
@@ -806,8 +807,7 @@ export function EditBookingDrawer({
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <Label className="mb-1 block text-sm font-medium text-foreground">Check-in Date</Label>
-                      <Input
-                        type="date"
+                      <DateInput
                         value={checkIn}
                         onChange={e => setCheckIn(e.target.value)}
                         disabled={!isEditable}
@@ -816,8 +816,7 @@ export function EditBookingDrawer({
                     </div>
                     <div>
                       <Label className="mb-1 block text-sm font-medium text-foreground">Check-out Date</Label>
-                      <Input
-                        type="date"
+                      <DateInput
                         value={checkOut}
                         onChange={e => setCheckOut(e.target.value)}
                         disabled={!isEditable}
