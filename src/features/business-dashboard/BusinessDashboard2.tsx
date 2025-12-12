@@ -442,9 +442,47 @@ const groupPaymentsByDay = (payments: LatestPayment[]): GroupedPayment[] => {
 };
 
 // Payment method configuration with icons and colors
-const getPaymentMethodConfig = (method: string) => {
+const getPaymentMethodConfig = (method: string, paymentOptions?: Array<{ id: string; displayLabel: string; fullName: string }>) => {
   const normalized = method.toLowerCase();
   
+  // Try to find configured payment method first
+  if (paymentOptions) {
+    const configured = paymentOptions.find(m => m.id.toLowerCase() === normalized || m.fullName.toLowerCase().includes(normalized));
+    if (configured) {
+      // Use icon and colors based on method type
+      let icon = '💰';
+      let bgColor = 'bg-gray-50 dark:bg-gray-900/50';
+      let textColor = 'text-gray-700 dark:text-gray-400';
+      let borderColor = 'border-gray-200 dark:border-gray-700';
+      
+      if (normalized.includes('cash')) {
+        icon = '💵';
+        bgColor = 'bg-green-50 dark:bg-green-950/30';
+        textColor = 'text-green-700 dark:text-green-400';
+        borderColor = 'border-green-200 dark:border-green-800';
+      } else if (normalized.includes('pos') || normalized.includes('transfer') || normalized.includes('card')) {
+        icon = '💳';
+        bgColor = 'bg-blue-50 dark:bg-blue-950/30';
+        textColor = 'text-blue-700 dark:text-blue-400';
+        borderColor = 'border-blue-200 dark:border-blue-800';
+      } else if (normalized.includes('dialogcart') || normalized.includes('dialog') || normalized.includes('online')) {
+        icon = '🌐';
+        bgColor = 'bg-purple-50 dark:bg-purple-950/30';
+        textColor = 'text-purple-700 dark:text-purple-400';
+        borderColor = 'border-purple-200 dark:border-purple-800';
+      }
+      
+      return {
+        label: configured.displayLabel,
+        icon,
+        bgColor,
+        textColor,
+        borderColor,
+      };
+    }
+  }
+  
+  // Fallback to default logic
   if (normalized.includes('cash')) {
     return {
       label: 'Cash',
@@ -1205,6 +1243,30 @@ function DashboardRightPanel({
   };
 }) {
   const toDate = useCallback((value: Date | string | null | undefined): Date => ensureDate(value), []);
+  
+  // Fetch payment options for display labels
+  const [paymentOptions, setPaymentOptions] = useState<Array<{ id: string; displayLabel: string; fullName: string }> | null>(null);
+  
+  useEffect(() => {
+    const loadPaymentOptions = async () => {
+      try {
+        const { getPaymentOptionsSettings } = await import('@/app/actions/payment-options');
+        const result = await getPaymentOptionsSettings();
+        
+        if (result.success && result.data?.config?.paymentMethods) {
+          setPaymentOptions(result.data.config.paymentMethods.map((m: any) => ({
+            id: m.id,
+            displayLabel: m.displayLabel,
+            fullName: m.fullName,
+          })));
+        }
+      } catch (error) {
+        console.error('[DashboardRightPanel] Error loading payment options:', error);
+      }
+    };
+    
+    loadPaymentOptions();
+  }, []);
 
   const resolveDrawerStatus = (filter: SchedulerFilter): DrawerStatusFilter => {
     if (filter === 'upcoming' || filter === 'completed') {
@@ -1476,7 +1538,15 @@ function DashboardRightPanel({
       .filter(Boolean) as SchedulerBooking[];
 
     return [...upcoming, ...completed, ...cancelled].sort(
-      (a, b) => a.start.getTime() - b.start.getTime(),
+      (a, b) => {
+        // Prioritize most recently created bookings (createdAt descending)
+        // If createdAt is not available, fall back to start time
+        const aCreatedAt = a.createdAt?.getTime() ?? a.start.getTime();
+        const bCreatedAt = b.createdAt?.getTime() ?? b.start.getTime();
+        
+        // Most recent first (descending order)
+        return bCreatedAt - aCreatedAt;
+      },
     );
   }, [dashboardData, toDate]);
 
@@ -1654,7 +1724,15 @@ function DashboardRightPanel({
           seenIds.add(booking.id);
           return true;
         })
-        .sort((a, b) => a.start.getTime() - b.start.getTime());
+        .sort((a, b) => {
+          // Prioritize most recently created bookings (createdAt descending)
+          // If createdAt is not available, fall back to start time
+          const aCreatedAt = a.createdAt?.getTime() ?? a.start.getTime();
+          const bCreatedAt = b.createdAt?.getTime() ?? b.start.getTime();
+          
+          // Most recent first (descending order)
+          return bCreatedAt - aCreatedAt;
+        });
     }
 
     return { buckets, counts };
@@ -2955,7 +3033,7 @@ function DashboardRightPanel({
                     {/* Payments for this day */}
                     <div className="space-y-1.5">
                       {group.payments.map((payment) => {
-                        const methodConfig = getPaymentMethodConfig(payment.method);
+                        const methodConfig = getPaymentMethodConfig(payment.method, paymentOptions ?? null);
                         return (
                           <div
                             key={payment.id}
@@ -5159,7 +5237,7 @@ export default function BusinessDashboard2() {
       setActivePaymentsTab('overview');
     }
 
-    if (tabParam && ['profile', 'services', 'availability', 'payment-methods', 'faqs'].includes(tabParam)) {
+    if (tabParam && ['profile', 'services', 'availability', 'billing-subscription', 'payment-options', 'faqs'].includes(tabParam)) {
       setActiveSettingsTab(tabParam as SettingsTab);
     }
   }, [searchParams]);

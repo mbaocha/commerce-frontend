@@ -574,3 +574,25 @@ export const availabilitySettingsSchema = pgTable('availability_settings', {
     organizationIdIdx: index('availability_settings_organization_id_idx').on(table.organizationId),
   };
 });
+
+// Payment Options Settings - Front-desk operational payment configurations
+export const paymentOptionsSettingsSchema = pgTable('payment_options_settings', {
+  id: uuid('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  config: jsonb('config').$type<{
+    paymentMethods: Array<{
+      id: string; // e.g., 'cash', 'pos', 'transfer', 'mobile_money', 'online', 'other'
+      enabled: boolean;
+      displayLabel: string; // Short label for chips (e.g., 'Cash', 'POS', 'Momo')
+      fullName: string; // Full method name (e.g., 'Cash', 'POS / Card Terminal', 'Mobile Money')
+      notes?: string; // Optional notes/description
+    }>;
+  }>().notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
+}, (table) => {
+  return {
+    organizationIdUnique: uniqueIndex('payment_options_settings_organization_id_unique').on(table.organizationId),
+    organizationIdIdx: index('payment_options_settings_organization_id_idx').on(table.organizationId),
+  };
+});

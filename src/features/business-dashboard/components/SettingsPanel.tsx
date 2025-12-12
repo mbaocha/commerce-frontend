@@ -7,6 +7,7 @@ import GeneralAvailabilityForm from '@/features/onboarding/GeneralAvailabilityFo
 import GuestRequirementsForm from '@/features/onboarding/GuestRequirementsForm';
 import HotelAvailabilityForm from '@/features/onboarding/HotelAvailabilityForm';
 import PaymentMethodsForm from '@/features/onboarding/PaymentMethodsForm';
+import PaymentOptionsForm from '@/features/onboarding/PaymentOptionsForm';
 import ProfileForm from '@/features/onboarding/ProfileForm';
 import RoomExtrasForm from '@/features/onboarding/RoomExtrasForm';
 import RoomTypeForm from '@/features/onboarding/RoomTypeForm';
@@ -86,7 +87,8 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
             'services',
             'availability',
             ...(hasHotelSettings ? ['guest-requirements'] : []),
-            'payment-methods',
+            'billing-subscription',
+            'payment-options',
             'faqs',
           ] as SettingsTab[]).map(tab => (
             <button
@@ -102,7 +104,11 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
                 ? 'FAQ Setup'
                 : tab === 'guest-requirements'
                   ? 'Guest Requirements'
-                  : tab.replace(/-/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase())}
+                  : tab === 'billing-subscription'
+                    ? 'Billing & Subscription'
+                    : tab === 'payment-options'
+                      ? 'Payment Options'
+                      : tab.replace(/-/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase())}
             </button>
           ))}
         </nav>
@@ -139,8 +145,11 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
                 <GuestRequirementsForm mode="settings" />
               </div>
             )}
-            <div className={activeTab === 'payment-methods' ? '' : 'hidden'}>
+            <div className={activeTab === 'billing-subscription' ? '' : 'hidden'}>
               <PaymentMethodsForm mode="settings" />
+            </div>
+            <div className={activeTab === 'payment-options' ? '' : 'hidden'}>
+              <PaymentOptionsForm mode="settings" />
             </div>
             <div className={activeTab === 'faqs' ? '' : 'hidden'}>
               <FAQsForm mode="settings" />

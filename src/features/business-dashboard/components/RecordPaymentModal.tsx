@@ -11,8 +11,14 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import { getDefaultPaymentMethods } from '@/config/defaults';
 
-type PaymentMethod = 'cash' | 'pos' | 'transfer' | 'mobile_money' | 'other';
+type PaymentMethodOption = {
+  id: string;
+  enabled: boolean;
+  displayLabel: string;
+  fullName: string;
+};
 
 type RecordPaymentModalProps = {
   isOpen: boolean;
@@ -38,25 +44,65 @@ export function RecordPaymentModal({
   isProcessing = false,
 }: RecordPaymentModalProps) {
   const [amount, setAmount] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<string>('cash'); // Default to 'cash'
   const [notes, setNotes] = useState('');
+  const [enabledPaymentMethods, setEnabledPaymentMethods] = useState<PaymentMethodOption[]>([]);
   const [errors, setErrors] = useState<{
     amount?: string;
     paymentMethod?: string;
   }>({});
+
+  // Load payment options when modal opens
+  useEffect(() => {
+    if (isOpen) {
+      const loadPaymentOptions = async () => {
+        try {
+          const { getPaymentOptionsSettings } = await import('@/app/actions/payment-options');
+          const result = await getPaymentOptionsSettings();
+          
+          if (result.success && result.data?.config?.paymentMethods) {
+            const enabled = result.data.config.paymentMethods.filter((m: PaymentMethodOption) => m.enabled);
+            setEnabledPaymentMethods(enabled);
+            
+            // Set default payment method to first enabled method
+            if (enabled.length > 0 && enabled[0]) {
+              setPaymentMethod(enabled[0].id);
+            }
+          } else {
+            // Fallback to default methods if settings not found
+            const defaults = getDefaultPaymentMethods().filter(m => m.enabled);
+            setEnabledPaymentMethods(defaults);
+            if (defaults.length > 0 && defaults[0]) {
+              setPaymentMethod(defaults[0].id);
+            }
+          }
+        } catch (error) {
+          console.error('[RecordPaymentModal] Error loading payment options:', error);
+          // Fallback to defaults on error
+          const defaults = getDefaultPaymentMethods().filter(m => m.enabled);
+          setEnabledPaymentMethods(defaults);
+          if (defaults.length > 0 && defaults[0]) {
+            setPaymentMethod(defaults[0].id);
+          }
+        }
+      };
+      
+      loadPaymentOptions();
+    }
+  }, [isOpen]);
 
   // Reset form when modal opens/closes
   useEffect(() => {
     if (isOpen) {
       // Reset form state when modal opens
       setAmount('');
-      setPaymentMethod('cash');
       setNotes('');
       setErrors({});
+      // Payment method will be set by loadPaymentOptions
     } else {
       // Also reset when modal closes to ensure clean state
       setAmount('');
-      setPaymentMethod('cash');
+      setPaymentMethod('');
       setNotes('');
       setErrors({});
     }
@@ -189,23 +235,29 @@ export function RecordPaymentModal({
             <Label className="mb-1 block text-sm font-medium text-foreground">
               Payment method <span className="text-red-500">*</span>
             </Label>
-            <select
-              value={paymentMethod}
-              onChange={e => {
-                setPaymentMethod(e.target.value as PaymentMethod);
-                if (errors.paymentMethod) {
-                  setErrors(prev => ({ ...prev, paymentMethod: undefined }));
-                }
-              }}
-              disabled={shouldDisableInputs}
-              className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <option value="cash">Cash</option>
-              <option value="pos">POS</option>
-              <option value="transfer">Transfer</option>
-              <option value="mobile_money">Mobile Money</option>
-              <option value="other">Other</option>
-            </select>
+            {enabledPaymentMethods.length === 0 ? (
+              <div className="h-10 w-full rounded-md border border-input bg-muted px-3 py-2 text-sm text-muted-foreground flex items-center">
+                Loading payment methods...
+              </div>
+            ) : (
+              <select
+                value={paymentMethod}
+                onChange={e => {
+                  setPaymentMethod(e.target.value);
+                  if (errors.paymentMethod) {
+                    setErrors(prev => ({ ...prev, paymentMethod: undefined }));
+                  }
+                }}
+                disabled={shouldDisableInputs}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {enabledPaymentMethods.map(method => (
+                  <option key={method.id} value={method.id}>
+                    {method.fullName}
+                  </option>
+                ))}
+              </select>
+            )}
             {errors.paymentMethod && (
               <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.paymentMethod}</p>
             )}
