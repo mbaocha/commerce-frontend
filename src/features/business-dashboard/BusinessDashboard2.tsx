@@ -20,10 +20,12 @@ import {
   createManualBooking,
   get7DayUtilization,
   getDashboardData,
+  getActivityFeed,
+  type ActivityFeedEvent,
   getLatestPayments,
-  getPaymentsWithFilters,
   getPaymentCounts,
   getPaymentStatistics,
+  getPaymentsWithFilters,
   getReportsData,
   recordCheckInPayment,
   recordCheckOutPayment,
@@ -38,6 +40,7 @@ import { loadRoomExtras } from '@/app/actions/room-extras';
 import { loadRoomTypes } from '@/app/actions/room-types';
 import MainLayout from '@/components/layout/MainLayout';
 import { Button } from '@/components/ui/button';
+import { DateInput } from '@/components/ui/date-input';
 import {
   Drawer,
   DrawerBody,
@@ -55,7 +58,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { DateInput } from '@/components/ui/date-input';
 import { Label } from '@/components/ui/label';
 
 import type {
@@ -335,14 +337,14 @@ const formatPaymentTimestamp = (paymentDate: Date | string | null | undefined): 
   if (Number.isNaN(date.getTime())) {
     return '—';
   }
-  
+
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const paymentDay = new Date(date);
   paymentDay.setHours(0, 0, 0, 0);
-  
+
   const isToday = paymentDay.getTime() === today.getTime();
-  
+
   if (isToday) {
     // Show time only for today
     return date.toLocaleTimeString('en-US', {
@@ -372,15 +374,15 @@ const getDayLabel = (paymentDate: Date | string | null | undefined): string => {
   if (Number.isNaN(date.getTime())) {
     return 'Unknown';
   }
-  
+
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const paymentDay = new Date(date);
   paymentDay.setHours(0, 0, 0, 0);
-  
+
   const isToday = paymentDay.getTime() === today.getTime();
   const isYesterday = paymentDay.getTime() === today.getTime() - 86400000;
-  
+
   if (isToday) {
     return 'Today';
   } else if (isYesterday) {
@@ -410,21 +412,21 @@ const groupPaymentsByDay = (payments: LatestPayment[]): GroupedPayment[] => {
   if (!payments || payments.length === 0) {
     return [];
   }
-  
+
   const groups = new Map<string, GroupedPayment>();
-  
-  payments.forEach(payment => {
+
+  payments.forEach((payment) => {
     try {
       const dayLabel = getDayLabel(payment.paymentDate);
       const timestamp = formatPaymentTimestamp(payment.paymentDate);
-      
+
       if (!groups.has(dayLabel)) {
         groups.set(dayLabel, {
           dayLabel,
           payments: [],
         });
       }
-      
+
       groups.get(dayLabel)!.payments.push({
         id: payment.id,
         customerName: payment.customer || 'Unknown',
@@ -437,43 +439,65 @@ const groupPaymentsByDay = (payments: LatestPayment[]): GroupedPayment[] => {
       // Continue with next payment
     }
   });
-  
+
   return Array.from(groups.values());
 };
 
 // Payment method configuration with icons and colors
 const getPaymentMethodConfig = (method: string, paymentOptions?: Array<{ id: string; displayLabel: string; fullName: string }>) => {
   const normalized = method.toLowerCase();
-  
+
   // Try to find configured payment method first
   if (paymentOptions) {
-    const configured = paymentOptions.find(m => m.id.toLowerCase() === normalized || m.fullName.toLowerCase().includes(normalized));
+    // Improved matching: check if payment method matches configured method by:
+    // 1. Exact id match
+    // 2. Payment method contains configured id (e.g., 'transfer/pos' contains 'pos')
+    // 3. Configured id contains payment method (e.g., 'pos' matches 'pos' in 'pos/transfer')
+    // 4. Full name contains payment method
+    const configured = paymentOptions.find(m => {
+      const configId = m.id.toLowerCase();
+      const configFullName = m.fullName.toLowerCase();
+      
+      return configId === normalized 
+        || normalized.includes(configId)
+        || configId.includes(normalized)
+        || configFullName.includes(normalized)
+        || normalized.includes(configFullName);
+    });
+    
     if (configured) {
       // Use icon and colors based on method type
       let icon = '💰';
       let bgColor = 'bg-gray-50 dark:bg-gray-900/50';
       let textColor = 'text-gray-700 dark:text-gray-400';
       let borderColor = 'border-gray-200 dark:border-gray-700';
-      
-      if (normalized.includes('cash')) {
+
+      const configId = configured.id.toLowerCase();
+      if (configId.includes('cash') || normalized.includes('cash')) {
         icon = '💵';
         bgColor = 'bg-green-50 dark:bg-green-950/30';
         textColor = 'text-green-700 dark:text-green-400';
         borderColor = 'border-green-200 dark:border-green-800';
-      } else if (normalized.includes('pos') || normalized.includes('transfer') || normalized.includes('card')) {
+      } else if (configId.includes('pos') || configId.includes('transfer') || configId.includes('card') || normalized.includes('pos') || normalized.includes('transfer') || normalized.includes('card')) {
         icon = '💳';
         bgColor = 'bg-blue-50 dark:bg-blue-950/30';
         textColor = 'text-blue-700 dark:text-blue-400';
         borderColor = 'border-blue-200 dark:border-blue-800';
-      } else if (normalized.includes('dialogcart') || normalized.includes('dialog') || normalized.includes('online')) {
+      } else if (configId.includes('mobile') || configId.includes('momo') || normalized.includes('mobile') || normalized.includes('momo')) {
+        icon = '📱';
+        bgColor = 'bg-purple-50 dark:bg-purple-950/30';
+        textColor = 'text-purple-700 dark:text-purple-400';
+        borderColor = 'border-purple-200 dark:border-purple-800';
+      } else if (configId.includes('online') || configId.includes('dialog') || normalized.includes('dialogcart') || normalized.includes('dialog') || normalized.includes('online')) {
         icon = '🌐';
         bgColor = 'bg-purple-50 dark:bg-purple-950/30';
         textColor = 'text-purple-700 dark:text-purple-400';
         borderColor = 'border-purple-200 dark:border-purple-800';
       }
-      
+
       return {
         label: configured.displayLabel,
+        fullName: configured.fullName,
         icon,
         bgColor,
         textColor,
@@ -481,7 +505,7 @@ const getPaymentMethodConfig = (method: string, paymentOptions?: Array<{ id: str
       };
     }
   }
-  
+
   // Fallback to default logic
   if (normalized.includes('cash')) {
     return {
@@ -492,7 +516,7 @@ const getPaymentMethodConfig = (method: string, paymentOptions?: Array<{ id: str
       borderColor: 'border-green-200 dark:border-green-800',
     };
   }
-  
+
   if (normalized.includes('pos') || normalized.includes('transfer') || normalized.includes('card')) {
     return {
       label: 'POS/Transfer',
@@ -502,7 +526,7 @@ const getPaymentMethodConfig = (method: string, paymentOptions?: Array<{ id: str
       borderColor: 'border-blue-200 dark:border-blue-800',
     };
   }
-  
+
   if (normalized.includes('dialogcart') || normalized.includes('dialog') || normalized.includes('online')) {
     return {
       label: 'Online',
@@ -512,7 +536,7 @@ const getPaymentMethodConfig = (method: string, paymentOptions?: Array<{ id: str
       borderColor: 'border-purple-200 dark:border-purple-800',
     };
   }
-  
+
   // Default
   return {
     label: method || 'Other',
@@ -709,6 +733,17 @@ function DashboardMain(props: {
   error: string | null;
   dashboardData: DashboardDataPayload | null;
   paymentStats: PaymentStatsPayload | null;
+  latestPayments: LatestPayment[];
+  paymentsFilter: 'today' | 'last7days' | 'last30days' | 'all';
+  onPaymentsFilterChange: (filter: 'today' | 'last7days' | 'last30days' | 'all') => void;
+  paymentCounts: {
+    today: number;
+    last7days: number;
+    last30days: number;
+    all: number;
+  };
+  onViewAllPayments: () => void;
+  paymentOptions: Array<{ id: string; displayLabel: string; fullName: string }> | null;
   onOpenCheckIn?: (booking: SchedulerBooking) => void;
   onOpenCheckOut?: (booking: SchedulerBooking) => void;
   onOpenUndoCheckIn?: (booking: SchedulerBooking) => void;
@@ -718,6 +753,12 @@ function DashboardMain(props: {
     error,
     dashboardData,
     paymentStats,
+    latestPayments,
+    paymentsFilter,
+    onPaymentsFilterChange,
+    paymentCounts,
+    onViewAllPayments,
+    paymentOptions,
     onOpenCheckIn,
     onOpenCheckOut,
     onOpenUndoCheckIn,
@@ -744,7 +785,7 @@ function DashboardMain(props: {
         delta: isLoading
           ? 'Loading…'
           : stats
-            ? `${stats.completedCount} completed • ${stats.upcomingCount} upcoming`
+          ? `${stats.completedCount} completed • ${stats.upcomingCount} upcoming`
             : 'No data',
         tone: 'text-blue-600',
       },
@@ -754,7 +795,7 @@ function DashboardMain(props: {
         delta: isLoading
           ? 'Loading…'
           : stats
-            ? `${stats.outstandingBalancesCount} bookings owe balance`
+          ? `${stats.outstandingBalancesCount} bookings owe balance`
             : 'No data',
         tone: 'text-amber-600',
       },
@@ -764,7 +805,7 @@ function DashboardMain(props: {
         delta: isLoading
           ? 'Loading…'
           : stats
-            ? `${stats.noShowCount} no-show • ${stats.cancelledCount} cancelled`
+          ? `${stats.noShowCount} no-show • ${stats.cancelledCount} cancelled`
             : 'No data',
         tone: 'text-rose-600',
       },
@@ -1192,9 +1233,397 @@ function DashboardMain(props: {
           </div>
         </section>
 
+        {/* Recent Payments and Activity Feed - Side by Side */}
+        <section className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_1fr] lg:items-stretch">
+          {/* Recent Payments Widget */}
+          <div className="w-full min-w-0">
+            <RecentPaymentsWidget
+              loading={loading}
+              latestPayments={latestPayments}
+              paymentsFilter={paymentsFilter}
+              onPaymentsFilterChange={onPaymentsFilterChange}
+              paymentCounts={paymentCounts}
+              onViewAllPayments={onViewAllPayments}
+              paymentOptions={paymentOptions}
+            />
+          </div>
+
+          {/* Activity Feed Widget */}
+          <div className="w-full min-w-0 h-full">
+            <ActivityFeedWidget loading={loading} />
+          </div>
+        </section>
+
       </div>
       {renderCancellationModal()}
     </>
+  );
+}
+
+// Recent Payments Widget Component (extracted from DashboardRightPanel)
+function RecentPaymentsWidget({
+  loading,
+  latestPayments,
+  paymentsFilter,
+  onPaymentsFilterChange,
+  paymentCounts,
+  onViewAllPayments,
+  paymentOptions,
+}: {
+  loading: boolean;
+  latestPayments: LatestPayment[];
+  paymentsFilter: 'today' | 'last7days' | 'last30days' | 'all';
+  onPaymentsFilterChange: (filter: 'today' | 'last7days' | 'last30days' | 'all') => void;
+  paymentCounts: {
+    today: number;
+    last7days: number;
+    last30days: number;
+    all: number;
+  };
+  onViewAllPayments: () => void;
+  paymentOptions: Array<{ id: string; displayLabel: string; fullName: string }> | null;
+}) {
+  const PAYMENTS_PREVIEW_LIMIT = 20;
+  const recentPayments = useMemo(() => {
+    if (latestPayments.length > 0) {
+      const sorted = [...latestPayments]
+        .filter(p => p)
+        .sort((a, b) => {
+          try {
+            const dateA = a.paymentDate
+              ? (a.paymentDate instanceof Date ? a.paymentDate : new Date(a.paymentDate))
+              : new Date(0);
+            const dateB = b.paymentDate
+              ? (b.paymentDate instanceof Date ? b.paymentDate : new Date(b.paymentDate))
+              : new Date(0);
+
+            if (Number.isNaN(dateA.getTime())) {
+              return 1;
+            }
+            if (Number.isNaN(dateB.getTime())) {
+              return -1;
+            }
+
+            return dateB.getTime() - dateA.getTime();
+          } catch {
+            return 0;
+          }
+        })
+        .slice(0, PAYMENTS_PREVIEW_LIMIT);
+
+      return sorted.map(payment => ({
+        id: payment.id,
+        customer: payment.customer,
+        customerName: payment.customer, // Add customerName for compatibility
+        method: payment.method,
+        amount: payment.amount,
+        paymentDate: payment.paymentDate,
+        timestamp: formatPaymentTimestamp(payment.paymentDate),
+      }));
+    }
+    return [];
+  }, [latestPayments]);
+
+  const groupedPayments = useMemo(() => {
+    return groupPaymentsByDay(recentPayments);
+  }, [recentPayments]);
+
+  return (
+    <div className="w-full min-w-0 rounded-2xl border border-gray-200/60 bg-slate-50/80 p-6 shadow-[0_2px_8px_rgba(0,0,0,0.04)] backdrop-blur-sm dark:border-zinc-800/60 dark:bg-zinc-900/60">
+      {/* Header */}
+      <header className="mb-4 flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-[15px] font-semibold text-gray-900 dark:text-gray-50">
+            Recent Payments
+          </h3>
+          <p className="mt-1 text-[13px] text-gray-500 dark:text-gray-400">
+            Recent payment transactions.
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onViewAllPayments}
+        >
+          View all
+        </Button>
+      </header>
+
+      {/* Filter Pills */}
+      <div className="mb-5 flex flex-wrap items-center gap-2">
+        {[
+          { key: 'today' as const, label: 'Today' },
+          { key: 'last7days' as const, label: 'Last 7 Days' },
+          { key: 'last30days' as const, label: 'Last 30 Days' },
+          { key: 'all' as const, label: 'All Time' },
+        ].map((option) => {
+          const isActive = paymentsFilter === option.key;
+          const count = paymentCounts[option.key];
+
+          return (
+            <button
+              key={option.key}
+              onClick={() => onPaymentsFilterChange(option.key)}
+              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[13px] font-medium transition ${
+                isActive
+                  ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
+                  : 'border-gray-200 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
+              }`}
+            >
+              <span>{option.label}</span>
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                isActive
+                  ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
+                  : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
+              }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Payments List - Grouped by Day */}
+      <div className="max-h-[300px] overflow-x-hidden overflow-y-scroll" style={{ scrollbarWidth: 'thin', scrollbarColor: '#cbd5e1 #f1f5f9' }}>
+        <div className="space-y-2 w-full">
+          {loading && latestPayments.length === 0 ? (
+            <div className="py-8">
+              <LoadingState rows={3} />
+            </div>
+          ) : groupedPayments.length > 0 ? (
+            groupedPayments.map(group => (
+              <div key={group.dayLabel} className="space-y-2">
+                {/* Day Header */}
+                <div className="px-1">
+                  <h4 className="text-[10px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                    {group.dayLabel}
+                  </h4>
+                </div>
+
+                {/* Payments for this day */}
+                <div className="space-y-1.5">
+                  {group.payments.map((payment) => {
+                    const methodConfig = getPaymentMethodConfig(payment.method, paymentOptions || undefined);
+                    return (
+                      <div
+                        key={payment.id}
+                        className="group flex w-full items-center justify-between gap-3 rounded-lg border border-gray-200/60 bg-white px-3 py-2.5 shadow-sm transition-all hover:border-gray-300 hover:shadow-md dark:border-zinc-700/60 dark:bg-zinc-900/80 dark:hover:border-zinc-600"
+                      >
+                        {/* Left: Customer & Method */}
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          {/* Payment Method Chip */}
+                          <div 
+                            className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 ${methodConfig.bgColor} ${methodConfig.borderColor}`}
+                            title={methodConfig.fullName || methodConfig.label}
+                          >
+                            <span className="text-xs">{methodConfig.icon}</span>
+                            <span className={`text-[11px] font-medium ${methodConfig.textColor}`}>
+                              {methodConfig.label}
+                            </span>
+                          </div>
+
+                          {/* Customer Name */}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium text-gray-900 dark:text-gray-100">
+                              {payment.customerName}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Right: Amount & Timestamp */}
+                        <div className="flex shrink-0 items-center gap-4">
+                          {/* Timestamp */}
+                          <div className="text-right">
+                            <div className="text-[10px] text-gray-500 dark:text-gray-400">
+                              {payment.timestamp}
+                            </div>
+                          </div>
+
+                          {/* Amount */}
+                          <div className="text-right">
+                            <div className="text-xs font-semibold text-gray-900 dark:text-gray-50">
+                              {formatCurrency(payment.amount)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          ) : (
+            <div className="py-8 text-center">
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                No payments found.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* View All Footer */}
+      {recentPayments.length > 0 && (
+        <div className="mt-5 flex justify-end border-t border-gray-200/60 pt-4 dark:border-zinc-800/60">
+          <button
+            type="button"
+            onClick={onViewAllPayments}
+            className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300"
+          >
+            View All →
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Activity Feed Widget Component
+function ActivityFeedWidget({ loading }: { loading: boolean }) {
+  const [activityEvents, setActivityEvents] = useState<ActivityFeedEvent[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    const loadActivityFeed = async () => {
+      setIsLoading(true);
+      try {
+        const result = await getActivityFeed(25);
+        if (result.success && result.data) {
+          setActivityEvents(result.data);
+        }
+      } catch (error) {
+        console.error('[ActivityFeedWidget] Error loading activity feed:', error);
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    loadActivityFeed();
+  }, []);
+
+  const getActivityIcon = (type: ActivityFeedEvent['type']) => {
+    switch (type) {
+      case 'booking_created':
+        return '📅';
+      case 'booking_updated':
+        return '✏️';
+      case 'payment_recorded':
+        return '💳';
+      case 'refund_processed':
+        return '↩️';
+      case 'check_in':
+        return '✅';
+      case 'check_out':
+        return '🚪';
+      case 'cancellation':
+        return '❌';
+      default:
+        return '📋';
+    }
+  };
+
+  const getActivityColor = (type: ActivityFeedEvent['type']) => {
+    switch (type) {
+      case 'booking_created':
+        return 'bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-400';
+      case 'payment_recorded':
+        return 'bg-green-50 text-green-700 dark:bg-green-950/30 dark:text-green-400';
+      case 'check_in':
+        return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400';
+      case 'check_out':
+        return 'bg-purple-50 text-purple-700 dark:bg-purple-950/30 dark:text-purple-400';
+      case 'cancellation':
+        return 'bg-rose-50 text-rose-700 dark:bg-rose-950/30 dark:text-rose-400';
+      default:
+        return 'bg-gray-50 text-gray-700 dark:bg-gray-900/50 dark:text-gray-400';
+    }
+  };
+
+  const formatActivityTime = (timestamp: Date) => {
+    const date = timestamp instanceof Date ? timestamp : new Date(timestamp);
+    const now = new Date();
+    const diffMs = now.getTime() - date.getTime();
+    const diffMins = Math.floor(diffMs / 60000);
+    const diffHours = Math.floor(diffMs / 3600000);
+    const diffDays = Math.floor(diffMs / 86400000);
+
+    if (diffMins < 1) {
+      return 'Just now';
+    } else if (diffMins < 60) {
+      return `${diffMins}m ago`;
+    } else if (diffHours < 24) {
+      return `${diffHours}h ago`;
+    } else if (diffDays < 7) {
+      return `${diffDays}d ago`;
+    } else {
+      return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+  };
+
+  return (
+    <div className="w-full min-w-0 rounded-2xl border border-gray-200/60 bg-slate-50/80 p-6 shadow-[0_2px_8px_rgba(0,0,0,0.04)] backdrop-blur-sm dark:border-zinc-800/60 dark:bg-zinc-900/60">
+      {/* Header */}
+      <header className="mb-4">
+        <h3 className="text-[15px] font-semibold text-gray-900 dark:text-gray-50">
+          Activity Feed
+        </h3>
+        <p className="mt-1 text-[13px] text-gray-500 dark:text-gray-400">
+          Recent system events and updates.
+        </p>
+      </header>
+
+      {/* Activity List */}
+      <div className="max-h-[300px] overflow-x-hidden overflow-y-scroll" style={{ scrollbarWidth: 'thin', scrollbarColor: '#cbd5e1 #f1f5f9' }}>
+        <div className="space-y-2 w-full">
+          {isLoading || loading ? (
+            <div className="py-8">
+              <LoadingState rows={5} />
+            </div>
+          ) : activityEvents.length > 0 ? (
+            activityEvents.slice(0, 25).map((event) => (
+              <div
+                key={event.id}
+                className="flex w-full items-start gap-3 rounded-lg border border-gray-200/60 bg-white px-3 py-2.5 shadow-sm transition-all hover:border-gray-300 hover:shadow-md dark:border-zinc-700/60 dark:bg-zinc-900/80 dark:hover:border-zinc-600"
+              >
+                {/* Icon */}
+                <div className={`flex shrink-0 items-center justify-center rounded-full p-1.5 ${getActivityColor(event.type)}`}>
+                  <span className="text-xs">{getActivityIcon(event.type)}</span>
+                </div>
+
+                {/* Content */}
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-gray-900 dark:text-gray-100">
+                    {event.customerName}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-gray-600 dark:text-gray-400">
+                    {event.description}
+                  </div>
+                  {event.metadata?.amount && (
+                    <div className="mt-1 text-[10px] font-semibold text-gray-700 dark:text-gray-300">
+                      {formatCurrency(event.metadata.amount)}
+                    </div>
+                  )}
+                </div>
+
+                {/* Timestamp */}
+                <div className="shrink-0 text-right">
+                  <div className="text-[10px] text-gray-500 dark:text-gray-400">
+                    {formatActivityTime(event.timestamp)}
+                  </div>
+                </div>
+              </div>
+            ))
+          ) : (
+            <div className="py-8 text-center">
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                No activity yet.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -1243,30 +1672,7 @@ function DashboardRightPanel({
   };
 }) {
   const toDate = useCallback((value: Date | string | null | undefined): Date => ensureDate(value), []);
-  
-  // Fetch payment options for display labels
-  const [paymentOptions, setPaymentOptions] = useState<Array<{ id: string; displayLabel: string; fullName: string }> | null>(null);
-  
-  useEffect(() => {
-    const loadPaymentOptions = async () => {
-      try {
-        const { getPaymentOptionsSettings } = await import('@/app/actions/payment-options');
-        const result = await getPaymentOptionsSettings();
-        
-        if (result.success && result.data?.config?.paymentMethods) {
-          setPaymentOptions(result.data.config.paymentMethods.map((m: any) => ({
-            id: m.id,
-            displayLabel: m.displayLabel,
-            fullName: m.fullName,
-          })));
-        }
-      } catch (error) {
-        console.error('[DashboardRightPanel] Error loading payment options:', error);
-      }
-    };
-    
-    loadPaymentOptions();
-  }, []);
+
 
   const resolveDrawerStatus = (filter: SchedulerFilter): DrawerStatusFilter => {
     if (filter === 'upcoming' || filter === 'completed') {
@@ -1474,9 +1880,9 @@ function DashboardRightPanel({
         // 1. primaryGuestName from check-in meta (if checked in)
         // 2. customerName from booking meta (if stored during creation)
         // 3. customer record name (fallback)
-        customerName: (metaCheckIn?.primaryGuestName as string)?.trim() 
+        customerName: (metaCheckIn?.primaryGuestName as string)?.trim()
           || (meta?.customerName as string)?.trim()
-          || booking.customer?.name?.trim() 
+          || booking.customer?.name?.trim()
           || 'Unknown',
         serviceName: booking.service?.name ?? 'Unknown',
         staffName: booking.staff?.name ?? null,
@@ -1543,7 +1949,7 @@ function DashboardRightPanel({
         // If createdAt is not available, fall back to start time
         const aCreatedAt = a.createdAt?.getTime() ?? a.start.getTime();
         const bCreatedAt = b.createdAt?.getTime() ?? b.start.getTime();
-        
+
         // Most recent first (descending order)
         return bCreatedAt - aCreatedAt;
       },
@@ -1729,7 +2135,7 @@ function DashboardRightPanel({
           // If createdAt is not available, fall back to start time
           const aCreatedAt = a.createdAt?.getTime() ?? a.start.getTime();
           const bCreatedAt = b.createdAt?.getTime() ?? b.start.getTime();
-          
+
           // Most recent first (descending order)
           return bCreatedAt - aCreatedAt;
         });
@@ -2649,17 +3055,21 @@ function DashboardRightPanel({
         .filter(p => p) // Filter out any null/undefined entries
         .sort((a, b) => {
           try {
-            const dateA = a.paymentDate 
+            const dateA = a.paymentDate
               ? (a.paymentDate instanceof Date ? a.paymentDate : new Date(a.paymentDate))
               : new Date(0);
-            const dateB = b.paymentDate 
+            const dateB = b.paymentDate
               ? (b.paymentDate instanceof Date ? b.paymentDate : new Date(b.paymentDate))
               : new Date(0);
-            
+
             // If dates are invalid, put them at the end
-            if (Number.isNaN(dateA.getTime())) return 1;
-            if (Number.isNaN(dateB.getTime())) return -1;
-            
+            if (Number.isNaN(dateA.getTime())) {
+              return 1;
+            }
+            if (Number.isNaN(dateB.getTime())) {
+              return -1;
+            }
+
             return dateB.getTime() - dateA.getTime();
           } catch {
             return 0;
@@ -2669,7 +3079,7 @@ function DashboardRightPanel({
     }
     return [];
   }, [latestPayments]);
-  
+
   const groupedPayments = useMemo(() => {
     return groupPaymentsByDay(recentPayments);
   }, [recentPayments]);
@@ -2955,153 +3365,6 @@ function DashboardRightPanel({
           </div>
         </section>
 
-        {/* ---------------------------------------------- */}
-        {/* RECENT PAYMENTS                                */}
-        {/* ---------------------------------------------- */}
-        <section className="rounded-2xl border border-gray-200/60 bg-slate-50/80 p-6 shadow-[0_2px_8px_rgba(0,0,0,0.04)] backdrop-blur-sm dark:border-zinc-800/60 dark:bg-zinc-900/60">
-          {/* Header */}
-          <header className="mb-4 flex items-start justify-between gap-3">
-            <div>
-              <h3 className="text-[15px] font-semibold text-gray-900 dark:text-gray-50">
-                Recent Payments
-              </h3>
-              <p className="mt-1 text-[13px] text-gray-500 dark:text-gray-400">
-                Recent payment transactions.
-              </p>
-            </div>
-            <Button 
-              variant="outline" 
-              size="sm" 
-              onClick={onViewAllPayments}
-            >
-              View all
-            </Button>
-          </header>
-
-          {/* Filter Pills */}
-          <div className="mb-5 flex flex-wrap items-center gap-2">
-            {[
-              { key: 'today' as const, label: 'Today' },
-              { key: 'last7days' as const, label: 'Last 7 Days' },
-              { key: 'last30days' as const, label: 'Last 30 Days' },
-              { key: 'all' as const, label: 'All Time' },
-            ].map((option) => {
-              const isActive = paymentsFilter === option.key;
-              const count = paymentCounts[option.key];
-
-              return (
-                <button
-                  key={option.key}
-                  onClick={() => onPaymentsFilterChange(option.key)}
-                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[13px] font-medium transition ${
-                    isActive
-                      ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
-                      : 'border-gray-200 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
-                  }`}
-                >
-                  <span>{option.label}</span>
-                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                    isActive
-                      ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
-                      : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
-                  }`}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Payments List - Grouped by Day */}
-          <div className="max-h-[300px] overflow-y-scroll overflow-x-hidden" style={{ scrollbarWidth: 'thin', scrollbarColor: '#cbd5e1 #f1f5f9' }}>
-            <div className="space-y-4 pr-2">
-              {loading && latestPayments.length === 0 ? (
-                <div className="py-8">
-                  <LoadingState rows={3} />
-                </div>
-              ) : groupedPayments.length > 0 ? (
-                groupedPayments.map((group) => (
-                  <div key={group.dayLabel} className="space-y-2">
-                    {/* Day Header */}
-                    <div className="px-1">
-                      <h4 className="text-[10px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                        {group.dayLabel}
-                      </h4>
-                    </div>
-                    
-                    {/* Payments for this day */}
-                    <div className="space-y-1.5">
-                      {group.payments.map((payment) => {
-                        const methodConfig = getPaymentMethodConfig(payment.method, paymentOptions ?? null);
-                        return (
-                          <div
-                            key={payment.id}
-                            className="group flex items-center justify-between gap-3 rounded-lg border border-gray-200/60 bg-white px-4 py-3 shadow-sm transition-all hover:border-gray-300 hover:shadow-md dark:border-zinc-700/60 dark:bg-zinc-900/80 dark:hover:border-zinc-600"
-                          >
-                            {/* Left: Customer & Method */}
-                            <div className="flex min-w-0 flex-1 items-center gap-3">
-                              {/* Payment Method Chip */}
-                              <div className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 ${methodConfig.bgColor} ${methodConfig.borderColor}`}>
-                                <span className="text-xs">{methodConfig.icon}</span>
-                                <span className={`text-[11px] font-medium ${methodConfig.textColor}`}>
-                                  {methodConfig.label}
-                                </span>
-                              </div>
-                              
-                              {/* Customer Name */}
-                              <div className="min-w-0 flex-1">
-                                <div className="text-xs font-medium text-gray-900 dark:text-gray-100">
-                                  {payment.customerName}
-                                </div>
-                              </div>
-                            </div>
-                            
-                            {/* Right: Amount & Timestamp */}
-                            <div className="flex shrink-0 items-center gap-4">
-                              {/* Timestamp */}
-                              <div className="text-right">
-                                <div className="text-[10px] text-gray-500 dark:text-gray-400">
-                                  {payment.timestamp}
-                                </div>
-                              </div>
-                              
-                              {/* Amount */}
-                              <div className="text-right">
-                                <div className="text-xs font-semibold text-gray-900 dark:text-gray-50">
-                                  {formatCurrency(payment.amount)}
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <div className="py-8 text-center">
-                  <p className="text-sm text-gray-500 dark:text-gray-400">
-                    No payments found.
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* View All Footer */}
-          {recentPayments.length > 0 && (
-            <div className="mt-5 flex justify-end border-t border-gray-200/60 pt-4 dark:border-zinc-800/60">
-              <button
-                type="button"
-                onClick={onViewAllPayments}
-                className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300"
-              >
-                View All →
-              </button>
-            </div>
-          )}
-        </section>
 
         {/* 7-Day Utilization Trend */}
         {isHospitality && (
@@ -3611,6 +3874,7 @@ export default function BusinessDashboard2() {
   const [reportsData, setReportsDataState] = useState<ReportsDataPayload | null>(null);
   const [reportsLoading, setReportsLoading] = useState(true);
   const [latestPayments, setLatestPayments] = useState<LatestPayment[]>([]);
+  const [paymentOptions, setPaymentOptions] = useState<Array<{ id: string; displayLabel: string; fullName: string }> | null>(null);
   const [utilizationData, setUtilizationData] = useState<UtilizationPoint[]>([]);
   const [utilizationLoading, setUtilizationLoading] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -3623,6 +3887,28 @@ export default function BusinessDashboard2() {
     last30days: 0,
     all: 0,
   });
+
+  // Load payment options for display labels
+  useEffect(() => {
+    const loadPaymentOptions = async () => {
+      try {
+        const { getPaymentOptionsSettings } = await import('@/app/actions/payment-options');
+        const result = await getPaymentOptionsSettings();
+
+        if (result.success && result.data?.config?.paymentMethods) {
+          setPaymentOptions(result.data.config.paymentMethods.map((m: any) => ({
+            id: m.id,
+            displayLabel: m.displayLabel,
+            fullName: m.fullName,
+          })));
+        }
+      } catch (error) {
+        console.error('[BusinessDashboard2] Error loading payment options:', error);
+      }
+    };
+
+    loadPaymentOptions();
+  }, []);
   const PAYMENTS_PREVIEW_LIMIT = 20;
   const [activeSection, setActiveSection] = useState<'overview' | 'payments' | 'reports' | 'settings'>('overview');
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTab>('profile');
@@ -3968,7 +4254,7 @@ export default function BusinessDashboard2() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  
+
   // Navigation handler for Recent Payments "View All" button
   const handleViewAllPayments = useCallback(() => {
     router.push('/business-dashboard/v2?section=reports');
@@ -3989,7 +4275,7 @@ export default function BusinessDashboard2() {
 
   const openManualBooking = useCallback((customer?: SearchCustomersResult) => {
     const initialForm = createInitialManualBookingForm(manualBookingBusinessType);
-    
+
     // Pre-fill customer data if provided
     if (customer) {
       initialForm.customerName = customer.name;
@@ -3997,7 +4283,7 @@ export default function BusinessDashboard2() {
       initialForm.customerPhone = customer.phone || '';
       initialForm.customerId = customer.id; // Store customer ID to use directly
     }
-    
+
     setManualBookingForm(initialForm);
     setManualBookingErrors({});
     setManualBookingOpen(true);
@@ -4275,10 +4561,10 @@ export default function BusinessDashboard2() {
         },
         timestamp,
       );
-      
+
       // Refetch all dashboard data to show updated booking status
       await refetchDashboardData();
-      
+
       setToast({ message: 'Guest checked in successfully.', tone: 'success' });
       setCheckInState({ open: false, booking: null });
     } catch (error) {
@@ -4419,11 +4705,10 @@ export default function BusinessDashboard2() {
 
       // Refetch all dashboard data to show updated booking and stats
       await refetchDashboardData();
-      
+
       // Get fresh dashboard data for finding the updated booking
       const freshData = await getDashboardData();
       if (freshData.success && freshData.data) {
-
         // Find the updated booking in the fresh data and update checkOutDate in editBookingState
         const allBookings = [
           ...(freshData.data.upcomingAppointments ?? []),
@@ -4505,7 +4790,7 @@ export default function BusinessDashboard2() {
       if (result.success && result.data) {
         // Refetch all dashboard data to show updated payment and stats
         await refetchDashboardData();
-        console.log('[Edit Booking Payment] Dashboard data refreshed');
+          console.log('[Edit Booking Payment] Dashboard data refreshed');
       }
 
       return result;
@@ -4528,7 +4813,7 @@ export default function BusinessDashboard2() {
       if (result.success && result.data) {
         // Refetch all dashboard data to show updated payment and stats
         await refetchDashboardData();
-        console.log('[Record Payment] Dashboard data refreshed');
+          console.log('[Record Payment] Dashboard data refreshed');
         return {
           success: true,
           data: {
@@ -5545,6 +5830,12 @@ export default function BusinessDashboard2() {
             error={error}
             dashboardData={dashboardData}
             paymentStats={paymentStats}
+            latestPayments={latestPayments}
+            paymentsFilter={paymentsFilter}
+            onPaymentsFilterChange={setPaymentsFilter}
+            paymentCounts={paymentCounts}
+            onViewAllPayments={handleViewAllPayments}
+            paymentOptions={paymentOptions}
           />
         )}
 

@@ -6,15 +6,11 @@ import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { getDefaultPaymentMethods, type PaymentMethodConfig } from '@/config/defaults';
 
-type Mode = 'onboarding' | 'settings';
-
 type PaymentOptionsFormProps = {
-  mode?: Mode;
   onSubmit?: () => Promise<void> | void;
 };
 
 export default function PaymentOptionsForm(props: PaymentOptionsFormProps) {
-  const { mode = 'settings' } = props;
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethodConfig[]>(getDefaultPaymentMethods());
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);

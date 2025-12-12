@@ -37,14 +37,18 @@ import {
 const vector = customType<{ data: number[] | null; driverData: string | null }>({
   dataType: () => 'vector(768)',
   toDriver: (value: number[] | null) => {
-    if (!value) return null;
+    if (!value) {
+      return null;
+    }
     return `[${value.join(',')}]`;
   },
   fromDriver: (value: string | null) => {
-    if (!value) return null;
+    if (!value) {
+      return null;
+    }
     // Parse '[0.1,0.2,0.3]' to number[]
-    const cleaned = value.replace(/[\[\]]/g, '');
-    return cleaned.split(',').map(parseFloat);
+    const cleaned = value.replace(/[[\]]/g, '');
+    return cleaned.split(',').map(Number.parseFloat);
   },
 });
 

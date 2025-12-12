@@ -1,7 +1,7 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { format } from 'date-fns';
+import { format, subDays } from 'date-fns';
 import { and, desc, eq, gt, gte, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 
 import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
@@ -3795,5 +3795,230 @@ export async function searchCustomersAction(
   } catch (error) {
     console.error('Error searching customers:', error);
     return { success: false, error: 'Failed to search customers' };
+  }
+}
+
+export type ActivityFeedEvent = {
+  id: string;
+  type: 'booking_created' | 'booking_updated' | 'payment_recorded' | 'refund_processed' | 'check_in' | 'check_out' | 'cancellation';
+  timestamp: Date;
+  customerName: string;
+  description: string;
+  metadata?: {
+    bookingId?: number;
+    bookingCode?: string | null;
+    amount?: number;
+    paymentMethod?: string;
+  };
+};
+
+export async function getActivityFeed(limit = 25) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: true, data: [] };
+    }
+
+    const twentyFiveDaysAgo = subDays(new Date(), 25);
+    const events: ActivityFeedEvent[] = [];
+
+    // Fetch recent bookings (created/updated)
+    const recentBookings = await db
+      .select({
+        id: bookingsSchema.id,
+        bookingCode: bookingsSchema.bookingCode,
+        bookingType: bookingsSchema.bookingType,
+        status: bookingsSchema.status,
+        createdAt: bookingsSchema.createdAt,
+        updatedAt: bookingsSchema.updatedAt,
+        customerName: customersSchema.name,
+        serviceName: catalogItemsSchema.name,
+      })
+      .from(bookingsSchema)
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          gte(bookingsSchema.createdAt, twentyFiveDaysAgo),
+        ),
+      )
+      .orderBy(desc(bookingsSchema.createdAt))
+      .limit(limit);
+
+    // Add booking created events
+    recentBookings.forEach(booking => {
+      events.push({
+        id: `booking-created-${booking.id}`,
+        type: 'booking_created',
+        timestamp: booking.createdAt,
+        customerName: booking.customerName,
+        description: `Booking created for ${booking.serviceName}`,
+        metadata: {
+          bookingId: booking.id,
+          bookingCode: booking.bookingCode,
+        },
+      });
+    });
+
+    // Fetch recent payments
+    const recentPayments = await db
+      .select({
+        id: paymentsSchema.id,
+        bookingId: paymentsSchema.bookingId,
+        amount: paymentsSchema.amount,
+        paymentMethod: paymentsSchema.paymentMethod,
+        paymentDate: paymentsSchema.paymentDate,
+        customerName: customersSchema.name,
+        serviceName: catalogItemsSchema.name,
+        bookingCode: bookingsSchema.bookingCode,
+      })
+      .from(paymentsSchema)
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          gte(paymentsSchema.paymentDate, twentyFiveDaysAgo),
+          eq(paymentsSchema.status, 'succeeded'),
+        ),
+      )
+      .orderBy(desc(paymentsSchema.paymentDate))
+      .limit(limit);
+
+    // Add payment recorded events
+    recentPayments.forEach(payment => {
+      events.push({
+        id: `payment-${payment.id}`,
+        type: 'payment_recorded',
+        timestamp: payment.paymentDate,
+        customerName: payment.customerName,
+        description: `Payment recorded for ${payment.serviceName}`,
+        metadata: {
+          bookingId: payment.bookingId,
+          bookingCode: payment.bookingCode,
+          amount: Number(payment.amount),
+          paymentMethod: payment.paymentMethod || undefined,
+        },
+      });
+    });
+
+    // Fetch recent cancellations
+    const recentCancellations = await db
+      .select({
+        id: cancellationsSchema.id,
+        bookingId: cancellationsSchema.bookingId,
+        cancellationType: cancellationsSchema.cancellationType,
+        cancelledAt: cancellationsSchema.cancelledAt,
+        customerName: customersSchema.name,
+        serviceName: catalogItemsSchema.name,
+        bookingCode: bookingsSchema.bookingCode,
+      })
+      .from(cancellationsSchema)
+      .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          gte(cancellationsSchema.cancelledAt, twentyFiveDaysAgo),
+        ),
+      )
+      .orderBy(desc(cancellationsSchema.cancelledAt))
+      .limit(limit);
+
+    // Add cancellation events
+    recentCancellations.forEach(cancellation => {
+      events.push({
+        id: `cancellation-${cancellation.id}`,
+        type: 'cancellation',
+        timestamp: cancellation.cancelledAt,
+        customerName: cancellation.customerName,
+        description: `Booking cancelled for ${cancellation.serviceName}`,
+        metadata: {
+          bookingId: cancellation.bookingId,
+          bookingCode: cancellation.bookingCode,
+        },
+      });
+    });
+
+    // Fetch bookings with check-in/check-out status changes
+    // Check-in/check-out timestamps are stored in meta JSONB
+    const checkedInBookings = await db
+      .select({
+        id: bookingsSchema.id,
+        bookingCode: bookingsSchema.bookingCode,
+        status: bookingsSchema.status,
+        meta: bookingsSchema.meta,
+        updatedAt: bookingsSchema.updatedAt,
+        customerName: customersSchema.name,
+        serviceName: catalogItemsSchema.name,
+      })
+      .from(bookingsSchema)
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          or(
+            eq(bookingsSchema.status, 'checked_in'),
+            eq(bookingsSchema.status, 'completed'),
+          ),
+          gte(bookingsSchema.updatedAt, twentyFiveDaysAgo),
+        ),
+      )
+      .orderBy(desc(bookingsSchema.updatedAt))
+      .limit(limit);
+
+    // Add check-in/check-out events
+    checkedInBookings.forEach(booking => {
+      const meta = (booking.meta ?? {}) as Record<string, unknown>;
+      const checkInMeta = meta.checkIn as Record<string, unknown> | undefined;
+      const checkOutMeta = meta.checkOut as Record<string, unknown> | undefined;
+      
+      if (booking.status === 'checked_in' && checkInMeta?.timestamp) {
+        const checkInTime = typeof checkInMeta.timestamp === 'string' ? new Date(checkInMeta.timestamp) : booking.updatedAt;
+        events.push({
+          id: `checkin-${booking.id}`,
+          type: 'check_in',
+          timestamp: checkInTime,
+          customerName: booking.customerName,
+          description: `Checked in for ${booking.serviceName}`,
+          metadata: {
+            bookingId: booking.id,
+            bookingCode: booking.bookingCode,
+          },
+        });
+      }
+      if (booking.status === 'completed' && checkOutMeta?.timestamp) {
+        const checkOutTime = typeof checkOutMeta.timestamp === 'string' ? new Date(checkOutMeta.timestamp) : booking.updatedAt;
+        events.push({
+          id: `checkout-${booking.id}`,
+          type: 'check_out',
+          timestamp: checkOutTime,
+          customerName: booking.customerName,
+          description: `Checked out from ${booking.serviceName}`,
+          metadata: {
+            bookingId: booking.id,
+            bookingCode: booking.bookingCode,
+          },
+        });
+      }
+    });
+
+    // Sort all events by timestamp (most recent first) and limit
+    const sortedEvents = events
+      .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime())
+      .slice(0, limit);
+
+    return { success: true, data: sortedEvents };
+  } catch (error) {
+    console.error('[getActivityFeed] Error:', error);
+    return { success: false, error: 'Failed to load activity feed' };
   }
 }

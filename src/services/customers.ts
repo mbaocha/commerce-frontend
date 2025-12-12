@@ -9,7 +9,6 @@ import type {
 import {
   customersSchema,
 } from '@/models/Schema';
-import { normalizeToE164 } from '@/utils/phone';
 import { toNamecase } from '@/utils/namecase';
 
 export type CustomerRecord = InferSelectModel<typeof customersSchema>;
@@ -19,13 +18,15 @@ export type CustomerRecord = InferSelectModel<typeof customersSchema>;
  * If phone is already in E.164 format, returns as-is
  */
 function normalizePhone(phone: string | null | undefined): string | null {
-  if (!phone) return null;
-  
+  if (!phone) {
+    return null;
+  }
+
   // If already in E.164 format (starts with +), return as-is
   if (phone.trim().startsWith('+')) {
     return phone.trim();
   }
-  
+
   // Otherwise, try to normalize (requires phone code which we don't have here)
   // For now, return as-is if not E.164 - frontend should send E.164
   return phone.trim() || null;
@@ -45,9 +46,9 @@ export async function upsertCustomer(
   // 3. Phone match → update email if needed → return
   // 4. Neither exists → insert new
   // Note: Email comparison must be case-insensitive to match the unique constraint (LOWER(email))
-  
+
   const namecasedName = toNamecase(input.name);
-  
+
   // Step 1: Check for AND match (both email and phone match the same customer)
   if (input.email && normalizedPhone) {
     const [andMatch] = await db
@@ -61,14 +62,14 @@ export async function upsertCustomer(
         ),
       )
       .limit(1);
-    
+
     if (andMatch) {
       // Both match - update name if needed and return
       const currentName = andMatch.name?.trim() || '';
-      const isPlaceholderName = currentName.length === 0 
-        || currentName.toLowerCase() === 'unknown' 
+      const isPlaceholderName = currentName.length === 0
+        || currentName.toLowerCase() === 'unknown'
         || currentName.toLowerCase() === 'guest';
-      
+
       if (isPlaceholderName) {
         const [updated] = await db
           .update(customersSchema)
@@ -78,16 +79,16 @@ export async function upsertCustomer(
           })
           .where(eq(customersSchema.id, andMatch.id))
           .returning();
-        
+
         if (!updated) {
           throw new Error('Failed to update customer');
         }
         return { customer: updated };
       }
-      
+
       return { customer: andMatch };
     }
-    
+
     // Step 2: AND match failed, check for email match
     const [emailMatch] = await db
       .select()
@@ -99,17 +100,17 @@ export async function upsertCustomer(
         ),
       )
       .limit(1);
-    
+
     if (emailMatch) {
       // Email exists - update phone if it's different
       const currentName = emailMatch.name?.trim() || '';
-      const isPlaceholderName = currentName.length === 0 
-        || currentName.toLowerCase() === 'unknown' 
+      const isPlaceholderName = currentName.length === 0
+        || currentName.toLowerCase() === 'unknown'
         || currentName.toLowerCase() === 'guest';
-      
+
       const needsPhoneUpdate = emailMatch.phone !== normalizedPhone;
       const needsNameUpdate = isPlaceholderName;
-      
+
       if (needsPhoneUpdate || needsNameUpdate) {
         const [updated] = await db
           .update(customersSchema)
@@ -120,16 +121,16 @@ export async function upsertCustomer(
           })
           .where(eq(customersSchema.id, emailMatch.id))
           .returning();
-        
+
         if (!updated) {
           throw new Error('Failed to update customer');
         }
         return { customer: updated };
       }
-      
+
       return { customer: emailMatch };
     }
-    
+
     // Step 3: Email match failed, check for phone match
     const [phoneMatch] = await db
       .select()
@@ -141,17 +142,17 @@ export async function upsertCustomer(
         ),
       )
       .limit(1);
-    
+
     if (phoneMatch) {
       // Phone exists - update email if it's different
       const currentName = phoneMatch.name?.trim() || '';
-      const isPlaceholderName = currentName.length === 0 
-        || currentName.toLowerCase() === 'unknown' 
+      const isPlaceholderName = currentName.length === 0
+        || currentName.toLowerCase() === 'unknown'
         || currentName.toLowerCase() === 'guest';
-      
+
       const needsEmailUpdate = phoneMatch.email?.toLowerCase() !== input.email.toLowerCase();
       const needsNameUpdate = isPlaceholderName;
-      
+
       if (needsEmailUpdate || needsNameUpdate) {
         const [updated] = await db
           .update(customersSchema)
@@ -162,16 +163,16 @@ export async function upsertCustomer(
           })
           .where(eq(customersSchema.id, phoneMatch.id))
           .returning();
-        
+
         if (!updated) {
           throw new Error('Failed to update customer');
         }
         return { customer: updated };
       }
-      
+
       return { customer: phoneMatch };
     }
-    
+
     // Step 4: Neither email nor phone exists - insert new customer
     const insertValues = {
       organizationId: input.organizationId,
@@ -181,19 +182,19 @@ export async function upsertCustomer(
       createdAt: timestamp,
       updatedAt: timestamp,
     };
-    
+
     const [newCustomer] = await db
       .insert(customersSchema)
       .values(insertValues)
       .returning();
-    
+
     if (!newCustomer) {
       throw new Error('Failed to create customer');
     }
-    
+
     return { customer: newCustomer };
   }
-  
+
   // Handle cases where only email or only phone is provided
   if (input.email) {
     // Only email provided
@@ -207,17 +208,17 @@ export async function upsertCustomer(
         ),
       )
       .limit(1);
-    
+
     if (emailMatch) {
       // Email exists - update name if needed, phone if provided
       const currentName = emailMatch.name?.trim() || '';
-      const isPlaceholderName = currentName.length === 0 
-        || currentName.toLowerCase() === 'unknown' 
+      const isPlaceholderName = currentName.length === 0
+        || currentName.toLowerCase() === 'unknown'
         || currentName.toLowerCase() === 'guest';
-      
+
       const needsPhoneUpdate = normalizedPhone && emailMatch.phone !== normalizedPhone;
       const needsNameUpdate = isPlaceholderName;
-      
+
       if (needsPhoneUpdate || needsNameUpdate) {
         const [updated] = await db
           .update(customersSchema)
@@ -228,16 +229,16 @@ export async function upsertCustomer(
           })
           .where(eq(customersSchema.id, emailMatch.id))
           .returning();
-        
+
         if (!updated) {
           throw new Error('Failed to update customer');
         }
         return { customer: updated };
       }
-      
+
       return { customer: emailMatch };
     }
-    
+
     // Email doesn't exist - insert new customer
     const insertValues = {
       organizationId: input.organizationId,
@@ -247,19 +248,19 @@ export async function upsertCustomer(
       createdAt: timestamp,
       updatedAt: timestamp,
     };
-    
+
     const [newCustomer] = await db
       .insert(customersSchema)
       .values(insertValues)
       .returning();
-    
+
     if (!newCustomer) {
       throw new Error('Failed to create customer');
     }
-    
+
     return { customer: newCustomer };
   }
-  
+
   if (normalizedPhone) {
     // Only phone provided
     const [phoneMatch] = await db
@@ -272,17 +273,17 @@ export async function upsertCustomer(
         ),
       )
       .limit(1);
-    
+
     if (phoneMatch) {
       // Phone exists - update name if needed, email if provided
       const currentName = phoneMatch.name?.trim() || '';
-      const isPlaceholderName = currentName.length === 0 
-        || currentName.toLowerCase() === 'unknown' 
+      const isPlaceholderName = currentName.length === 0
+        || currentName.toLowerCase() === 'unknown'
         || currentName.toLowerCase() === 'guest';
-      
+
       const needsEmailUpdate = input.email && phoneMatch.email?.toLowerCase() !== input.email.toLowerCase();
       const needsNameUpdate = isPlaceholderName;
-      
+
       if (needsEmailUpdate || needsNameUpdate) {
         const [updated] = await db
           .update(customersSchema)
@@ -293,16 +294,16 @@ export async function upsertCustomer(
           })
           .where(eq(customersSchema.id, phoneMatch.id))
           .returning();
-        
+
         if (!updated) {
           throw new Error('Failed to update customer');
         }
         return { customer: updated };
       }
-      
+
       return { customer: phoneMatch };
     }
-    
+
     // Phone doesn't exist - insert new customer
     const insertValues = {
       organizationId: input.organizationId,
@@ -312,19 +313,19 @@ export async function upsertCustomer(
       createdAt: timestamp,
       updatedAt: timestamp,
     };
-    
+
     const [newCustomer] = await db
       .insert(customersSchema)
       .values(insertValues)
       .returning();
-    
+
     if (!newCustomer) {
       throw new Error('Failed to create customer');
     }
-    
+
     return { customer: newCustomer };
   }
-  
+
   // Neither email nor phone provided - insert new customer with name only
   const insertValues = {
     organizationId: input.organizationId,
@@ -334,16 +335,16 @@ export async function upsertCustomer(
     createdAt: timestamp,
     updatedAt: timestamp,
   };
-  
+
   const [newCustomer] = await db
     .insert(customersSchema)
     .values(insertValues)
     .returning();
-  
+
   if (!newCustomer) {
     throw new Error('Failed to create customer');
   }
-  
+
   return { customer: newCustomer };
 }
 
@@ -369,13 +370,13 @@ export async function getCustomerByContact(
   return customer ?? null;
 }
 
-export interface SearchCustomersInput {
+export type SearchCustomersInput = {
   organizationId: number;
   query: string;
   limit?: number;
-}
+};
 
-export interface SearchCustomersResult {
+export type SearchCustomersResult = {
   id: number;
   name: string;
   email: string | null;
@@ -389,7 +390,7 @@ export interface SearchCustomersResult {
   } | null;
   createdAt: Date;
   updatedAt: Date;
-}
+};
 
 export async function searchCustomers(
   input: SearchCustomersInput,

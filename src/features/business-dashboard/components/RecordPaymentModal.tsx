@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -9,7 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { getDefaultPaymentMethods } from '@/config/defaults';
 
@@ -59,11 +60,11 @@ export function RecordPaymentModal({
         try {
           const { getPaymentOptionsSettings } = await import('@/app/actions/payment-options');
           const result = await getPaymentOptionsSettings();
-          
+
           if (result.success && result.data?.config?.paymentMethods) {
             const enabled = result.data.config.paymentMethods.filter((m: PaymentMethodOption) => m.enabled);
             setEnabledPaymentMethods(enabled);
-            
+
             // Set default payment method to first enabled method
             if (enabled.length > 0 && enabled[0]) {
               setPaymentMethod(enabled[0].id);
@@ -86,7 +87,7 @@ export function RecordPaymentModal({
           }
         }
       };
-      
+
       loadPaymentOptions();
     }
   }, [isOpen]);
@@ -145,14 +146,14 @@ export function RecordPaymentModal({
     const amountNum = Number.parseFloat(amount);
     await onRecord({
       amount: amountNum,
-      paymentMethod: paymentMethod,
+      paymentMethod,
       notes: notes.trim() || null,
     });
   };
 
   const handleAmountChange = (value: string) => {
     // Allow empty string, numbers, and one decimal point
-    if (value === '' || /^\d*\.?\d*$/.test(value)) {
+    if (value === '' || /^\d*(?:\.\d*)?$/.test(value)) {
       setAmount(value);
       // Clear amount error when user starts typing
       if (errors.amount) {
@@ -165,11 +166,14 @@ export function RecordPaymentModal({
   const shouldDisableInputs = Boolean(isProcessing);
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => {
-      if (!open) {
-        onClose();
-      }
-    }}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open) {
+          onClose();
+        }
+      }}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Record Payment</DialogTitle>
@@ -193,15 +197,17 @@ export function RecordPaymentModal({
               </div>
               <div className="flex items-center justify-between border-t border-border pt-1">
                 <span className="text-muted-foreground">Balance Due:</span>
-                {balanceDue > 0 ? (
-                  <span className="font-semibold text-amber-600 dark:text-amber-500">
-                    {formatCurrency(balanceDue)}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
-                    ✓ Fully Paid
-                  </span>
-                )}
+                {balanceDue > 0
+                  ? (
+                      <span className="font-semibold text-amber-600 dark:text-amber-500">
+                        {formatCurrency(balanceDue)}
+                      </span>
+                    )
+                  : (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
+                        ✓ Fully Paid
+                      </span>
+                    )}
               </div>
             </div>
           </div>
@@ -209,7 +215,9 @@ export function RecordPaymentModal({
           {/* Amount Received */}
           <div>
             <Label className="mb-1 block text-sm font-medium text-foreground">
-              Amount received <span className="text-red-500">*</span>
+              Amount received
+              {' '}
+              <span className="text-red-500">*</span>
             </Label>
             <input
               type="text"
@@ -218,7 +226,7 @@ export function RecordPaymentModal({
               onChange={e => handleAmountChange(e.target.value)}
               placeholder={`Max: ${formatCurrency(balanceDue)}`}
               disabled={shouldDisableInputs}
-              className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 w-full"
+              className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             />
             {errors.amount && (
               <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.amount}</p>
@@ -233,31 +241,35 @@ export function RecordPaymentModal({
           {/* Payment Method */}
           <div>
             <Label className="mb-1 block text-sm font-medium text-foreground">
-              Payment method <span className="text-red-500">*</span>
+              Payment method
+              {' '}
+              <span className="text-red-500">*</span>
             </Label>
-            {enabledPaymentMethods.length === 0 ? (
-              <div className="h-10 w-full rounded-md border border-input bg-muted px-3 py-2 text-sm text-muted-foreground flex items-center">
-                Loading payment methods...
-              </div>
-            ) : (
-              <select
-                value={paymentMethod}
-                onChange={e => {
-                  setPaymentMethod(e.target.value);
-                  if (errors.paymentMethod) {
-                    setErrors(prev => ({ ...prev, paymentMethod: undefined }));
-                  }
-                }}
-                disabled={shouldDisableInputs}
-                className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {enabledPaymentMethods.map(method => (
-                  <option key={method.id} value={method.id}>
-                    {method.fullName}
-                  </option>
-                ))}
-              </select>
-            )}
+            {enabledPaymentMethods.length === 0
+              ? (
+                  <div className="flex h-10 w-full items-center rounded-md border border-input bg-muted px-3 py-2 text-sm text-muted-foreground">
+                    Loading payment methods...
+                  </div>
+                )
+              : (
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => {
+                      setPaymentMethod(e.target.value);
+                      if (errors.paymentMethod) {
+                        setErrors(prev => ({ ...prev, paymentMethod: undefined }));
+                      }
+                    }}
+                    disabled={shouldDisableInputs}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {enabledPaymentMethods.map(method => (
+                      <option key={method.id} value={method.id}>
+                        {method.fullName}
+                      </option>
+                    ))}
+                  </select>
+                )}
             {errors.paymentMethod && (
               <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.paymentMethod}</p>
             )}
@@ -269,7 +281,7 @@ export function RecordPaymentModal({
               Notes (optional)
             </Label>
             <textarea
-              className="h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50"
               value={notes}
               onChange={e => setNotes(e.target.value)}
               placeholder="Payment reference, transaction ID, or other notes"
@@ -291,14 +303,14 @@ export function RecordPaymentModal({
             type="button"
             onClick={handleSubmit}
             disabled={
-              shouldDisableInputs ||
-              balanceDue <= 0 ||
-              !amount ||
-              amount.trim() === '' ||
-              isNaN(Number.parseFloat(amount)) ||
-              Number.parseFloat(amount) <= 0 ||
-              Number.parseFloat(amount) > balanceDue ||
-              !paymentMethod
+              shouldDisableInputs
+              || balanceDue <= 0
+              || !amount
+              || amount.trim() === ''
+              || isNaN(Number.parseFloat(amount))
+              || Number.parseFloat(amount) <= 0
+              || Number.parseFloat(amount) > balanceDue
+              || !paymentMethod
             }
             className="w-full sm:w-auto"
           >
@@ -309,4 +321,3 @@ export function RecordPaymentModal({
     </Dialog>
   );
 }
-

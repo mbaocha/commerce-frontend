@@ -84,7 +84,7 @@ export default function MainLayout({ title, children, rightPanel, headerActions 
             <div className="flex flex-col lg:flex-row gap-6 md:gap-8">
               <div className="flex-1 min-w-0">{children}</div>
               {rightPanel ? (
-                <aside className="w-full lg:w-80 xl:w-96 shrink-0">{rightPanel}</aside>
+                <aside className="w-full lg:w-[400px] xl:w-[480px] shrink-0">{rightPanel}</aside>
               ) : null}
             </div>
           </div>

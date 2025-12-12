@@ -71,7 +71,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
 
   const isHospitality = businessCategory
     ? businessCategory.toLowerCase().includes('hospitality')
-      || businessCategory.toLowerCase().includes('accommodation')
+    || businessCategory.toLowerCase().includes('accommodation')
     : false;
 
   // Check if hotel_settings exists (more accurate than just category)
@@ -114,52 +114,57 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
         </nav>
       </div>
       <div className="flex-1 rounded-lg border border-border bg-card p-6">
-        {isLoadingCategory ? (
-          <div className="py-8 text-center">
-            <p className="text-muted-foreground">Loading...</p>
-          </div>
-        ) : (
-          <>
-            <div className={activeTab === 'profile' ? '' : 'hidden'}>
-              <ProfileForm mode="settings" />
-            </div>
-            <div className={activeTab === 'services' ? '' : 'hidden'}>
-              {isHospitality ? (
-                <div className="space-y-8">
-                  <RoomTypeForm mode="settings" />
-                  <RoomExtrasForm mode="settings" />
-                </div>
-              ) : (
-                <ServicesForm mode="settings" />
-              )}
-            </div>
-            <div className={activeTab === 'availability' ? '' : 'hidden'}>
-              {isHospitality ? (
-                <HotelAvailabilityForm mode="settings" />
-              ) : (
-                <GeneralAvailabilityForm mode="settings" />
-              )}
-            </div>
-            {hasHotelSettings && (
-              <div className={activeTab === 'guest-requirements' ? '' : 'hidden'}>
-                <GuestRequirementsForm mode="settings" />
+        {isLoadingCategory
+          ? (
+              <div className="py-8 text-center">
+                <p className="text-muted-foreground">Loading...</p>
               </div>
+            )
+          : (
+              <>
+                <div className={activeTab === 'profile' ? '' : 'hidden'}>
+                  <ProfileForm mode="settings" />
+                </div>
+                <div className={activeTab === 'services' ? '' : 'hidden'}>
+                  {isHospitality
+                    ? (
+                        <div className="space-y-8">
+                          <RoomTypeForm mode="settings" />
+                          <RoomExtrasForm mode="settings" />
+                        </div>
+                      )
+                    : (
+                        <ServicesForm mode="settings" />
+                      )}
+                </div>
+                <div className={activeTab === 'availability' ? '' : 'hidden'}>
+                  {isHospitality
+                    ? (
+                        <HotelAvailabilityForm mode="settings" />
+                      )
+                    : (
+                        <GeneralAvailabilityForm mode="settings" />
+                      )}
+                </div>
+                {hasHotelSettings && (
+                  <div className={activeTab === 'guest-requirements' ? '' : 'hidden'}>
+                    <GuestRequirementsForm mode="settings" />
+                  </div>
+                )}
+                <div className={activeTab === 'billing-subscription' ? '' : 'hidden'}>
+                  <PaymentMethodsForm mode="settings" />
+                </div>
+                <div className={activeTab === 'payment-options' ? '' : 'hidden'}>
+                  <PaymentOptionsForm mode="settings" />
+                </div>
+                <div className={activeTab === 'faqs' ? '' : 'hidden'}>
+                  <FAQsForm mode="settings" />
+                </div>
+              </>
             )}
-            <div className={activeTab === 'billing-subscription' ? '' : 'hidden'}>
-              <PaymentMethodsForm mode="settings" />
-            </div>
-            <div className={activeTab === 'payment-options' ? '' : 'hidden'}>
-              <PaymentOptionsForm mode="settings" />
-            </div>
-            <div className={activeTab === 'faqs' ? '' : 'hidden'}>
-              <FAQsForm mode="settings" />
-            </div>
-          </>
-        )}
       </div>
     </div>
   );
 }
 
 export default SettingsPanel;
-
