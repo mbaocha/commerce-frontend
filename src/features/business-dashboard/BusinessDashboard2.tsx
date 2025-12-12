@@ -30,6 +30,7 @@ import {
   getPaymentsWithFilters,
   getCustomerInsights,
   getReportsData,
+  getReportsFilterOptions,
   recordCheckInPayment,
   recordCheckOutPayment,
   removeCheckOutCharge,
@@ -3354,85 +3355,100 @@ function DashboardRightPanel({
         {/* ---------------------------------------------- */}
         <section className="rounded-xl border border-gray-200 bg-white/90 p-5 shadow-sm backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-900/80">
 
-          {/* Header */}
+          {/* Header with Summary Info */}
           <header className="mb-4 flex items-start justify-between gap-3">
-            <div>
+            <div className="flex-1">
               <h3 className="text-[15px] font-semibold text-gray-900 dark:text-gray-50">
                 {isHospitality ? 'Today\'s Check-ins & Check-outs' : 'Today\'s Appointments'}
               </h3>
-              <p className="mt-1 text-[13px] text-gray-500 dark:text-gray-400">
-                {isHospitality
-                  ? (dateFilter === 'today'
-                      ? 'Guests arriving today, staying in-house, or departing.'
-                      : dateFilter === 'tomorrow'
-                        ? 'Guests arriving tomorrow, staying in-house, or departing.'
-                        : 'Guests arriving, staying, or departing in the next 24 hours.')
-                  : 'Guests arriving today, staying in-house, or departing.'}
-              </p>
+              {isHospitality && filterCounts && (
+                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  {appointmentsDateLabel}
+                  {' • '}
+                  <span className="font-medium text-indigo-600 dark:text-indigo-400">{filterCounts.today || 0}</span>
+                  {' check-ins • '}
+                  <span className="font-medium text-purple-600 dark:text-purple-400">{filterCounts.completed || 0}</span>
+                  {' check-outs • '}
+                  <span className="font-medium text-blue-600 dark:text-blue-400">{filterCounts.upcoming || 0}</span>
+                  {' in-house'}
+                </p>
+              )}
             </div>
 
-            <div className="flex items-center gap-2 text-[13px] text-gray-500 dark:text-gray-400">
-              <span>{appointmentsDateLabel}</span>
-              <Button variant="outline" size="sm" onClick={() => handleOpenDrawer()}>
-                View all
-              </Button>
-            </div>
+            <Button variant="outline" size="sm" onClick={() => handleOpenDrawer()}>
+              View all
+            </Button>
           </header>
 
-          {/* Date Filter Selector */}
-          {isHospitality && (
-            <div className="mb-4 flex flex-wrap items-center gap-2">
-              {[
-                { key: 'today' as const, label: 'Today' },
-                { key: 'tomorrow' as const, label: 'Tomorrow' },
-                { key: 'next24hours' as const, label: 'Next 24 Hours' },
-              ].map((option) => {
-                const isActive = dateFilter === option.key;
+          {/* Sticky Filter Bar */}
+          <div className="sticky top-0 z-10 mb-4 space-y-3 bg-white/95 py-2 backdrop-blur-sm dark:bg-zinc-900/95">
+            {/* Date Filter Group */}
+            {isHospitality && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">Date:</span>
+                {[
+                  { key: 'today' as const, label: 'Today', icon: '📅' },
+                  { key: 'tomorrow' as const, label: 'Tomorrow', icon: '📆' },
+                  { key: 'next24hours' as const, label: 'Next 24 Hours', icon: '⏰' },
+                ].map((option) => {
+                  const isActive = dateFilter === option.key;
+                  return (
+                    <button
+                      key={option.key}
+                      onClick={() => setDateFilter(option.key)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition ${
+                        isActive
+                          ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
+                          : 'border-gray-200 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
+                      }`}
+                    >
+                      <span>{option.icon}</span>
+                      <span>{option.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Category Filter Group */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">Filter:</span>
+              {filterOptions.map((option) => {
+                const isActive = schedulerFilter === option.key;
+                const count = filterCounts[option.key];
+                const icons: Record<string, string> = {
+                  all: '📋',
+                  today: '🚪',
+                  upcoming: '🏨',
+                  completed: '🚶',
+                  cancelled: '❌',
+                };
+                const icon = icons[option.key] || '📋';
+
                 return (
                   <button
                     key={option.key}
-                    onClick={() => setDateFilter(option.key)}
-                    className={`inline-flex items-center rounded-full border px-3 py-1 text-[13px] font-medium transition ${
+                    onClick={() => setSchedulerFilter(option.key)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition ${
                       isActive
                         ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
                         : 'border-gray-200 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
                     }`}
                   >
-                    {option.label}
+                    <span>{icon}</span>
+                    <span>{option.label}</span>
+                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                      isActive
+                        ? 'bg-indigo-500/20 text-indigo-600 dark:bg-indigo-500/30 dark:text-indigo-200'
+                        : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
+                    }`}
+                    >
+                      {count}
+                    </span>
                   </button>
                 );
               })}
             </div>
-          )}
-
-          {/* Filter Pills */}
-          <div className="mb-4 flex flex-wrap items-center gap-2">
-            {filterOptions.map((option) => {
-              const isActive = schedulerFilter === option.key;
-              const count = filterCounts[option.key];
-
-              return (
-                <button
-                  key={option.key}
-                  onClick={() => setSchedulerFilter(option.key)}
-                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[13px] font-medium transition ${
-                    isActive
-                      ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
-                      : 'border-gray-200 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
-                  }`}
-                >
-                  <span>{option.label}</span>
-                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                    isActive
-                      ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
-                      : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-200'
-                  }`}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
           </div>
 
           {/* Content */}
@@ -3440,140 +3456,101 @@ function DashboardRightPanel({
             <LoadingState rows={3} />
           ) : hasSchedulerContent ? (
             <>
-              {/* Hospitality Table */}
+              {/* Hospitality Card Layout */}
               {isHospitality ? (
                 <>
-                  <div className="overflow-hidden rounded-lg border border-gray-200 bg-white/95 dark:border-zinc-800 dark:bg-zinc-900/80">
-                    <div className="max-h-[320px] overflow-y-auto overflow-x-hidden">
-                      <table className="w-full table-auto text-[11px]">
-                        <thead className="bg-gray-50 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:bg-zinc-900 dark:text-gray-400">
-                          <tr>
-                            <th className="w-2/5 px-3 py-2 text-left">Guest</th>
-                            <th className="w-[48%] px-3 py-2 text-left">Room type</th>
-                            <th className="px-3 py-2 text-right">Status</th>
-                          </tr>
-                        </thead>
+                  <div className="max-h-[320px] overflow-y-auto overflow-x-hidden">
+                    <div className="space-y-2">
+                      {previewBookings.map((booking, index) => {
+                        const badge = getStatusBadge(booking.status);
+                        const roomLabel = booking.roomLabel ?? booking.serviceName ?? 'Reservation';
 
-                        <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
-                          {previewBookings.map((booking) => {
-                            const badge = getStatusBadge(booking.status);
-                            const roomLabel = booking.roomLabel ?? booking.serviceName ?? 'Reservation';
+                        // Guest name formatting
+                        const rawName = booking.customerName ?? '';
+                        const fullGuestName = rawName.trim();
+                        const namecaseGuestName = fullGuestName
+                          .split(/\s+/)
+                          .map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+                          .join(' ');
 
-                            // ======================
-                            // Guest truncation (15 chars)
-                            // ======================
-                            const rawName = booking.customerName ?? '';
-                            const fullGuestName = rawName.trim();
-                            // Namecase: capitalize first letter of each word
-                            const namecaseGuestName = fullGuestName
-                              .split(/\s+/)
-                              .map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-                              .join(' ');
+                        // Room name formatting
+                        const fullRoomName = roomLabel.trim();
+                        const namecaseRoomName = fullRoomName
+                          .split(/\s+/)
+                          .map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+                          .join(' ');
 
-                            const guestDisplay
-                        = namecaseGuestName.length > 15
-                          ? `${namecaseGuestName.slice(0, 15)}…`
-                          : namecaseGuestName;
+                        // Stay duration calculation
+                        const checkInDate = booking.checkInDate ?? booking.start;
+                        const checkOutDate = booking.checkOutDate ?? null;
 
-                            // ======================
-                            // Room truncation (20 chars)
-                            // ======================
-                            const fullRoomName = roomLabel.trim();
-                            // Namecase: capitalize first letter of each word
-                            const namecaseRoomName = fullRoomName
-                              .split(/\s+/)
-                              .map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-                              .join(' ');
+                        let stayLength: string | null = null;
+                        if (checkInDate && checkOutDate) {
+                          const startDay = new Date(checkInDate);
+                          startDay.setHours(0, 0, 0, 0);
+                          const endDay = new Date(checkOutDate);
+                          endDay.setHours(0, 0, 0, 0);
+                          const nights = Math.max(
+                            1,
+                            Math.round((endDay.getTime() - startDay.getTime()) / (1000 * 60 * 60 * 24)) || 1,
+                          );
+                          stayLength = `${nights} night${nights > 1 ? 's' : ''}`;
+                        } else if (checkInDate) {
+                          stayLength = 'Ongoing';
+                        }
 
-                            const roomDisplay
-                        = namecaseRoomName.length > 20
-                          ? `${namecaseRoomName.slice(0, 20)}…`
-                          : namecaseRoomName;
-
-                            // ======================
-                            // Stay duration
-                            // ======================
-                            const checkInDate = booking.checkInDate ?? booking.start;
-                            const checkOutDate = booking.checkOutDate ?? null;
-
-                            let stayLabel: string | null = null;
-
-                            if (checkInDate) {
-                              const startDateFormatted = checkInDate.toLocaleDateString('en-US', {
-                                month: 'short',
-                                day: 'numeric',
-                              });
-
-                              if (checkOutDate) {
-                                const startDay = new Date(checkInDate);
-                                startDay.setHours(0, 0, 0, 0);
-                                const endDay = new Date(checkOutDate);
-                                endDay.setHours(0, 0, 0, 0);
-
-                                const nights = Math.max(
-                                  1,
-                                  Math.round((endDay.getTime() - startDay.getTime()) / (1000 * 60 * 60 * 24)) || 1,
-                                );
-
-                                stayLabel = `${startDateFormatted} • ${nights} night${nights > 1 ? 's' : ''}`;
-                              } else {
-                                stayLabel = startDateFormatted;
-                              }
-                            }
-
-                            return (
-                              <tr
-                                key={booking.id}
-                                className="group cursor-pointer transition-colors even:bg-gray-50/50 hover:bg-indigo-50/60 dark:even:bg-zinc-900/30 dark:hover:bg-indigo-500/10"
-                                onClick={() => handleOpenDrawer(booking.bookingId)}
-                              >
-                                {/* =======================
-                              GUEST COLUMN (40%)
-                              ======================= */}
-                                <td className="w-2/5 max-w-0 overflow-hidden px-3 py-2">
-                                  <div className="truncate whitespace-nowrap text-xs font-medium text-gray-900 dark:text-gray-100">
-                                    {guestDisplay}
-                                  </div>
-
+                        return (
+                          <div
+                            key={booking.id}
+                            className={`group cursor-pointer rounded-lg border border-gray-200 p-3 shadow-sm transition-all hover:border-indigo-300 hover:shadow-md dark:border-zinc-700 dark:hover:border-indigo-500 ${
+                              index % 2 === 0
+                                ? 'bg-white/95 dark:bg-zinc-900/80'
+                                : 'bg-gray-50/50 dark:bg-zinc-900/40'
+                            }`}
+                            onClick={() => handleOpenDrawer(booking.bookingId)}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              {/* Left: Guest Info */}
+                              <div className="flex-1 min-w-0">
+                                {/* Line 1: Guest Name + Booking ID */}
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs">👤</span>
+                                  <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
+                                    {namecaseGuestName}
+                                  </p>
                                   {booking.bookingReference && (
-                                    <div className="truncate whitespace-nowrap text-[10px] text-gray-500 dark:text-gray-400">
-                                      #
-                                      {booking.bookingReference}
-                                    </div>
+                                    <span className="text-[10px] text-gray-500 dark:text-gray-400 whitespace-nowrap">
+                                      #{booking.bookingReference}
+                                    </span>
                                   )}
-                                </td>
+                                </div>
 
-                                {/* =======================
-                              ROOM TYPE COLUMN (48%)
-                              ======================= */}
-                                <td
-                                  className="w-[48%] max-w-0 overflow-hidden px-3 py-2 text-xs text-gray-800 dark:text-gray-200"
-                                  title={fullRoomName}
-                                >
-                                  <div className="truncate whitespace-nowrap">{roomDisplay}</div>
-
-                                  {stayLabel && (
-                                    <div className="truncate whitespace-nowrap text-[10px] text-gray-500 dark:text-gray-500">
-                                      {stayLabel}
-                                    </div>
-                                  )}
-                                </td>
-
-                                {/* =======================
-                              STATUS COLUMN (AUTO)
-                              ======================= */}
-                                <td className="whitespace-nowrap px-3 py-2 text-right">
-                                  <span
-                                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
-                                  >
-                                    {badge.label}
+                                {/* Line 2: Room/Service • Stay length */}
+                                <div className="mt-1 flex items-center gap-2 text-xs text-gray-600 dark:text-gray-400">
+                                  <span className="truncate" title={fullRoomName}>
+                                    🏨 {namecaseRoomName}
                                   </span>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                                  {stayLength && (
+                                    <>
+                                      <span>•</span>
+                                      <span>{stayLength}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Right: Status Badge */}
+                              <div className="flex-shrink-0">
+                                <span
+                                  className={`inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-semibold ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -4194,9 +4171,18 @@ export default function BusinessDashboard2() {
   const [activeSection, setActiveSection] = useState<'overview' | 'payments' | 'reports' | 'settings'>('overview');
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTab>('profile');
   const [activePaymentsTab, setActivePaymentsTab] = useState<'overview' | 'refunds'>('overview');
-  const [reportsPeriod, setReportsPeriod] = useState<ReportsPeriod>('today');
+  const [reportsPeriod, setReportsPeriod] = useState<ReportsPeriod>('last30days');
   const [reportsFilter, setReportsFilter] = useState<ReportsFilter>('all');
   const [customDateRange, setCustomDateRange] = useState({ startDate: '', endDate: '' });
+  const [reportsPage, setReportsPage] = useState(1);
+  const [reportsPageSize, setReportsPageSize] = useState(25);
+  const [reportsFilters, setReportsFilters] = useState<{
+    paymentMethod?: string | null;
+    serviceType?: string | null;
+    status?: 'completed' | 'refunded' | null;
+  }>({});
+  const [availablePaymentMethods, setAvailablePaymentMethods] = useState<string[]>([]);
+  const [availableServices, setAvailableServices] = useState<string[]>([]);
   const serviceSlotOptions = useMemo(() => createServiceSlotList(), []);
   const [manualBookingOpen, setManualBookingOpen] = useState(false);
   const [createdManualBookingId, setCreatedManualBookingId] = useState<number | null>(null);
@@ -5975,6 +5961,23 @@ export default function BusinessDashboard2() {
     };
   }, []);
 
+  // Fetch filter options on mount
+  useEffect(() => {
+    const fetchFilterOptions = async () => {
+      try {
+        const result = await getReportsFilterOptions();
+        if (result.success && result.data) {
+          setAvailablePaymentMethods(result.data.paymentMethods);
+          setAvailableServices(result.data.services);
+        }
+      } catch (error) {
+        console.error('[BusinessDashboard2] Failed to load filter options', error);
+      }
+    };
+    fetchFilterOptions();
+  }, []);
+
+  // Fetch reports data with pagination and filters
   useEffect(() => {
     let isCancelled = false;
 
@@ -5993,6 +5996,9 @@ export default function BusinessDashboard2() {
           reportsPeriod,
           reportsPeriod === 'custom' ? customDateRange.startDate : undefined,
           reportsPeriod === 'custom' ? customDateRange.endDate : undefined,
+          reportsPage,
+          reportsPageSize,
+          reportsFilters,
         );
 
         if (!isCancelled) {
@@ -6020,7 +6026,12 @@ export default function BusinessDashboard2() {
       isCancelled = true;
       window.clearTimeout(timeoutId);
     };
-  }, [reportsPeriod, customDateRange.startDate, customDateRange.endDate]);
+  }, [reportsPeriod, customDateRange.startDate, customDateRange.endDate, reportsPage, reportsPageSize, reportsFilters]);
+
+  // Reset to page 1 when filters change
+  useEffect(() => {
+    setReportsPage(1);
+  }, [reportsPeriod, reportsFilters, customDateRange.startDate, customDateRange.endDate]);
 
   // Fetch payments preview when filter changes
   useEffect(() => {
@@ -6160,12 +6171,23 @@ export default function BusinessDashboard2() {
             loading={reportsLoading || loading}
             transactions={reportsData?.transactions ?? []}
             summary={reportsData?.summary ?? null}
+            analytics={reportsData?.analytics ?? null}
+            pagination={reportsData?.pagination ?? null}
             period={reportsPeriod}
             filter={reportsFilter}
             onChangePeriod={setReportsPeriod}
             onChangeFilter={setReportsFilter}
             customDateRange={customDateRange}
             onChangeDateRange={(field, value) => setCustomDateRange(prev => ({ ...prev, [field]: value }))}
+            onPageChange={setReportsPage}
+            onPageSizeChange={(size) => {
+              setReportsPageSize(size);
+              setReportsPage(1);
+            }}
+            onFiltersChange={setReportsFilters}
+            currentFilters={reportsFilters}
+            availablePaymentMethods={availablePaymentMethods}
+            availableServices={availableServices}
           />
         )}
 

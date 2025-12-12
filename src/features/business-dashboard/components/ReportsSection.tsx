@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
-
+import React, { useState, useCallback } from 'react';
 import { DateInput } from '@/components/ui/date-input';
 import type { ReportsFilter, ReportsPeriod } from '../business-dashboard.types';
+import { getReportsData, exportReportsData } from '@/app/actions/dashboard';
 
 type ReportTransaction = {
   id: number;
@@ -25,16 +25,50 @@ type ReportsSummary = {
   refunds: number;
 };
 
+type ReportsAnalytics = {
+  totalRevenue: number;
+  totalCount: number;
+  averageTransactionValue: number;
+  paymentMethodDistribution: Array<{
+    method: string;
+    amount: number;
+    percentage: number;
+  }>;
+};
+
+type ReportsPagination = {
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
+};
+
 type ReportsSectionProps = {
   loading: boolean;
   transactions: ReportTransaction[];
   summary: ReportsSummary | null;
+  analytics: ReportsAnalytics | null;
+  pagination: ReportsPagination | null;
   period: ReportsPeriod;
   filter: ReportsFilter;
   onChangePeriod: (period: ReportsPeriod) => void;
   onChangeFilter: (filter: ReportsFilter) => void;
   customDateRange: { startDate: string; endDate: string };
   onChangeDateRange: (field: 'startDate' | 'endDate', value: string) => void;
+  onPageChange: (page: number) => void;
+  onPageSizeChange: (pageSize: number) => void;
+  onFiltersChange: (filters: {
+    paymentMethod?: string | null;
+    serviceType?: string | null;
+    status?: 'completed' | 'refunded' | null;
+  }) => void;
+  currentFilters: {
+    paymentMethod?: string | null;
+    serviceType?: string | null;
+    status?: 'completed' | 'refunded' | null;
+  };
+  availablePaymentMethods: string[];
+  availableServices: string[];
 };
 
 const formatCurrency = (amount: number, currency = 'USD') => {
@@ -56,141 +90,55 @@ export default function ReportsSection({
   loading,
   transactions,
   summary,
+  analytics,
+  pagination,
   period,
   filter,
   onChangePeriod,
   onChangeFilter,
   customDateRange,
   onChangeDateRange,
+  onPageChange,
+  onPageSizeChange,
+  onFiltersChange,
+  currentFilters,
+  availablePaymentMethods,
+  availableServices,
 }: ReportsSectionProps) {
-  const [searchTerm, setSearchTerm] = useState('');
-  const resolveCategory = React.useCallback(
-    (transaction: ReportTransaction): ReportsFilter => {
-      if (transaction.category) {
-        return transaction.category;
-      }
-      const normalizedType = transaction.type.toLowerCase();
-      if (normalizedType === 'payment') {
-        return 'payments';
-      }
-      if (normalizedType === 'refund') {
-        return 'refunds';
-      }
-      return 'other';
-    },
-    [],
-  );
+  const [isExporting, setIsExporting] = useState(false);
 
-  const filteredTransactions = useMemo(() => {
-    const rawSearch = searchTerm.trim();
-    const normalizedSearch = rawSearch.toLowerCase();
-    const numericSearch = rawSearch.replace(/[^\d.]/g, '');
-
-    const filtered = transactions.filter((transaction) => {
-      const category = resolveCategory(transaction);
-      if (filter === 'all') {
-        return true;
-      }
-      if (filter === 'payments') {
-        return category === 'payments';
-      }
-      if (filter === 'refunds') {
-        return category === 'refunds';
-      }
-      if (filter === 'cancellations') {
-        return category === 'cancellations';
-      }
-      if (filter === 'outstandings') {
-        return category === 'outstandings';
-      }
-      if (filter === 'other') {
-        return category === 'other';
-      }
-      return true;
-    });
-
-    const searchFiltered = filtered.filter((transaction) => {
-      if (!normalizedSearch) {
-        return true;
-      }
-
-      const idMatch = rawSearch && transaction.id.toString() === rawSearch;
-      const referenceMatch = transaction.bookingReference
-        ? transaction.bookingReference.toLowerCase().includes(normalizedSearch)
-        : false;
-      const customerMatch = (transaction.customer ?? '').toLowerCase().includes(normalizedSearch);
-      const customerEmailMatch = transaction.customerEmail
-        ? transaction.customerEmail.toLowerCase().includes(normalizedSearch)
-        : false;
-      const customerPhoneDigits = transaction.customerPhone
-        ? transaction.customerPhone.replace(/\D/g, '')
-        : '';
-      const phoneMatch = numericSearch ? customerPhoneDigits.includes(numericSearch.replace(/\D/g, '')) : false;
-      const methodMatch = transaction.method.toLowerCase().includes(normalizedSearch);
-      const serviceMatch = transaction.service.toLowerCase().includes(normalizedSearch);
-      const typeMatch = transaction.type.toLowerCase().includes(normalizedSearch);
-      const amountMatch = numericSearch
-        ? transaction.amount.toString().includes(numericSearch)
-        : transaction.amount.toString().includes(rawSearch);
-
-      return idMatch
-        || referenceMatch
-        || customerMatch
-        || customerEmailMatch
-        || phoneMatch
-        || methodMatch
-        || serviceMatch
-        || typeMatch
-        || amountMatch;
-    });
-
-    if (period !== 'custom' || !customDateRange.startDate || !customDateRange.endDate) {
-      return searchFiltered;
-    }
-
-    const startDate = new Date(customDateRange.startDate);
-    const endDate = new Date(customDateRange.endDate);
-
-    return searchFiltered.filter((transaction) => {
-      const transactionDate = new Date(transaction.date);
-      return transactionDate >= startDate && transactionDate <= endDate;
-    });
-  }, [transactions, filter, resolveCategory, period, customDateRange, searchTerm]);
-
-  const filteredSummary = useMemo(() => {
-    if (filteredTransactions.length === transactions.length && summary) {
-      return summary;
-    }
-
-    const payments = filteredTransactions.filter(tx => resolveCategory(tx) === 'payments');
-    const refunds = filteredTransactions.filter(tx => resolveCategory(tx) === 'refunds');
-
-    return {
-      totalRevenue: payments.reduce((total, tx) => total + tx.amount, 0),
-      appointments: payments.length,
-      refunds: refunds.length,
-    };
-  }, [filteredTransactions, transactions.length, summary]);
-
-  const exportToCSV = () => {
-    if (filteredTransactions.length === 0) {
+  const handleExport = useCallback(async () => {
+    // Ensure we're in the browser environment
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
       return;
     }
 
+    setIsExporting(true);
+    try {
+      const result = await exportReportsData(
+        period,
+        period === 'custom' ? customDateRange.startDate : undefined,
+        period === 'custom' ? customDateRange.endDate : undefined,
+        currentFilters,
+      );
+
+      if (result.success && result.data) {
     const csvContent = [
-      ['Date', 'Service', 'Method', 'Amount', 'Type'],
-      ...filteredTransactions.map(tx => [
+          ['Date', 'Service', 'Customer', 'Method', 'Amount', 'Type', 'Booking Reference'],
+          ...result.data.map(tx => [
         tx.date,
         tx.service,
+            tx.customer ?? '',
         tx.method,
         String(tx.amount),
         tx.type,
+            tx.bookingReference ?? '',
       ]),
     ]
-      .map(row => row.join(','))
+          .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
       .join('\n');
 
-    const blob = new Blob([csvContent], { type: 'text/csv' });
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = window.URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -199,58 +147,93 @@ export default function ReportsSection({
       ? `transactions-custom${filterSuffix}-${customDateRange.startDate}-to-${customDateRange.endDate}.csv`
       : `transactions-${period}${filterSuffix}-${new Date().toISOString().split('T')[0]}.csv`;
     link.download = filename;
+        document.body.appendChild(link);
     link.click();
+        document.body.removeChild(link);
     window.URL.revokeObjectURL(url);
-  };
+      }
+    } catch (error) {
+      console.error('Export failed:', error);
+    } finally {
+      setIsExporting(false);
+    }
+  }, [period, customDateRange, currentFilters, filter]);
+
+  // Row renderer
+  const renderRow = useCallback((transaction: ReportTransaction, index: number) => {
+    return (
+      <div
+        key={transaction.id}
+        className={`flex items-center border-b border-gray-200 px-4 py-3 text-sm transition-colors hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 ${
+          index % 2 === 0 ? 'bg-white dark:bg-zinc-900' : 'bg-gray-50/50 dark:bg-zinc-900/40'
+        }`}
+      >
+        <div className="w-24 flex-shrink-0 text-gray-600 dark:text-gray-400">{transaction.date}</div>
+        <div className="flex-1 min-w-0 px-4">
+          <div className="font-medium text-gray-900 dark:text-gray-100 truncate">{transaction.service}</div>
+          {transaction.customer && (
+            <div className="text-xs text-gray-500 dark:text-gray-400 truncate">{transaction.customer}</div>
+          )}
+        </div>
+        <div className="w-32 flex-shrink-0 px-4 text-gray-600 dark:text-gray-400 uppercase text-xs">
+          {transaction.method}
+        </div>
+        <div
+          className={`w-28 flex-shrink-0 text-right font-semibold ${
+            transaction.type === 'Payment' ? 'text-emerald-600 dark:text-emerald-400' : 'text-orange-600 dark:text-orange-400'
+          }`}
+        >
+          {transaction.type === 'Payment' ? '+' : '-'}
+          {formatCurrency(transaction.amount)}
+        </div>
+        <div className="w-24 flex-shrink-0 text-right">
+          <span
+            className={`inline-flex rounded-full px-2 py-1 text-xs font-medium ${
+              transaction.type === 'Payment'
+                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                : 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300'
+            }`}
+          >
+            {transaction.type}
+          </span>
+        </div>
+      </div>
+    );
+  }, []);
 
   return (
-    <div className="space-y-6 rounded-xl border border-border bg-card p-6 shadow-sm">
+    <div className="space-y-6 rounded-xl border border-gray-200 bg-white/90 p-6 shadow-sm backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-900/80">
+      {/* Header */}
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="text-xl font-semibold text-foreground">Reports</h2>
-          <input
-            value={searchTerm}
-            onChange={event => setSearchTerm(event.target.value)}
-            placeholder="Search by payment ID, refund ID, customer, method, or amount…"
-            className="w-full min-w-[220px] shrink-0 grow rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 sm:max-w-xl"
-            type="text"
-            aria-label="Search financial transactions"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 sm:justify-end">
-          <select
-            value={filter}
-            onChange={event => onChangeFilter(event.target.value as ReportsFilter)}
-            className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
-          >
-            <option value="all">All Transactions</option>
-            <option value="payments">Payments</option>
-            <option value="refunds">Refunds</option>
-            <option value="cancellations">Cancellations</option>
-            <option value="outstandings">Outstandings</option>
-            <option value="other">Other</option>
-          </select>
+          <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">Reports</h2>
+          <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={exportToCSV}
-            className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/90"
+              onClick={handleExport}
+              disabled={isExporting || transactions.length === 0}
+              className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed dark:bg-indigo-500 dark:hover:bg-indigo-600"
           >
-            Export CSV
+              {isExporting ? 'Exporting...' : 'Export CSV'}
           </button>
         </div>
       </div>
 
+        {/* Filters */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+          {/* Date Range */}
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Date Range</label>
       <div className="flex flex-wrap gap-2">
         {periodOptions.map(option => (
           <button
             key={option}
             type="button"
             onClick={() => onChangePeriod(option)}
-            className={`rounded-md px-3 py-1 text-sm ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
               period === option
-                ? 'bg-primary text-primary-foreground'
-                : 'bg-muted text-muted-foreground hover:bg-muted/80'
+                      ? 'bg-indigo-600 text-white shadow-sm dark:bg-indigo-500'
+                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-zinc-800 dark:text-gray-300 dark:hover:bg-zinc-700'
             }`}
           >
             {option === 'today'
@@ -262,123 +245,226 @@ export default function ReportsSection({
                   : 'Custom Range'}
           </button>
         ))}
+            </div>
+          </div>
+
+          {/* Payment Method Filter */}
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Payment Method</label>
+            <select
+              value={currentFilters.paymentMethod || ''}
+              onChange={e => onFiltersChange({ ...currentFilters, paymentMethod: e.target.value || null })}
+              className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-zinc-600 dark:bg-zinc-800 dark:text-gray-100 dark:focus:border-indigo-400"
+            >
+              <option value="">All Methods</option>
+              {availablePaymentMethods.map(method => (
+                <option key={method} value={method}>
+                  {method}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Service Type Filter */}
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Service Type</label>
+            <select
+              value={currentFilters.serviceType || ''}
+              onChange={e => onFiltersChange({ ...currentFilters, serviceType: e.target.value || null })}
+              className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-zinc-600 dark:bg-zinc-800 dark:text-gray-100 dark:focus:border-indigo-400"
+            >
+              <option value="">All Services</option>
+              {availableServices.map(service => (
+                <option key={service} value={service}>
+                  {service}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Status Filter */}
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Status</label>
+            <select
+              value={currentFilters.status || ''}
+              onChange={e => onFiltersChange({ ...currentFilters, status: (e.target.value as 'completed' | 'refunded') || null })}
+              className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-zinc-600 dark:bg-zinc-800 dark:text-gray-100 dark:focus:border-indigo-400"
+            >
+              <option value="">All Statuses</option>
+              <option value="completed">Completed</option>
+              <option value="refunded">Refunded</option>
+            </select>
+          </div>
       </div>
 
-      {period === 'custom'
-        ? (
-            <div className="rounded-lg border border-border bg-muted/40 p-4">
-              <h4 className="mb-3 text-sm font-medium text-foreground">Select Date Range</h4>
+        {/* Custom Date Range */}
+        {period === 'custom' && (
+          <div className="rounded-lg border border-gray-200 bg-gray-50/50 p-4 dark:border-zinc-700 dark:bg-zinc-900/40">
+            <h4 className="mb-3 text-sm font-medium text-gray-900 dark:text-gray-100">Select Date Range</h4>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-sm font-medium text-muted-foreground">Start Date</label>
-                  <DateInput
+                <label className="mb-1 block text-sm font-medium text-gray-600 dark:text-gray-400">Start Date</label>
+                <DateInput
                     value={customDateRange.startDate}
                     onChange={event => onChangeDateRange('startDate', event.target.value)}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
+                  className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-zinc-600 dark:bg-zinc-800 dark:text-gray-100"
                     max={new Date().toISOString().split('T')[0]}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm font-medium text-muted-foreground">End Date</label>
-                  <DateInput
+                <label className="mb-1 block text-sm font-medium text-gray-600 dark:text-gray-400">End Date</label>
+                <DateInput
                     value={customDateRange.endDate}
                     onChange={event => onChangeDateRange('endDate', event.target.value)}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
+                  className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-zinc-600 dark:bg-zinc-800 dark:text-gray-100"
                     max={new Date().toISOString().split('T')[0]}
                     min={customDateRange.startDate}
                   />
                 </div>
               </div>
             </div>
-          )
-        : null}
+        )}
+      </div>
 
-      {loading
-        ? (
-            <div className="py-12 text-center text-sm text-muted-foreground">Loading reports data…</div>
-          )
-        : (
-            <>
-              <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-                <div className="rounded-lg border border-emerald-200 bg-gradient-to-br from-emerald-50 to-emerald-100 p-6">
-                  <h3 className="mb-2 text-sm font-medium text-emerald-700">Total Revenue</h3>
-                  <p className="text-3xl font-bold text-emerald-800">
-                    {formatCurrency(filteredSummary.totalRevenue)}
+      {/* Analytics Header */}
+      {analytics && (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+          <div className="rounded-lg border border-emerald-200 bg-gradient-to-br from-emerald-50 to-emerald-100 p-4 shadow-sm dark:border-emerald-800 dark:from-emerald-950/30 dark:to-emerald-900/20">
+            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-emerald-700 dark:text-emerald-400">Total Revenue</h3>
+            <p className="text-2xl font-bold text-emerald-800 dark:text-emerald-300">
+              {formatCurrency(analytics.totalRevenue)}
+            </p>
+          </div>
+          <div className="rounded-lg border border-blue-200 bg-gradient-to-br from-blue-50 to-blue-100 p-4 shadow-sm dark:border-blue-800 dark:from-blue-950/30 dark:to-blue-900/20">
+            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-blue-700 dark:text-blue-400">Total Transactions</h3>
+            <p className="text-2xl font-bold text-blue-800 dark:text-blue-300">{analytics.totalCount.toLocaleString()}</p>
+          </div>
+          <div className="rounded-lg border border-purple-200 bg-gradient-to-br from-purple-50 to-purple-100 p-4 shadow-sm dark:border-purple-800 dark:from-purple-950/30 dark:to-purple-900/20">
+            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-purple-700 dark:text-purple-400">Avg Transaction</h3>
+            <p className="text-2xl font-bold text-purple-800 dark:text-purple-300">
+              {formatCurrency(analytics.averageTransactionValue)}
                   </p>
                 </div>
-                <div className="rounded-lg border border-blue-200 bg-gradient-to-br from-blue-50 to-blue-100 p-6">
-                  <h3 className="mb-2 text-sm font-medium text-blue-700">Appointments</h3>
-                  <p className="text-3xl font-bold text-blue-800">{filteredSummary.appointments}</p>
+          <div className="rounded-lg border border-amber-200 bg-gradient-to-br from-amber-50 to-amber-100 p-4 shadow-sm dark:border-amber-800 dark:from-amber-950/30 dark:to-amber-900/20">
+            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-amber-700 dark:text-amber-400">Payment Methods</h3>
+            <div className="mt-2 space-y-1">
+              {analytics.paymentMethodDistribution.slice(0, 2).map((item, idx) => (
+                <div key={idx} className="flex items-center justify-between text-xs">
+                  <span className="text-amber-800 dark:text-amber-300">{item.method}</span>
+                  <span className="font-semibold text-amber-900 dark:text-amber-200">{item.percentage}%</span>
                 </div>
-                <div className="rounded-lg border border-orange-200 bg-gradient-to-br from-orange-50 to-orange-100 p-6">
-                  <h3 className="mb-2 text-sm font-medium text-orange-700">Refunds</h3>
-                  <p className="text-3xl font-bold text-orange-800">{filteredSummary.refunds}</p>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Transactions Table */}
+      <div className="rounded-lg border border-gray-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60">
+        <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-zinc-700">
+          <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Recent Transactions</h3>
+          {pagination && (
+            <div className="flex items-center gap-4">
+              <div className="flex items-center gap-2">
+                <label className="text-sm text-gray-600 dark:text-gray-400">Rows per page:</label>
+                <select
+                  value={pagination.pageSize}
+                  onChange={e => onPageSizeChange(Number(e.target.value))}
+                  className="rounded-md border border-gray-300 bg-white px-2 py-1 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-zinc-600 dark:bg-zinc-800 dark:text-gray-100"
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
                 </div>
+              <div className="text-sm text-gray-600 dark:text-gray-400">
+                Showing {((pagination.page - 1) * pagination.pageSize) + 1}-
+                {Math.min(pagination.page * pagination.pageSize, pagination.totalCount)} of {pagination.totalCount}
+                </div>
+            </div>
+          )}
               </div>
 
-              <div className="rounded-lg border border-border bg-card p-6 shadow-sm">
-                <h3 className="mb-4 text-lg font-semibold text-foreground">Recent Transactions</h3>
-                <div className="overflow-x-auto">
-                  <table className="min-w-full divide-y divide-border text-sm">
-                    <thead className="bg-muted/50 text-xs uppercase tracking-wide text-muted-foreground">
-                      <tr>
-                        <th className="px-2 py-3 text-left">Date</th>
-                        <th className="px-2 py-3 text-left">Service</th>
-                        <th className="px-2 py-3 text-left">Method</th>
-                        <th className="px-2 py-3 text-right">Amount</th>
-                        <th className="px-2 py-3 text-right">Type</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {filteredTransactions.length === 0
-                        ? (
-                            <tr>
-                              <td className="px-2 py-8 text-center text-sm text-muted-foreground" colSpan={5}>
+        {loading ? (
+          <div className="py-12 text-center text-sm text-gray-500 dark:text-gray-400">Loading transactions...</div>
+        ) : transactions.length === 0 ? (
+          <div className="py-12 text-center text-sm text-gray-500 dark:text-gray-400">
                                 No transactions found for the selected filters.
-                              </td>
-                            </tr>
-                          )
-                        : (
-                            filteredTransactions.map((transaction, index) => (
-                              <tr key={transaction.id} className={index % 2 === 0 ? 'bg-muted/20' : undefined}>
-                                <td className="px-2 py-3">{transaction.date}</td>
-                                <td className="px-2 py-3 font-medium text-foreground">
-                                  {transaction.service}
-                                  {transaction.customer
-                                    ? (
-                                        <span className="block text-xs text-muted-foreground">{transaction.customer}</span>
-                                      )
-                                    : null}
-                                </td>
-                                <td className="px-2 py-3 text-muted-foreground">{transaction.method.toUpperCase()}</td>
-                                <td
-                                  className={`px-2 py-3 text-right font-semibold ${
-                                    transaction.type === 'Payment' ? 'text-emerald-600' : 'text-orange-600'
-                                  }`}
-                                >
-                                  {transaction.type === 'Payment' ? '+' : '-'}
-                                  {formatCurrency(transaction.amount)}
-                                </td>
-                                <td className="px-2 py-3 text-right">
-                                  <span
-                                    className={`rounded-full px-2 py-1 text-xs ${
-                                      transaction.type === 'Payment'
-                                        ? 'bg-emerald-100 text-emerald-700'
-                                        : 'bg-orange-100 text-orange-700'
-                                    }`}
-                                  >
-                                    {transaction.type}
-                                  </span>
-                                </td>
-                              </tr>
-                            ))
-                          )}
-                    </tbody>
-                  </table>
+          </div>
+        ) : (
+          <>
+            {/* Table Header */}
+            <div className="sticky top-0 z-10 flex items-center border-b border-gray-200 bg-gray-50 px-4 py-3 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-400">
+              <div className="w-24 flex-shrink-0">Date</div>
+              <div className="flex-1 min-w-0 px-4">Service</div>
+              <div className="w-32 flex-shrink-0 px-4">Method</div>
+              <div className="w-28 flex-shrink-0 text-right">Amount</div>
+              <div className="w-24 flex-shrink-0 text-right">Type</div>
+            </div>
+
+            {/* Scrollable Transaction List */}
+            <div className="max-h-[600px] overflow-y-auto">
+              {transactions.length === 0 ? (
+                <div className="flex items-center justify-center px-4 py-12 text-sm text-gray-500 dark:text-gray-400">
+                  No transactions found
                 </div>
+              ) : (
+                transactions.map((transaction, index) => renderRow(transaction, index))
+              )}
+            </div>
+
+            {/* Pagination Controls */}
+            {pagination && pagination.totalPages > 1 && (
+              <div className="flex items-center justify-between border-t border-gray-200 px-6 py-4 dark:border-zinc-700">
+                <button
+                  type="button"
+                  onClick={() => onPageChange(pagination.page - 1)}
+                  disabled={pagination.page === 1}
+                  className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed dark:border-zinc-600 dark:bg-zinc-800 dark:text-gray-300 dark:hover:bg-zinc-700"
+                >
+                  Previous
+                </button>
+                <div className="flex items-center gap-2">
+                  {Array.from({ length: Math.min(5, pagination.totalPages) }, (_, i) => {
+                    let pageNum: number;
+                    if (pagination.totalPages <= 5) {
+                      pageNum = i + 1;
+                    } else if (pagination.page <= 3) {
+                      pageNum = i + 1;
+                    } else if (pagination.page >= pagination.totalPages - 2) {
+                      pageNum = pagination.totalPages - 4 + i;
+                    } else {
+                      pageNum = pagination.page - 2 + i;
+                    }
+                    return (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => onPageChange(pageNum)}
+                        className={`rounded-md px-3 py-2 text-sm font-medium transition ${
+                          pagination.page === pageNum
+                            ? 'bg-indigo-600 text-white shadow-sm dark:bg-indigo-500'
+                            : 'bg-white text-gray-700 shadow-sm hover:bg-gray-50 dark:bg-zinc-800 dark:text-gray-300 dark:hover:bg-zinc-700'
+                        }`}
+                      >
+                        {pageNum}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onPageChange(pagination.page + 1)}
+                  disabled={pagination.page >= pagination.totalPages}
+                  className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed dark:border-zinc-600 dark:bg-zinc-800 dark:text-gray-300 dark:hover:bg-zinc-700"
+                >
+                  Next
+                </button>
               </div>
+            )}
             </>
           )}
+      </div>
     </div>
   );
 }
