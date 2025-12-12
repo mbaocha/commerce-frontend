@@ -96,6 +96,7 @@ type LatestPayment = {
   customer: string;
   method: string;
   amount: number;
+  paymentDate?: Date | string;
 };
 
 type RoomPricingMeta = {
@@ -323,6 +324,165 @@ const formatDateTimeLabel = (input: Date | string | null | undefined): string =>
     minute: '2-digit',
   });
   return `${datePart} • ${timePart}`;
+};
+
+// Format payment timestamp: time only for today, date + time for previous days
+const formatPaymentTimestamp = (paymentDate: Date | string | null | undefined): string => {
+  if (!paymentDate) {
+    return '—';
+  }
+  const date = paymentDate instanceof Date ? paymentDate : new Date(paymentDate);
+  if (Number.isNaN(date.getTime())) {
+    return '—';
+  }
+  
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const paymentDay = new Date(date);
+  paymentDay.setHours(0, 0, 0, 0);
+  
+  const isToday = paymentDay.getTime() === today.getTime();
+  
+  if (isToday) {
+    // Show time only for today
+    return date.toLocaleTimeString('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  } else {
+    // Show date + time for previous days
+    const datePart = date.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    });
+    const timePart = date.toLocaleTimeString('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    return `${datePart} • ${timePart}`;
+  }
+};
+
+// Get day label for grouping (Today, Dec 10, 2025, etc.)
+const getDayLabel = (paymentDate: Date | string | null | undefined): string => {
+  if (!paymentDate) {
+    return 'Unknown';
+  }
+  const date = paymentDate instanceof Date ? paymentDate : new Date(paymentDate);
+  if (Number.isNaN(date.getTime())) {
+    return 'Unknown';
+  }
+  
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const paymentDay = new Date(date);
+  paymentDay.setHours(0, 0, 0, 0);
+  
+  const isToday = paymentDay.getTime() === today.getTime();
+  const isYesterday = paymentDay.getTime() === today.getTime() - 86400000;
+  
+  if (isToday) {
+    return 'Today';
+  } else if (isYesterday) {
+    return 'Yesterday';
+  } else {
+    return date.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  }
+};
+
+// Group payments by day
+type GroupedPayment = {
+  dayLabel: string;
+  payments: Array<{
+    id: number;
+    customerName: string;
+    method: string;
+    amount: number;
+    timestamp: string;
+  }>;
+};
+
+const groupPaymentsByDay = (payments: LatestPayment[]): GroupedPayment[] => {
+  if (!payments || payments.length === 0) {
+    return [];
+  }
+  
+  const groups = new Map<string, GroupedPayment>();
+  
+  payments.forEach(payment => {
+    try {
+      const dayLabel = getDayLabel(payment.paymentDate);
+      const timestamp = formatPaymentTimestamp(payment.paymentDate);
+      
+      if (!groups.has(dayLabel)) {
+        groups.set(dayLabel, {
+          dayLabel,
+          payments: [],
+        });
+      }
+      
+      groups.get(dayLabel)!.payments.push({
+        id: payment.id,
+        customerName: payment.customer || 'Unknown',
+        method: payment.method || 'Other',
+        amount: payment.amount || 0,
+        timestamp,
+      });
+    } catch (error) {
+      console.error('[groupPaymentsByDay] Error processing payment:', error, payment);
+      // Continue with next payment
+    }
+  });
+  
+  return Array.from(groups.values());
+};
+
+// Payment method configuration with icons and colors
+const getPaymentMethodConfig = (method: string) => {
+  const normalized = method.toLowerCase();
+  
+  if (normalized.includes('cash')) {
+    return {
+      label: 'Cash',
+      icon: '💵',
+      bgColor: 'bg-green-50 dark:bg-green-950/30',
+      textColor: 'text-green-700 dark:text-green-400',
+      borderColor: 'border-green-200 dark:border-green-800',
+    };
+  }
+  
+  if (normalized.includes('pos') || normalized.includes('transfer') || normalized.includes('card')) {
+    return {
+      label: 'POS/Transfer',
+      icon: '💳',
+      bgColor: 'bg-blue-50 dark:bg-blue-950/30',
+      textColor: 'text-blue-700 dark:text-blue-400',
+      borderColor: 'border-blue-200 dark:border-blue-800',
+    };
+  }
+  
+  if (normalized.includes('dialogcart') || normalized.includes('dialog') || normalized.includes('online')) {
+    return {
+      label: 'Online',
+      icon: '🌐',
+      bgColor: 'bg-purple-50 dark:bg-purple-950/30',
+      textColor: 'text-purple-700 dark:text-purple-400',
+      borderColor: 'border-purple-200 dark:border-purple-800',
+    };
+  }
+  
+  // Default
+  return {
+    label: method || 'Other',
+    icon: '💰',
+    bgColor: 'bg-gray-50 dark:bg-gray-900/50',
+    textColor: 'text-gray-700 dark:text-gray-400',
+    borderColor: 'border-gray-200 dark:border-gray-700',
+  };
 };
 
 const getStatusBadge = (status: string) => {
@@ -2416,18 +2576,39 @@ function DashboardRightPanel({
     [isHospitality],
   );
 
-  const PAYMENTS_PREVIEW_LIMIT = 20;
+  const PAYMENTS_PREVIEW_LIMIT = 5;
   const recentPayments = useMemo(() => {
     if (latestPayments.length > 0) {
-      return latestPayments.slice(0, PAYMENTS_PREVIEW_LIMIT).map(payment => ({
-        id: payment.id,
-        customerName: payment.customer,
-        methodLabel: payment.method,
-        amount: payment.amount,
-      }));
+      // Sort by paymentDate (most recent first) and take top 5
+      // Handle cases where paymentDate might be missing
+      const sorted = [...latestPayments]
+        .filter(p => p) // Filter out any null/undefined entries
+        .sort((a, b) => {
+          try {
+            const dateA = a.paymentDate 
+              ? (a.paymentDate instanceof Date ? a.paymentDate : new Date(a.paymentDate))
+              : new Date(0);
+            const dateB = b.paymentDate 
+              ? (b.paymentDate instanceof Date ? b.paymentDate : new Date(b.paymentDate))
+              : new Date(0);
+            
+            // If dates are invalid, put them at the end
+            if (Number.isNaN(dateA.getTime())) return 1;
+            if (Number.isNaN(dateB.getTime())) return -1;
+            
+            return dateB.getTime() - dateA.getTime();
+          } catch {
+            return 0;
+          }
+        });
+      return sorted.slice(0, PAYMENTS_PREVIEW_LIMIT);
     }
     return [];
   }, [latestPayments]);
+  
+  const groupedPayments = useMemo(() => {
+    return groupPaymentsByDay(recentPayments);
+  }, [recentPayments]);
 
   const hasSchedulerContent = filteredBookings.length > 0;
 
@@ -2713,24 +2894,24 @@ function DashboardRightPanel({
         {/* ---------------------------------------------- */}
         {/* RECENT PAYMENTS                                */}
         {/* ---------------------------------------------- */}
-        <section className="rounded-xl border border-gray-200 bg-white/90 p-5 shadow-sm backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-900/80">
+        <section className="rounded-2xl border border-gray-200/60 bg-slate-50/80 p-6 shadow-[0_2px_8px_rgba(0,0,0,0.04)] backdrop-blur-sm dark:border-zinc-800/60 dark:bg-zinc-900/60">
           {/* Header */}
-          <header className="mb-4 flex items-start justify-between gap-3">
+          <header className="mb-5 flex items-start justify-between gap-3">
             <div>
-              <h3 className="text-[15px] font-semibold text-gray-900 dark:text-gray-50">
+              <h3 className="text-base font-semibold text-gray-900 dark:text-gray-50">
                 Recent Payments
               </h3>
-              <p className="mt-1 text-[13px] text-gray-500 dark:text-gray-400">
-                Recent payment transactions.
+              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                Latest payment transactions
               </p>
             </div>
-            <Button variant="outline" size="sm" onClick={onOpenPaymentsDrawer}>
+            <Button variant="outline" size="sm" onClick={onOpenPaymentsDrawer} className="text-xs">
               View all
             </Button>
           </header>
 
           {/* Filter Pills */}
-          <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div className="mb-5 flex flex-wrap items-center gap-2">
             {[
               { key: 'today' as const, label: 'Today' },
               { key: 'last7days' as const, label: 'Last 7 Days' },
@@ -2764,58 +2945,87 @@ function DashboardRightPanel({
             })}
           </div>
 
-          {/* Payments Table */}
-          <div className="overflow-hidden rounded-lg border border-gray-200 bg-white/95 dark:border-zinc-800 dark:bg-zinc-900/80">
-            <div className="max-h-[320px] overflow-y-auto overflow-x-hidden">
-              <table className="min-w-full table-auto text-[12px]">
-                <thead className="sticky top-0 z-10 bg-gray-50 text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:bg-zinc-900 dark:text-gray-400">
-                  <tr>
-                    <th className="px-3 py-2.5 text-left">Customer</th>
-                    <th className="px-3 py-2.5 text-right">Amount</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
-                  {loading && recentPayments.length === 0 ? (
-                    <tr>
-                      <td colSpan={2} className="px-3 py-6 text-center">
-                        <LoadingState rows={3} />
-                      </td>
-                    </tr>
-                  ) : recentPayments.length === 0 ? (
-                    <tr>
-                      <td colSpan={2} className="px-3 py-6 text-center text-sm text-muted-foreground">
-                        No payments found.
-                      </td>
-                    </tr>
-                  ) : (
-                    recentPayments.map(payment => (
-                      <tr key={payment.id} className="hover:bg-indigo-50/60 dark:hover:bg-indigo-500/10">
-                        <td className="px-3 py-2.5">
-                          <div className="text-xs font-medium text-gray-900 dark:text-gray-100">
-                            {payment.customerName}
+          {/* Payments List - Grouped by Day */}
+          <div className="space-y-4">
+            {loading && latestPayments.length === 0 ? (
+              <div className="py-8">
+                <LoadingState rows={3} />
+              </div>
+            ) : groupedPayments.length > 0 ? (
+              groupedPayments.map((group) => (
+                <div key={group.dayLabel} className="space-y-2">
+                  {/* Day Header */}
+                  <div className="px-1">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                      {group.dayLabel}
+                    </h4>
+                  </div>
+                  
+                  {/* Payments for this day */}
+                  <div className="space-y-1.5">
+                    {group.payments.map((payment) => {
+                      const methodConfig = getPaymentMethodConfig(payment.method);
+                      return (
+                        <div
+                          key={payment.id}
+                          className="group flex items-center justify-between gap-3 rounded-lg border border-gray-200/60 bg-white px-4 py-3 shadow-sm transition-all hover:border-gray-300 hover:shadow-md dark:border-zinc-700/60 dark:bg-zinc-900/80 dark:hover:border-zinc-600"
+                        >
+                          {/* Left: Customer & Method */}
+                          <div className="flex min-w-0 flex-1 items-center gap-3">
+                            {/* Payment Method Chip */}
+                            <div className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 ${methodConfig.bgColor} ${methodConfig.borderColor}`}>
+                              <span className="text-xs">{methodConfig.icon}</span>
+                              <span className={`text-[11px] font-medium ${methodConfig.textColor}`}>
+                                {methodConfig.label}
+                              </span>
+                            </div>
+                            
+                            {/* Customer Name */}
+                            <div className="min-w-0 flex-1">
+                              <div className="text-sm font-medium text-gray-900 dark:text-gray-100">
+                                {payment.customerName}
+                              </div>
+                            </div>
                           </div>
-                          <div className="text-[10px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                            {payment.methodLabel}
+                          
+                          {/* Right: Amount & Timestamp */}
+                          <div className="flex shrink-0 items-center gap-4">
+                            {/* Timestamp */}
+                            <div className="text-right">
+                              <div className="text-xs text-gray-500 dark:text-gray-400">
+                                {payment.timestamp}
+                              </div>
+                            </div>
+                            
+                            {/* Amount */}
+                            <div className="text-right">
+                              <div className="text-sm font-semibold text-gray-900 dark:text-gray-50">
+                                {formatCurrency(payment.amount)}
+                              </div>
+                            </div>
                           </div>
-                        </td>
-                        <td className="px-3 py-2.5 text-right text-xs font-semibold text-gray-900 dark:text-gray-50">
-                          {formatCurrency(payment.amount)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="py-8 text-center">
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  No payments found.
+                </p>
+              </div>
+            )}
           </div>
 
           {/* View All Footer */}
           {recentPayments.length > 0 && (
-            <div className="mt-3 flex justify-end border-t border-gray-200 pt-3 dark:border-zinc-800">
+            <div className="mt-5 flex justify-end border-t border-gray-200/60 pt-4 dark:border-zinc-800/60">
               <button
                 type="button"
                 onClick={onOpenPaymentsDrawer}
-                className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
+                className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300"
               >
                 View All →
               </button>
@@ -4180,6 +4390,7 @@ export default function BusinessDashboard2() {
             customer: booking.customerName,
             method: 'Offline',
             amount: balanceCollected,
+            paymentDate: new Date(),
           },
           ...prev,
         ].slice(0, 10));
@@ -5068,6 +5279,7 @@ export default function BusinessDashboard2() {
             customer: p.customer,
             method: p.method,
             amount: p.amount,
+            paymentDate: p.paymentDate,
           }));
 
           console.log('[BusinessDashboard2] Initial mapped payments:', {
@@ -5222,6 +5434,7 @@ export default function BusinessDashboard2() {
               customer: p.customer,
               method: p.method,
               amount: p.amount,
+              paymentDate: p.paymentDate,
             }));
 
             console.log('[BusinessDashboard2] Mapped payments preview:', {
