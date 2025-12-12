@@ -1,7 +1,7 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { format, subDays } from 'date-fns';
+import { addDays, format, startOfDay, subDays } from 'date-fns';
 import { and, desc, eq, gt, gte, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 
 import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
@@ -1588,15 +1588,21 @@ export async function getPaymentStatistics() {
       )
       .groupBy(paymentsSchema.paymentMethod);
 
-    const totalRevenueByMethod = revenueByMethodRows.reduce((sum, row) => sum + parseNumeric(row.total ?? '0'), 0);
-    const revenueByMethod = revenueByMethodRows.map((row) => {
+    // Map and group by normalized payment method to avoid duplicates
+    const methodMap = new Map<string, number>();
+    revenueByMethodRows.forEach((row) => {
+      const normalizedMethod = mapPaymentMethod(row.paymentMethod);
       const amount = parseNumeric(row.total ?? 0);
-      return {
-        method: mapPaymentMethod(row.paymentMethod),
-        amount,
-        percentage: totalRevenueByMethod > 0 ? Math.round((amount / totalRevenueByMethod) * 100) : 0,
-      };
+      const existingAmount = methodMap.get(normalizedMethod) ?? 0;
+      methodMap.set(normalizedMethod, existingAmount + amount);
     });
+
+    const totalRevenueByMethod = Array.from(methodMap.values()).reduce((sum, amount) => sum + amount, 0);
+    const revenueByMethod = Array.from(methodMap.entries()).map(([method, amount]) => ({
+      method,
+      amount,
+      percentage: totalRevenueByMethod > 0 ? Math.round((amount / totalRevenueByMethod) * 100) : 0,
+    }));
 
     const dailyRevenueData: number[] = [];
     for (let i = 13; i >= 0; i--) {
@@ -1921,6 +1927,16 @@ export type UtilizationPoint = {
   utilization: number; // Occupancy rate (0.0–1.0)
 };
 
+export type ForecastDay = {
+  date: string; // ISO date, e.g. "2025-12-14"
+  label: string; // Display label, e.g. "Today", "Tomorrow", "Wed · Dec 14"
+  occupancyPercent: number; // Occupancy percentage (0-100)
+  arrivals: number; // Number of guests arriving
+  departures: number; // Number of guests departing
+  inHouse: number; // Number of guests staying over
+  pendingPayments: number; // Optional: count of pending payments
+};
+
 export async function get7DayUtilization() {
   try {
     const organization = await getOrganization();
@@ -2025,6 +2041,224 @@ export async function get7DayUtilization() {
   } catch (error) {
     console.error('Error fetching 7-day utilization:', error);
     return { success: false, error: 'Failed to fetch utilization data' };
+  }
+}
+
+export async function getCustomerInsights() {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: true, data: { newCustomersToday: 0, returningCustomersToday: 0 } };
+    }
+
+    const today = startOfDay(new Date());
+    const tomorrow = addDays(today, 1);
+
+    // Get all bookings that start today
+    const todayBookingRows = await db
+      .select({
+        customerId: bookingsSchema.customerId,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          gte(bookingsSchema.startsAt, today),
+          lt(bookingsSchema.startsAt, tomorrow),
+        ),
+      );
+
+    const todayCustomerIds = new Set(todayBookingRows.map(b => b.customerId).filter(Boolean));
+    const totalCustomersToday = todayCustomerIds.size;
+
+    if (totalCustomersToday === 0) {
+      return { success: true, data: { newCustomersToday: 0, returningCustomersToday: 0 } };
+    }
+
+    // Check which customers had bookings before today
+    const customerIdsArray = Array.from(todayCustomerIds);
+    const returningCustomersRows = await db
+      .select({
+        customerId: bookingsSchema.customerId,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          inArray(bookingsSchema.customerId, customerIdsArray),
+          lt(bookingsSchema.startsAt, today),
+        ),
+      )
+      .groupBy(bookingsSchema.customerId);
+
+    const returningCustomerIds = new Set(returningCustomersRows.map(r => r.customerId));
+    const returningCustomersToday = returningCustomerIds.size;
+    const newCustomersToday = totalCustomersToday - returningCustomersToday;
+
+    return {
+      success: true,
+      data: {
+        newCustomersToday,
+        returningCustomersToday,
+      },
+    };
+  } catch (error) {
+    console.error('Error fetching customer insights:', error);
+    return { success: false, error: 'Failed to fetch customer insights' };
+  }
+}
+
+export async function get7DayForecast() {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
+    // Get all room types to calculate total rooms
+    const roomTypes = await db
+      .select({
+        id: catalogItemsSchema.id,
+        config: catalogItemsSchema.config,
+      })
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'room_type'),
+          eq(catalogItemsSchema.isActive, true),
+        ),
+      );
+
+    // Calculate total rooms
+    const totalRooms = roomTypes.reduce((sum, room) => {
+      const config = (room.config ?? {}) as Record<string, unknown>;
+      const inventoryCount = Number(config.inventoryCount ?? 1);
+      return sum + inventoryCount;
+    }, 0);
+
+    if (totalRooms === 0) {
+      // No rooms configured, return empty forecast
+      const today = startOfDay(new Date());
+      const forecast: ForecastDay[] = [];
+      for (let i = 0; i < 7; i++) {
+        const date = addDays(today, i);
+        const label = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : format(date, 'EEE · MMM d');
+        forecast.push({
+          date: format(date, 'yyyy-MM-dd'),
+          label,
+          occupancyPercent: 0,
+          arrivals: 0,
+          departures: 0,
+          inHouse: 0,
+          pendingPayments: 0,
+        });
+      }
+      return { success: true, data: forecast };
+    }
+
+    // Get today and next 6 days
+    const today = startOfDay(new Date());
+    const endDate = addDays(today, 7);
+
+    // Fetch all room bookings that overlap with the next 7 days
+    const roomBookings = await db
+      .select({
+        id: bookingsSchema.id,
+        startsAt: bookingsSchema.startsAt,
+        endsAt: bookingsSchema.endsAt,
+        status: bookingsSchema.status,
+        totalAmount: bookingsSchema.totalAmount,
+        paidAmount: bookingsSchema.paidAmount,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          eq(bookingsSchema.bookingType, 'room'),
+          // Bookings that start before the end of the forecast period and end after today
+          sql`${bookingsSchema.startsAt} < ${endDate}`,
+          sql`(${bookingsSchema.endsAt} IS NULL OR ${bookingsSchema.endsAt} >= ${today})`,
+          // Only count active bookings (not cancelled)
+          sql`${bookingsSchema.status} != 'cancelled'`,
+        ),
+      );
+
+    // Calculate forecast for each day
+    const forecast: ForecastDay[] = [];
+    for (let i = 0; i < 7; i++) {
+      const date = addDays(today, i);
+      const dateStart = startOfDay(date);
+      const dateEnd = addDays(dateStart, 1);
+
+      // Generate label
+      let label: string;
+      if (i === 0) {
+        label = 'Today';
+      } else if (i === 1) {
+        label = 'Tomorrow';
+      } else {
+        label = format(date, 'EEE · MMM d');
+      }
+
+      // Count arrivals (check-in on this day)
+      const arrivals = roomBookings.filter((booking) => {
+        const checkIn = startOfDay(booking.startsAt);
+        return checkIn.getTime() === dateStart.getTime();
+      }).length;
+
+      // Count departures (check-out on this day)
+      const departures = roomBookings.filter((booking) => {
+        if (!booking.endsAt) return false;
+        const checkOut = startOfDay(booking.endsAt);
+        return checkOut.getTime() === dateStart.getTime();
+      }).length;
+
+      // Count in-house (guests staying over - bookings that span this day)
+      const inHouse = roomBookings.filter((booking) => {
+        const bookingStart = booking.startsAt;
+        const bookingEnd = booking.endsAt || booking.startsAt;
+        // Guest is in-house if they checked in before this day and check out after this day starts
+        return bookingStart < dateStart && bookingEnd > dateStart;
+      }).length;
+
+      // Count occupied rooms (bookings that overlap with this day)
+      const occupied = roomBookings.filter((booking) => {
+        const bookingStart = booking.startsAt;
+        const bookingEnd = booking.endsAt || booking.startsAt;
+        // Booking overlaps with this day if it starts before this day ends and ends after this day starts
+        return bookingStart < dateEnd && bookingEnd >= dateStart;
+      }).length;
+
+      // Calculate occupancy percentage
+      const occupancyPercent = totalRooms > 0 ? Math.round((occupied / totalRooms) * 100) : 0;
+
+      // Count pending payments (bookings with balance due that overlap this day)
+      const pendingPayments = roomBookings.filter((booking) => {
+        const bookingStart = booking.startsAt;
+        const bookingEnd = booking.endsAt || booking.startsAt;
+        const overlaps = bookingStart < dateEnd && bookingEnd >= dateStart;
+        const hasBalance = Number(booking.totalAmount) > Number(booking.paidAmount);
+        return overlaps && hasBalance;
+      }).length;
+
+      forecast.push({
+        date: format(date, 'yyyy-MM-dd'),
+        label,
+        occupancyPercent,
+        arrivals,
+        departures,
+        inHouse,
+        pendingPayments,
+      });
+    }
+
+    return { success: true, data: forecast };
+  } catch (error) {
+    console.error('Error fetching 7-day forecast:', error);
+    return { success: false, error: 'Failed to fetch forecast data' };
   }
 }
 
@@ -2441,17 +2675,6 @@ function formatTimeFromDate(date: Date): string {
   });
 }
 
-function startOfDay(date: Date): Date {
-  const result = new Date(date);
-  result.setHours(0, 0, 0, 0);
-  return result;
-}
-
-function addDays(date: Date, days: number): Date {
-  const result = new Date(date);
-  result.setDate(result.getDate() + days);
-  return result;
-}
 
 async function sumPaidAmount(whereClause: any): Promise<number> {
   const [row] = await db

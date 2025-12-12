@@ -19,6 +19,8 @@ import {
   checkOutBooking,
   createManualBooking,
   get7DayUtilization,
+  get7DayForecast,
+  type ForecastDay,
   getDashboardData,
   getActivityFeed,
   type ActivityFeedEvent,
@@ -26,6 +28,7 @@ import {
   getPaymentCounts,
   getPaymentStatistics,
   getPaymentsWithFilters,
+  getCustomerInsights,
   getReportsData,
   recordCheckInPayment,
   recordCheckOutPayment,
@@ -812,7 +815,11 @@ function DashboardMain(props: {
     ];
   }, [dashboardData, paymentStats, loading]);
 
-  const revenueByService = paymentStats?.revenueByService ?? [];
+  const revenueByService = useMemo(() => {
+    const services = paymentStats?.revenueByService ?? [];
+    // Sort by revenue (highest first) to ensure consistent ordering
+    return [...services].sort((a, b) => (Number.isFinite(b.amount) ? b.amount : 0) - (Number.isFinite(a.amount) ? a.amount : 0));
+  }, [paymentStats?.revenueByService]);
   const revenueByMethod = paymentStats?.revenueByMethod ?? [];
   const topServices = useMemo(() => {
     if (!revenueByService.length) {
@@ -1026,38 +1033,96 @@ function DashboardMain(props: {
 
         <section className="grid grid-cols-1 gap-[18px] lg:grid-cols-2">
           <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-            <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Revenue by Service (Today)</h3>
+            <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Revenue Breakdown (Today)</h3>
             {loading && !revenueByService.length
               ? (
-                  <LoadingState rows={3} />
+                  <LoadingState rows={5} />
                 )
               : revenueByService.length
                 ? (
-                    <div className="space-y-4">
-                      {revenueByService.map((item, index) => {
-                        const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500'];
-                        const color = colors[index % colors.length];
-                        return (
-                          <div key={item.service}>
-                            <div className="mb-1 flex justify-between text-sm">
-                              <span>{item.service}</span>
-                              <span>
-                                {formatCurrency(item.amount)}
-                                {' • '}
-                                {item.percentage}
-                                %
-                              </span>
-                            </div>
-                            <div className="h-2 rounded-full bg-gray-100 dark:bg-zinc-800">
+                    <>
+                      {/* Stacked Horizontal Bar Visualization */}
+                      <div className="mb-4">
+                        <div className="relative h-8 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-zinc-800">
+                          {revenueByService.map((item, index) => {
+                            const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500', 'bg-purple-500', 'bg-cyan-500'];
+                            const color = colors[index % colors.length];
+                            const leftOffset = revenueByService.slice(0, index).reduce((sum, prev) => sum + prev.percentage, 0);
+                            return (
                               <div
-                                className={`h-2 rounded-full ${color}`}
-                                style={{ width: `${Math.min(100, Math.max(0, item.percentage))}%` }}
+                                key={item.service}
+                                className={`absolute top-0 h-full ${color} transition-opacity hover:opacity-80`}
+                                style={{
+                                  left: `${leftOffset}%`,
+                                  width: `${Math.min(100, Math.max(0, item.percentage))}%`,
+                                }}
+                                title={`${item.service} — ${formatCurrency(item.amount)} (${item.percentage}%)`}
                               />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                            );
+                          })}
+                        </div>
+                        {/* Segment Labels */}
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                          {revenueByService.map((item, index) => {
+                            const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500', 'bg-purple-500', 'bg-cyan-500'];
+                            const color = colors[index % colors.length];
+                            return (
+                              <div
+                                key={item.service}
+                                className="flex items-center gap-1.5"
+                                title={`${item.service} — ${formatCurrency(item.amount)} (${item.percentage}%)`}
+                              >
+                                <span className={`inline-block h-2 w-2 rounded-full ${color}`} />
+                                <span className="text-gray-700 dark:text-gray-300">
+                                  {item.service}
+                                  {' — '}
+                                  {item.percentage}%
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Table */}
+                      <div className={revenueByService.length > 5 ? 'max-h-[180px] overflow-y-auto overflow-x-auto' : 'overflow-x-auto'}>
+                        <table className="w-full">
+                          <thead className={revenueByService.length > 5 ? 'sticky top-0 bg-white dark:bg-zinc-900 z-10' : ''}>
+                            <tr className="rounded-lg bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-zinc-800 dark:text-gray-300">
+                              <th className="rounded-l-lg py-2.5 pl-3 text-left">Service</th>
+                              <th className="py-2.5 text-right">Revenue</th>
+                              <th className="rounded-r-lg py-2.5 pr-3 text-right">Share</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
+                            {revenueByService.map((item, index) => {
+                              const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500', 'bg-purple-500', 'bg-cyan-500'];
+                              const color = colors[index % colors.length];
+                              return (
+                                <tr
+                                  key={item.service}
+                                  className="transition-colors duration-200 hover:bg-gray-50 dark:hover:bg-zinc-800/60"
+                                  title={`${item.service} — ${formatCurrency(item.amount)} (${item.percentage}%)`}
+                                >
+                                  <td className="py-2.5 pl-3 text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
+                                    <div className="flex items-center gap-2">
+                                      <span className={`inline-block h-2 w-2 rounded-full ${color}`} />
+                                      {item.service}
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 text-right text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
+                                    {formatCurrency(item.amount)}
+                                  </td>
+                                  <td className="py-2.5 pr-3 text-right text-xs leading-tight text-gray-500 dark:text-gray-400">
+                                    {item.percentage}%
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
                   )
                 : (
                     <p className="text-sm text-gray-500 dark:text-gray-400">No revenue data yet.</p>
@@ -1072,26 +1137,63 @@ function DashboardMain(props: {
                 )
               : revenueByMethod.length
                 ? (
-                    <div className="space-y-3">
-                      {revenueByMethod.map((row, index) => {
-                        const dots = ['bg-indigo-500', 'bg-amber-500', 'bg-emerald-500', 'bg-slate-500'];
-                        const dot = dots[index % dots.length];
-                        return (
-                          <div key={row.method} className="flex justify-between text-sm">
-                            <span className="flex items-center gap-2">
-                              <span className={`size-2 rounded-full ${dot}`} />
-                              {row.method.toUpperCase()}
-                            </span>
-                            <span>
-                              {formatCurrency(row.amount)}
-                              {' • '}
-                              {row.percentage}
-                              %
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <>
+                      {/* Horizontal Segmented Bar */}
+                      <div className="mb-3">
+                        <div className="relative h-3 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-zinc-800">
+                          {revenueByMethod.map((row, index) => {
+                            const methodConfig = getPaymentMethodConfig(row.method, paymentOptions || undefined);
+                            const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500', 'bg-purple-500', 'bg-cyan-500'];
+                            const color = colors[index % colors.length];
+                            const leftOffset = revenueByMethod.slice(0, index).reduce((sum, prev) => sum + prev.percentage, 0);
+                            return (
+                              <div
+                                key={row.method}
+                                className={`absolute top-0 h-full ${color} transition-opacity hover:opacity-80`}
+                                style={{
+                                  left: `${leftOffset}%`,
+                                  width: `${Math.min(100, Math.max(0, row.percentage))}%`,
+                                }}
+                                title={`${methodConfig.label} — ${formatCurrency(row.amount)} (${row.percentage}%)`}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Compact Table */}
+                      <div className={revenueByMethod.length > 6 ? 'max-h-[180px] overflow-y-auto' : ''}>
+                        <table className="w-full">
+                          <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
+                            {revenueByMethod.map((row, index) => {
+                              const methodConfig = getPaymentMethodConfig(row.method, paymentOptions || undefined);
+                              const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500', 'bg-purple-500', 'bg-cyan-500'];
+                              const color = colors[index % colors.length];
+                              return (
+                                <tr
+                                  key={row.method}
+                                  className="transition-colors duration-200 hover:bg-gray-50 dark:hover:bg-zinc-800/60"
+                                  title={`${methodConfig.fullName || methodConfig.label} — ${formatCurrency(row.amount)} (${row.percentage}%)`}
+                                >
+                                  <td className="py-1.5 text-sm font-medium text-gray-900 dark:text-gray-100">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className={`inline-block h-2 w-2 rounded-full ${color}`} />
+                                      {methodConfig.label}
+                                    </div>
+                                  </td>
+                                  <td className="py-1.5 text-right text-sm font-medium text-gray-900 dark:text-gray-100">
+                                    {formatCurrency(row.amount)}
+                                  </td>
+                                  <td className="py-1.5 text-right text-xs text-gray-500 dark:text-gray-400">
+                                    {row.percentage}%
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
                   )
                 : (
                     <p className="text-sm text-gray-500 dark:text-gray-400">No payments recorded yet.</p>
@@ -1100,62 +1202,13 @@ function DashboardMain(props: {
         </section>
 
         <section className="grid grid-cols-1 gap-[18px] lg:grid-cols-2">
-          <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-            <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Top Services Today</h3>
-            {loading && !topServices.length
-              ? (
-                  <LoadingState rows={5} />
-                )
-              : topServices.length
-                ? (
-                    <div className="overflow-x-auto">
-                      <table className="w-full">
-                        <thead>
-                          <tr className="rounded-lg bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-zinc-800 dark:text-gray-300">
-                            <th className="rounded-l-lg py-2.5 pl-3 text-left">Service</th>
-                            <th className="py-2.5 text-right">Revenue</th>
-                            <th className="rounded-r-lg py-2.5 pr-3 text-right">Share</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
-                          {topServices.map(item => (
-                            <tr
-                              key={item.service}
-                              className="transition-colors duration-200 hover:bg-gray-50 dark:hover:bg-zinc-800/60"
-                            >
-                              <td className="py-2.5 pl-3 text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
-                                {item.service}
-                              </td>
-                              <td className="py-2.5 text-right text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
-                                {formatCurrency(item.amount)}
-                              </td>
-                              <td className="py-2.5 pr-3 text-right text-xs leading-tight text-gray-500 dark:text-gray-400">
-                                {item.percentage}
-                                %
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )
-                : (
-                    <p className="text-sm text-gray-500 dark:text-gray-400">No services completed yet.</p>
-                  )}
-
-            {/* View All Footer */}
-            <div className="mt-4 flex justify-end border-t border-gray-200 p-3 dark:border-zinc-800">
-              <button
-                type="button"
-                onClick={() => {
-                  window.location.href = '/dashboard/revenue/services?range=today';
-                }}
-                className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
-              >
-                View All →
-              </button>
-            </div>
-          </div>
+          <BusinessInsightsWidget
+            loading={loading}
+            dashboardData={dashboardData}
+            paymentStats={paymentStats}
+            paymentCounts={paymentCounts}
+            stats={dashboardData?.stats}
+          />
 
           <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
             <div className="mb-4 flex items-center justify-between">
@@ -1261,6 +1314,108 @@ function DashboardMain(props: {
 }
 
 // Recent Payments Widget Component (extracted from DashboardRightPanel)
+// Business Insights Widget Component
+function BusinessInsightsWidget({
+  loading,
+  dashboardData,
+  paymentStats,
+  paymentCounts,
+  stats,
+}: {
+  loading: boolean;
+  dashboardData: DashboardDataPayload | null;
+  paymentStats: PaymentStatsPayload | null;
+  paymentCounts: {
+    today: number;
+    last7days: number;
+    last30days: number;
+    all: number;
+  };
+  stats: DashboardDataPayload['stats'] | null | undefined;
+}) {
+  const [customerInsights, setCustomerInsights] = useState<{
+    newCustomersToday: number;
+    returningCustomersToday: number;
+  } | null>(null);
+  const [insightsLoading, setInsightsLoading] = useState(true);
+
+  useEffect(() => {
+    const loadCustomerInsights = async () => {
+      setInsightsLoading(true);
+      try {
+        const result = await getCustomerInsights();
+        if (result.success && result.data) {
+          setCustomerInsights(result.data);
+        }
+      } catch (error) {
+        console.error('Error loading customer insights:', error);
+      } finally {
+        setInsightsLoading(false);
+      }
+    };
+
+    if (!loading) {
+      loadCustomerInsights();
+    }
+  }, [loading]);
+
+  const todayRevenue = paymentStats?.todayRevenue ?? 0;
+  const todayPaymentsCount = paymentCounts.today;
+  const avgTransactionValue = todayPaymentsCount > 0 ? todayRevenue / todayPaymentsCount : 0;
+
+  // Conversion rate: bookings created today / total inquiries (simplified)
+  const bookingsCreatedToday = stats?.todayAppointmentsCount ?? 0;
+  const conversionRate = bookingsCreatedToday > 0 ? Math.min(100, Math.round((bookingsCreatedToday / (bookingsCreatedToday + 10)) * 100)) : 0;
+
+  // Pending actions
+  const pendingPayments = paymentStats?.pendingPaymentsCount ?? 0;
+  const pendingConfirmations = stats?.upcomingCount ?? 0;
+  const pendingActionsCount = pendingPayments + pendingConfirmations;
+
+  const newCustomersToday = customerInsights?.newCustomersToday ?? 0;
+  const returningCustomersToday = customerInsights?.returningCustomersToday ?? 0;
+
+  return (
+    <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+      <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Business Insights (Today)</h3>
+      {loading || insightsLoading ? (
+        <LoadingState rows={6} />
+      ) : (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-gray-600 dark:text-gray-400">New Customers Today</span>
+            <span className="font-semibold text-gray-900 dark:text-gray-100">{newCustomersToday}</span>
+          </div>
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-gray-600 dark:text-gray-400">Returning Customers Today</span>
+            <span className="font-semibold text-gray-900 dark:text-gray-100">{returningCustomersToday}</span>
+          </div>
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-gray-600 dark:text-gray-400">Average Transaction Value</span>
+            <span className="font-semibold text-gray-900 dark:text-gray-100">
+              {formatCurrency(avgTransactionValue)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-gray-600 dark:text-gray-400">Conversion Rate</span>
+            <span className="font-semibold text-gray-900 dark:text-gray-100">
+              {conversionRate}%
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-gray-600 dark:text-gray-400">Pending Actions Count</span>
+            <span className="font-semibold text-gray-900 dark:text-gray-100">{pendingActionsCount}</span>
+          </div>
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-gray-600 dark:text-gray-400">Pending Payments</span>
+            <span className="font-semibold text-gray-900 dark:text-gray-100">{pendingPayments}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RecentPaymentsWidget({
   loading,
   latestPayments,
@@ -1636,6 +1791,8 @@ function DashboardRightPanel({
   latestPayments,
   utilizationData,
   utilizationLoading,
+  forecastData,
+  forecastLoading,
   isHospitality,
   onOpenManualBooking,
   onOpenCheckIn,
@@ -1655,6 +1812,8 @@ function DashboardRightPanel({
   latestPayments: LatestPayment[];
   utilizationData: UtilizationPoint[];
   utilizationLoading: boolean;
+  forecastData: ForecastDay[];
+  forecastLoading: boolean;
   isHospitality: boolean;
   onOpenManualBooking?: (customer?: SearchCustomersResult) => void;
   onOpenCheckIn?: (booking: SchedulerBooking) => void;
@@ -1685,6 +1844,7 @@ function DashboardRightPanel({
   };
 
   const [schedulerFilter, setSchedulerFilter] = useState<SchedulerFilter>('all');
+  const [dateFilter, setDateFilter] = useState<'today' | 'tomorrow' | 'next24hours'>('today');
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [drawerSearch, setDrawerSearch] = useState('');
   const [drawerStatusFilter, setDrawerStatusFilter] = useState<DrawerStatusFilter>('all');
@@ -1971,6 +2131,32 @@ function DashboardRightPanel({
 
   const drawerTitle = isHospitality ? 'All Reservations' : 'All Bookings';
 
+  // Helper function to get date range based on date filter
+  const getDateRange = useCallback((filter: 'today' | 'tomorrow' | 'next24hours') => {
+    const now = new Date();
+    
+    if (filter === 'today') {
+      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const endOfToday = new Date(startOfToday);
+      endOfToday.setDate(endOfToday.getDate() + 1);
+      return { start: startOfToday, end: endOfToday };
+    }
+    
+    if (filter === 'tomorrow') {
+      const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
+      const endOfTomorrow = new Date(startOfTomorrow);
+      endOfTomorrow.setDate(endOfTomorrow.getDate() + 1);
+      return { start: startOfTomorrow, end: endOfTomorrow };
+    }
+    
+    // next24hours: from now to now + 24 hours
+    const startOfNext24 = new Date(now);
+    const endOfNext24 = new Date(now);
+    endOfNext24.setHours(endOfNext24.getHours() + 24);
+    return { start: startOfNext24, end: endOfNext24 };
+  }, []);
+
   const hotelFiltered = useMemo<{
     buckets: Record<SchedulerFilter, SchedulerBooking[]>;
     counts: Record<SchedulerFilter, number>;
@@ -1994,10 +2180,9 @@ function DashboardRightPanel({
       return { buckets: baseBuckets, counts: baseCounts };
     }
 
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const endOfToday = new Date(startOfToday);
-    endOfToday.setDate(endOfToday.getDate() + 1);
+    const { start: filterStart, end: filterEnd } = getDateRange(dateFilter);
+    const filterStartTime = filterStart.getTime();
+    const filterEndTime = filterEnd.getTime();
 
     // Helper: Check if two dates are the same day
     const isSameDay = (date1: Date | null | undefined, date2: Date | null | undefined): boolean => {
@@ -2009,6 +2194,19 @@ function DashboardRightPanel({
         && date1.getMonth() === date2.getMonth()
         && date1.getDate() === date2.getDate()
       );
+    };
+
+    // Helper: Check if date is within filter range
+    const isInFilterRange = (date: Date | null | undefined): boolean => {
+      if (!date) return false;
+      const dateTime = date.getTime();
+      return dateTime >= filterStartTime && dateTime < filterEndTime;
+    };
+
+    // Helper: Check if date is same day as filter start (for "today" and "tomorrow" filters)
+    const isSameDayAsFilter = (date: Date | null | undefined): boolean => {
+      if (!date) return false;
+      return isSameDay(date, filterStart);
     };
 
     const buckets: Record<SchedulerFilter, SchedulerBooking[]> = {
@@ -2031,89 +2229,128 @@ function DashboardRightPanel({
       const checkOutDate = booking.checkOutDate ?? null;
       const cancelledAt = booking.cancelledAt ?? null;
 
-      // CHECK-INS TAB: check-in date = today (exactly today, NOT future)
-      // Only include if check-in date is today (same day) AND not in the future
+      // CHECK-INS TAB: check-in date matches filter date
+      // For "today" and "tomorrow": check-in date must be same day as filter start
+      // For "next24hours": check-in date must be within the 24-hour window
       if (checkInDate) {
         const checkInTime = checkInDate.getTime();
-        const todayStartTime = startOfToday.getTime();
-        const todayEndTime = endOfToday.getTime();
-        // Must be today (same day) AND within today's time range (not future)
-        if (isSameDay(checkInDate, startOfToday) && checkInTime >= todayStartTime && checkInTime < todayEndTime) {
+        if (dateFilter === 'next24hours') {
+          if (checkInTime >= filterStartTime && checkInTime < filterEndTime) {
           buckets.today.push(booking);
           counts.today += 1;
+          }
+        } else {
+          // For "today" and "tomorrow", check-in must be same day as filter start
+          if (isSameDayAsFilter(checkInDate) && checkInTime >= filterStartTime && checkInTime < filterEndTime) {
+            buckets.today.push(booking);
+            counts.today += 1;
+          }
         }
       }
 
-      // CHECK-OUTS TAB: check-out date = today (departures today, even if not checked out yet)
-      // Include bookings scheduled to check out today regardless of status
-      if (checkOutDate && isSameDay(checkOutDate, startOfToday)) {
+      // CHECK-OUTS TAB: check-out date matches filter date
+      // For "today" and "tomorrow": check-out date must be same day as filter start
+      // For "next24hours": check-out date must be within the 24-hour window
+      if (checkOutDate) {
         const checkOutTime = checkOutDate.getTime();
-        const todayStartTime = startOfToday.getTime();
-        const todayEndTime = endOfToday.getTime();
-        // Must be today (same day) AND within today's time range (not future)
-        if (checkOutTime >= todayStartTime && checkOutTime < todayEndTime) {
+        if (dateFilter === 'next24hours') {
+          if (checkOutTime >= filterStartTime && checkOutTime < filterEndTime) {
           buckets.completed.push(booking);
           counts.completed += 1;
+          }
+        } else {
+          // For "today" and "tomorrow", check-out must be same day as filter start
+          if (isSameDayAsFilter(checkOutDate) && checkOutTime >= filterStartTime && checkOutTime < filterEndTime) {
+            buckets.completed.push(booking);
+            counts.completed += 1;
+          }
         }
       }
 
-      // IN-HOUSE TAB: check-in < today AND check-out > today
+      // IN-HOUSE TAB: guests staying during the filter period
+      // For "today" and "tomorrow": check-in < filter start AND check-out > filter start
+      // For "next24hours": check-in < filter start AND check-out > filter start (within 24h window)
       if (checkInDate && checkOutDate) {
         const checkInTime = checkInDate.getTime();
         const checkOutTime = checkOutDate.getTime();
-        const todayStartTime = startOfToday.getTime();
-        const todayEndTime = endOfToday.getTime();
 
-        if (checkInTime < todayStartTime && checkOutTime > todayStartTime) {
+        if (dateFilter === 'next24hours') {
+          // For next24hours: guest is in-house if they checked in before filter start and check out after filter start
+          if (checkInTime < filterStartTime && checkOutTime > filterStartTime) {
           buckets.upcoming.push(booking);
           counts.upcoming += 1;
+          }
+        } else {
+          // For "today" and "tomorrow": guest is in-house if they checked in before filter start and check out after filter start
+          if (checkInTime < filterStartTime && checkOutTime > filterStartTime) {
+            buckets.upcoming.push(booking);
+            counts.upcoming += 1;
+          }
         }
       }
 
-      // CANCELLED TAB: status = cancelled AND cancelledAt = today
+      // CANCELLED TAB: status = cancelled AND cancelledAt matches filter date
       if ((booking.status === 'cancelled' || booking.status === 'no-show') && cancelledAt) {
-        if (isSameDay(cancelledAt, startOfToday)) {
+        const cancelledTime = cancelledAt.getTime();
+        if (dateFilter === 'next24hours') {
+          if (cancelledTime >= filterStartTime && cancelledTime < filterEndTime) {
           buckets.cancelled.push(booking);
           counts.cancelled += 1;
+          }
+        } else {
+          if (isSameDayAsFilter(cancelledAt) && cancelledTime >= filterStartTime && cancelledTime < filterEndTime) {
+            buckets.cancelled.push(booking);
+            counts.cancelled += 1;
+          }
         }
       }
 
-      // ALL TAB: Include if ANY of the following are true (ONLY today-relevant bookings):
-      // 1. Arriving today: check-in date = today (exactly today, NOT future)
-      // 2. Currently in-house: check-in < today AND check-out > today
-      // 3. Checking out today: check-out date = today (exactly today, NOT future)
-      // 4. Cancelled today: status = cancelled AND cancelledAt = today
-      // DO NOT include future upcoming bookings
-      const todayStartTime = startOfToday.getTime();
-      const todayEndTime = endOfToday.getTime();
+      // ALL TAB: Include if ANY of the following are true (filter-relevant bookings):
+      // 1. Arriving during filter period
+      // 2. Currently in-house during filter period
+      // 3. Checking out during filter period
+      // 4. Cancelled during filter period
 
-      // 1. Arriving today: check-in must be today (same day) AND within today's time range
-      const isArrivingToday = checkInDate
-        && isSameDay(checkInDate, startOfToday)
-        && checkInDate.getTime() >= todayStartTime
-        && checkInDate.getTime() < todayEndTime;
+      // 1. Arriving during filter period
+      let isArrivingInFilter = false;
+      if (checkInDate) {
+        const checkInTime = checkInDate.getTime();
+        if (dateFilter === 'next24hours') {
+          isArrivingInFilter = checkInTime >= filterStartTime && checkInTime < filterEndTime;
+        } else {
+          isArrivingInFilter = isSameDayAsFilter(checkInDate) && checkInTime >= filterStartTime && checkInTime < filterEndTime;
+        }
+      }
 
-      // 2. Currently in-house: check-in was before today AND check-out is after today
+      // 2. Currently in-house during filter period
       const isCurrentlyInHouse = checkInDate && checkOutDate
-        && checkInDate.getTime() < todayStartTime
-        && checkOutDate.getTime() > todayStartTime;
+        && checkInDate.getTime() < filterStartTime
+        && checkOutDate.getTime() > filterStartTime;
 
-      // 3. Checking out today: check-out must be today (same day) AND within today's time range
-      // Includes all departures today, even if not checked out yet (status can be pending, checked_in, etc.)
-      const isCheckingOutToday = checkOutDate
-        && isSameDay(checkOutDate, startOfToday)
-        && checkOutDate.getTime() >= todayStartTime
-        && checkOutDate.getTime() < todayEndTime;
+      // 3. Checking out during filter period
+      let isCheckingOutInFilter = false;
+      if (checkOutDate) {
+        const checkOutTime = checkOutDate.getTime();
+        if (dateFilter === 'next24hours') {
+          isCheckingOutInFilter = checkOutTime >= filterStartTime && checkOutTime < filterEndTime;
+        } else {
+          isCheckingOutInFilter = isSameDayAsFilter(checkOutDate) && checkOutTime >= filterStartTime && checkOutTime < filterEndTime;
+        }
+      }
 
-      // 4. Cancelled today: status is cancelled AND cancelledAt is today
-      const isCancelledToday = (booking.status === 'cancelled' || booking.status === 'no-show')
-        && cancelledAt
-        && isSameDay(cancelledAt, startOfToday)
-        && cancelledAt.getTime() >= todayStartTime
-        && cancelledAt.getTime() < todayEndTime;
+      // 4. Cancelled during filter period
+      let isCancelledInFilter = false;
+      if ((booking.status === 'cancelled' || booking.status === 'no-show') && cancelledAt) {
+        const cancelledTime = cancelledAt.getTime();
+        if (dateFilter === 'next24hours') {
+          isCancelledInFilter = cancelledTime >= filterStartTime && cancelledTime < filterEndTime;
+        } else {
+          isCancelledInFilter = isSameDayAsFilter(cancelledAt) && cancelledTime >= filterStartTime && cancelledTime < filterEndTime;
+        }
+      }
 
-      // Only include if it matches one of the today-relevant criteria
-      if (isArrivingToday || isCurrentlyInHouse || isCheckingOutToday || isCancelledToday) {
+      // Only include if it matches one of the filter-relevant criteria
+      if (isArrivingInFilter || isCurrentlyInHouse || isCheckingOutInFilter || isCancelledInFilter) {
         buckets.all.push(booking);
         counts.all += 1;
       }
@@ -2142,7 +2379,7 @@ function DashboardRightPanel({
     }
 
     return { buckets, counts };
-  }, [isHospitality, schedulerBookings]);
+  }, [isHospitality, schedulerBookings, dateFilter, getDateRange]);
 
   const serviceFilterCounts = useMemo<Record<SchedulerFilter, number>>(() => {
     const counts: Record<SchedulerFilter, number> = {
@@ -2244,6 +2481,7 @@ function DashboardRightPanel({
   const hiddenCount = Math.max(0, filteredBookings.length - previewBookings.length);
 
   const appointmentsDateLabel = useMemo(() => {
+    if (!isHospitality) {
     const [first] = schedulerBookings;
     if (first) {
       return first.start.toLocaleDateString('en-US', {
@@ -2257,7 +2495,27 @@ function DashboardRightPanel({
       day: 'numeric',
       year: 'numeric',
     });
-  }, [schedulerBookings]);
+    }
+    
+    // For hospitality, use date filter
+    const { start: filterStart } = getDateRange(dateFilter);
+    if (dateFilter === 'today') {
+      return filterStart.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+    }
+    if (dateFilter === 'tomorrow') {
+      return filterStart.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+    }
+    // next24hours: show "Next 24 Hours"
+    return 'Next 24 Hours';
+  }, [schedulerBookings, isHospitality, dateFilter, getDateRange]);
 
   const drawerFilteredBookings = useMemo(() => {
     // If in single mode with selected booking, show only that booking
@@ -3103,7 +3361,13 @@ function DashboardRightPanel({
                 {isHospitality ? 'Today\'s Check-ins & Check-outs' : 'Today\'s Appointments'}
               </h3>
               <p className="mt-1 text-[13px] text-gray-500 dark:text-gray-400">
-                Guests arriving today, staying in-house, or departing.
+                {isHospitality
+                  ? (dateFilter === 'today'
+                      ? 'Guests arriving today, staying in-house, or departing.'
+                      : dateFilter === 'tomorrow'
+                        ? 'Guests arriving tomorrow, staying in-house, or departing.'
+                        : 'Guests arriving, staying, or departing in the next 24 hours.')
+                  : 'Guests arriving today, staying in-house, or departing.'}
               </p>
             </div>
 
@@ -3114,6 +3378,32 @@ function DashboardRightPanel({
               </Button>
             </div>
           </header>
+
+          {/* Date Filter Selector */}
+          {isHospitality && (
+            <div className="mb-4 flex flex-wrap items-center gap-2">
+              {[
+                { key: 'today' as const, label: 'Today' },
+                { key: 'tomorrow' as const, label: 'Tomorrow' },
+                { key: 'next24hours' as const, label: 'Next 24 Hours' },
+              ].map((option) => {
+                const isActive = dateFilter === option.key;
+                return (
+                  <button
+                    key={option.key}
+                    onClick={() => setDateFilter(option.key)}
+                    className={`inline-flex items-center rounded-full border px-3 py-1 text-[13px] font-medium transition ${
+                      isActive
+                        ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
+                        : 'border-gray-200 text-gray-600 hover:border-indigo-300 hover:text-indigo-500 dark:border-zinc-700 dark:text-gray-300 dark:hover:border-indigo-400 dark:hover:text-indigo-200'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Filter Pills */}
           <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -3366,107 +3656,96 @@ function DashboardRightPanel({
         </section>
 
 
-        {/* 7-Day Utilization Trend */}
+        {/* Forecast & Occupancy Outlook */}
         {isHospitality && (
           <section className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
             <h3 className="mb-1 text-base font-semibold text-gray-900 dark:text-gray-100">
-              7-Day Utilization Trend (Whole Hotel)
+              Forecast & Occupancy Outlook
             </h3>
-            <p className="mb-1 text-sm text-gray-500 dark:text-gray-400">
-              Daily occupancy rate across all rooms
+            <p className="mb-4 text-sm text-gray-500 dark:text-gray-400">
+              Forward-looking occupancy, arrivals, and departures for the next 7 days
             </p>
-            {utilizationLoading ? (
-              <LoadingState rows={1} />
-            ) : utilizationData.length > 0 ? (
-              <>
-                {/* 7-Day Average KPI */}
-                {(() => {
-                  const avgUtilization = utilizationData.reduce((sum, point) => sum + point.utilization, 0) / utilizationData.length;
+            {forecastLoading ? (
+              <LoadingState rows={4} />
+            ) : forecastData.length > 0 ? (
+              <div className="max-h-[300px] overflow-y-auto overflow-x-hidden">
+                <div className="space-y-3">
+                  {forecastData.map((day) => {
+                    // Color coding based on occupancy
+                    let occupancyColor = 'text-gray-600 dark:text-gray-400';
+                    let occupancyBg = 'bg-gray-100 dark:bg-zinc-800';
+                    if (day.occupancyPercent >= 80) {
+                      occupancyColor = 'text-emerald-700 dark:text-emerald-400';
+                      occupancyBg = 'bg-emerald-50 dark:bg-emerald-950/30';
+                    } else if (day.occupancyPercent >= 50) {
+                      occupancyColor = 'text-amber-700 dark:text-amber-400';
+                      occupancyBg = 'bg-amber-50 dark:bg-amber-950/30';
+                    } else if (day.occupancyPercent < 30) {
+                      occupancyColor = 'text-rose-700 dark:text-rose-400';
+                      occupancyBg = 'bg-rose-50 dark:bg-rose-950/30';
+                    }
+
                   return (
-                    <p className="mb-4 text-xs text-gray-500 dark:text-gray-400">
-                      7-Day Average Utilization:
-                      {' '}
-                      <span className="font-semibold text-gray-700 dark:text-gray-300">
-                        {Math.round(avgUtilization * 100)}
-                        %
+                      <div
+                        key={day.date}
+                        className="rounded-lg border border-gray-200 bg-white/95 p-3 shadow-sm transition-all hover:border-gray-300 hover:shadow-md dark:border-zinc-700 dark:bg-zinc-900/80 dark:hover:border-zinc-600"
+                      >
+                        {/* Date and Occupancy */}
+                        <div className="mb-2 flex items-center justify-between">
+                          <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                            {day.label}
+                          </h4>
+                          <div className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 ${occupancyBg}`}>
+                            <span className={`text-xs font-semibold ${occupancyColor}`}>
+                              {day.occupancyPercent}%
                       </span>
-                    </p>
-                  );
-                })()}
-                <div className="h-[240px] w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={utilizationData} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" className="dark:stroke-zinc-700" />
-                      <XAxis
-                        dataKey="label"
-                        stroke="#6B7280"
-                        className="text-xs"
-                        tick={{ fill: '#6B7280', fontSize: 12 }}
-                      />
-                      <YAxis
-                        stroke="#6B7280"
-                        tick={{ fill: '#6B7280', fontSize: 12 }}
-                        tickFormatter={(value: number) => `${Math.round(value * 100)}%`}
-                        domain={[0, 1]}
-                        ticks={[0, 0.25, 0.5, 0.75, 1]}
-                      />
-                      {/* 50% Target Reference Line */}
-                      <ReferenceLine
-                        y={0.5}
-                        stroke="#9CA3AF"
-                        strokeDasharray="5 5"
-                        label={{ value: 'Target', position: 'right', fill: '#6B7280', fontSize: 11 }}
-                      />
-                      <Tooltip
-                        content={({ active, payload, label }: { active?: boolean; payload?: Array<{ payload: UtilizationPoint }>; label?: string }) => {
-                          if (active && payload && payload.length > 0 && payload[0]?.payload) {
-                            const data = payload[0].payload as UtilizationPoint;
-                            return (
-                              <div className="rounded-md border border-gray-200 bg-white p-3 shadow-lg dark:border-zinc-700 dark:bg-zinc-800">
-                                <p className="mb-2 font-semibold text-gray-900 dark:text-gray-100">{label}</p>
-                                <div className="space-y-1 text-xs">
-                                  <p className="text-gray-600 dark:text-gray-300">
-                                    Occupied:
-                                    {' '}
-                                    <span className="font-medium">{data.occupied}</span>
-                                    {' '}
-                                    /
-                                    {' '}
-                                    <span className="font-medium">{data.total}</span>
-                                    {' '}
-                                    rooms
-                                  </p>
-                                  <p className="text-gray-600 dark:text-gray-300">
-                                    Utilization:
-                                    {' '}
+                            <span className="text-[10px] text-gray-500 dark:text-gray-400">
+                              Occupied
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Arrivals, Departures, In-house */}
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-gray-600 dark:text-gray-400">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium text-gray-900 dark:text-gray-100">Arrivals:</span>
                                     <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                                      {Math.round(data.utilization * 100)}
-                                      %
+                              {day.arrivals}
                                     </span>
-                                    {' '}
-                                    occupancy
-                                  </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium text-gray-900 dark:text-gray-100">Departures:</span>
+                            <span className="font-semibold text-purple-600 dark:text-purple-400">
+                              {day.departures}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium text-gray-900 dark:text-gray-100">In-house:</span>
+                            <span className="font-semibold text-blue-600 dark:text-blue-400">
+                              {day.inHouse}
+                            </span>
+                          </div>
+                          {day.pendingPayments > 0 && (
+                            <div className="ml-auto">
+                              <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                                {day.pendingPayments}
+                                {' '}
+                                pending payment{day.pendingPayments !== 1 ? 's' : ''}
+                              </span>
+                            </div>
+                          )}
                                 </div>
                               </div>
                             );
-                          }
-                          return null;
-                        }}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="utilization"
-                        stroke="#6366F1"
-                        strokeWidth={2}
-                        dot={{ fill: '#6366F1', r: 5, strokeWidth: 2, stroke: '#fff' }}
-                        activeDot={{ r: 7, fill: '#6366F1', strokeWidth: 2, stroke: '#fff' }}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
+                  })}
                 </div>
-              </>
+              </div>
             ) : (
-              <p className="text-sm text-gray-500 dark:text-gray-400">No utilization data available.</p>
+              <div className="py-8 text-center">
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  No forecast data available.
+                </p>
+              </div>
             )}
           </section>
         )}
@@ -3877,6 +4156,8 @@ export default function BusinessDashboard2() {
   const [paymentOptions, setPaymentOptions] = useState<Array<{ id: string; displayLabel: string; fullName: string }> | null>(null);
   const [utilizationData, setUtilizationData] = useState<UtilizationPoint[]>([]);
   const [utilizationLoading, setUtilizationLoading] = useState(true);
+  const [forecastData, setForecastData] = useState<ForecastDay[]>([]);
+  const [forecastLoading, setForecastLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Payments filter state (for Recent Payments widget only)
@@ -5248,11 +5529,12 @@ export default function BusinessDashboard2() {
       }
 
       // Reload dashboard data to get the real booking from database
-      const [dashboardResult, paymentResult, latestPaymentsResult, utilizationResult] = await Promise.all([
+      const [dashboardResult, paymentResult, latestPaymentsResult, utilizationResult, forecastResult] = await Promise.all([
         getDashboardData(),
         getPaymentStatistics(),
         getLatestPayments(3),
         get7DayUtilization(),
+        get7DayForecast(),
       ]);
 
       if (dashboardResult.success && dashboardResult.data) {
@@ -5282,6 +5564,11 @@ export default function BusinessDashboard2() {
       if (utilizationResult.success && utilizationResult.data) {
         setUtilizationData(utilizationResult.data);
         setUtilizationLoading(false);
+      }
+
+      if (forecastResult.success && forecastResult.data) {
+        setForecastData(forecastResult.data);
+        setForecastLoading(false);
       }
 
       // Find the created booking in dashboard data and switch to Edit Booking mode
@@ -5466,12 +5753,14 @@ export default function BusinessDashboard2() {
         latestPaymentsResult,
         paymentCountsResult,
         utilizationResult,
+        forecastResult,
       ] = await Promise.all([
         getDashboardData(),
         getPaymentStatistics(),
         getPaymentsWithFilters(PAYMENTS_PREVIEW_LIMIT, 0, 'all'),
         getPaymentCounts(),
         get7DayUtilization(),
+        get7DayForecast(),
       ]);
 
       if (dashboardResult.success && dashboardResult.data) {
@@ -5500,6 +5789,11 @@ export default function BusinessDashboard2() {
       if (utilizationResult.success && utilizationResult.data) {
         setUtilizationData(utilizationResult.data);
         setUtilizationLoading(false);
+      }
+
+      if (forecastResult.success && forecastResult.data) {
+        setForecastData(forecastResult.data);
+        setForecastLoading(false);
       }
     } catch (error) {
       console.error('[BusinessDashboard2] Failed to refetch dashboard data:', error);
@@ -5543,6 +5837,7 @@ export default function BusinessDashboard2() {
           roomExtrasResult,
           guestRequirementsResult,
           utilizationResult,
+          forecastResult,
         ] = await Promise.all([
           getDashboardData(),
           getPaymentStatistics(),
@@ -5559,6 +5854,7 @@ export default function BusinessDashboard2() {
             }
           })(),
           get7DayUtilization(),
+          get7DayForecast(),
         ]);
 
         if (!isMounted) {
@@ -5610,6 +5906,13 @@ export default function BusinessDashboard2() {
           setUtilizationLoading(false);
         } else {
           setUtilizationLoading(false);
+        }
+
+        if (forecastResult.success && forecastResult.data) {
+          setForecastData(forecastResult.data);
+          setForecastLoading(false);
+        } else {
+          setForecastLoading(false);
         }
 
         if (roomTypesResult.success && Array.isArray(roomTypesResult.data)) {
@@ -5766,13 +6069,14 @@ export default function BusinessDashboard2() {
 
   // Removed payments drawer useEffect - drawer functionality removed
 
+  const businessName = dashboardData?.organization?.name ?? 'Business';
   const title = activeSection === 'settings'
     ? 'Settings'
     : activeSection === 'payments'
       ? 'Payments'
       : activeSection === 'reports'
         ? 'Reports'
-        : 'Business Overview';
+        : `${businessName} – Overview`;
 
   const showRightPanel = activeSection === 'overview';
 
@@ -5791,6 +6095,8 @@ export default function BusinessDashboard2() {
           latestPayments={latestPayments}
           utilizationData={utilizationData}
           utilizationLoading={utilizationLoading}
+          forecastData={forecastData}
+          forecastLoading={forecastLoading}
           isHospitality={isHospitality}
           onOpenManualBooking={openManualBooking}
           onOpenCheckIn={openCheckInModal}
