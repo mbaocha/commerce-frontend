@@ -40,32 +40,50 @@ export async function upsertCustomer(
   const normalizedPhone = normalizePhone(input.phone);
 
   // First, try to find an existing customer by email or phone
-  // This prevents unique constraint violations when both email and phone are provided
+  // If both email and phone are provided, require BOTH to match (AND logic)
+  // Otherwise, match by whichever is provided (OR logic)
+  // This prevents matching the wrong customer when only one field matches
   // Note: Email comparison must be case-insensitive to match the unique constraint (LOWER(email))
-  const existingCustomerConditions = [];
-  if (input.email) {
-    existingCustomerConditions.push(
-      and(
-        eq(customersSchema.organizationId, input.organizationId),
-        sql`LOWER(${customersSchema.email}) = LOWER(${input.email})`,
-      ),
-    );
-  }
-  if (normalizedPhone) {
-    existingCustomerConditions.push(
-      and(
-        eq(customersSchema.organizationId, input.organizationId),
-        eq(customersSchema.phone, normalizedPhone),
-      ),
-    );
-  }
-
   let existingCustomer: CustomerRecord | null = null;
-  if (existingCustomerConditions.length > 0) {
+  
+  if (input.email && normalizedPhone) {
+    // Both email and phone provided: require BOTH to match the same customer (AND logic)
     const [found] = await db
       .select()
       .from(customersSchema)
-      .where(or(...existingCustomerConditions)!)
+      .where(
+        and(
+          eq(customersSchema.organizationId, input.organizationId),
+          sql`LOWER(${customersSchema.email}) = LOWER(${input.email})`,
+          eq(customersSchema.phone, normalizedPhone),
+        ),
+      )
+      .limit(1);
+    existingCustomer = found ?? null;
+  } else if (input.email) {
+    // Only email provided: match by email
+    const [found] = await db
+      .select()
+      .from(customersSchema)
+      .where(
+        and(
+          eq(customersSchema.organizationId, input.organizationId),
+          sql`LOWER(${customersSchema.email}) = LOWER(${input.email})`,
+        ),
+      )
+      .limit(1);
+    existingCustomer = found ?? null;
+  } else if (normalizedPhone) {
+    // Only phone provided: match by phone
+    const [found] = await db
+      .select()
+      .from(customersSchema)
+      .where(
+        and(
+          eq(customersSchema.organizationId, input.organizationId),
+          eq(customersSchema.phone, normalizedPhone),
+        ),
+      )
       .limit(1);
     existingCustomer = found ?? null;
   }
@@ -90,6 +108,10 @@ export async function upsertCustomer(
       })
       .where(eq(customersSchema.id, existingCustomer.id))
       .returning();
+
+    if (!updated) {
+      throw new Error('Failed to update customer');
+    }
 
     return { customer: updated };
   }
@@ -135,6 +157,10 @@ export async function upsertCustomer(
       : db.insert(customersSchema).values(insertValues);
 
   const [customer] = await query.returning();
+
+  if (!customer) {
+    throw new Error('Failed to create customer');
+  }
 
   return { customer };
 }

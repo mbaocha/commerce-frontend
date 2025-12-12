@@ -1383,25 +1383,45 @@ export async function getPaymentStatistics() {
     const lastMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
     const thisMonthStartCopy = new Date(thisMonthStart);
 
-    const todayRevenueAmount = await sumPaidAmount(
-      and(
-        eq(bookingsSchema.organizationId, organization.id),
-        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-        eq(bookingsSchema.status, COMPLETED_STATUS),
-        gte(bookingsSchema.startsAt, today),
-        lt(bookingsSchema.startsAt, tomorrow),
-      ),
-    );
+    // Calculate today's revenue based on payments made today (not bookings that start today)
+    // This matches the logic used in Recent Payments and Payment Methods sections
+    const todayRevenueRows = await db
+      .select({
+        total: sql<number>`COALESCE(SUM(${paymentsSchema.amount}), 0)`,
+      })
+      .from(paymentsSchema)
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .where(
+        and(
+          eq(paymentsSchema.organizationId, organization.id),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(paymentsSchema.status, 'succeeded'),
+          gte(paymentsSchema.paymentDate, today),
+          lt(paymentsSchema.paymentDate, tomorrow),
+        ),
+      );
+    const todayRevenueAmount = parseNumeric(todayRevenueRows[0]?.total ?? 0);
 
-    const yesterdayRevenueAmount = await sumPaidAmount(
-      and(
-        eq(bookingsSchema.organizationId, organization.id),
-        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-        eq(bookingsSchema.status, COMPLETED_STATUS),
-        gte(bookingsSchema.startsAt, addDays(today, -1)),
-        lt(bookingsSchema.startsAt, today),
-      ),
-    );
+    // Calculate yesterday's revenue based on payments made yesterday (consistent with today's calculation)
+    const yesterday = addDays(today, -1);
+    const yesterdayRevenueRows = await db
+      .select({
+        total: sql<number>`COALESCE(SUM(${paymentsSchema.amount}), 0)`,
+      })
+      .from(paymentsSchema)
+      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .where(
+        and(
+          eq(paymentsSchema.organizationId, organization.id),
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(paymentsSchema.status, 'succeeded'),
+          gte(paymentsSchema.paymentDate, yesterday),
+          lt(paymentsSchema.paymentDate, today),
+        ),
+      );
+    const yesterdayRevenueAmount = parseNumeric(yesterdayRevenueRows[0]?.total ?? 0);
 
     const todayChange = yesterdayRevenueAmount > 0
       ? ((todayRevenueAmount - yesterdayRevenueAmount) / yesterdayRevenueAmount) * 100
