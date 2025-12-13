@@ -600,3 +600,22 @@ export const paymentOptionsSettingsSchema = pgTable('payment_options_settings', 
     organizationIdIdx: index('payment_options_settings_organization_id_idx').on(table.organizationId),
   };
 });
+
+// Audit Logs - Track all cancellation and refund actions
+export const auditLogsSchema = pgTable('audit_logs', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  action: varchar('action', { length: 50 }).notNull(), // 'booking_cancelled', 'booking_refunded', etc.
+  entityType: varchar('entity_type', { length: 20 }).notNull(), // 'booking', 'cancellation', 'refund'
+  entityId: integer('entity_id').notNull(),
+  userId: varchar('user_id', { length: 255 }), // Clerk user ID
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
+  description: text('description'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+}, (table) => {
+  return {
+    organizationIdx: index('audit_logs_organization_idx').on(table.organizationId),
+    entityIdx: index('audit_logs_entity_idx').on(table.entityType, table.entityId),
+    createdAtIdx: index('audit_logs_created_at_idx').on(table.createdAt),
+  };
+});

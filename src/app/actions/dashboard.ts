@@ -291,7 +291,22 @@ export async function getDashboardData() {
       )
       .orderBy(desc(cancellationsSchema.cancelledAt));
 
-    const cancellations: DashboardCancellation[] = cancellationsRows.map((row) => {
+    // Deduplicate cancellations - keep only the most recent cancellation per booking
+    // This prevents duplicate entries when multiple cancellation attempts occurred
+    const cancellationsMap = new Map<number, typeof cancellationsRows[0]>();
+    cancellationsRows.forEach((row) => {
+      const bookingId = row.booking?.id;
+      if (bookingId) {
+        // If we already have a cancellation for this booking, keep the one with the latest cancelledAt
+        const existing = cancellationsMap.get(bookingId);
+        if (!existing || (row.cancelledAt && existing.cancelledAt && row.cancelledAt > existing.cancelledAt)) {
+          cancellationsMap.set(bookingId, row);
+        }
+      }
+    });
+    const uniqueCancellationsRows = Array.from(cancellationsMap.values());
+
+    const cancellations: DashboardCancellation[] = uniqueCancellationsRows.map((row) => {
       const booking = row.booking ? toDashboardBooking(row.booking) : fallbackDashboardBooking();
       return {
         id: row.id,

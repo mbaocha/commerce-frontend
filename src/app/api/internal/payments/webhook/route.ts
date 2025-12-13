@@ -136,6 +136,10 @@ async function handlePaymentIntentSucceeded(intent: Stripe.PaymentIntent) {
 
 async function confirmBooking(bookingId: number, bookingType: BookingType, intent: Stripe.PaymentIntent) {
   await db.transaction(async (tx) => {
+    // Set timeouts to prevent hanging
+    await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+    await tx.execute(sql`SET LOCAL statement_timeout = '15s'`);
+    
     const bookingResult = await tx.execute(sql`
       SELECT
         id,
@@ -568,6 +572,10 @@ async function handleRefund(event: Stripe.Event) {
   }
 
   await db.transaction(async (tx) => {
+    // Set timeouts to prevent hanging
+    await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+    await tx.execute(sql`SET LOCAL statement_timeout = '15s'`);
+    
     const cancellationResult = await tx.execute(sql`
       SELECT id, refund_status
       FROM cancellations

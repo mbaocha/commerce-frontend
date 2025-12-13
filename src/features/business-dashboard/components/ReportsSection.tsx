@@ -138,6 +138,11 @@ export default function ReportsSection({
           .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
       .join('\n');
 
+        // Check if we're in the browser before accessing window/document
+        if (typeof window === 'undefined' || typeof document === 'undefined') {
+          console.error('Export failed: window or document is not available');
+          return;
+        }
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = window.URL.createObjectURL(blob);
     const link = document.createElement('a');

@@ -131,6 +131,8 @@ export function EditBookingDrawer({
   defaultCountryCode,
   onPaymentRecorded,
   onRecordPayment,
+  onCancelBooking,
+  onIssueRefund,
 }: EditBookingDrawerProps) {
   // Payment modal state
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -593,8 +595,14 @@ export function EditBookingDrawer({
 
         <DrawerBody className="px-6 py-5">
           <div className="space-y-6">
+            {/* Cancellation Banner */}
+            {(booking.status === 'cancelled' || booking.status === 'no-show') && (
+              <div className="rounded-lg border border-yellow-300 bg-yellow-100 p-3 text-sm font-medium text-yellow-800 dark:border-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-200">
+                This booking is cancelled. You can no longer edit booking details, but payments may still be refunded below.
+              </div>
+            )}
             {/* Info Banner for Checked-In/Completed */}
-            {(isCheckedIn || isCompleted) && (
+            {(isCheckedIn || isCompleted) && !(booking.status === 'cancelled' || booking.status === 'no-show') && (
               <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/20 dark:text-amber-200">
                 {isCompleted
                   ? 'This booking is completed. Only notes can be edited.'
@@ -608,7 +616,14 @@ export function EditBookingDrawer({
               <div className="space-y-2 text-sm">
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Booking Code:</span>
-                  <span className="font-medium text-foreground">{bookingCode}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-foreground">{bookingCode}</span>
+                    {(booking.status === 'cancelled' || booking.status === 'no-show') && (
+                      <span className="inline-flex items-center rounded-full bg-yellow-200 px-2 py-0.5 text-xs font-medium text-yellow-800 dark:bg-yellow-900/50 dark:text-yellow-200">
+                        Cancelled
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Status:</span>
@@ -681,8 +696,10 @@ export function EditBookingDrawer({
               </div>
             </div>
 
-            {/* Customer Section */}
-            <div className="rounded-lg border border-border bg-muted/20 p-4">
+            {/* Booking Details Section - Dimmed when cancelled */}
+            <div className={(booking.status === 'cancelled' || booking.status === 'no-show') ? 'opacity-50 pointer-events-none' : ''}>
+              {/* Customer Section */}
+              <div className="rounded-lg border border-border bg-muted/20 p-4">
               <h4 className="mb-3 text-sm font-semibold text-foreground">Customer</h4>
               <div className="space-y-3">
                 {/* Customer Details - Editable fields for existing customer */}
@@ -963,20 +980,48 @@ export function EditBookingDrawer({
                 </div>
               </div>
             </div>
+            </div>
+            {/* End of dimmed booking details section */}
 
             {/* Payments Section */}
             <div className="rounded-lg border border-border bg-muted/30 p-4">
               <div className="mb-3 flex items-center justify-between">
                 <h4 className="text-sm font-semibold text-foreground">Payments</h4>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setIsPaymentModalOpen(true)}
-                >
-                  Record Payment
-                </Button>
+                <div className="flex gap-2">
+                  {booking.status === 'cancelled' || booking.status === 'no-show' ? (
+                    <>
+                      {booking.paidAmount > 0 && onIssueRefund && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            if (onIssueRefund) {
+                              onIssueRefund(booking);
+                            }
+                          }}
+                        >
+                          Issue Refund
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setIsPaymentModalOpen(true)}
+                    >
+                      Record Payment
+                    </Button>
+                  )}
+                </div>
               </div>
+              {(booking.status === 'cancelled' || booking.status === 'no-show') && (
+                <div className="mb-3 rounded-md bg-blue-50/50 p-2 text-xs text-blue-800 dark:bg-blue-950/20 dark:text-blue-200">
+                  <strong>Note:</strong> Booking is cancelled, but payments may still be refunded.
+                </div>
+              )}
 
               {isLoadingPayments ? (
                 <div className="py-4 text-center text-sm text-muted-foreground">Loading payments...</div>
@@ -1014,11 +1059,10 @@ export function EditBookingDrawer({
                     // Only show reverse button if:
                     // 1. Payment is not already a reversal
                     // 2. Payment amount is positive (payment has been made)
-                    // 3. Booking is not cancelled
-                    // 4. This payment hasn't been reversed by another payment
+                    // 3. This payment hasn't been reversed by another payment
+                    // Note: Cancelled bookings can still have payments reversed/refunded
                     const canReverse = !isReversal 
                       && payment.amount > 0 
-                      && booking.status !== 'cancelled'
                       && !hasBeenReversed;
                     
                     return (
@@ -1149,6 +1193,41 @@ export function EditBookingDrawer({
               }
               return null;
             })()}
+
+            {/* More Actions Section */}
+            {booking && (
+              <div className="border-t border-border pt-4">
+                <h3 className="mb-3 text-sm font-semibold text-foreground">More Actions</h3>
+                <div className="flex flex-wrap gap-2">
+                  {booking.status !== 'cancelled' && booking.status !== 'no-show' && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        if (onCancelBooking) {
+                          onCancelBooking(booking);
+                        }
+                      }}
+                      className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    >
+                      Cancel Booking
+                    </Button>
+                  )}
+                  {/* Issue Refund button - visible when there's a paid amount > 0 */}
+                  {booking.paidAmount > 0 && onIssueRefund && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        onIssueRefund(booking);
+                      }}
+                    >
+                      Issue Refund
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </DrawerBody>
 
@@ -1158,12 +1237,21 @@ export function EditBookingDrawer({
               Cancel
             </Button>
           </DrawerClose>
-          <Button
-            onClick={handleSubmit}
-            disabled={isSaving || !customerName.trim() || isCompleted || (isCheckedIn && !isEditable)}
-          >
-            {isSaving ? 'Saving…' : 'Save Changes'}
-          </Button>
+          {(booking.status === 'cancelled' || booking.status === 'no-show') ? (
+            <button
+              disabled
+              className="w-full rounded-md bg-gray-200 px-4 py-2 text-sm font-medium text-gray-500 cursor-not-allowed"
+            >
+              Save Changes (Disabled — Booking Cancelled)
+            </button>
+          ) : (
+            <Button
+              onClick={handleSubmit}
+              disabled={isSaving || !customerName.trim() || isCompleted || (isCheckedIn && !isEditable)}
+            >
+              {isSaving ? 'Saving…' : 'Save Changes'}
+            </Button>
+          )}
           </DrawerFooter>
         </DrawerContent>
 

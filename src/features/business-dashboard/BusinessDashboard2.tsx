@@ -76,6 +76,9 @@ import type {
 } from './business-dashboard.types';
 import { EarlyCheckInModal } from './components/EarlyCheckInModal';
 import { EditBookingDrawer } from './components/EditBookingDrawer';
+import { CancellationModal } from './components/CancellationModal';
+import { RefundModal } from './components/RefundModal';
+import { getBookingPayments } from '@/app/actions/dashboard';
 import { ManualBookingButton } from './components/ManualBookingButton';
 import { ManualBookingModal } from './components/ManualBookingModal';
 import PaymentsSection from './components/PaymentsSection';
@@ -1800,6 +1803,7 @@ function DashboardRightPanel({
   onOpenCheckOut,
   onOpenUndoCheckIn,
   onOpenEditBooking,
+  onIssueRefund,
   onViewAllPayments,
   paymentsFilter,
   onPaymentsFilterChange,
@@ -1821,6 +1825,7 @@ function DashboardRightPanel({
   onOpenCheckOut?: (booking: SchedulerBooking) => void;
   onOpenUndoCheckIn?: (booking: SchedulerBooking) => void;
   onOpenEditBooking?: (booking: SchedulerBooking) => void;
+  onIssueRefund?: (booking: SchedulerBooking) => void;
   onViewAllPayments: () => void;
   paymentsFilter: 'today' | 'last7days' | 'last30days' | 'all';
   onPaymentsFilterChange: (filter: 'today' | 'last7days' | 'last30days' | 'all') => void;
@@ -2926,10 +2931,16 @@ function DashboardRightPanel({
     if (!isDrawerOpen) {
       return;
     }
+    // Check if we're in the browser before accessing document
+    if (typeof document === 'undefined') {
+      return;
+    }
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
-      document.body.style.overflow = previousOverflow;
+      if (typeof document !== 'undefined') {
+        document.body.style.overflow = previousOverflow;
+      }
     };
   }, [isDrawerOpen]);
 
@@ -3050,7 +3061,7 @@ function DashboardRightPanel({
               <p className="font-medium text-gray-900 dark:text-gray-100">
                 {booking.customerName}
               </p>
-              {onOpenEditBooking && (booking.status === 'upcoming' || booking.status === 'checked_in') && (
+              {onOpenEditBooking && (booking.status === 'upcoming' || booking.status === 'checked_in' || booking.status === 'cancelled' || booking.status === 'no-show') && (
                 <button
                   type="button"
                   onClick={() => onOpenEditBooking(booking)}
@@ -3126,92 +3137,101 @@ function DashboardRightPanel({
               </p>
             )
           : null}
-        {isHospitality && booking.bookingType === 'room'
-          ? (
-              <div className="mt-4 flex flex-wrap gap-2">
-                {booking.status === 'upcoming'
-                  ? (
+        <div className="mt-4 flex flex-wrap gap-2">
+          {isHospitality && booking.bookingType === 'room' ? (
+            <>
+              {booking.status === 'upcoming'
+                ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenCheckIn?.(booking)}
+                      className="flex items-center gap-2 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-sky-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                    >
+                      Check In
+                    </button>
+                  )
+                : null}
+              {booking.status === 'checked_in'
+                ? (
+                    <>
                       <button
                         type="button"
-                        onClick={() => onOpenCheckIn?.(booking)}
-                        className="flex items-center gap-2 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-sky-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                        onClick={() => onOpenCheckOut?.(booking)}
+                        className="flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                       >
-                        Check In
+                        Check Out
                       </button>
-                    )
-                  : null}
-                {booking.status === 'checked_in'
-                  ? (
-                      <>
+                      {onOpenEditBooking && (
                         <button
                           type="button"
-                          onClick={() => onOpenCheckOut?.(booking)}
-                          className="flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                          onClick={() => onOpenEditBooking(booking)}
+                          className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
-                          Check Out
+                          Edit Booking
                         </button>
-                        {onOpenEditBooking && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenEditBooking(booking)}
-                            className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            Edit Booking
-                          </button>
-                        )}
-                        {onOpenUndoCheckIn && (
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <button
-                                type="button"
-                                className="flex items-center justify-center rounded-md border border-input bg-background px-2 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                                aria-label="More options"
+                      )}
+                      {onOpenUndoCheckIn && (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <button
+                              type="button"
+                              className="flex items-center justify-center rounded-md border border-input bg-background px-2 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              aria-label="More options"
+                            >
+                              <svg
+                                className="size-4"
+                                fill="none"
+                                stroke="currentColor"
+                                viewBox="0 0 24 24"
                               >
-                                <svg
-                                  className="size-4"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  viewBox="0 0 24 24"
-                                >
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    strokeWidth={2}
-                                    d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"
-                                  />
-                                </svg>
-                              </button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem
-                                onClick={() => onOpenUndoCheckIn(booking)}
-                                className="text-red-600 focus:bg-red-50 focus:text-red-600 dark:focus:bg-red-900/20"
-                              >
-                                Undo Check-In
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        )}
-                      </>
-                    )
-                  : null}
-                {booking.status === 'upcoming' && onOpenEditBooking
-                  ? (
-                      <button
-                        type="button"
-                        onClick={() => onOpenEditBooking(booking)}
-                        className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        Edit Booking
-                      </button>
-                    )
-                  : null}
-              </div>
-            )
-          : null}
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  strokeWidth={2}
+                                  d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"
+                                />
+                              </svg>
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              onClick={() => onOpenUndoCheckIn(booking)}
+                              className="text-red-600 focus:bg-red-50 focus:text-red-600 dark:focus:bg-red-900/20"
+                            >
+                              Undo Check-In
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      )}
+                    </>
+                  )
+                : null}
+            </>
+          ) : null}
+          {/* Edit Booking button - visible for upcoming, checked_in, and cancelled bookings */}
+          {onOpenEditBooking && (booking.status === 'upcoming' || booking.status === 'checked_in' || booking.status === 'cancelled' || booking.status === 'no-show') && (
+            <button
+              type="button"
+              onClick={() => onOpenEditBooking(booking)}
+              className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Edit Booking
+            </button>
+          )}
+          {/* Refund Payment button - visible for cancelled bookings with paid amount */}
+          {(booking.status === 'cancelled' || booking.status === 'no-show') && booking.paidAmount > 0 && onIssueRefund && (
+            <button
+              type="button"
+              onClick={() => onIssueRefund(booking)}
+              className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Refund Payment
+            </button>
+          )}
+        </div>
       </div>
     );
-  }, [isHospitality, onOpenCheckIn, onOpenCheckOut, onOpenUndoCheckIn, onOpenEditBooking, formatCurrency]);
+  }, [isHospitality, onOpenCheckIn, onOpenCheckOut, onOpenUndoCheckIn, onOpenEditBooking, onIssueRefund, formatCurrency]);
 
   const emptyState = useMemo(() => {
     if (isHospitality) {
@@ -4227,6 +4247,20 @@ export default function BusinessDashboard2() {
     open: false,
     booking: null,
   });
+  
+  // Cancellation and refund modal state
+  const [cancellationModalOpen, setCancellationModalOpen] = useState(false);
+  const [refundModalOpen, setRefundModalOpen] = useState(false);
+  const [selectedBookingForAction, setSelectedBookingForAction] = useState<SchedulerBooking | null>(null);
+  const [refundPayments, setRefundPayments] = useState<Array<{
+    id: number;
+    amount: number;
+    currency: string;
+    paymentMethod: string;
+    stripePaymentIntentId?: string | null;
+  }>>([]);
+  const [selectedCancellationId, setSelectedCancellationId] = useState<number | null>(null);
+  
   const [isProcessingCheckIn, setIsProcessingCheckIn] = useState(false);
   const [isProcessingCheckOut, setIsProcessingCheckOut] = useState(false);
   const [isProcessingEditBooking, setIsProcessingEditBooking] = useState(false);
@@ -4431,8 +4465,14 @@ export default function BusinessDashboard2() {
         };
 
         // Continue with the transformed booking
+        // Allow editing upcoming, checked_in, and cancelled bookings
         const normalizedStatus = transformedBooking.status.toLowerCase();
-        if (normalizedStatus !== 'upcoming' && normalizedStatus !== 'pending' && normalizedStatus !== 'checked_in' && normalizedStatus !== 'checked-in') {
+        if (normalizedStatus !== 'upcoming' 
+            && normalizedStatus !== 'pending' 
+            && normalizedStatus !== 'checked_in' 
+            && normalizedStatus !== 'checked-in'
+            && normalizedStatus !== 'cancelled'
+            && normalizedStatus !== 'no-show') {
           return;
         }
         setEditBookingState({ open: true, booking: transformedBooking });
@@ -4442,8 +4482,14 @@ export default function BusinessDashboard2() {
 
     // If the booking already has checkOutDate and endsAt, use it directly (it's already transformed)
     if (booking.checkOutDate || booking.endsAt) {
+      // Allow editing upcoming, checked_in, and cancelled bookings
       const normalizedStatus = booking.status.toLowerCase();
-      if (normalizedStatus !== 'upcoming' && normalizedStatus !== 'pending' && normalizedStatus !== 'checked_in' && normalizedStatus !== 'checked-in') {
+      if (normalizedStatus !== 'upcoming' 
+          && normalizedStatus !== 'pending' 
+          && normalizedStatus !== 'checked_in' 
+          && normalizedStatus !== 'checked-in'
+          && normalizedStatus !== 'cancelled'
+          && normalizedStatus !== 'no-show') {
         return;
       }
       // Ensure both checkOutDate and endsAt are set for consistency
@@ -4506,9 +4552,15 @@ export default function BusinessDashboard2() {
       bookingToUse = { ...bookingToUse, checkOutDate: bookingToUse.endsAt };
     }
 
-    // Only allow editing upcoming and checked_in bookings
+    // Allow editing upcoming, checked_in, and cancelled bookings
+    // Cancelled bookings can be opened to access refund functionality
     const normalizedStatus = bookingToUse.status.toLowerCase();
-    if (normalizedStatus !== 'upcoming' && normalizedStatus !== 'pending' && normalizedStatus !== 'checked_in' && normalizedStatus !== 'checked-in') {
+    if (normalizedStatus !== 'upcoming' 
+        && normalizedStatus !== 'pending' 
+        && normalizedStatus !== 'checked_in' 
+        && normalizedStatus !== 'checked-in'
+        && normalizedStatus !== 'cancelled'
+        && normalizedStatus !== 'no-show') {
       return;
     }
     setEditBookingState({ open: true, booking: bookingToUse });
@@ -6114,6 +6166,52 @@ export default function BusinessDashboard2() {
           onOpenCheckOut={openCheckOutModal}
           onOpenUndoCheckIn={openUndoCheckInModal}
           onOpenEditBooking={openEditBookingModal}
+          onIssueRefund={async (booking) => {
+            setSelectedBookingForAction(booking);
+            try {
+              const paymentsResult = await getBookingPayments(booking.bookingId);
+              if (paymentsResult.success && paymentsResult.data) {
+                const payments = paymentsResult.data.map(p => ({
+                  id: p.id,
+                  amount: p.amount,
+                  currency: 'USD', // TODO: Get from payment
+                  paymentMethod: p.paymentMethod,
+                  stripePaymentIntentId: p.stripePaymentIntentId || null,
+                }));
+                setRefundPayments(payments);
+                
+                // Fetch cancellation ID if booking is cancelled
+                // Use stored cancellation ID if available (from recent cancellation), otherwise fetch it
+                let cancellationId: number | null = selectedCancellationId;
+                if ((booking.status === 'cancelled' || booking.status === 'no-show') && !cancellationId) {
+                  try {
+                    const response = await fetch(`/api/internal/bookings/${booking.bookingId}/cancellation`, { // bookingCode route handles numeric IDs
+                      credentials: 'include',
+                    });
+                    if (response.ok) {
+                      const data = await response.json();
+                      if (data.success && data.data?.cancellation_id) {
+                        cancellationId = data.data.cancellation_id;
+                      }
+                    } else {
+                      console.warn('Failed to fetch cancellation ID:', response.status, response.statusText);
+                    }
+                  } catch (error) {
+                    console.error('Failed to fetch cancellation ID:', error);
+                    // Continue without cancellation ID - refund modal will handle it
+                  }
+                }
+                
+                setSelectedCancellationId(cancellationId);
+                setRefundModalOpen(true);
+              } else {
+                setToast({ message: 'Failed to load payment information', tone: 'error' });
+              }
+            } catch (error) {
+              console.error('Failed to fetch payments:', error);
+              setToast({ message: 'Failed to load payment information', tone: 'error' });
+            }
+          }}
           onViewAllPayments={handleViewAllPayments}
           paymentsFilter={paymentsFilter}
           onPaymentsFilterChange={setPaymentsFilter}
@@ -6339,7 +6437,121 @@ export default function BusinessDashboard2() {
           setToast({ message: 'Payment recorded successfully.', tone: 'success' });
         }}
         onRecordPayment={handleRecordPaymentForEdit}
+        onCancelBooking={(booking) => {
+          setSelectedBookingForAction(booking);
+          setCancellationModalOpen(true);
+        }}
+        onIssueRefund={async (booking) => {
+          setSelectedBookingForAction(booking);
+          try {
+            const paymentsResult = await getBookingPayments(booking.bookingId);
+            if (paymentsResult.success && paymentsResult.data) {
+              const payments = paymentsResult.data.map(p => ({
+                id: p.id,
+                amount: p.amount,
+                currency: 'USD', // TODO: Get from payment
+                paymentMethod: p.paymentMethod,
+                stripePaymentIntentId: p.stripePaymentIntentId || null,
+              }));
+              setRefundPayments(payments);
+              // TODO: Fetch cancellation ID if booking is cancelled
+              setSelectedCancellationId(null);
+              setRefundModalOpen(true);
+            } else {
+              setToast({ message: 'Failed to load payment information', tone: 'error' });
+            }
+          } catch (error) {
+            console.error('Failed to fetch payments:', error);
+            setToast({ message: 'Failed to load payment information', tone: 'error' });
+          }
+        }}
       />
+
+      {/* Cancellation Modal */}
+      {selectedBookingForAction && (
+        <CancellationModal
+          isOpen={cancellationModalOpen}
+          booking={{
+            id: selectedBookingForAction.bookingId,
+            bookingId: selectedBookingForAction.bookingId,
+            organizationId: 0,
+            customerId: 0,
+            serviceId: 0,
+            bookingType: selectedBookingForAction.bookingType,
+            status: selectedBookingForAction.status === 'upcoming' ? 'confirmed' : selectedBookingForAction.status === 'checked_in' ? 'checked_in' : selectedBookingForAction.status === 'completed' ? 'completed' : selectedBookingForAction.status === 'cancelled' ? 'cancelled' : 'pending',
+            scheduledStart: selectedBookingForAction.start,
+            scheduledEnd: selectedBookingForAction.endsAt || selectedBookingForAction.start,
+            totalAmount: selectedBookingForAction.totalAmount,
+            paidAmount: selectedBookingForAction.paidAmount,
+            balanceDue: selectedBookingForAction.balanceDue,
+            currency: 'USD',
+            metadata: {
+              serviceName: selectedBookingForAction.serviceName,
+            },
+            bookingCode: selectedBookingForAction.bookingReference || selectedBookingForAction.bookingCode || undefined,
+            createdAt: selectedBookingForAction.createdAt || new Date(),
+            updatedAt: new Date(),
+          }}
+          serviceName={selectedBookingForAction.serviceName}
+          customerName={selectedBookingForAction.customerName}
+          onClose={() => {
+            setCancellationModalOpen(false);
+            setSelectedBookingForAction(null);
+          }}
+          onSuccess={async (cancellationId?: number) => {
+            setToast({ message: 'Booking cancelled successfully', tone: 'success' });
+            // Store cancellation ID if available (for immediate refund access)
+            if (cancellationId && selectedBookingForAction) {
+              setSelectedCancellationId(cancellationId);
+            }
+            setCancellationModalOpen(false);
+            setSelectedBookingForAction(null);
+            // Refresh dashboard data
+            const freshData = await getDashboardData();
+            if (freshData.success && freshData.data) {
+              setDashboardData(freshData.data);
+            }
+            // Close edit drawer if open
+            if (editBookingState.open) {
+              closeEditBookingModal();
+            }
+          }}
+        />
+      )}
+
+      {/* Refund Modal */}
+      {selectedBookingForAction && (
+        <RefundModal
+          isOpen={refundModalOpen}
+          cancellationId={selectedCancellationId}
+          bookingId={selectedBookingForAction.bookingId}
+          bookingCode={selectedBookingForAction.bookingReference || selectedBookingForAction.bookingCode || undefined}
+          payments={refundPayments}
+          onClose={() => {
+            setRefundModalOpen(false);
+            setSelectedBookingForAction(null);
+            setSelectedCancellationId(null);
+            setRefundPayments([]);
+          }}
+          onSuccess={async () => {
+            setToast({ message: 'Refund processed successfully', tone: 'success' });
+            setRefundModalOpen(false);
+            setSelectedBookingForAction(null);
+            setSelectedCancellationId(null);
+            setRefundPayments([]);
+            // Refresh dashboard data
+            const freshData = await getDashboardData();
+            if (freshData.success && freshData.data) {
+              setDashboardData(freshData.data);
+            }
+            // Refresh payment stats
+            const paymentResult = await getPaymentStatistics();
+            if (paymentResult.success && paymentResult.data) {
+              setPaymentStats(paymentResult.data);
+            }
+          }}
+        />
+      )}
     </>
   );
 }
