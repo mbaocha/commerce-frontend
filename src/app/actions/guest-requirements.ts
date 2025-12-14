@@ -1,7 +1,7 @@
 'use server';
 
-import { getAvailabilitySettings, saveAvailabilitySettings, updateAvailabilitySection } from '@/services/availabilitySettings';
-import type { AvailabilityConfig, GuestRequirements } from '@/types/AvailabilitySettings';
+import { getAvailabilitySettings, updateAvailabilitySection } from '@/services/availabilitySettings';
+import type { GuestRequirements } from '@/types/AvailabilitySettings';
 import { getOrganization } from '@/utils/organization';
 
 /**

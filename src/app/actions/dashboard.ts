@@ -14,8 +14,8 @@ import {
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
-import { searchCustomers, type SearchCustomersResult, upsertCustomer, type CustomerRecord } from '@/services/customers';
 import { generateSequentialBookingCode } from '@/services/bookings';
+import { type CustomerRecord, searchCustomers, type SearchCustomersResult, upsertCustomer } from '@/services/customers';
 import { toNamecase } from '@/utils/namecase';
 import { getOrganization } from '@/utils/organization';
 
@@ -639,8 +639,8 @@ export async function checkInBooking(bookingId: number, payload: CheckInPayload)
         // This prevents overwriting existing customer names when checking in multiple bookings
         const updatedName = payload.primaryGuestName?.trim();
         const currentName = customer.name?.trim() || '';
-        const isPlaceholderName = currentName.length === 0 
-          || currentName.toLowerCase() === 'unknown' 
+        const isPlaceholderName = currentName.length === 0
+          || currentName.toLowerCase() === 'unknown'
           || currentName.toLowerCase() === 'guest';
         const shouldUpdateName = updatedName && isPlaceholderName;
 
@@ -1768,7 +1768,9 @@ export async function getReportsData(
     // Build where conditions for filters
     // Map the filter value back to raw database values for searching
     const getRawPaymentMethodValues = (mappedValue: string | null | undefined): string[] => {
-      if (!mappedValue) return [];
+      if (!mappedValue) {
+        return [];
+      }
       const lower = mappedValue.toLowerCase();
       if (lower === 'online') {
         return ['stripe', 'dialogcart', 'dialog', 'online'];
@@ -1784,9 +1786,9 @@ export async function getReportsData(
 
     const rawPaymentMethods = filters?.paymentMethod ? getRawPaymentMethodValues(filters.paymentMethod) : [];
     const paymentMethodFilter = rawPaymentMethods.length > 0
-      ? or(...rawPaymentMethods.map(method => 
-          sql`LOWER(${paymentsSchema.paymentMethod}) = ${method.toLowerCase()}`
-        ))
+      ? or(...rawPaymentMethods.map(method =>
+        sql`LOWER(${paymentsSchema.paymentMethod}) = ${method.toLowerCase()}`,
+      ))
       : undefined;
 
     const serviceTypeFilter = filters?.serviceType
@@ -1796,11 +1798,9 @@ export async function getReportsData(
     const statusFilter = filters?.status
       ? filters.status === 'completed'
         ? eq(paymentsSchema.status, 'succeeded')
-        : filters.status === 'pending'
-          ? eq(paymentsSchema.status, 'pending')
-          : filters.status === 'refunded'
-            ? sql`FALSE` // Exclude payments when filtering for refunds only
-            : undefined
+        : filters.status === 'refunded'
+          ? sql`FALSE` // Exclude payments when filtering for refunds only
+          : undefined
       : undefined;
 
     const baseWhereConditions = [
@@ -1818,15 +1818,15 @@ export async function getReportsData(
     const paymentCount = filters?.status === 'refunded'
       ? 0
       : Number(
-          (
-            await db
-              .select({ count: sql<number>`COUNT(*)` })
-              .from(paymentsSchema)
-              .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
-              .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-              .where(and(...baseWhereConditions))
-          )[0]?.count ?? 0,
-        );
+        (
+          await db
+            .select({ count: sql<number>`COUNT(*)` })
+            .from(paymentsSchema)
+            .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+            .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+            .where(and(...baseWhereConditions))
+        )[0]?.count ?? 0,
+      );
 
     // Handle refunds if status filter includes refunded
     const refundWhereConditions = [
@@ -1840,14 +1840,14 @@ export async function getReportsData(
     // Get refund count for pagination
     const refundCount = (!filters?.status || filters.status === 'refunded')
       ? Number(
-          (
-            await db
-              .select({ count: sql<number>`COUNT(*)` })
-              .from(cancellationsSchema)
-              .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
-              .where(and(...refundWhereConditions))
-          )[0]?.count ?? 0,
-        )
+        (
+          await db
+            .select({ count: sql<number>`COUNT(*)` })
+            .from(cancellationsSchema)
+            .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
+            .where(and(...refundWhereConditions))
+        )[0]?.count ?? 0,
+      )
       : 0;
 
     // Calculate total count (payments + refunds) and pagination
@@ -1859,26 +1859,26 @@ export async function getReportsData(
     const paymentRows = filters?.status === 'refunded'
       ? []
       : await db
-      .select({
-        paymentId: paymentsSchema.id,
-        paymentDate: paymentsSchema.paymentDate,
-        amount: paymentsSchema.amount,
-        paymentMethod: paymentsSchema.paymentMethod,
-        serviceName: catalogItemsSchema.name,
-        customerName: customersSchema.name,
-        customerEmail: customersSchema.email,
-        customerPhone: customersSchema.phone,
-        bookingCode: bookingsSchema.bookingCode,
-        status: paymentsSchema.status,
-      })
-      .from(paymentsSchema)
-      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
-      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-      .where(and(...baseWhereConditions))
-      .orderBy(desc(paymentsSchema.paymentDate))
-      .limit(pageSize)
-      .offset(offset);
+        .select({
+          paymentId: paymentsSchema.id,
+          paymentDate: paymentsSchema.paymentDate,
+          amount: paymentsSchema.amount,
+          paymentMethod: paymentsSchema.paymentMethod,
+          serviceName: catalogItemsSchema.name,
+          customerName: customersSchema.name,
+          customerEmail: customersSchema.email,
+          customerPhone: customersSchema.phone,
+          bookingCode: bookingsSchema.bookingCode,
+          status: paymentsSchema.status,
+        })
+        .from(paymentsSchema)
+        .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+        .where(and(...baseWhereConditions))
+        .orderBy(desc(paymentsSchema.paymentDate))
+        .limit(pageSize)
+        .offset(offset);
 
     const transactions: ReportTransaction[] = [];
 
@@ -2073,7 +2073,9 @@ export async function exportReportsData(
 
     // Map the filter value back to raw database values for searching
     const getRawPaymentMethodValues = (mappedValue: string | null | undefined): string[] => {
-      if (!mappedValue) return [];
+      if (!mappedValue) {
+        return [];
+      }
       const lower = mappedValue.toLowerCase();
       if (lower === 'online') {
         return ['stripe', 'dialogcart', 'dialog', 'online'];
@@ -2089,9 +2091,9 @@ export async function exportReportsData(
 
     const rawPaymentMethods = filters?.paymentMethod ? getRawPaymentMethodValues(filters.paymentMethod) : [];
     const paymentMethodFilter = rawPaymentMethods.length > 0
-      ? or(...rawPaymentMethods.map(method => 
-          sql`LOWER(${paymentsSchema.paymentMethod}) = ${method.toLowerCase()}`
-        ))
+      ? or(...rawPaymentMethods.map(method =>
+        sql`LOWER(${paymentsSchema.paymentMethod}) = ${method.toLowerCase()}`,
+      ))
       : undefined;
 
     const serviceTypeFilter = filters?.serviceType
@@ -2101,11 +2103,9 @@ export async function exportReportsData(
     const statusFilter = filters?.status
       ? filters.status === 'completed'
         ? eq(paymentsSchema.status, 'succeeded')
-        : filters.status === 'pending'
-          ? eq(paymentsSchema.status, 'pending')
-          : filters.status === 'refunded'
-            ? sql`FALSE` // Exclude payments when filtering for refunds only
-            : undefined
+        : filters.status === 'refunded'
+          ? sql`FALSE` // Exclude payments when filtering for refunds only
+          : undefined
       : undefined;
 
     const baseWhereConditions = [
@@ -2124,24 +2124,24 @@ export async function exportReportsData(
     const paymentRows = filters?.status === 'refunded'
       ? []
       : await db
-      .select({
-        paymentId: paymentsSchema.id,
-        paymentDate: paymentsSchema.paymentDate,
-        amount: paymentsSchema.amount,
-        paymentMethod: paymentsSchema.paymentMethod,
-        serviceName: catalogItemsSchema.name,
-        customerName: customersSchema.name,
-        customerEmail: customersSchema.email,
-        customerPhone: customersSchema.phone,
-        bookingCode: bookingsSchema.bookingCode,
-        status: paymentsSchema.status,
-      })
-      .from(paymentsSchema)
-      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
-      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-      .where(and(...baseWhereConditions))
-      .orderBy(desc(paymentsSchema.paymentDate));
+        .select({
+          paymentId: paymentsSchema.id,
+          paymentDate: paymentsSchema.paymentDate,
+          amount: paymentsSchema.amount,
+          paymentMethod: paymentsSchema.paymentMethod,
+          serviceName: catalogItemsSchema.name,
+          customerName: customersSchema.name,
+          customerEmail: customersSchema.email,
+          customerPhone: customersSchema.phone,
+          bookingCode: bookingsSchema.bookingCode,
+          status: paymentsSchema.status,
+        })
+        .from(paymentsSchema)
+        .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+        .where(and(...baseWhereConditions))
+        .orderBy(desc(paymentsSchema.paymentDate));
 
     const transactions: ReportTransaction[] = [];
 
@@ -2606,7 +2606,9 @@ export async function get7DayForecast() {
 
       // Count departures (check-out on this day)
       const departures = roomBookings.filter((booking) => {
-        if (!booking.endsAt) return false;
+        if (!booking.endsAt) {
+          return false;
+        }
         const checkOut = startOfDay(booking.endsAt);
         return checkOut.getTime() === dateStart.getTime();
       }).length;
@@ -2715,7 +2717,7 @@ export async function getPaymentsWithFilters(
     // Build date filter conditions
     const now = new Date();
     const today = startOfDay(now);
-    let dateFilter = undefined;
+    let dateFilter;
 
     if (period === 'today') {
       const tomorrow = addDays(today, 1);
@@ -3069,7 +3071,6 @@ function formatTimeFromDate(date: Date): string {
     hour12: true,
   });
 }
-
 
 async function sumPaidAmount(whereClause: any): Promise<number> {
   const [row] = await db
@@ -3633,11 +3634,11 @@ export async function createManualBooking(payload: ManualBookingPayload) {
           ),
         )
         .limit(1);
-      
+
       if (!foundCustomer) {
         return { success: false, error: 'Customer not found' };
       }
-      
+
       customer = foundCustomer;
     } else {
       // No customerId provided, find or create by email/phone
@@ -4473,7 +4474,7 @@ export async function getActivityFeed(limit = 25) {
       .limit(limit);
 
     // Add booking created events
-    recentBookings.forEach(booking => {
+    recentBookings.forEach((booking) => {
       events.push({
         id: `booking-created-${booking.id}`,
         type: 'booking_created',
@@ -4515,7 +4516,7 @@ export async function getActivityFeed(limit = 25) {
       .limit(limit);
 
     // Add payment recorded events
-    recentPayments.forEach(payment => {
+    recentPayments.forEach((payment) => {
       events.push({
         id: `payment-${payment.id}`,
         type: 'payment_recorded',
@@ -4557,7 +4558,7 @@ export async function getActivityFeed(limit = 25) {
       .limit(limit);
 
     // Add cancellation events
-    recentCancellations.forEach(cancellation => {
+    recentCancellations.forEach((cancellation) => {
       events.push({
         id: `cancellation-${cancellation.id}`,
         type: 'cancellation',
@@ -4601,11 +4602,11 @@ export async function getActivityFeed(limit = 25) {
       .limit(limit);
 
     // Add check-in/check-out events
-    checkedInBookings.forEach(booking => {
+    checkedInBookings.forEach((booking) => {
       const meta = (booking.meta ?? {}) as Record<string, unknown>;
       const checkInMeta = meta.checkIn as Record<string, unknown> | undefined;
       const checkOutMeta = meta.checkOut as Record<string, unknown> | undefined;
-      
+
       if (booking.status === 'checked_in' && checkInMeta?.timestamp) {
         const checkInTime = typeof checkInMeta.timestamp === 'string' ? new Date(checkInMeta.timestamp) : booking.updatedAt;
         events.push({
@@ -4645,5 +4646,145 @@ export async function getActivityFeed(limit = 25) {
   } catch (error) {
     console.error('[getActivityFeed] Error:', error);
     return { success: false, error: 'Failed to load activity feed' };
+  }
+}
+
+/**
+ * Get refund totals for a booking from cancellation records
+ * Returns total refunded amount across all processed refunds for this booking
+ */
+export async function getBookingRefundTotals(bookingId: number) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
+    // Verify booking belongs to organization and get booking type
+    const [booking] = await db
+      .select({
+        id: bookingsSchema.id,
+        bookingType: bookingsSchema.bookingType,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
+        ),
+      )
+      .limit(1);
+
+    if (!booking) {
+      return { success: false, error: 'Booking not found' };
+    }
+
+    // Fetch all cancellation records with processed refunds for this booking
+    const refunds = await db
+      .select({
+        refundAmount: cancellationsSchema.refundAmount,
+        refundStatus: cancellationsSchema.refundStatus,
+        refundCurrency: cancellationsSchema.refundCurrency,
+        processedAt: cancellationsSchema.processedAt,
+      })
+      .from(cancellationsSchema)
+      .where(
+        and(
+          eq(cancellationsSchema.organizationId, organization.id),
+          eq(cancellationsSchema.bookingType, booking.bookingType),
+          eq(cancellationsSchema.bookingId, bookingId),
+          // Only count processed refunds
+          eq(cancellationsSchema.refundStatus, 'processed'),
+        ),
+      );
+
+    // Sum all processed refund amounts
+    const totalRefunded = refunds.reduce((sum, refund) => {
+      return sum + Number.parseFloat(refund.refundAmount || '0');
+    }, 0);
+
+    const currency = refunds[0]?.refundCurrency || 'USD';
+
+    return {
+      success: true,
+      data: {
+        totalRefunded,
+        currency,
+        refundCount: refunds.length,
+      },
+    };
+  } catch (error) {
+    console.error('[getBookingRefundTotals] Error:', error);
+    return { success: false, error: 'Failed to fetch refund totals' };
+  }
+}
+
+/**
+ * Get refund records for a booking (for ledger display)
+ * Returns individual refund records with details
+ */
+export async function getBookingRefundRecords(bookingId: number) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
+    // Verify booking belongs to organization and get booking type
+    const [booking] = await db
+      .select({
+        id: bookingsSchema.id,
+        bookingType: bookingsSchema.bookingType,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.id, bookingId),
+          eq(bookingsSchema.organizationId, organization.id),
+        ),
+      )
+      .limit(1);
+
+    if (!booking) {
+      return { success: false, error: 'Booking not found' };
+    }
+
+    // Fetch all cancellation records with processed refunds for this booking
+    const refunds = await db
+      .select({
+        id: cancellationsSchema.id,
+        refundAmount: cancellationsSchema.refundAmount,
+        refundStatus: cancellationsSchema.refundStatus,
+        refundCurrency: cancellationsSchema.refundCurrency,
+        processedAt: cancellationsSchema.processedAt,
+        refundMethod: sql<string>`COALESCE(${cancellationsSchema.processorRef}, 'manual')`.as('refund_method'),
+        updatedBy: cancellationsSchema.updatedBy,
+      })
+      .from(cancellationsSchema)
+      .where(
+        and(
+          eq(cancellationsSchema.organizationId, organization.id),
+          eq(cancellationsSchema.bookingType, booking.bookingType),
+          eq(cancellationsSchema.bookingId, bookingId),
+          // Only count processed refunds
+          eq(cancellationsSchema.refundStatus, 'processed'),
+        ),
+      )
+      .orderBy(desc(cancellationsSchema.processedAt));
+
+    return {
+      success: true,
+      data: refunds.map(refund => ({
+        id: refund.id,
+        amount: Number.parseFloat(refund.refundAmount || '0'),
+        currency: refund.refundCurrency || 'USD',
+        processedAt: refund.processedAt || new Date(),
+        refundMethod: refund.refundMethod || 'manual',
+        updatedBy: refund.updatedBy || null,
+      })),
+    };
+  } catch (error) {
+    console.error('[getBookingRefundRecords] Error:', error);
+    return { success: false, error: 'Failed to fetch refund records' };
   }
 }

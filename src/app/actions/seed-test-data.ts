@@ -78,7 +78,7 @@ export async function seedTestAppointmentData() {
       .where(eq(customersSchema.organizationId, organization.id));
 
     // Create test customers if they don't exist
-    const customers = [];
+    const customers: typeof allCustomers = [];
     for (const testCustomer of testCustomers) {
       const exists = allCustomers.find(c => c.name === testCustomer.name);
 
@@ -86,7 +86,7 @@ export async function seedTestAppointmentData() {
         customers.push(exists);
       } else {
         // Insert new customer
-        const insertResult = await db
+        await db
           .insert(customersSchema)
           .values({
             organizationId: organization.id,

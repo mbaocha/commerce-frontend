@@ -10,7 +10,6 @@ export default async function OnboardingIndexPage(props: {
   params: Promise<{ locale: string }>;
   searchParams: Promise<{ session_id?: string; step?: string; plan?: string }>;
 }) {
-  const params = await props.params;
   const searchParams = await props.searchParams;
   let initialStep: string | null = null;
 

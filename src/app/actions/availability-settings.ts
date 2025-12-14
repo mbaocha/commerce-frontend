@@ -296,6 +296,10 @@ export async function loadHotelAvailabilityAction() {
     const config = settings.config;
     const hotelSettings = config.hotel_settings;
 
+    if (!hotelSettings) {
+      return { success: true, data: null };
+    }
+
     // Transform storage format to form format
     return {
       success: true,

@@ -58,7 +58,7 @@ export async function GET(request: Request, context: RouteContext) {
 
     // Add WhatsApp formatting if requested
     if (formatWhatsApp) {
-      const timezone = await getOrganizationTimezone(parsed.data.organization_id);
+      const timezone = await getOrganizationTimezone(parsed.data.organizationId);
       responseData.bookings = result.bookings.map(booking => {
         const itemName = booking.service_name || booking.room_type_name || 'Unknown';
         const bookingData = {

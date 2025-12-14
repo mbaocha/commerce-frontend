@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import { COUNTRIES, getPhoneCodeFromCountry, type CountryConfig } from '@/config/countries';
+import type { CountryConfig } from '@/config/countries';
 
 /**
  * Minimal country list for phone input
@@ -63,7 +63,7 @@ export function PhoneInput({
   const selectedPhoneCode = selectedCountry.phoneCode;
 
   // Close dropdown when clicking outside
-  useEffect(() => {
+  useEffect((): void | (() => void) => {
     function handleClickOutside(event: MouseEvent) {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
         setIsCountryDropdownOpen(false);

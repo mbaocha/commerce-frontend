@@ -1,10 +1,10 @@
 'use client';
 
-import type { LocalizationResource } from '@clerk/localizations';
+import type { enUS } from '@clerk/localizations';
 import dynamic from 'next/dynamic';
 
 type ClerkProviderWrapperProps = {
-  localization: LocalizationResource;
+  localization: typeof enUS;
   signInUrl: string;
   signUpUrl: string;
   signInFallbackRedirectUrl: string;

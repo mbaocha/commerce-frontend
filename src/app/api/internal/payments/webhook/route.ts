@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
 import { db } from '@/libs/DB';
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
 
   let event: Stripe.Event;
   try {
-    event = stripe.webhooks.constructEvent(payload, signature, webhookSecret);
+    event = stripe.webhooks.constructEvent(payload, signature as string, webhookSecret as string);
   } catch (err) {
     if (err instanceof Error) {
       return fail(`Invalid signature: ${err.message}`, 400);
@@ -49,24 +49,15 @@ export async function POST(request: Request) {
   }
 
   try {
-    switch (event.type) {
-      case 'payment_intent.succeeded': {
-        const intent = event.data.object as Stripe.PaymentIntent;
-        await handlePaymentIntentSucceeded(intent);
-        break;
-      }
-      case 'payment_intent.payment_failed': {
-        const intent = event.data.object as Stripe.PaymentIntent;
-        await handlePaymentFailed(intent);
-        break;
-      }
-      case 'charge.refunded':
-      case 'refund.succeeded': {
-        await handleRefund(event);
-        break;
-      }
-      default:
-        break;
+    const eventType = event.type as string;
+    if (eventType === 'payment_intent.succeeded') {
+      const intent = event.data.object as Stripe.PaymentIntent;
+      await handlePaymentIntentSucceeded(intent);
+    } else if (eventType === 'payment_intent.payment_failed') {
+      const intent = event.data.object as Stripe.PaymentIntent;
+      await handlePaymentFailed(intent);
+    } else if (eventType === 'charge.refunded' || eventType === 'refund.succeeded') {
+      await handleRefund(event);
     }
   } catch (err) {
     if (err instanceof Error) {
@@ -140,43 +131,34 @@ async function confirmBooking(bookingId: number, bookingType: BookingType, inten
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
     await tx.execute(sql`SET LOCAL statement_timeout = '15s'`);
     
-    const bookingResult = await tx.execute(sql`
-      SELECT
-        id,
-        organization_id,
-        status,
-        booking_type,
-        total_amount,
-        paid_amount,
-        balance_due,
-        meta
-      FROM bookings
-      WHERE id = ${bookingId}
-      FOR UPDATE
-    `);
-    const booking = bookingResult.rows?.[0] as
-      | {
-        id: number;
-        organization_id: number;
-        status: string;
-        booking_type: string;
-        total_amount: string | null;
-        paid_amount: string | null;
-        balance_due: string | null;
-        meta: unknown;
-      }
-      | undefined;
+    const bookingRows = await tx
+      .select({
+        id: bookingsSchema.id,
+        organizationId: bookingsSchema.organizationId,
+        status: bookingsSchema.status,
+        bookingType: bookingsSchema.bookingType,
+        totalAmount: bookingsSchema.totalAmount,
+        paidAmount: bookingsSchema.paidAmount,
+        balanceDue: bookingsSchema.balanceDue,
+        meta: bookingsSchema.meta,
+      })
+      .from(bookingsSchema)
+      .where(eq(bookingsSchema.id, bookingId))
+      .for('update')
+      .limit(1);
+    
+    const booking = bookingRows[0];
 
     if (!booking) {
       console.warn('Booking not found for payment intent', bookingId);
       return;
     }
 
-    if (booking.booking_type !== bookingType) {
+    if (booking.bookingType !== bookingType) {
       console.warn(
         'Booking type mismatch for payment intent',
         bookingId,
-        booking.booking_type,
+        booking.bookingType,
         bookingType,
       );
       return;
@@ -196,8 +178,8 @@ async function confirmBooking(bookingId: number, bookingType: BookingType, inten
     const chargeId = extractChargeId(intent);
 
     const amountMajor = Number((amountMinor / 100).toFixed(2));
-    const currentPaid = parseNumeric(booking.paid_amount);
-    const totalAmount = parseNumeric(booking.total_amount);
+    const currentPaid = parseNumeric(booking.paidAmount);
+    const totalAmount = parseNumeric(booking.totalAmount);
     const newPaid = Number((currentPaid + amountMajor).toFixed(2));
     const newBalance = Math.max(Number((totalAmount - newPaid).toFixed(2)), 0);
 
@@ -231,7 +213,7 @@ async function confirmBooking(bookingId: number, bookingType: BookingType, inten
       .where(eq(bookingsSchema.id, bookingId));
 
     await ensurePaymentRecorded(tx, {
-      organizationId: booking.organization_id,
+      organizationId: booking.organizationId,
       bookingType,
       bookingId,
       intentId: intent.id ?? null,
@@ -282,7 +264,7 @@ async function ensurePaymentRecorded(
     return;
   }
 
-  const amountMajor = Number((payload.amountMinor / 100).toFixed(2));
+  const amountMajor = (payload.amountMinor / 100).toFixed(2);
 
   await tx.insert(paymentsSchema).values({
     organizationId: payload.organizationId,
@@ -374,7 +356,7 @@ async function paymentAlreadyRecorded(intentId: string | null | undefined) {
 function buildPaymentNotes(intent: Stripe.PaymentIntent) {
   try {
     // Store structured data in raw field, but create human-readable notes
-    const receiptUrl = intent.charges?.data?.[0]?.receipt_url;
+    const receiptUrl = (intent as any).charges?.data?.[0]?.receipt_url;
     const parts: string[] = [];
     
     if (intent.status) {
@@ -467,7 +449,7 @@ function extractChargeId(intent: Stripe.PaymentIntent): string | null {
       return chargeObject.id;
     }
   }
-  const charge = intent.charges?.data?.[intent.charges.data.length - 1];
+  const charge = (intent as any).charges?.data?.[(intent as any).charges.data.length - 1];
   return charge?.id ?? null;
 }
 
@@ -497,10 +479,19 @@ type RefundContext = {
 };
 
 function extractRefundContext(event: Stripe.Event): RefundContext | null {
-  if (event.type === 'refund.succeeded') {
+  const eventType = event.type as string;
+  if (eventType === 'refund.succeeded') {
     const refund = event.data.object as Stripe.Refund;
-    const paymentIntentId = typeof refund.payment_intent === 'string' ? refund.payment_intent : refund.payment_intent ?? null;
-    const chargeId = typeof refund.charge === 'string' ? refund.charge : refund.charge ?? null;
+    const paymentIntentId = typeof refund.payment_intent === 'string' 
+      ? refund.payment_intent 
+      : refund.payment_intent && typeof refund.payment_intent === 'object'
+        ? (refund.payment_intent as Stripe.PaymentIntent).id
+        : null;
+    const chargeId = typeof refund.charge === 'string' 
+      ? refund.charge 
+      : refund.charge && typeof refund.charge === 'object'
+        ? (refund.charge as Stripe.Charge).id
+        : null;
     const amountMinor = typeof refund.amount === 'number' ? refund.amount : 0;
     const currency = refund.currency ?? 'usd';
     return {
@@ -516,7 +507,7 @@ function extractRefundContext(event: Stripe.Event): RefundContext | null {
     const charge = event.data.object as Stripe.Charge;
     const paymentIntentId = typeof charge.payment_intent === 'string'
       ? charge.payment_intent
-      : charge.payment_intent
+      : charge.payment_intent && typeof charge.payment_intent === 'object'
         ? (charge.payment_intent as Stripe.PaymentIntent).id
         : null;
     const refunds = charge.refunds?.data ?? [];
@@ -561,7 +552,7 @@ async function handleRefund(event: Stripe.Event) {
     return;
   }
 
-  const payment = paymentRows[0];
+  const payment = paymentRows[0]!;
   const bookingType = payment.bookingType;
   if (bookingType !== 'room' && bookingType !== 'service') {
     return;
@@ -576,24 +567,30 @@ async function handleRefund(event: Stripe.Event) {
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
     await tx.execute(sql`SET LOCAL statement_timeout = '15s'`);
     
-    const cancellationResult = await tx.execute(sql`
-      SELECT id, refund_status
-      FROM cancellations
-      WHERE organization_id = ${payment.organizationId}
-        AND booking_type = ${bookingType}
-        AND booking_id = ${payment.bookingId}
-      ORDER BY cancelled_at DESC
-      LIMIT 1
-      FOR UPDATE
-    `);
+    const cancellationRows = await tx
+      .select({
+        id: cancellationsSchema.id,
+        refundStatus: cancellationsSchema.refundStatus,
+      })
+      .from(cancellationsSchema)
+      .where(
+        and(
+          eq(cancellationsSchema.organizationId, payment.organizationId),
+          eq(cancellationsSchema.bookingType, bookingType),
+          eq(cancellationsSchema.bookingId, payment.bookingId),
+        ),
+      )
+      .orderBy(desc(cancellationsSchema.cancelledAt))
+      .limit(1)
+      .for('update');
 
-    const cancellation = cancellationResult.rows?.[0] as { id: number; refund_status: string } | undefined;
+    const cancellation = cancellationRows[0];
     if (!cancellation) {
       console.warn('Refund received but no cancellation found', context);
       return;
     }
 
-    if (cancellation.refund_status === 'processed') {
+    if (cancellation.refundStatus === 'processed') {
       return;
     }
 
@@ -604,7 +601,7 @@ async function handleRefund(event: Stripe.Event) {
       .set({
         refundStatus: 'processed',
         processedAt: new Date(),
-        refundAmount: amountMajor,
+        refundAmount: amountMajor.toFixed(2),
         refundAmountMinor: context.amountMinor,
         refundCurrency: context.currency.toUpperCase(),
         processorRef: context.refundId ?? context.chargeId ?? null,

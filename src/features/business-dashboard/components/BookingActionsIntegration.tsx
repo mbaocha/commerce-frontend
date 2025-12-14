@@ -1,21 +1,23 @@
 /**
  * Booking Actions Integration
- * 
+ *
  * Example integration showing how to use CancellationModal and RefundModal
  * with toast notifications and state management.
- * 
+ *
  * This file demonstrates the integration pattern - actual integration
  * should be done in BusinessDashboard2.tsx
  */
 
 'use client';
 
-import React, { useState, useCallback } from 'react';
-import { CancellationModal } from './CancellationModal';
-import { RefundModal } from './RefundModal';
+import React, { useCallback, useState } from 'react';
+
 import { getBookingPayments } from '@/app/actions/dashboard';
 import type { UniversalBooking } from '@/types/booking';
+
+import { CancellationModal } from './CancellationModal';
 import type { SchedulerBooking } from './EditBookingDrawer';
+import { RefundModal } from './RefundModal';
 
 // Toast notification helper (using existing toast system)
 function showToast(message: string, tone: 'success' | 'error' = 'success') {
@@ -23,10 +25,10 @@ function showToast(message: string, tone: 'success' | 'error' = 'success') {
   // For example, if using sonner:
   // import { toast } from 'sonner';
   // toast[tone](message);
-  
+
   // Or if using custom toast state:
   // setToast({ message, tone });
-  
+
   console.log(`[Toast ${tone}]:`, message);
 }
 
@@ -57,8 +59,11 @@ function convertToUniversalBooking(booking: SchedulerBooking): UniversalBooking 
 
 /**
  * Hook for managing cancellation and refund modals
+ *
+ * @param organizationId - Organization ID resolved at request boundary
+ * @param onRefresh - Optional callback to refresh data after actions
  */
-export function useBookingActions(onRefresh?: () => void | Promise<void>) {
+export function useBookingActions(organizationId: number, onRefresh?: () => void | Promise<void>) {
   const [cancellationModalOpen, setCancellationModalOpen] = useState(false);
   const [refundModalOpen, setRefundModalOpen] = useState(false);
   const [selectedBooking, setSelectedBooking] = useState<SchedulerBooking | null>(null);
@@ -78,7 +83,7 @@ export function useBookingActions(onRefresh?: () => void | Promise<void>) {
 
   const handleIssueRefund = useCallback(async (booking: SchedulerBooking) => {
     setSelectedBooking(booking);
-    
+
     // Fetch payments for refund modal
     try {
       const paymentsResult = await getBookingPayments(booking.bookingId);
@@ -91,7 +96,7 @@ export function useBookingActions(onRefresh?: () => void | Promise<void>) {
           stripePaymentIntentId: p.stripePaymentIntentId || null,
         }));
         setRefundPayments(payments);
-        
+
         // TODO: Fetch cancellation ID if booking is cancelled
         // For now, assume we need to create cancellation first
         setSelectedCancellationId(null);
@@ -109,7 +114,7 @@ export function useBookingActions(onRefresh?: () => void | Promise<void>) {
     showToast('Booking cancelled successfully', 'success');
     setCancellationModalOpen(false);
     setSelectedBooking(null);
-    
+
     if (onRefresh) {
       await onRefresh();
     }
@@ -121,23 +126,25 @@ export function useBookingActions(onRefresh?: () => void | Promise<void>) {
     setSelectedBooking(null);
     setSelectedCancellationId(null);
     setRefundPayments([]);
-    
+
     if (onRefresh) {
       await onRefresh();
     }
   }, [onRefresh]);
 
-  const CancellationModalComponent = selectedBooking ? (
-    <CancellationModal
-      isOpen={cancellationModalOpen}
-      booking={convertToUniversalBooking(selectedBooking)}
-      onClose={() => {
-        setCancellationModalOpen(false);
-        setSelectedBooking(null);
-      }}
-      onSuccess={handleCancellationSuccess}
-    />
-  ) : null;
+  const CancellationModalComponent = selectedBooking
+    ? (
+        <CancellationModal
+          isOpen={cancellationModalOpen}
+          booking={convertToUniversalBooking(selectedBooking)}
+          onClose={() => {
+            setCancellationModalOpen(false);
+            setSelectedBooking(null);
+          }}
+          onSuccess={handleCancellationSuccess}
+        />
+      )
+    : null;
 
   const RefundModalComponent = selectedBooking ? (
     <RefundModal
@@ -162,4 +169,3 @@ export function useBookingActions(onRefresh?: () => void | Promise<void>) {
     RefundModalComponent,
   };
 }
-

@@ -6,7 +6,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '@/libs/DB';
 import { billingSubscriptionsSchema, organizationsSchema } from '@/models/Schema';
 
-export async function savePayments(plan: string, bankAccount: string, sortCode: string, provider?: string) {
+export async function savePayments(plan: string, bankAccount: string, sortCode: string, _provider?: string) {
   // Updated to remove provider parameter - only bank account needed
   try {
     const { userId } = await auth();

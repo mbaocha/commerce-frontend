@@ -23,7 +23,7 @@ export async function GET(request: Request) {
       return fail(result.violation, 422);
     }
 
-    const responseData = { ...result.data };
+    const responseData: typeof result.data & { formatted?: string; formatted_slots?: any[] } = { ...result.data };
 
     // Add WhatsApp formatting if requested
     if (formatWhatsApp && result.data.available_slots) {

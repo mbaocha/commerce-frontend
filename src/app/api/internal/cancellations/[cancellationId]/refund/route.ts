@@ -7,7 +7,7 @@
 
 import { auth } from '@clerk/nextjs/server';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
-import { processRefund, getRefundQuote } from '@/services/refund/RefundService';
+import { processRefund } from '@/services/refund/RefundService';
 import { getOrganization } from '@/utils/organization';
 import { z } from 'zod';
 

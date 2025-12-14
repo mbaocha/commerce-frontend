@@ -93,16 +93,21 @@ export async function loadHotelAvailability() {
     }
 
     const config = settings.config;
+    const hotelSettings = config.hotel_settings;
+
+    if (!hotelSettings) {
+      return { success: true, data: null };
+    }
 
     // Transform storage format to form format
     const formData: HotelAvailabilityData = {
-      check_in_time: config.hotel_settings.checkInTime,
-      check_out_time: config.hotel_settings.checkOutTime,
+      check_in_time: hotelSettings.checkInTime,
+      check_out_time: hotelSettings.checkOutTime,
       booking_limits: {
         earliest_booking_hours: config.booking_rules.earliestBookingHours,
         latest_booking_days: config.booking_rules.latestBookingHours / 24, // Convert hours back to days for API
       },
-      blackout_dates: config.hotel_settings.blackoutDates.map(bd => ({
+      blackout_dates: hotelSettings.blackoutDates.map(bd => ({
         date_from: bd.dateFrom,
         date_to: bd.dateTo || null,
         notes: bd.notes,

@@ -1,6 +1,11 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+
+import { getBookingPayments, getBookingRefundRecords, getBookingRefundTotals, reversePayment } from '@/app/actions/dashboard';
+import { getUsersInfo } from '@/app/actions/users';
+import { Button } from '@/components/ui/button';
+import { DateInput } from '@/components/ui/date-input';
 import {
   Drawer,
   DrawerBody,
@@ -11,20 +16,20 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from '@/components/ui/drawer';
-import { Button } from '@/components/ui/button';
-import { DateInput } from '@/components/ui/date-input';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { RecordPaymentModal } from './RecordPaymentModal';
-import { ReversePaymentModal } from './ReversePaymentModal';
-import { PhoneInput, usePhoneInput, PHONE_COUNTRIES } from '@/components/ui/PhoneInput';
+import { PHONE_COUNTRIES, PhoneInput, usePhoneInput } from '@/components/ui/PhoneInput';
 import { normalizeToE164 } from '@/utils/phone';
-import { getBookingPayments, reversePayment } from '@/app/actions/dashboard';
-import { getUsersInfo } from '@/app/actions/users';
 import { formatUserName } from '@/utils/user';
 
+import { RecordPaymentModal } from './RecordPaymentModal';
+import { ReversePaymentModal } from './ReversePaymentModal';
+
 // SchedulerBooking type - must match the one in BusinessDashboard2.tsx
-type SchedulerBooking = {
+export type SchedulerBookingStatus = 'upcoming' | 'checked_in' | 'completed' | 'cancelled' | 'no-show';
+export type ManualBookingType = 'service' | 'room';
+
+export type SchedulerBooking = {
   id: string;
   bookingId: number;
   start: Date;
@@ -32,8 +37,8 @@ type SchedulerBooking = {
   dateLabel: string;
   timeLabel: string;
   groupKey: string;
-  status: 'upcoming' | 'checked_in' | 'completed' | 'cancelled' | 'no-show';
-  bookingType: 'service' | 'room';
+  status: SchedulerBookingStatus;
+  bookingType: ManualBookingType;
   customerName: string;
   serviceName: string;
   staffName: string | null;
@@ -53,6 +58,7 @@ type SchedulerBooking = {
   damageFees?: number | null;
   damageDescription?: string | null;
   finalNotes?: string | null;
+  cancelledAt?: Date | null;
   extras?: Array<{
     id?: string | number;
     name: string;
@@ -62,6 +68,7 @@ type SchedulerBooking = {
   }>;
   cancellationReason?: string | null;
   cancellationType?: string | null;
+  bookingCode?: string | null;
   bookingReference?: string | null;
   customerEmail?: string | null;
   customerPhone?: string | null;
@@ -71,11 +78,17 @@ type SchedulerBooking = {
     phone?: string | null;
   } | null;
   endsAt?: Date | null;
+  createdAt?: Date | null;
+  refundTotals?: {
+    totalRefunded: number;
+    currency: string;
+  } | null;
 };
 
 type EditBookingDrawerProps = {
   isOpen: boolean;
   booking: SchedulerBooking | null;
+  organizationId: number; // Required - organization must be resolved at request boundary
   onClose: () => void;
   onSubmit: (payload: {
     customerName?: string;
@@ -119,6 +132,7 @@ type EditBookingDrawerProps = {
 export function EditBookingDrawer({
   isOpen,
   booking,
+  organizationId,
   onClose,
   onSubmit,
   isSaving,
@@ -137,7 +151,7 @@ export function EditBookingDrawer({
   // Payment modal state
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isRecordingPayment, setIsRecordingPayment] = useState(false);
-  
+
   // Payments history state
   const [payments, setPayments] = useState<Array<{
     id: number;
@@ -153,7 +167,16 @@ export function EditBookingDrawer({
   }>>([]);
   const [isLoadingPayments, setIsLoadingPayments] = useState(false);
   const [userNames, setUserNames] = useState<Record<string, { firstName: string | null; lastName: string | null; fullName: string; email: string | null }>>({});
-  
+  const [refundTotals, setRefundTotals] = useState<{ totalRefunded: number; currency: string; refundCount: number } | null>(null);
+  const [refundRecords, setRefundRecords] = useState<Array<{
+    id: number;
+    amount: number;
+    currency: string;
+    processedAt: Date;
+    refundMethod: string;
+    updatedBy: string | null;
+  }>>([]);
+
   // Reverse payment modal state
   const [isReverseModalOpen, setIsReverseModalOpen] = useState(false);
   const [selectedPaymentForReversal, setSelectedPaymentForReversal] = useState<{
@@ -168,14 +191,16 @@ export function EditBookingDrawer({
   // Fetch payments when drawer opens or booking changes
   // ✅ FIX: Use booking.bookingId (primitive) instead of booking (object) in dependencies
   const fetchPayments = useCallback(async () => {
-    if (!isOpen || !booking?.bookingId) return;
-    
+    if (!isOpen || !booking?.bookingId) {
+      return;
+    }
+
     console.log('[EditBookingDrawer] fetchPayments called:', {
       bookingId: booking.bookingId,
       isOpen,
       currentPaymentsCount: payments.length,
     });
-    
+
     setIsLoadingPayments(true);
     try {
       const result = await getBookingPayments(booking.bookingId);
@@ -185,7 +210,7 @@ export function EditBookingDrawer({
         paymentCount: result.data?.length || 0,
         payments: result.data?.map(p => ({ id: p.id, amount: p.amount, bookingId: booking.bookingId })) || [],
       });
-      
+
       if (result.success && result.data) {
         const paymentsData = result.data.map(p => ({
           id: p.id,
@@ -206,17 +231,40 @@ export function EditBookingDrawer({
         });
         setPayments(paymentsData);
 
-        // Fetch user names for all unique user IDs
+        // Fetch user names for all unique user IDs (payments + refunds + booking audit)
         const userIds = new Set<string>();
-        paymentsData.forEach(p => {
-          if (p.createdBy) userIds.add(p.createdBy);
-          if (p.updatedBy) userIds.add(p.updatedBy);
+        paymentsData.forEach((p) => {
+          if (p.createdBy) {
+            userIds.add(p.createdBy);
+          }
+          if (p.updatedBy) {
+            userIds.add(p.updatedBy);
+          }
         });
         // Also add booking audit user IDs
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const bookingWithMeta = booking as any;
-        if (bookingWithMeta.createdBy) userIds.add(bookingWithMeta.createdBy);
-        if (bookingWithMeta.updatedBy) userIds.add(bookingWithMeta.updatedBy);
+        if (bookingWithMeta.createdBy) {
+          userIds.add(bookingWithMeta.createdBy);
+        }
+        if (bookingWithMeta.updatedBy) {
+          userIds.add(bookingWithMeta.updatedBy);
+        }
+
+        // Fetch refund records and add their user IDs
+        const refundRecordsResult = await getBookingRefundRecords(booking.bookingId);
+        if (refundRecordsResult.success && refundRecordsResult.data) {
+          const refundsData = refundRecordsResult.data.map(r => ({
+            ...r,
+            processedAt: r.processedAt instanceof Date ? r.processedAt : new Date(r.processedAt),
+          }));
+          setRefundRecords(refundsData);
+          refundsData.forEach((r) => {
+            if (r.updatedBy) {
+              userIds.add(r.updatedBy);
+            }
+          });
+        }
 
         if (userIds.size > 0) {
           const users = await getUsersInfo(Array.from(userIds));
@@ -238,10 +286,31 @@ export function EditBookingDrawer({
     });
     // Clear payments when booking changes to prevent stale data
     setPayments([]);
+    setRefundTotals(null);
+    setRefundRecords([]);
     if (isOpen && booking?.bookingId) {
       fetchPayments();
+      // Fetch refund totals if booking has payments (refund records are fetched in fetchPayments)
+      if (booking.paidAmount > 0) {
+        getBookingRefundTotals(booking.bookingId)
+          .then((result) => {
+            if (result.success && result.data) {
+              setRefundTotals({
+                totalRefunded: result.data.totalRefunded,
+                currency: result.data.currency,
+                refundCount: result.data.refundCount,
+              });
+            }
+          })
+          .catch((error) => {
+            console.error('[EditBookingDrawer] Error fetching refund totals:', error);
+          });
+      } else {
+        setRefundTotals(null);
+        setRefundRecords([]);
+      }
     }
-  }, [booking?.bookingId, isOpen, fetchPayments]); // ✅ FIX: Depend on bookingId and isOpen directly
+  }, [booking?.bookingId, booking?.paidAmount, isOpen, fetchPayments]); // ✅ FIX: Depend on bookingId and isOpen directly
 
   // Reset payment state when modal opens/closes
   useEffect(() => {
@@ -292,19 +361,25 @@ export function EditBookingDrawer({
 
   // Determine if booking is editable
   const isEditable = useMemo(() => {
-    if (!booking) return false;
+    if (!booking) {
+      return false;
+    }
     const normalizedStatus = booking.status.toLowerCase();
     return normalizedStatus === 'upcoming';
   }, [booking]);
 
   const isCheckedIn = useMemo(() => {
-    if (!booking) return false;
+    if (!booking) {
+      return false;
+    }
     const normalizedStatus = booking.status.toLowerCase();
     return normalizedStatus === 'checked_in';
   }, [booking]);
 
   const isCompleted = useMemo(() => {
-    if (!booking) return false;
+    if (!booking) {
+      return false;
+    }
     const normalizedStatus = booking.status.toLowerCase();
     return normalizedStatus === 'completed';
   }, [booking]);
@@ -317,19 +392,19 @@ export function EditBookingDrawer({
       bookingId: booking?.bookingId,
       bookingType: booking?.bookingType,
     });
-    
+
     if (isOpen && booking) {
       // Get booking meta for additional data
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const bookingWithMeta = booking as any;
       const meta = (bookingWithMeta.meta ?? {}) as Record<string, unknown>;
-      
+
       // Extract customer data
       setCustomerName(booking.customerName || '');
       setCustomerEmail(booking.customerEmail || '');
       const bookingPhone = booking.customerPhone || '';
       setCustomerPhone(bookingPhone);
-      
+
       // Initialize phone input from E.164 value
       if (bookingPhone) {
         const parseE164Module = require('@/utils/phone');
@@ -349,7 +424,7 @@ export function EditBookingDrawer({
         phoneInput.setLocalNumber('');
       }
       setPhoneInputInitialized(true);
-      
+
       // Extract service/room data
       if (booking.bookingType === 'service') {
         setServiceName(booking.serviceName || '');
@@ -370,18 +445,18 @@ export function EditBookingDrawer({
         } else if (booking.start) {
           setCheckIn(booking.start.toISOString().split('T')[0] || '');
         }
-        
+
         // Try to get checkout date from checkOutDate first, then endsAt as fallback
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const bookingWithData = booking as any;
         let checkOutDateToUse: Date | null = null;
-        
+
         if (booking.checkOutDate) {
           checkOutDateToUse = booking.checkOutDate instanceof Date ? booking.checkOutDate : new Date(booking.checkOutDate);
         } else if (bookingWithData.endsAt) {
           checkOutDateToUse = bookingWithData.endsAt instanceof Date ? bookingWithData.endsAt : new Date(bookingWithData.endsAt);
         }
-        
+
         if (checkOutDateToUse && !Number.isNaN(checkOutDateToUse.getTime())) {
           const dateString = checkOutDateToUse.toISOString().split('T')[0] || '';
           setCheckOut(dateString);
@@ -389,17 +464,17 @@ export function EditBookingDrawer({
         setAdults(booking.adults || 1);
         setChildren(booking.children || 0);
       }
-      
+
       // Extract pricing
       setTotalPrice(booking.totalAmount || 0);
       setAmountPaid(booking.paidAmount || 0);
       setHasPriceOverride(false);
-      
+
       // Extract notes
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const notes = (booking as any).notes || '';
       setAdminNotes(notes);
-      
+
       // Extract extras
       const extras = booking.extras || [];
       if (extras.length > 0) {
@@ -413,7 +488,6 @@ export function EditBookingDrawer({
       } else {
         setSelectedExtras([]);
       }
-      
     } else if (!isOpen) {
       // Reset form
       setCustomerName('');
@@ -439,9 +513,13 @@ export function EditBookingDrawer({
   }, [booking, isOpen]);
 
   const handleAddExtra = () => {
-    if (roomExtras.length === 0) return;
+    if (roomExtras.length === 0) {
+      return;
+    }
     const firstExtra = roomExtras[0];
-    if (!firstExtra) return;
+    if (!firstExtra) {
+      return;
+    }
     setSelectedExtras(prev => [...prev, {
       extraId: String(firstExtra.id),
       name: firstExtra.name,
@@ -457,7 +535,9 @@ export function EditBookingDrawer({
 
   const handleExtraChange = (index: number, field: 'name' | 'price' | 'quantity' | 'chargeType', value: string | number) => {
     setSelectedExtras(prev => prev.map((extra, i) => {
-      if (i !== index) return extra;
+      if (i !== index) {
+        return extra;
+      }
       if (field === 'name') {
         // Find matching extra from roomExtras
         const matchingExtra = roomExtras.find(e => e.name === value);
@@ -545,13 +625,17 @@ export function EditBookingDrawer({
 
   // Get booking code from bookingReference (prioritizes top-level booking_code column, with fallback to meta.booking_code for legacy data)
   const bookingCode = useMemo(() => {
-    if (!booking) return '—';
+    if (!booking) {
+      return '—';
+    }
     return booking.bookingReference || '—';
   }, [booking]);
 
   // Get booker info from meta
   const bookerInfo = useMemo(() => {
-    if (!booking) return null;
+    if (!booking) {
+      return null;
+    }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const bookingWithMeta = booking as any;
     const meta = (bookingWithMeta.meta ?? {}) as Record<string, unknown>;
@@ -595,12 +679,45 @@ export function EditBookingDrawer({
 
         <DrawerBody className="px-6 py-5">
           <div className="space-y-6">
-            {/* Cancellation Banner */}
-            {(booking.status === 'cancelled' || booking.status === 'no-show') && (
-              <div className="rounded-lg border border-yellow-300 bg-yellow-100 p-3 text-sm font-medium text-yellow-800 dark:border-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-200">
-                This booking is cancelled. You can no longer edit booking details, but payments may still be refunded below.
-              </div>
-            )}
+            {/* Cancellation Banner - Dynamic based on refund state */}
+            {(booking.status === 'cancelled' || booking.status === 'no-show') && (() => {
+              const totalRefunded = refundTotals?.totalRefunded || 0;
+              const netPaid = booking.paidAmount - totalRefunded;
+
+              // A. Cancelled + refundable (netPaid > 0)
+              if (netPaid > 0) {
+                return (
+                  <div className="rounded-lg border border-yellow-300 bg-yellow-100 p-3 text-sm font-medium text-yellow-800 dark:border-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-200">
+                    This booking is cancelled. You can no longer edit booking details, but payments may still be refunded below.
+                  </div>
+                );
+              }
+
+              // B. Cancelled + fully refunded (netPaid = 0 AND totalPaid > 0)
+              if (netPaid === 0 && booking.paidAmount > 0) {
+                return (
+                  <div className="rounded-lg border border-yellow-300 bg-yellow-100 p-3 text-sm font-medium text-yellow-800 dark:border-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-200">
+                    This booking is cancelled and has been fully refunded. Booking details and payments can no longer be modified.
+                  </div>
+                );
+              }
+
+              // C. Cancelled + no payment (totalPaid = 0)
+              if (booking.paidAmount === 0) {
+                return (
+                  <div className="rounded-lg border border-yellow-300 bg-yellow-100 p-3 text-sm font-medium text-yellow-800 dark:border-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-200">
+                    This booking is cancelled. No payments were recorded for this booking.
+                  </div>
+                );
+              }
+
+              // Fallback
+              return (
+                <div className="rounded-lg border border-yellow-300 bg-yellow-100 p-3 text-sm font-medium text-yellow-800 dark:border-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-200">
+                  This booking is cancelled. You can no longer edit booking details, but payments may still be refunded below.
+                </div>
+              );
+            })()}
             {/* Info Banner for Checked-In/Completed */}
             {(isCheckedIn || isCompleted) && !(booking.status === 'cancelled' || booking.status === 'no-show') && (
               <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/20 dark:text-amber-200">
@@ -637,10 +754,16 @@ export function EditBookingDrawer({
                     <div className="text-sm text-foreground">
                       {typeof bookerInfo.name === 'string' ? bookerInfo.name : '—'}
                       {typeof bookerInfo.email === 'string' && bookerInfo.email && (
-                        <span className="ml-2 text-muted-foreground">• {bookerInfo.email}</span>
+                        <span className="ml-2 text-muted-foreground">
+                          •
+                          {bookerInfo.email}
+                        </span>
                       )}
                       {typeof bookerInfo.phone === 'string' && bookerInfo.phone && (
-                        <span className="ml-2 text-muted-foreground">• {bookerInfo.phone}</span>
+                        <span className="ml-2 text-muted-foreground">
+                          •
+                          {bookerInfo.phone}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -661,7 +784,9 @@ export function EditBookingDrawer({
                       if (checkInUserId) {
                         return (
                           <div className="text-xs text-muted-foreground/70">
-                            Checked in by {formatUserName(userNames[checkInUserId], checkInUserId)}
+                            Checked in by
+                            {' '}
+                            {formatUserName(userNames[checkInUserId], checkInUserId)}
                           </div>
                         );
                       }
@@ -685,7 +810,9 @@ export function EditBookingDrawer({
                       if (checkOutUserId) {
                         return (
                           <div className="text-xs text-muted-foreground/70">
-                            Checked out by {formatUserName(userNames[checkOutUserId], checkOutUserId)}
+                            Checked out by
+                            {' '}
+                            {formatUserName(userNames[checkOutUserId], checkOutUserId)}
                           </div>
                         );
                       }
@@ -697,289 +824,298 @@ export function EditBookingDrawer({
             </div>
 
             {/* Booking Details Section - Dimmed when cancelled */}
-            <div className={(booking.status === 'cancelled' || booking.status === 'no-show') ? 'opacity-50 pointer-events-none' : ''}>
+            <div className={(booking.status === 'cancelled' || booking.status === 'no-show') ? 'pointer-events-none opacity-50' : ''}>
               {/* Customer Section */}
               <div className="rounded-lg border border-border bg-muted/20 p-4">
-              <h4 className="mb-3 text-sm font-semibold text-foreground">Customer</h4>
-              <div className="space-y-3">
-                {/* Customer Details - Editable fields for existing customer */}
-                <div>
-                  <Label className="mb-1 block text-sm font-medium text-foreground">Name</Label>
-                  <Input
-                    type="text"
-                    value={customerName}
-                    onChange={e => setCustomerName(e.target.value)}
-                    disabled={!isEditable}
-                    className="w-full"
-                  />
-                </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <h4 className="mb-3 text-sm font-semibold text-foreground">Customer</h4>
+                <div className="space-y-3">
+                  {/* Customer Details - Editable fields for existing customer */}
                   <div>
-                    <Label className="mb-1 block text-sm font-medium text-foreground">Email</Label>
+                    <Label className="mb-1 block text-sm font-medium text-foreground">Name</Label>
                     <Input
-                      type="email"
-                      value={customerEmail}
-                      onChange={e => setCustomerEmail(e.target.value)}
+                      type="text"
+                      value={customerName}
+                      onChange={e => setCustomerName(e.target.value)}
                       disabled={!isEditable}
                       className="w-full"
                     />
                   </div>
-                  <div>
-                    <Label className="mb-1 block text-sm font-medium text-foreground">Phone <span className="text-rose-500">*</span></Label>
-                    {phoneInputInitialized && (
-                      <PhoneInput
-                        value={phoneInput.localNumber}
-                        onChange={(localNumber) => {
-                          phoneInput.setLocalNumber(localNumber);
-                          // Normalize to E.164 when local number changes
-                          const e164 = normalizeToE164(phoneInput.phoneCode, localNumber);
-                          setCustomerPhone(e164 || '');
-                        }}
-                        onPhoneCodeChange={(phoneCode) => {
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <Label className="mb-1 block text-sm font-medium text-foreground">Email</Label>
+                      <Input
+                        type="email"
+                        value={customerEmail}
+                        onChange={e => setCustomerEmail(e.target.value)}
+                        disabled={!isEditable}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <Label className="mb-1 block text-sm font-medium text-foreground">
+                        Phone
+                        <span className="text-rose-500">*</span>
+                      </Label>
+                      {phoneInputInitialized && (
+                        <PhoneInput
+                          value={phoneInput.localNumber}
+                          onChange={(localNumber) => {
+                            phoneInput.setLocalNumber(localNumber);
+                            // Normalize to E.164 when local number changes
+                            const e164 = normalizeToE164(phoneInput.phoneCode, localNumber);
+                            setCustomerPhone(e164 || '');
+                          }}
+                          onPhoneCodeChange={(phoneCode) => {
                           // Find country with matching phone code and update
-                          const matchedCountry = PHONE_COUNTRIES.find((c) => c.phoneCode === phoneCode);
-                          if (matchedCountry) {
-                            phoneInput.setCountryCode(matchedCountry.code);
-                          }
-                          // Normalize to E.164
-                          const e164 = normalizeToE164(phoneCode, phoneInput.localNumber);
-                          setCustomerPhone(e164 || '');
-                        }}
-                        defaultCountryCode={phoneInput.countryCode}
-                        required={true}
-                        disabled={!isEditable}
-                        placeholder="8123456789"
-                        error={undefined}
-                        aria-label="Customer phone number"
-                      />
-                    )}
+                            const matchedCountry = PHONE_COUNTRIES.find(c => c.phoneCode === phoneCode);
+                            if (matchedCountry) {
+                              phoneInput.setCountryCode(matchedCountry.code);
+                            }
+                            // Normalize to E.164
+                            const e164 = normalizeToE164(phoneCode, phoneInput.localNumber);
+                            setCustomerPhone(e164 || '');
+                          }}
+                          defaultCountryCode={phoneInput.countryCode}
+                          required={true}
+                          disabled={!isEditable}
+                          placeholder="8123456789"
+                          error={undefined}
+                          aria-label="Customer phone number"
+                        />
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
 
-            {/* Service/Room Section */}
-            {booking.bookingType === 'service' ? (
-              <div className="rounded-lg border border-border bg-muted/20 p-4">
-                <h4 className="mb-3 text-sm font-semibold text-foreground">Service Details</h4>
-                <div className="space-y-3">
-                  <div>
-                    <Label className="mb-1 block text-sm font-medium text-foreground">Service</Label>
-                    <select
-                      value={serviceName}
-                      onChange={e => setServiceName(e.target.value)}
-                      disabled={!isEditable}
-                      className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-                    >
-                      <option value="">Select service</option>
-                      {serviceOptions.map(option => (
-                        <option key={option} value={option}>{option}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <Label className="mb-1 block text-sm font-medium text-foreground">Staff</Label>
-                    <select
-                      value={staffName}
-                      onChange={e => setStaffName(e.target.value)}
-                      disabled={!isEditable}
-                      className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-                    >
-                      <option value="">Select staff</option>
-                      {staffOptions.map(option => (
-                        <option key={option} value={option}>{option}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <Label className="mb-1 block text-sm font-medium text-foreground">Time</Label>
-                    <Input
-                      type="time"
-                      value={time}
-                      onChange={e => setTime(e.target.value)}
-                      disabled={!isEditable}
-                      className="w-full"
-                    />
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-lg border border-border bg-muted/20 p-4">
-                <h4 className="mb-3 text-sm font-semibold text-foreground">Room Details</h4>
-                <div className="space-y-3">
-                  <div>
-                    <Label className="mb-1 block text-sm font-medium text-foreground">Room Type</Label>
-                    <select
-                      value={roomType}
-                      onChange={e => setRoomType(e.target.value)}
-                      disabled={!isEditable}
-                      className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-                    >
-                      <option value="">Select room</option>
-                      {roomOptions.map(option => (
-                        <option key={option} value={option}>{option}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <Label className="mb-1 block text-sm font-medium text-foreground">Check-in Date</Label>
-                      <DateInput
-                        value={checkIn}
-                        onChange={e => setCheckIn(e.target.value)}
-                        disabled={!isEditable}
-                        className="w-full"
-                      />
-                    </div>
-                    <div>
-                      <Label className="mb-1 block text-sm font-medium text-foreground">Check-out Date</Label>
-                      <DateInput
-                        value={checkOut}
-                        onChange={e => setCheckOut(e.target.value)}
-                        disabled={!isEditable}
-                        min={checkIn || undefined}
-                        className="w-full"
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <Label className="mb-1 block text-sm font-medium text-foreground">Adults</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        value={adults}
-                        onChange={e => setAdults(Math.max(1, Number(e.target.value) || 1))}
-                        disabled={!isEditable}
-                        className="w-full"
-                      />
-                    </div>
-                    <div>
-                      <Label className="mb-1 block text-sm font-medium text-foreground">Children</Label>
-                      <Input
-                        type="number"
-                        min={0}
-                        value={children}
-                        onChange={e => setChildren(Math.max(0, Number(e.target.value) || 0))}
-                        disabled={!isEditable}
-                        className="w-full"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Extras Section */}
-            {isHospitality && booking.bookingType === 'room' && (
-              <div className="rounded-lg border border-border bg-muted/20 p-4">
-                <div className="mb-3 flex items-center justify-between">
-                  <h4 className="text-sm font-semibold text-foreground">Extras</h4>
-                  {isEditable && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={handleAddExtra}
-                      disabled={roomExtras.length === 0}
-                    >
-                      + Add Extra
-                    </Button>
-                  )}
-                </div>
-                {selectedExtras.length > 0 ? (
-                  <div className="space-y-2">
-                    {selectedExtras.map((extra, index) => (
-                      <div key={index} className="flex items-center gap-2 rounded-md border border-border bg-background p-2">
-                        <div className="flex-1 grid grid-cols-12 gap-2">
+              {/* Service/Room Section */}
+              {booking.bookingType === 'service'
+                ? (
+                    <div className="rounded-lg border border-border bg-muted/20 p-4">
+                      <h4 className="mb-3 text-sm font-semibold text-foreground">Service Details</h4>
+                      <div className="space-y-3">
+                        <div>
+                          <Label className="mb-1 block text-sm font-medium text-foreground">Service</Label>
                           <select
-                            value={extra.name}
-                            onChange={e => handleExtraChange(index, 'name', e.target.value)}
+                            value={serviceName}
+                            onChange={e => setServiceName(e.target.value)}
                             disabled={!isEditable}
-                            className="col-span-5 h-8 rounded-md border border-input bg-background px-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/40"
+                            className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                           >
-                            <option value="">Select extra</option>
-                            {roomExtras.map(opt => (
-                              <option key={opt.id} value={opt.name}>{opt.name}</option>
+                            <option value="">Select service</option>
+                            {serviceOptions.map(option => (
+                              <option key={option} value={option}>{option}</option>
                             ))}
                           </select>
-                          <Input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={extra.price}
-                            onChange={e => handleExtraChange(index, 'price', Number(e.target.value))}
-                            disabled={!isEditable}
-                            placeholder="Price"
-                            className="col-span-3 h-8 text-xs"
-                          />
-                          <Input
-                            type="number"
-                            min="1"
-                            value={extra.quantity}
-                            onChange={e => handleExtraChange(index, 'quantity', Number(e.target.value))}
-                            disabled={!isEditable}
-                            placeholder="Qty"
-                            className="col-span-2 h-8 text-xs"
-                          />
-                          <span className="col-span-2 flex items-center text-xs text-muted-foreground">
-                            {formatCurrency(extra.price * extra.quantity)}
-                          </span>
                         </div>
-                        {isEditable && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleRemoveExtra(index)}
-                            className="h-8 w-8 p-0 text-red-600 hover:text-red-700"
+                        <div>
+                          <Label className="mb-1 block text-sm font-medium text-foreground">Staff</Label>
+                          <select
+                            value={staffName}
+                            onChange={e => setStaffName(e.target.value)}
+                            disabled={!isEditable}
+                            className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                           >
-                            ×
-                          </Button>
-                        )}
+                            <option value="">Select staff</option>
+                            {staffOptions.map(option => (
+                              <option key={option} value={option}>{option}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <Label className="mb-1 block text-sm font-medium text-foreground">Time</Label>
+                          <Input
+                            type="time"
+                            value={time}
+                            onChange={e => setTime(e.target.value)}
+                            disabled={!isEditable}
+                            className="w-full"
+                          />
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-sm text-muted-foreground">No extras added</p>
-                )}
-              </div>
-            )}
+                    </div>
+                  )
+                : (
+                    <div className="rounded-lg border border-border bg-muted/20 p-4">
+                      <h4 className="mb-3 text-sm font-semibold text-foreground">Room Details</h4>
+                      <div className="space-y-3">
+                        <div>
+                          <Label className="mb-1 block text-sm font-medium text-foreground">Room Type</Label>
+                          <select
+                            value={roomType}
+                            onChange={e => setRoomType(e.target.value)}
+                            disabled={!isEditable}
+                            className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                          >
+                            <option value="">Select room</option>
+                            {roomOptions.map(option => (
+                              <option key={option} value={option}>{option}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <Label className="mb-1 block text-sm font-medium text-foreground">Check-in Date</Label>
+                            <DateInput
+                              value={checkIn}
+                              onChange={e => setCheckIn(e.target.value)}
+                              disabled={!isEditable}
+                              className="w-full"
+                            />
+                          </div>
+                          <div>
+                            <Label className="mb-1 block text-sm font-medium text-foreground">Check-out Date</Label>
+                            <DateInput
+                              value={checkOut}
+                              onChange={e => setCheckOut(e.target.value)}
+                              disabled={!isEditable}
+                              min={checkIn || undefined}
+                              className="w-full"
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <Label className="mb-1 block text-sm font-medium text-foreground">Adults</Label>
+                            <Input
+                              type="number"
+                              min={1}
+                              value={adults}
+                              onChange={e => setAdults(Math.max(1, Number(e.target.value) || 1))}
+                              disabled={!isEditable}
+                              className="w-full"
+                            />
+                          </div>
+                          <div>
+                            <Label className="mb-1 block text-sm font-medium text-foreground">Children</Label>
+                            <Input
+                              type="number"
+                              min={0}
+                              value={children}
+                              onChange={e => setChildren(Math.max(0, Number(e.target.value) || 0))}
+                              disabled={!isEditable}
+                              className="w-full"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
-            {/* Pricing Section */}
-            <div className="rounded-lg border border-border bg-muted/20 p-4">
-              <h4 className="mb-3 text-sm font-semibold text-foreground">Pricing</h4>
-              <div className="space-y-3">
-                <div>
-                  <div className="mb-1 flex items-center justify-between">
-                    <Label className="text-sm font-medium text-foreground">Total Price</Label>
+              {/* Extras Section */}
+              {isHospitality && booking.bookingType === 'room' && (
+                <div className="rounded-lg border border-border bg-muted/20 p-4">
+                  <div className="mb-3 flex items-center justify-between">
+                    <h4 className="text-sm font-semibold text-foreground">Extras</h4>
                     {isEditable && (
-                      <label className="flex items-center gap-2 text-xs">
-                        <input
-                          type="checkbox"
-                          checked={hasPriceOverride}
-                          onChange={e => setHasPriceOverride(e.target.checked)}
-                          className="size-3"
-                        />
-                        <span className="text-muted-foreground">Override</span>
-                      </label>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleAddExtra}
+                        disabled={roomExtras.length === 0}
+                      >
+                        + Add Extra
+                      </Button>
                     )}
                   </div>
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={totalPrice}
-                    onChange={e => setTotalPrice(Math.max(0, Number(e.target.value) || 0))}
-                    disabled={!isEditable || !hasPriceOverride}
-                    className="w-full"
-                  />
+                  {selectedExtras.length > 0
+                    ? (
+                        <div className="space-y-2">
+                          {selectedExtras.map((extra, index) => (
+                            <div key={index} className="flex items-center gap-2 rounded-md border border-border bg-background p-2">
+                              <div className="grid flex-1 grid-cols-12 gap-2">
+                                <select
+                                  value={extra.name}
+                                  onChange={e => handleExtraChange(index, 'name', e.target.value)}
+                                  disabled={!isEditable}
+                                  className="col-span-5 h-8 rounded-md border border-input bg-background px-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/40"
+                                >
+                                  <option value="">Select extra</option>
+                                  {roomExtras.map(opt => (
+                                    <option key={opt.id} value={opt.name}>{opt.name}</option>
+                                  ))}
+                                </select>
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={extra.price}
+                                  onChange={e => handleExtraChange(index, 'price', Number(e.target.value))}
+                                  disabled={!isEditable}
+                                  placeholder="Price"
+                                  className="col-span-3 h-8 text-xs"
+                                />
+                                <Input
+                                  type="number"
+                                  min="1"
+                                  value={extra.quantity}
+                                  onChange={e => handleExtraChange(index, 'quantity', Number(e.target.value))}
+                                  disabled={!isEditable}
+                                  placeholder="Qty"
+                                  className="col-span-2 h-8 text-xs"
+                                />
+                                <span className="col-span-2 flex items-center text-xs text-muted-foreground">
+                                  {formatCurrency(extra.price * extra.quantity)}
+                                </span>
+                              </div>
+                              {isEditable && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => handleRemoveExtra(index)}
+                                  className="size-8 p-0 text-red-600 hover:text-red-700"
+                                >
+                                  ×
+                                </Button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    : (
+                        <p className="text-sm text-muted-foreground">No extras added</p>
+                      )}
                 </div>
-                <div className="rounded-md bg-amber-50/50 p-2 text-xs text-amber-800 dark:bg-amber-950/20 dark:text-amber-200">
-                  <strong>Note:</strong> Payment amounts cannot be edited directly. Use the Payments section below to record or reverse payments.
+              )}
+
+              {/* Pricing Section */}
+              <div className="rounded-lg border border-border bg-muted/20 p-4">
+                <h4 className="mb-3 text-sm font-semibold text-foreground">Pricing</h4>
+                <div className="space-y-3">
+                  <div>
+                    <div className="mb-1 flex items-center justify-between">
+                      <Label className="text-sm font-medium text-foreground">Total Price</Label>
+                      {isEditable && (
+                        <label className="flex items-center gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={hasPriceOverride}
+                            onChange={e => setHasPriceOverride(e.target.checked)}
+                            className="size-3"
+                          />
+                          <span className="text-muted-foreground">Override</span>
+                        </label>
+                      )}
+                    </div>
+                    <Input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={totalPrice}
+                      onChange={e => setTotalPrice(Math.max(0, Number(e.target.value) || 0))}
+                      disabled={!isEditable || !hasPriceOverride}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="rounded-md bg-amber-50/50 p-2 text-xs text-amber-800 dark:bg-amber-950/20 dark:text-amber-200">
+                    <strong>Note:</strong>
+                    {' '}
+                    Payment amounts cannot be edited directly. Use the Payments section below to record or reverse payments.
+                  </div>
                 </div>
               </div>
-            </div>
             </div>
             {/* End of dimmed booking details section */}
 
@@ -990,20 +1126,28 @@ export function EditBookingDrawer({
                 <div className="flex gap-2">
                   {booking.status === 'cancelled' || booking.status === 'no-show' ? (
                     <>
-                      {booking.paidAmount > 0 && onIssueRefund && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => {
-                            if (onIssueRefund) {
-                              onIssueRefund(booking);
-                            }
-                          }}
-                        >
-                          Issue Refund
-                        </Button>
-                      )}
+                      {(() => {
+                        const totalRefunded = refundTotals?.totalRefunded || 0;
+                        const netPaid = booking.paidAmount - totalRefunded;
+                        // Only show Issue Refund button if netPaid > 0
+                        if (netPaid > 0 && onIssueRefund) {
+                          return (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => {
+                                if (onIssueRefund) {
+                                  onIssueRefund(booking);
+                                }
+                              }}
+                            >
+                              Issue Refund
+                            </Button>
+                          );
+                        }
+                        return null;
+                      })()}
                     </>
                   ) : (
                     <Button
@@ -1019,30 +1163,33 @@ export function EditBookingDrawer({
               </div>
               {(booking.status === 'cancelled' || booking.status === 'no-show') && (
                 <div className="mb-3 rounded-md bg-blue-50/50 p-2 text-xs text-blue-800 dark:bg-blue-950/20 dark:text-blue-200">
-                  <strong>Note:</strong> Booking is cancelled, but payments may still be refunded.
+                  <strong>Note:</strong>
+                  {' '}
+                  Booking is cancelled, but payments may still be refunded.
                 </div>
               )}
 
               {isLoadingPayments ? (
                 <div className="py-4 text-center text-sm text-muted-foreground">Loading payments...</div>
-              ) : payments.length === 0 ? (
+              ) : payments.length === 0 && refundRecords.length === 0 ? (
                 <div className="py-4 text-center text-sm text-muted-foreground">No payments recorded</div>
               ) : (
                 <div className="space-y-2">
+                  {/* Payment entries */}
                   {payments.map((payment) => {
                     // A payment is a reversal if:
                     // 1. Amount is negative
                     // 2. Payment method is 'reversal'
                     // 3. reversedPaymentId is set (this payment reversed another payment)
-                    const isReversal = payment.amount < 0 
-                      || payment.paymentMethod === 'reversal' 
+                    const isReversal = payment.amount < 0
+                      || payment.paymentMethod === 'reversal'
                       || payment.reversedPaymentId !== null;
-                    
+
                     // Check if this payment has already been reversed
                     // (i.e., there's another payment that reversed this one)
                     // A payment has been reversed if another payment has reversedPaymentId pointing to this payment's ID
                     const hasBeenReversed = payments.some(p => p.reversedPaymentId === payment.id);
-                    
+
                     // Debug logging - check if payment belongs to this booking
                     console.log('[EditBookingDrawer] Payment analysis:', {
                       bookingId: booking.bookingId,
@@ -1055,16 +1202,18 @@ export function EditBookingDrawer({
                       bookingStatus: booking.status,
                       allPayments: payments.map(p => ({ id: p.id, amount: p.amount, bookingId: booking.bookingId })),
                     });
-                    
+
                     // Only show reverse button if:
                     // 1. Payment is not already a reversal
                     // 2. Payment amount is positive (payment has been made)
                     // 3. This payment hasn't been reversed by another payment
-                    // Note: Cancelled bookings can still have payments reversed/refunded
-                    const canReverse = !isReversal 
-                      && payment.amount > 0 
-                      && !hasBeenReversed;
-                    
+                    // 4. Booking is not cancelled or no-show (use refund instead)
+                    const isCancelledOrNoShow = booking.status === 'cancelled' || booking.status === 'no-show';
+                    const canReverse = !isReversal
+                      && payment.amount > 0
+                      && !hasBeenReversed
+                      && !isCancelledOrNoShow;
+
                     return (
                       <div
                         key={payment.id}
@@ -1073,10 +1222,13 @@ export function EditBookingDrawer({
                         <div className="flex-1 space-y-1">
                           <div className="flex items-center justify-between">
                             <span className={`text-sm font-medium ${isReversal ? 'text-red-600 dark:text-red-400' : 'text-foreground'}`}>
-                              {isReversal ? '-' : ''}{formatCurrency(Math.abs(payment.amount))}
+                              {isReversal ? '-' : ''}
+                              {formatCurrency(Math.abs(payment.amount))}
                             </span>
                             <span className="text-xs text-muted-foreground">
-                              {payment.paymentDate.toLocaleDateString()} {payment.paymentDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              {payment.paymentDate.toLocaleDateString()}
+                              {' '}
+                              {payment.paymentDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                             </span>
                           </div>
                           <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1106,7 +1258,15 @@ export function EditBookingDrawer({
                           {/* Audit trail: who recorded this payment */}
                           {payment.createdBy && (
                             <div className="text-xs text-muted-foreground/70">
-                              {isReversal ? 'Reversed' : 'Recorded'} by {formatUserName(userNames[payment.createdBy], payment.createdBy)} on {payment.createdAt.toLocaleDateString()} {payment.createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              {isReversal ? 'Reversed' : 'Recorded'}
+                              {' '}
+                              by
+                              {formatUserName(userNames[payment.createdBy], payment.createdBy)}
+                              {' '}
+                              on
+                              {payment.createdAt.toLocaleDateString()}
+                              {' '}
+                              {payment.createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                             </div>
                           )}
                         </div>
@@ -1119,7 +1279,7 @@ export function EditBookingDrawer({
                               setSelectedPaymentForReversal(payment);
                               setIsReverseModalOpen(true);
                             }}
-                            className="ml-2 h-8 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20"
+                            className="ml-2 h-8 text-xs text-red-600 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-900/20"
                           >
                             Reverse
                           </Button>
@@ -1127,26 +1287,108 @@ export function EditBookingDrawer({
                       </div>
                     );
                   })}
+
+                  {/* Refund entries (as negative ledger entries) */}
+                  {refundRecords.map(refund => (
+                    <div
+                      key={`refund-${refund.id}`}
+                      className="flex items-center justify-between rounded-md border border-border bg-background p-3"
+                    >
+                      <div className="flex-1 space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-medium text-red-600 dark:text-red-400">
+                            -
+                            {formatCurrency(refund.amount)}
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            {refund.processedAt.toLocaleDateString()}
+                            {' '}
+                            {refund.processedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                          <span className="capitalize">Refund</span>
+                          {refund.refundMethod && refund.refundMethod !== 'manual' && (
+                            <>
+                              <span>•</span>
+                              <span className="text-xs">{refund.refundMethod.replace(/_/g, ' ')}</span>
+                            </>
+                          )}
+                        </div>
+                        {/* Audit trail: who processed this refund */}
+                        {refund.updatedBy && (
+                          <div className="text-xs text-muted-foreground/70">
+                            Refunded by
+                            {' '}
+                            {formatUserName(userNames[refund.updatedBy], refund.updatedBy)}
+                            {' '}
+                            on
+                            {' '}
+                            {refund.processedAt.toLocaleDateString()}
+                            {' '}
+                            {refund.processedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
 
               <div className="mt-4 space-y-2 border-t border-border pt-3 text-sm">
                 <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Total Paid:</span>
+                  <span className="text-muted-foreground">Paid:</span>
                   <span className="font-medium text-foreground">{formatCurrency(amountPaid)}</span>
                 </div>
+                {refundTotals && refundTotals.totalRefunded > 0 && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Refunded:</span>
+                    <span className="font-medium text-red-600 dark:text-red-400">{formatCurrency(refundTotals.totalRefunded)}</span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Balance Due:</span>
-                  {balanceDue > 0 ? (
-                    <span className="font-semibold text-amber-600 dark:text-amber-500">
-                      {formatCurrency(balanceDue)}
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
-                      ✓ Fully Paid
-                    </span>
-                  )}
+                  <span className="text-muted-foreground">Net Paid:</span>
+                  {(() => {
+                    const totalRefunded = refundTotals?.totalRefunded || 0;
+                    const netPaid = amountPaid - totalRefunded;
+                    if (netPaid <= 0 && amountPaid > 0) {
+                      return (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
+                          ✓ Fully refunded
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className={`font-medium ${netPaid > 0 ? 'text-foreground' : 'text-muted-foreground'}`}>
+                        {formatCurrency(netPaid)}
+                      </span>
+                    );
+                  })()}
                 </div>
+                {(() => {
+                  const totalRefunded = refundTotals?.totalRefunded || 0;
+                  const netPaid = amountPaid - totalRefunded;
+                  // Only show balance due if netPaid > 0
+                  if (netPaid > 0) {
+                    return (
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">Balance Due:</span>
+                        {balanceDue > 0
+                          ? (
+                              <span className="font-semibold text-amber-600 dark:text-amber-500">
+                                {formatCurrency(balanceDue)}
+                              </span>
+                            )
+                          : (
+                              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
+                                ✓ Fully Paid
+                              </span>
+                            )}
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
               </div>
             </div>
 
@@ -1169,21 +1411,25 @@ export function EditBookingDrawer({
               const updatedBy = bookingWithMeta.updatedBy;
               const createdAt = bookingWithMeta.createdAt;
               const updatedAt = bookingWithMeta.updatedAt;
-              
+
               if (createdBy || updatedBy) {
                 return (
                   <div className="mt-4 border-t border-border pt-3">
                     <div className="text-xs text-muted-foreground/60">
                       {createdBy && (
                         <span>
-                          Created by {formatUserName(userNames[createdBy], createdBy)}
+                          Created by
+                          {' '}
+                          {formatUserName(userNames[createdBy], createdBy)}
                           {createdAt && ` on ${new Date(createdAt).toLocaleDateString()}`}
                         </span>
                       )}
                       {createdBy && updatedBy && <span> • </span>}
                       {updatedBy && (
                         <span>
-                          Last updated by {formatUserName(userNames[updatedBy], updatedBy)}
+                          Last updated by
+                          {' '}
+                          {formatUserName(userNames[updatedBy], updatedBy)}
                           {updatedAt && ` on ${new Date(updatedAt).toLocaleDateString()}`}
                         </span>
                       )}
@@ -1237,121 +1483,124 @@ export function EditBookingDrawer({
               Cancel
             </Button>
           </DrawerClose>
-          {(booking.status === 'cancelled' || booking.status === 'no-show') ? (
-            <button
-              disabled
-              className="w-full rounded-md bg-gray-200 px-4 py-2 text-sm font-medium text-gray-500 cursor-not-allowed"
-            >
-              Save Changes (Disabled — Booking Cancelled)
-            </button>
-          ) : (
-            <Button
-              onClick={handleSubmit}
-              disabled={isSaving || !customerName.trim() || isCompleted || (isCheckedIn && !isEditable)}
-            >
-              {isSaving ? 'Saving…' : 'Save Changes'}
-            </Button>
-          )}
-          </DrawerFooter>
-        </DrawerContent>
+          {(booking.status === 'cancelled' || booking.status === 'no-show')
+            ? (
+                <button
+                  disabled
+                  className="w-full cursor-not-allowed rounded-md bg-gray-200 px-4 py-2 text-sm font-medium text-gray-500"
+                >
+                  Save Changes (Disabled — Booking Cancelled)
+                </button>
+              )
+            : (
+                <Button
+                  onClick={handleSubmit}
+                  disabled={isSaving || !customerName.trim() || isCompleted || (isCheckedIn && !isEditable)}
+                >
+                  {isSaving ? 'Saving…' : 'Save Changes'}
+                </Button>
+              )}
+        </DrawerFooter>
+      </DrawerContent>
 
-        {/* Record Payment Modal */}
-        {booking && (
-          <RecordPaymentModal
-            isOpen={isPaymentModalOpen}
-            onClose={() => {
-              setIsPaymentModalOpen(false);
-              setIsRecordingPayment(false); // Force reset on close
-            }}
-            onRecord={async (payload) => {
-              if (!booking || !onRecordPayment) {
-                console.error('[EditBookingDrawer] Missing booking or onRecordPayment:', { hasBooking: !!booking, hasOnRecordPayment: !!onRecordPayment });
-                alert('Cannot record payment: Missing booking information.');
-                return;
-              }
-              
-              setIsRecordingPayment(true);
-              
-              // Safety timeout to prevent UI from getting stuck
-              const timeoutId = setTimeout(() => {
-                console.warn('[EditBookingDrawer] Payment recording timeout - resetting state');
-                setIsRecordingPayment(false);
-              }, 30000); // 30 second timeout
-              
-              try {
-                console.log('[EditBookingDrawer] Recording payment:', { bookingId: booking.bookingId, payload });
-                const result = await onRecordPayment(payload);
-                console.log('[EditBookingDrawer] Payment result:', result);
-                
-                clearTimeout(timeoutId);
-                
-                if (result.success) {
-                  setIsPaymentModalOpen(false);
-                  // Refresh payments list
-                  await fetchPayments();
-                  if (onPaymentRecorded) {
-                    await onPaymentRecorded();
-                  }
-                } else {
-                  const errorMessage = result.error || 'Failed to record payment';
-                  console.error('[EditBookingDrawer] Payment failed:', errorMessage);
-                  alert(errorMessage);
+      {/* Record Payment Modal */}
+      {booking && (
+        <RecordPaymentModal
+          isOpen={isPaymentModalOpen}
+          onClose={() => {
+            setIsPaymentModalOpen(false);
+            setIsRecordingPayment(false); // Force reset on close
+          }}
+          onRecord={async (payload) => {
+            if (!booking || !onRecordPayment) {
+              console.error('[EditBookingDrawer] Missing booking or onRecordPayment:', { hasBooking: !!booking, hasOnRecordPayment: !!onRecordPayment });
+              alert('Cannot record payment: Missing booking information.');
+              return;
+            }
+
+            setIsRecordingPayment(true);
+
+            // Safety timeout to prevent UI from getting stuck
+            const timeoutId = setTimeout(() => {
+              console.warn('[EditBookingDrawer] Payment recording timeout - resetting state');
+              setIsRecordingPayment(false);
+            }, 30000); // 30 second timeout
+
+            try {
+              console.log('[EditBookingDrawer] Recording payment:', { bookingId: booking.bookingId, payload });
+              const result = await onRecordPayment(payload);
+              console.log('[EditBookingDrawer] Payment result:', result);
+
+              clearTimeout(timeoutId);
+
+              if (result.success) {
+                setIsPaymentModalOpen(false);
+                // Refresh payments list
+                await fetchPayments();
+                if (onPaymentRecorded) {
+                  await onPaymentRecorded();
                 }
-              } catch (error) {
-                clearTimeout(timeoutId);
-                console.error('[EditBookingDrawer] Exception during payment recording:', error);
-                alert(`An error occurred while recording payment: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`);
-              } finally {
-                setIsRecordingPayment(false);
+              } else {
+                const errorMessage = result.error || 'Failed to record payment';
+                console.error('[EditBookingDrawer] Payment failed:', errorMessage);
+                alert(errorMessage);
               }
-            }}
-            balanceDue={balanceDue}
-            totalAmount={totalPrice}
-            paidAmount={amountPaid}
-            isProcessing={!!isRecordingPayment}
-          />
-        )}
+            } catch (error) {
+              clearTimeout(timeoutId);
+              console.error('[EditBookingDrawer] Exception during payment recording:', error);
+              alert(`An error occurred while recording payment: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`);
+            } finally {
+              setIsRecordingPayment(false);
+            }
+          }}
+          balanceDue={balanceDue}
+          totalAmount={totalPrice}
+          paidAmount={amountPaid}
+          isProcessing={!!isRecordingPayment}
+        />
+      )}
 
-        {/* Reverse Payment Modal */}
-        {booking && selectedPaymentForReversal && (
-          <ReversePaymentModal
-            isOpen={isReverseModalOpen}
-            onClose={() => {
-              setIsReverseModalOpen(false);
-              setSelectedPaymentForReversal(null);
-            }}
-            onConfirm={async () => {
-              if (!booking || !selectedPaymentForReversal) return;
-              
-              setIsReversingPayment(true);
-              try {
-                const result = await reversePayment(booking.bookingId, selectedPaymentForReversal.id);
-                if (result.success) {
-                  // Refresh payments list
-                  await fetchPayments();
-                  // Update local state with new totals
-                  if (result.data) {
-                    setAmountPaid(result.data.paidAmount);
-                  }
-                  setIsReverseModalOpen(false);
-                  setSelectedPaymentForReversal(null);
-                  if (onPaymentRecorded) {
-                    await onPaymentRecorded();
-                  }
-                } else {
-                  throw new Error(result.error || 'Failed to reverse payment');
+      {/* Reverse Payment Modal */}
+      {booking && selectedPaymentForReversal && (
+        <ReversePaymentModal
+          isOpen={isReverseModalOpen}
+          onClose={() => {
+            setIsReverseModalOpen(false);
+            setSelectedPaymentForReversal(null);
+          }}
+          onConfirm={async () => {
+            if (!booking || !selectedPaymentForReversal) {
+              return;
+            }
+
+            setIsReversingPayment(true);
+            try {
+              const result = await reversePayment(booking.bookingId, selectedPaymentForReversal.id);
+              if (result.success) {
+                // Refresh payments list
+                await fetchPayments();
+                // Update local state with new totals
+                if (result.data) {
+                  setAmountPaid(result.data.paidAmount);
                 }
-              } catch (error) {
-                throw error;
-              } finally {
-                setIsReversingPayment(false);
+                setIsReverseModalOpen(false);
+                setSelectedPaymentForReversal(null);
+                if (onPaymentRecorded) {
+                  await onPaymentRecorded();
+                }
+              } else {
+                throw new Error(result.error || 'Failed to reverse payment');
               }
-            }}
-            payment={selectedPaymentForReversal}
-            isProcessing={isReversingPayment}
-          />
-        )}
-      </Drawer>
-    );
-  }
-
+            } catch (error) {
+              throw error;
+            } finally {
+              setIsReversingPayment(false);
+            }
+          }}
+          payment={selectedPaymentForReversal}
+          isProcessing={isReversingPayment}
+        />
+      )}
+    </Drawer>
+  );
+}

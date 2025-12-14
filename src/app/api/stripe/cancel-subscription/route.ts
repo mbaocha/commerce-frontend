@@ -53,17 +53,30 @@ export async function POST(request: NextRequest) {
           cancelledIds.push(cancelled.id);
           // Record cancellation reason
           try {
-            await db
-              .insert(subscriptionCancellationsSchema)
-              .values({
-                organizationId: org.id,
-                stripeSubscriptionId: cancelled.id,
-                reason: (reason as any) ?? null,
-                comment: comment ?? null,
-              })
-              .onDuplicateKeyUpdate({
-                set: { reason: (reason as any) ?? null, comment: comment ?? null },
-              });
+            // Check if cancellation record already exists
+            const existing = await db
+              .select()
+              .from(subscriptionCancellationsSchema)
+              .where(eq(subscriptionCancellationsSchema.stripeSubscriptionId, cancelled.id))
+              .limit(1);
+            
+            if (existing.length > 0) {
+              // Update existing record
+              await db
+                .update(subscriptionCancellationsSchema)
+                .set({ reason: (reason as any) ?? null, comment: comment ?? null })
+                .where(eq(subscriptionCancellationsSchema.stripeSubscriptionId, cancelled.id));
+            } else {
+              // Insert new record
+              await db
+                .insert(subscriptionCancellationsSchema)
+                .values({
+                  organizationId: org.id,
+                  stripeSubscriptionId: cancelled.id,
+                  reason: (reason as any) ?? null,
+                  comment: comment ?? null,
+                });
+            }
           } catch (e) {
             console.error('Failed to record cancellation reason:', e);
           }

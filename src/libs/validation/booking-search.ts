@@ -24,7 +24,7 @@ export const bookingSearchSchema = z.object({
   // Special filters
   upcoming_only: z.coerce.boolean().optional(),
   has_balance_due: z.coerce.boolean().optional(), // Only bookings with balance_due > 0
+});
 // Note: All filters are optional - can search all bookings for organization if no filters provided
 
 export type BookingSearchInput = z.infer<typeof bookingSearchSchema>;
-

@@ -87,8 +87,8 @@ export async function POST(request: Request, context: RouteContext) {
     const result = await cancelBookingByCode(organization.id, bookingCode, {
       organizationId: organization.id,
       cancellationType: parsed.data.cancellation_type,
-      reason: parsed.data.reason || null,
-      notes: parsed.data.notes || null,
+      reason: parsed.data.reason || undefined,
+      notes: parsed.data.notes || undefined,
     });
 
     return ok({
