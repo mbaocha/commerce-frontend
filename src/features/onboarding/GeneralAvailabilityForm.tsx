@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
+import { getGlobalConfig } from '@/config/globalConfig';
 
 type Mode = 'onboarding' | 'settings';
 
@@ -30,8 +31,9 @@ export type HolidayRow = {
 };
 
 export type StaffMember = {
+  id?: number; // Staff ID for existing staff members
   name: string;
-  role: string;
+  serviceIds: number[]; // Array of service IDs this staff member can perform
   workStart: string;
   workEnd: string;
   breakStart: string;
@@ -119,8 +121,9 @@ const normalizeStaff = (staff: any[] | null): StaffMember[] => {
     return [];
   }
   return staff.map((s: any) => ({
+    id: s.id,
     name: s.name,
-    role: s.role,
+    serviceIds: s.serviceIds || [],
     workStart: s.workStart || '',
     workEnd: s.workEnd || '',
     breakStart: s.breakStart || '',
@@ -319,15 +322,18 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
 
   const [showStaffModal, setShowStaffModal] = useState(false);
   const [editingStaffIndex, setEditingStaffIndex] = useState<number | null>(null);
+  const [isSavingStaff, setIsSavingStaff] = useState(false);
   const [staffForm, setStaffForm] = useState<StaffMember>({
     name: '',
-    role: '',
+    serviceIds: [],
     workStart: '',
     workEnd: '',
     breakStart: '',
     breakEnd: '',
     available: true,
   });
+  const [availableServices, setAvailableServices] = useState<Array<{ id: number; name: string; canonicalKey?: string }>>([]);
+  const [businessCategoryId, setBusinessCategoryId] = useState<string | null>(null);
 
   const title = useMemo(
     () => (mode === 'onboarding' ? 'Step 3: Configure Availability & Booking Rules' : 'Availability & Booking Rules'),
@@ -512,34 +518,120 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
     setStaffForm(prev => ({ ...prev, [k]: v }));
   };
 
-  const openStaffModal = () => {
-    setStaffForm({ name: '', role: '', workStart: '', workEnd: '', breakStart: '', breakEnd: '', available: true });
+  // Helper to resolve family display name from canonical key
+  const resolveFamilyLabel = (canonicalKey?: string | null): string => {
+    if (!canonicalKey || !businessCategoryId) {
+      return 'Unmapped (legacy)';
+    }
+    const config = getGlobalConfig();
+    const family = (config as any)?.business_categories?.[businessCategoryId]?.families?.[canonicalKey];
+    return family?.display_name ?? canonicalKey;
+  };
+
+  const openStaffModal = async () => {
+    // Load services and organization when opening modal
+    try {
+      const [servicesMod, orgMod] = await Promise.all([
+        import('@/app/actions/services'),
+        import('@/app/actions/organization'),
+      ]);
+      const [servicesRes, orgRes] = await Promise.all([
+        servicesMod.loadServices(),
+        orgMod.loadOrganization(),
+      ]);
+      if (servicesRes?.success && Array.isArray(servicesRes.data)) {
+        setAvailableServices(servicesRes.data.map((s: any) => ({
+          id: s.id,
+          name: s.name,
+          canonicalKey: s.canonicalKey,
+        })));
+      }
+      if (orgRes?.success && orgRes.data?.businessCategoryId) {
+        setBusinessCategoryId(orgRes.data.businessCategoryId);
+      }
+    } catch (error) {
+      console.error('Failed to load services:', error);
+    }
+    setStaffForm({ name: '', serviceIds: [], workStart: '', workEnd: '', breakStart: '', breakEnd: '', available: true });
     setEditingStaffIndex(null);
     setShowStaffModal(true);
   };
 
-  const editStaff = (i: number) => {
+  const editStaff = async (i: number) => {
     const staffMember = data.staff[i];
     if (!staffMember) {
       return;
+    }
+    // Load services and organization when opening modal
+    try {
+      const [servicesMod, orgMod] = await Promise.all([
+        import('@/app/actions/services'),
+        import('@/app/actions/organization'),
+      ]);
+      const [servicesRes, orgRes] = await Promise.all([
+        servicesMod.loadServices(),
+        orgMod.loadOrganization(),
+      ]);
+      if (servicesRes?.success && Array.isArray(servicesRes.data)) {
+        setAvailableServices(servicesRes.data.map((s: any) => ({
+          id: s.id,
+          name: s.name,
+          canonicalKey: s.canonicalKey,
+        })));
+      }
+      if (orgRes?.success && orgRes.data?.businessCategoryId) {
+        setBusinessCategoryId(orgRes.data.businessCategoryId);
+      }
+    } catch (error) {
+      console.error('Failed to load services:', error);
     }
     setEditingStaffIndex(i);
     setStaffForm(staffMember);
     setShowStaffModal(true);
   };
 
-  const saveStaffRow = () => {
+  const saveStaffRow = async () => {
     if (!staffForm.name.trim()) {
       setError('Staff name is required');
       return;
     }
+
+    setIsSavingStaff(true);
+    setError(null);
+    setSuccess(null);
+
+    // Update local state first
     const updated = editingStaffIndex !== null
       ? data.staff.map((r, i) => (i === editingStaffIndex ? staffForm : r))
       : [...data.staff, staffForm];
     setData(prev => ({ ...prev, staff: updated }));
-    setShowStaffModal(false);
-    setEditingStaffIndex(null);
-    setError(null);
+
+    // Immediately persist to database
+    try {
+      const staffMod = await import('@/app/actions/staff');
+      const result = await staffMod.saveStaff(updated);
+
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to save staff');
+      }
+
+      // Reload staff to get updated IDs and data
+      const loadResult = await staffMod.loadStaff();
+      if (loadResult.success && loadResult.data) {
+        const reloadedStaff = normalizeStaff(loadResult.data);
+        setData(prev => ({ ...prev, staff: reloadedStaff }));
+      }
+
+      setShowStaffModal(false);
+      setEditingStaffIndex(null);
+      setError(null);
+      setSuccess('Staff member saved successfully');
+    } catch (e: any) {
+      setError(e?.message || 'Failed to save staff member');
+      // Don't close modal on error so user can fix and retry
+    } finally {
+      setIsSavingStaff(false);
+    }
   };
 
   const deleteStaff = (i: number) => {
@@ -950,7 +1042,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
             <thead className="bg-muted text-muted-foreground">
               <tr className="border-b border-border">
                 <th className="px-3 py-2 text-left font-medium">Name</th>
-                <th className="px-3 py-2 text-left font-medium">Role</th>
+                <th className="px-3 py-2 text-left font-medium">Services</th>
                 <th className="px-3 py-2 text-left font-medium">Working Hours</th>
                 <th className="px-3 py-2 text-left font-medium">Breaks</th>
                 <th className="px-3 py-2 text-left font-medium">Available</th>
@@ -964,37 +1056,41 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                   )
                 : data.staff.length > 0
                   ? (
-                      data.staff.map((m, i) => (
-                        <tr key={`${m.name}-${i}`}>
-                          <td className="px-3 py-2 text-card-foreground">{m.name}</td>
-                          <td className="px-3 py-2 text-card-foreground">{m.role}</td>
-                          <td className="px-3 py-2 text-card-foreground">{m.workStart && m.workEnd ? `${m.workStart}–${m.workEnd}` : '—'}</td>
-                          <td className="px-3 py-2 text-card-foreground">{m.breakStart && m.breakEnd ? `${m.breakStart}–${m.breakEnd}` : '—'}</td>
-                          <td className="px-3 py-2">
-                            <span className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${m.available ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
-                              {m.available ? 'Available' : 'Unavailable'}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2">
-                            <div className="flex gap-2">
-                              <button
-                                onClick={() => editStaff(i)}
-                                className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1"
-                                aria-label={`Edit staff member ${m.name}`}
-                              >
-                                Edit
-                              </button>
-                              <button
-                                onClick={() => deleteStaff(i)}
-                                className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1"
-                                aria-label={`Delete staff member ${m.name}`}
-                              >
-                                Delete
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))
+                      data.staff.map((m, i) => {
+                        // Load service names for display (simplified - in real scenario would need full service list)
+                        const serviceNames = m.serviceIds.length > 0 ? `${m.serviceIds.length} service(s)` : 'No services';
+                        return (
+                          <tr key={`${m.name}-${i}`}>
+                            <td className="px-3 py-2 text-card-foreground">{m.name}</td>
+                            <td className="px-3 py-2 text-card-foreground">{serviceNames}</td>
+                            <td className="px-3 py-2 text-card-foreground">{m.workStart && m.workEnd ? `${m.workStart}–${m.workEnd}` : '—'}</td>
+                            <td className="px-3 py-2 text-card-foreground">{m.breakStart && m.breakEnd ? `${m.breakStart}–${m.breakEnd}` : '—'}</td>
+                            <td className="px-3 py-2">
+                              <span className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${m.available ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                                {m.available ? 'Available' : 'Unavailable'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="flex gap-2">
+                                <button
+                                  onClick={() => editStaff(i)}
+                                  className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1"
+                                  aria-label={`Edit staff member ${m.name}`}
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  onClick={() => deleteStaff(i)}
+                                  className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1"
+                                  aria-label={`Delete staff member ${m.name}`}
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )
                   : (
                       <tr><td colSpan={6} className="px-3 py-4 text-center text-muted-foreground">No staff members configured</td></tr>
@@ -1249,30 +1345,135 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
           <div className="mx-4 max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border border-border bg-background p-6" onClick={e => e.stopPropagation()}>
             <h3 className="mb-4 text-lg font-semibold">{editingStaffIndex !== null ? 'Edit Staff Member' : 'Add Staff Member'}</h3>
             <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-sm font-medium">Name</label>
-                  <input
-                    type="text"
-                    value={staffForm.name}
-                    onChange={e => setStaffField('name', e.target.value)}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
-                    placeholder="Enter staff name"
-                    aria-label="Staff name"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-sm font-medium">Role</label>
-                  <input
-                    type="text"
-                    value={staffForm.role}
-                    onChange={e => setStaffField('role', e.target.value)}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
-                    placeholder="Stylist"
-                    aria-label="Staff role"
-                  />
-                </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium">Name</label>
+                <input
+                  type="text"
+                  value={staffForm.name}
+                  onChange={e => setStaffField('name', e.target.value)}
+                  className="w-full rounded-md border border-input bg-background px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
+                  placeholder="Enter staff name"
+                  aria-label="Staff name"
+                  required
+                />
+              </div>
+              <div>
+                <label className="mb-2 block text-sm font-medium">Services this staff member can perform</label>
+                {availableServices.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No services available. Add services first.</p>
+                ) : (() => {
+                  // Group services by canonical family
+                  const groupedServices = new Map<string, Array<{ id: number; name: string; canonicalKey?: string }>>();
+                  availableServices.forEach((service) => {
+                    const key = service.canonicalKey || 'unmapped';
+                    if (!groupedServices.has(key)) {
+                      groupedServices.set(key, []);
+                    }
+                    groupedServices.get(key)!.push(service);
+                  });
+
+                  // Handle individual service checkbox toggle
+                  const handleServiceToggle = (serviceId: number, checked: boolean) => {
+                    const currentIds = staffForm.serviceIds || [];
+                    if (checked) {
+                      setStaffField('serviceIds', [...currentIds, serviceId]);
+                    } else {
+                      setStaffField('serviceIds', currentIds.filter(id => id !== serviceId));
+                    }
+                  };
+
+                  // Handle group-level toggle
+                  const handleGroupToggle = (familyKey: string, checked: boolean) => {
+                    const servicesInGroup = groupedServices.get(familyKey) || [];
+                    const groupIds = servicesInGroup.map(s => s.id);
+                    const currentIds = staffForm.serviceIds || [];
+
+                    if (checked) {
+                      // Add all services in group that aren't already selected
+                      const newIds = [...new Set([...currentIds, ...groupIds])];
+                      setStaffField('serviceIds', newIds);
+                    } else {
+                      // Remove all services in group
+                      setStaffField('serviceIds', currentIds.filter(id => !groupIds.includes(id)));
+                    }
+                  };
+
+                  // Check if all services in a group are selected
+                  const isGroupFullySelected = (familyKey: string): boolean => {
+                    const servicesInGroup = groupedServices.get(familyKey) || [];
+                    if (servicesInGroup.length === 0) {
+                      return false;
+                    }
+                    const currentIds = staffForm.serviceIds || [];
+                    return servicesInGroup.every(s => currentIds.includes(s.id));
+                  };
+
+                  // Check if any services in a group are selected (for indeterminate state)
+                  const isGroupPartiallySelected = (familyKey: string): boolean => {
+                    const servicesInGroup = groupedServices.get(familyKey) || [];
+                    if (servicesInGroup.length === 0) {
+                      return false;
+                    }
+                    const currentIds = staffForm.serviceIds || [];
+                    const selectedCount = servicesInGroup.filter(s => currentIds.includes(s.id)).length;
+                    return selectedCount > 0 && selectedCount < servicesInGroup.length;
+                  };
+
+                  return (
+                    <div className="max-h-96 space-y-4 overflow-y-auto rounded-md border border-input bg-background p-4">
+                      {Array.from(groupedServices.entries()).map(([familyKey, services]) => {
+                        const familyLabel = resolveFamilyLabel(familyKey);
+                        const isFullySelected = isGroupFullySelected(familyKey);
+                        const isPartiallySelected = isGroupPartiallySelected(familyKey);
+
+                        return (
+                          <div key={familyKey} className="space-y-2">
+                            {/* Group header with toggle */}
+                            <div className="flex items-center gap-2 border-b border-border pb-1">
+                              <input
+                                type="checkbox"
+                                checked={isFullySelected}
+                                ref={(input) => {
+                                  if (input) {
+                                    input.indeterminate = isPartiallySelected;
+                                  }
+                                }}
+                                onChange={(e) => {
+                                  handleGroupToggle(familyKey, e.target.checked);
+                                }}
+                                className="size-4 rounded border-input focus:ring-2 focus:ring-primary focus:ring-offset-1"
+                                aria-label={`Select all ${familyLabel} services`}
+                              />
+                              <label className="text-sm font-semibold text-foreground">
+                                {familyLabel}
+                              </label>
+                            </div>
+                            {/* Individual service checkboxes */}
+                            <div className="ml-6 space-y-1.5">
+                              {services.map(service => (
+                                <label
+                                  key={service.id}
+                                  className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={staffForm.serviceIds?.includes(service.id) || false}
+                                    onChange={(e) => {
+                                      handleServiceToggle(service.id, e.target.checked);
+                                    }}
+                                    className="size-4 rounded border-input focus:ring-2 focus:ring-primary focus:ring-offset-1"
+                                    aria-label={`Select ${service.name}`}
+                                  />
+                                  <span>{service.name}</span>
+                                </label>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium">Working Hours</label>
@@ -1329,13 +1530,16 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
             </div>
             <div className="mt-6 flex gap-3">
               <button
+                type="button"
                 onClick={saveStaffRow}
-                className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+                disabled={isSavingStaff}
+                className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label={editingStaffIndex !== null ? 'Update staff member' : 'Add staff member'}
               >
-                {editingStaffIndex !== null ? 'Update' : 'Add'}
+                {isSavingStaff ? 'Saving...' : (editingStaffIndex !== null ? 'Update' : 'Add')}
               </button>
               <button
+                type="button"
                 onClick={() => setShowStaffModal(false)}
                 className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 focus:outline-none focus:ring-2 focus:ring-secondary focus:ring-offset-2"
                 aria-label="Cancel"

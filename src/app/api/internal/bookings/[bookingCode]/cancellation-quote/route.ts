@@ -1,7 +1,6 @@
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { getCancellationQuote } from '@/services/bookings';
 import { getCancellationQuote as getCancellationQuoteById } from '@/services/cancellation/CancellationService';
-import { getOrganization } from '@/utils/organization';
 
 type RouteContext = {
   params: Promise<{
@@ -9,11 +8,18 @@ type RouteContext = {
   }>;
 };
 
-export async function GET(_request: Request, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
   try {
-    const organization = await getOrganization();
-    if (!organization) {
-      return fail('Organization not found', 404);
+    const url = new URL(request.url);
+    const organizationIdRaw = url.searchParams.get('organization_id');
+
+    if (!organizationIdRaw) {
+      return fail('organization_id is required.', 422);
+    }
+
+    const organizationId = Number(organizationIdRaw);
+    if (!Number.isInteger(organizationId) || organizationId <= 0) {
+      return fail('organization_id must be a positive integer.', 422);
     }
 
     const params = await context.params;
@@ -28,10 +34,10 @@ export async function GET(_request: Request, context: RouteContext) {
     if (!isNaN(numericId) && String(numericId) === bookingCode) {
       console.log('[CancellationQuoteByCode] Detected numeric ID, using CancellationService', {
         bookingId: numericId,
-        organizationId: organization.id,
+        organizationId: organizationId,
       });
       
-      const quote = await getCancellationQuoteById(organization.id, numericId);
+      const quote = await getCancellationQuoteById(organizationId, numericId);
       return ok({
         can_cancel: quote.canCancel,
         reason: quote.reason,
@@ -40,7 +46,7 @@ export async function GET(_request: Request, context: RouteContext) {
     }
 
     // Use the booking code-based service for non-numeric codes
-    const quote = await getCancellationQuote(organization.id, bookingCode);
+    const quote = await getCancellationQuote(organizationId, bookingCode);
     return ok(quote);
   } catch (err) {
     if (err instanceof Error) {

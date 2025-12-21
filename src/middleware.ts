@@ -61,7 +61,10 @@ export default function middleware(
 
   if (needsAuth) {
     return clerkMiddleware(async (auth, req) => {
-      if (isProtectedRoute(req)) {
+      // Only call auth.protect() for protected routes that are NOT internal API routes
+      // Internal API routes should handle their own authentication logic without redirecting
+      const isInternalApiRoute = req.nextUrl.pathname.startsWith('/api/internal');
+      if (isProtectedRoute(req) && !isInternalApiRoute) {
         const locale
           = req.nextUrl.pathname.match(/(\/.*)\/dashboard/)?.at(1) ?? '';
 

@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { catalogItemsSchema } from '@/models/Schema';
+import { catalogItemsSchema, organizationsSchema } from '@/models/Schema';
 
 export type RoomTypeResult = {
   id: number;
@@ -24,7 +24,14 @@ export async function getRoomTypes(
     isActive?: boolean;
     category?: string;
   },
-): Promise<RoomTypeResult[]> {
+): Promise<{ room_types: RoomTypeResult[]; business_category_id: string | null }> {
+  // Get organization to access businessCategoryId
+  const [organization] = await db
+    .select({ businessCategoryId: organizationsSchema.businessCategoryId })
+    .from(organizationsSchema)
+    .where(eq(organizationsSchema.id, organizationId))
+    .limit(1);
+
   const conditions = [
     eq(catalogItemsSchema.organizationId, organizationId),
     eq(catalogItemsSchema.type, 'room_type'),
@@ -42,7 +49,7 @@ export async function getRoomTypes(
     .from(catalogItemsSchema)
     .where(and(...conditions));
 
-  return roomTypes.map(room => {
+  const mappedRoomTypes = roomTypes.map((room) => {
     const config = (room.config ?? {}) as Record<string, unknown>;
 
     return {
@@ -60,5 +67,9 @@ export async function getRoomTypes(
       is_active: room.isActive ?? false,
     };
   });
-}
 
+  return {
+    room_types: mappedRoomTypes,
+    business_category_id: organization?.businessCategoryId ?? null,
+  };
+}

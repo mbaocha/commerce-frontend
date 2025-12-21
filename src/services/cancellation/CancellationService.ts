@@ -115,7 +115,7 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
     // Evaluate cancellation policy
     const policyContext: PolicyContext = {
       organizationId: input.organizationId,
-      businessCategory: organization.businessCategory,
+      businessCategory: organization.businessCategoryId ?? null,
       bookingType: booking.bookingType,
       scheduledStart,
       cancelledAt: now,
@@ -464,7 +464,7 @@ export async function getCancellationQuote(
 
   const policyContext: PolicyContext = {
     organizationId,
-    businessCategory: organization.businessCategory,
+    businessCategory: organization.businessCategoryId ?? null,
     bookingType: booking.bookingType,
     scheduledStart,
     cancelledAt: now,

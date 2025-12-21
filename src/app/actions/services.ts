@@ -2,8 +2,10 @@
 
 import { and, eq, inArray } from 'drizzle-orm';
 
+import { listFamiliesForBusinessCategory } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { bookingsSchema, catalogItemsSchema } from '@/models/Schema';
+import { getBusinessTypeForOrg } from '@/utils/businessType';
 import { getOrganization } from '@/utils/organization';
 
 export async function saveServices(services: any[]) {
@@ -11,6 +13,33 @@ export async function saveServices(services: any[]) {
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
+    }
+
+    if (!organization.businessCategoryId) {
+      return {
+        success: false,
+        error: 'Set a business category before saving services.',
+      };
+    }
+
+    const derivedBusinessType = getBusinessTypeForOrg(organization);
+    if (derivedBusinessType && derivedBusinessType !== 'services') {
+      return {
+        success: false,
+        error: 'This organization is not configured for services.',
+      };
+    }
+
+    const allowedFamilies = organization.businessCategoryId
+      ? listFamiliesForBusinessCategory(organization.businessCategoryId)
+      : [];
+    const allowedFamilyKeys = new Set(allowedFamilies.map(f => f.id));
+
+    if (allowedFamilyKeys.size === 0) {
+      return {
+        success: false,
+        error: 'No service families available for this business category. Please update global config or category.',
+      };
     }
 
     // Get existing services
@@ -43,23 +72,42 @@ export async function saveServices(services: any[]) {
     const servicesToSave = services
       .map((service: any) => {
         const name = String(service?.name ?? '').trim();
-        const role = String(service?.role ?? '').trim();
         const priceStr = String(service?.price ?? '').trim();
         const durationStr = String(service?.duration ?? service?.durationMinutes ?? '').trim();
         const details = String(service?.details ?? '').trim();
         const reservationFeeStr = String(service?.reservationFee ?? '').trim();
+        const canonicalKeyRaw = typeof service?.canonicalKey === 'string' ? service.canonicalKey : '';
+        const canonicalKey = canonicalKeyRaw?.trim() || '';
 
         return {
           id: service?.id ? Number.parseInt(String(service.id)) : null,
           name,
-          role,
           priceStr,
           durationStr,
           details,
           reservationFeeStr,
+          canonicalKey,
         };
       })
-      .filter(s => s.name !== '' && s.role !== '' && s.priceStr !== '' && s.durationStr !== '');
+      // Keep services even if price/duration are empty to avoid unintended deletions;
+      // only drop rows with no name.
+      .filter(s => s.name !== '');
+
+    // Validate canonical families (required for all saves)
+    for (const svc of servicesToSave) {
+      if (!svc.canonicalKey) {
+        return {
+          success: false,
+          error: 'Select a service type for each service.',
+        };
+      }
+      if (!allowedFamilyKeys.has(svc.canonicalKey)) {
+        return {
+          success: false,
+          error: 'Selected service type is not valid for this business category.',
+        };
+      }
+    }
 
     const servicesToInsert = servicesToSave
       .filter(s => !s.id) // New services without ID
@@ -68,12 +116,13 @@ export async function saveServices(services: any[]) {
         name: s.name,
         type: 'service' as const,
         config: {
-          role: s.role,
           price: Number.parseFloat(s.priceStr) || 0,
           durationMinutes: Number.parseInt(s.durationStr, 10) || 0,
           details: s.details,
           reservationFee: Number.parseFloat(s.reservationFeeStr) || 0,
+          canonical_id: s.canonicalKey || null,
         },
+        canonicalKey: s.canonicalKey || null,
         isActive: true,
       }));
 
@@ -86,12 +135,13 @@ export async function saveServices(services: any[]) {
         .set({
           name: service.name,
           config: {
-            role: service.role,
             price: Number.parseFloat(service.priceStr) || 0,
             durationMinutes: Number.parseInt(service.durationStr, 10) || 0,
             details: service.details,
             reservationFee: Number.parseFloat(service.reservationFeeStr) || 0,
+            canonical_id: service.canonicalKey || null,
           },
+          canonicalKey: service.canonicalKey || null,
         })
         .where(
           and(
@@ -142,7 +192,6 @@ export async function loadServices() {
     if (!organization) {
       return { success: true, data: [] };
     }
-    console.log('[services.load] orgId=', organization.id);
     const services = await db
       .select()
       .from(catalogItemsSchema)
@@ -152,7 +201,6 @@ export async function loadServices() {
           eq(catalogItemsSchema.type, 'service'),
         ),
       );
-    console.log('[services.load] rows=', services.length);
     return {
       success: true,
       data: services.map((service) => {
@@ -160,12 +208,12 @@ export async function loadServices() {
         return {
           id: service.id,
           name: service.name,
-          role: config.role ?? '',
           price: config.price ?? '',
           durationMinutes: config.durationMinutes ?? '',
           duration: config.durationMinutes ?? '',
           details: config.details ?? '',
           reservationFee: config.reservationFee ?? '',
+          canonicalKey: (service.canonicalKey ?? config.canonical_id ?? ''),
         };
       }),
     };

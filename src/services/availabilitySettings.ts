@@ -14,6 +14,36 @@ import { db } from '@/libs/DB';
 import { availabilitySettingsSchema } from '@/models/Schema';
 import type { AvailabilityConfig, AvailabilitySettings } from '@/types/AvailabilitySettings';
 
+export function buildDefaultAvailabilityConfig(): AvailabilityConfig {
+  return {
+    business_hours: defaultConfig.businessHours.map(h => ({
+      dayOfWeek: h.dayOfWeek,
+      isOpen: h.isOpen,
+      startTime: h.startTime || '09:00',
+      endTime: h.endTime || '17:00',
+    })),
+    booking_rules: {
+      // Convert from form format to storage format (both in hours for consistency)
+      earliestBookingHours: defaultConfig.bookingRules.earliestBookingUnit === 'days'
+        ? defaultConfig.bookingRules.earliestBookingValue * 24
+        : defaultConfig.bookingRules.earliestBookingValue,
+      latestBookingHours: defaultConfig.bookingRules.latestBookingUnit === 'days'
+        ? defaultConfig.bookingRules.latestBookingValue * 24
+        : defaultConfig.bookingRules.latestBookingUnit === 'weeks'
+          ? defaultConfig.bookingRules.latestBookingValue * 7 * 24
+          : defaultConfig.bookingRules.latestBookingValue * 30 * 24, // months
+    },
+    cancellation_rules: {
+      refundType: 'partial', // Default from form
+      cancelBeforeHours: 24, // Default from form
+      refundPercent: 50, // Default from form
+    },
+    rescheduling_policy: {
+      type: 'always', // Default
+    },
+  };
+}
+
 /**
  * Get availability settings for an organization
  * Returns null if not found
@@ -108,34 +138,7 @@ export async function updateAvailabilitySection(
       // Create new record with default structure and the updated section
       const id = randomUUID();
 
-      // Convert config defaults to AvailabilityConfig format
-      const defaultAvailabilityConfig: AvailabilityConfig = {
-        business_hours: defaultConfig.businessHours.map(h => ({
-          dayOfWeek: h.dayOfWeek,
-          isOpen: h.isOpen,
-          startTime: h.startTime || '09:00',
-          endTime: h.endTime || '17:00',
-        })),
-        booking_rules: {
-          // Convert from form format to storage format (both in hours for consistency)
-          earliestBookingHours: defaultConfig.bookingRules.earliestBookingUnit === 'days'
-            ? defaultConfig.bookingRules.earliestBookingValue * 24
-            : defaultConfig.bookingRules.earliestBookingValue,
-          latestBookingHours: defaultConfig.bookingRules.latestBookingUnit === 'days'
-            ? defaultConfig.bookingRules.latestBookingValue * 24
-            : defaultConfig.bookingRules.latestBookingUnit === 'weeks'
-              ? defaultConfig.bookingRules.latestBookingValue * 7 * 24
-              : defaultConfig.bookingRules.latestBookingValue * 30 * 24, // months
-        },
-        cancellation_rules: {
-          refundType: 'partial', // Default from form
-          cancelBeforeHours: 24, // Default from form
-          refundPercent: 50, // Default from form
-        },
-        rescheduling_policy: {
-          type: 'always', // Default
-        },
-      };
+      const defaultAvailabilityConfig = buildDefaultAvailabilityConfig();
 
       const newConfig: AvailabilityConfig = {
         ...defaultAvailabilityConfig,

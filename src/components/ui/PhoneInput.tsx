@@ -64,6 +64,8 @@ export function PhoneInput({
 
   // Close dropdown when clicking outside
   useEffect((): void | (() => void) => {
+    if (typeof document === 'undefined') return;
+    
     function handleClickOutside(event: MouseEvent) {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
         setIsCountryDropdownOpen(false);
@@ -73,7 +75,9 @@ export function PhoneInput({
     if (isCountryDropdownOpen) {
       document.addEventListener('mousedown', handleClickOutside);
       return () => {
-        document.removeEventListener('mousedown', handleClickOutside);
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('mousedown', handleClickOutside);
+        }
       };
     }
   }, [isCountryDropdownOpen]);

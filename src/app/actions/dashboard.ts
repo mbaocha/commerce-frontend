@@ -97,7 +97,7 @@ type DashboardCancellation = {
 type DashboardOrganizationSummary = {
   id: number;
   name: string | null;
-  businessCategory: string | null;
+  businessCategoryId: string | null;
   businessType: string | null;
   country: string | null;
 };
@@ -346,7 +346,7 @@ export async function getDashboardData() {
         organization: {
           id: organization.id,
           name: organization.businessName ?? null,
-          businessCategory: organization.businessCategory ?? null,
+          businessCategoryId: organization.businessCategoryId ?? null,
           businessType: organization.businessType ?? null,
           country: organization.country ?? null,
         },

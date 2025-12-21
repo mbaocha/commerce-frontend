@@ -1,8 +1,8 @@
 'use server';
 
-import { cache } from 'react';
 import { auth } from '@clerk/nextjs/server';
 import { and, desc, eq } from 'drizzle-orm';
+import { cache } from 'react';
 
 import { db } from '@/libs/DB';
 import {
@@ -13,7 +13,7 @@ import {
 /**
  * Get the current user's organization from Clerk org context
  * Falls back to legacy userId lookup for backward compatibility
- * 
+ *
  * Uses Next.js cache() for request-scoped caching to ensure
  * organization is resolved once per request, even when called
  * from multiple parallel server actions.
@@ -65,10 +65,10 @@ export async function createOrganizationForClerkOrg(
   userId: string,
   data: {
     businessType?: string;
+    businessCategoryId?: string;
     businessName: string;
     firstName?: string;
     lastName?: string;
-    businessCategory?: string;
     businessAddress?: string;
     businessPhone?: string;
     businessAbout?: string;
@@ -86,6 +86,10 @@ export async function createOrganizationForClerkOrg(
     return existing;
   }
 
+  if (!data.businessCategoryId || data.businessCategoryId.trim() === '') {
+    throw new Error('businessCategoryId is required to create an organization');
+  }
+
   // Create the organization
   const [newOrg] = await db
     .insert(organizationsSchema)
@@ -96,7 +100,7 @@ export async function createOrganizationForClerkOrg(
       businessName: data.businessName,
       firstName: data.firstName,
       lastName: data.lastName,
-      businessCategory: data.businessCategory,
+      businessCategoryId: data.businessCategoryId,
       businessAddress: data.businessAddress,
       businessPhone: data.businessPhone,
       businessAbout: data.businessAbout,

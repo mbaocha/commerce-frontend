@@ -57,6 +57,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { getDefaultPaymentMethods } from '@/config/defaults';
 import type { RefundMethod } from '@/types/policy';
+import { getBusinessTypeForOrg } from '@/utils/businessType';
 
 import type {
   ManualBookingAvailability,
@@ -746,29 +747,53 @@ function computeBusinessInsights(
   const avgTransactionValue = paymentCount > 0 ? revenue / paymentCount : 0;
 
   // Return null only if we have absolutely no data at all
-  // Show insights if there's any revenue, payments, appointments, or pending payments
+  // Show insights if there's any revenue, payments, or appointments to calculate ratios from
   const hasAnyData = revenue > 0
     || paymentCount > 0
-    || (stats?.todayAppointmentsCount ?? 0) > 0
-    || (paymentStats?.pendingPaymentsCount ?? 0) > 0;
+    || (stats?.todayAppointmentsCount ?? 0) > 0;
 
   if (!hasAnyData) {
     return null;
   }
 
-  // Conversion rate calculation (simplified - bookings / (bookings + estimated inquiries))
+  // Calculate performance ratios (not raw counts)
   const totalAppointments = stats?.todayAppointmentsCount ?? 0;
+  const completedOrCheckedOut = stats?.completedCount ?? 0;
+  const cancelled = stats?.cancelledCount ?? 0;
+  const noShows = stats?.noShowCount ?? 0;
+
+  // Completion/Checkout Rate: % of appointments that were completed/checked-out
+  const completionRate = totalAppointments > 0
+    ? Math.round((completedOrCheckedOut / totalAppointments) * 100)
+    : 0;
+
+  // No-show Rate: % of appointments that were no-shows
+  const noShowRate = totalAppointments > 0
+    ? Math.round((noShows / totalAppointments) * 100)
+    : 0;
+
+  // Cancellation Rate: % of appointments that were cancelled
+  const cancellationRate = totalAppointments > 0
+    ? Math.round((cancelled / totalAppointments) * 100)
+    : 0;
+
+  // Pending Payments Ratio: % of revenue that's pending
+  const pendingPaymentsAmount = paymentStats?.pendingPayments ?? 0;
+  const pendingPaymentsRatio = revenue > 0
+    ? Math.round((pendingPaymentsAmount / revenue) * 100)
+    : 0;
+
+  // Conversion rate calculation (simplified - bookings / (bookings + estimated inquiries))
   const conversionRate = totalAppointments > 0
     ? Math.min(100, Math.round((totalAppointments / (totalAppointments + 10)) * 100))
     : 0;
 
   return {
-    totalAppointments: stats?.todayAppointmentsCount ?? 0,
-    completedOrCheckedOut: stats?.completedCount ?? 0,
-    cancelled: stats?.cancelledCount ?? 0,
-    noShows: stats?.noShowCount ?? 0,
+    completionRate,
+    noShowRate,
+    cancellationRate,
     averageTransactionValue: avgTransactionValue,
-    pendingPaymentsCount: paymentStats?.pendingPaymentsCount ?? 0,
+    pendingPaymentsRatio,
     conversionRate,
   };
 }
@@ -1405,15 +1430,14 @@ function DashboardMain(props: {
 type TimeRange = 'today' | 'thisWeek' | 'thisMonth';
 
 type BusinessInsightsData = {
-  // Operations metrics
-  totalAppointments: number;
-  completedOrCheckedOut: number;
-  cancelled: number;
-  noShows: number;
-  // Revenue metrics
+  // Performance ratios (not raw counts)
+  completionRate: number; // % of appointments completed/checked-out
+  noShowRate: number; // % of appointments that were no-shows
+  cancellationRate: number; // % of appointments cancelled
+  // Revenue efficiency metrics
   averageTransactionValue: number;
-  pendingPaymentsCount: number;
-  conversionRate: number;
+  pendingPaymentsRatio: number; // % of revenue that's pending
+  conversionRate: number; // % inquiries → bookings
 };
 
 type BusinessInsightsProps = {
@@ -1439,12 +1463,11 @@ function BusinessInsightsWidget({
 
   // Category-aware labels (no layout change when switching)
   const labels = {
-    appointments: isHospitality ? 'Bookings' : 'Appointments',
-    completed: isHospitality ? 'Checked-out' : 'Completed',
-    cancelled: 'Cancelled',
-    noShows: 'No-shows',
+    completionRate: isHospitality ? 'Checkout Rate' : 'Completion Rate',
+    noShowRate: isHospitality ? 'No-show Rate' : 'Missed Rate',
+    cancellationRate: 'Cancel Rate',
     avgTicket: 'Avg Ticket',
-    pending: 'Pending',
+    pendingRatio: 'Pending %',
     conversion: 'Conversion',
   };
 
@@ -1481,8 +1504,8 @@ function BusinessInsightsWidget({
       </div>
 
       {loading ? (
-        <div className="grid grid-cols-4 gap-3">
-          {Array.from({ length: 7 }).map((_, i) => (
+        <div className="grid grid-cols-3 gap-3">
+          {Array.from({ length: 6 }).map((_, i) => (
             <div key={i} className="h-16 animate-pulse rounded-lg bg-gray-100 dark:bg-zinc-800" />
           ))}
         </div>
@@ -1491,34 +1514,28 @@ function BusinessInsightsWidget({
           <p className="text-sm text-gray-500 dark:text-gray-400">No data available</p>
         </div>
       ) : (
-        <div className="grid grid-cols-4 gap-3">
-          {/* Row 1: Operations Metrics */}
-          <MetricTile
-            icon="calendar"
-            iconColor="text-blue-500 dark:text-blue-400"
-            value={insights?.totalAppointments ?? 0}
-            label={labels.appointments}
-          />
+        <div className="grid grid-cols-3 gap-3">
+          {/* Row 1: Operations Performance Ratios */}
           <MetricTile
             icon="check-circle"
             iconColor="text-emerald-500 dark:text-emerald-400"
-            value={insights?.completedOrCheckedOut ?? 0}
-            label={labels.completed}
-          />
-          <MetricTile
-            icon="x-circle"
-            iconColor="text-red-500 dark:text-red-400"
-            value={insights?.cancelled ?? 0}
-            label={labels.cancelled}
+            value={`${insights?.completionRate ?? 0}%`}
+            label={labels.completionRate}
           />
           <MetricTile
             icon="alert-circle"
             iconColor="text-amber-500 dark:text-amber-400"
-            value={insights?.noShows ?? 0}
-            label={labels.noShows}
+            value={`${insights?.noShowRate ?? 0}%`}
+            label={labels.noShowRate}
+          />
+          <MetricTile
+            icon="x-circle"
+            iconColor="text-red-500 dark:text-red-400"
+            value={`${insights?.cancellationRate ?? 0}%`}
+            label={labels.cancellationRate}
           />
 
-          {/* Row 2: Revenue Metrics */}
+          {/* Row 2: Revenue Efficiency Metrics */}
           <MetricTile
             icon="dollar-sign"
             iconColor="text-emerald-500 dark:text-emerald-400"
@@ -1529,8 +1546,8 @@ function BusinessInsightsWidget({
           <MetricTile
             icon="clock"
             iconColor="text-amber-500 dark:text-amber-400"
-            value={insights?.pendingPaymentsCount ?? 0}
-            label={labels.pending}
+            value={`${insights?.pendingPaymentsRatio ?? 0}%`}
+            label={labels.pendingRatio}
           />
           <MetricTile
             icon="trending-up"
@@ -1538,8 +1555,6 @@ function BusinessInsightsWidget({
             value={`${insights?.conversionRate ?? 0}%`}
             label={labels.conversion}
           />
-          {/* Empty tile for grid alignment */}
-          <div />
         </div>
       )}
     </div>
@@ -4481,6 +4496,7 @@ export default function BusinessDashboard2() {
   const [roomPricing, setRoomPricing] = useState<Record<string, RoomPricingMeta>>({});
   const [configuredRoomOptions, setConfiguredRoomOptions] = useState<string[]>([]);
   const [roomExtras, setRoomExtras] = useState<RoomExtraOption[]>([]);
+  const organization = useMemo(() => (dashboardData as any)?.organization ?? null, [dashboardData]);
   const businessCategory = useMemo(() => {
     const raw
       = (dashboardData as any)?.organization?.businessCategory
@@ -4493,13 +4509,27 @@ export default function BusinessDashboard2() {
     }
     return null;
   }, [dashboardData]);
-  const isHospitality = useMemo(() => {
+  const derivedBusinessType = useMemo(() => getBusinessTypeForOrg(organization), [organization]);
+
+  const legacyHospitalityFallback = useMemo(() => {
     if (!businessCategory) {
       return false;
     }
     const normalized = businessCategory.toLowerCase();
     return normalized.includes('hospitality') || normalized.includes('accommodation');
   }, [businessCategory]);
+
+  const isHospitality = useMemo(() => {
+    if (derivedBusinessType === 'reservations') {
+      return true;
+    }
+    if (derivedBusinessType === 'services') {
+      return false;
+    }
+    // Fallback for legacy orgs without category id
+    return legacyHospitalityFallback;
+  }, [derivedBusinessType, legacyHospitalityFallback]);
+
   const manualBookingBusinessType: ManualBookingType = isHospitality ? 'room' : 'service';
   const [manualBookingForm, setManualBookingForm] = useState<ManualBookingForm>(() => createInitialManualBookingForm(manualBookingBusinessType));
   const [manualBookingErrors, setManualBookingErrors] = useState<ManualBookingErrorMap>({});

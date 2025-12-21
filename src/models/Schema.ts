@@ -115,7 +115,7 @@ export const organizationsSchema = pgTable('organizations', {
   businessName: varchar('business_name', { length: 255 }).notNull(),
   firstName: varchar('first_name', { length: 100 }), // For individuals
   lastName: varchar('last_name', { length: 100 }), // For individuals
-  businessCategory: varchar('business_category', { length: 100 }),
+  businessCategoryId: varchar('business_category_id', { length: 100 }),
   businessAddress: text('business_address'),
   businessPhone: varchar('business_phone', { length: 50 }),
   businessAbout: text('business_about'),
@@ -139,6 +139,7 @@ export const organizationsSchema = pgTable('organizations', {
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, table => ({
   clerkOrgIdIdx: uniqueIndex('clerk_org_id_idx').on(table.clerkOrgId),
+  businessCategoryIdIdx: index('business_category_id_idx').on(table.businessCategoryId),
 }));
 
 // Organization Members - Track which users belong to which organizations
@@ -162,6 +163,7 @@ export const catalogItemsSchema = pgTable('catalog_items', {
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   type: catalogItemTypeEnum('type').notNull(),
   name: varchar('name', { length: 255 }).notNull(),
+  canonicalKey: varchar('canonical_key', { length: 255 }),
   config: jsonb('config').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
   isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
@@ -169,6 +171,7 @@ export const catalogItemsSchema = pgTable('catalog_items', {
 }, table => ({
   organizationIdx: index('catalog_items_organization_idx').on(table.organizationId),
   organizationTypeIdx: index('catalog_items_organization_type_idx').on(table.organizationId, table.type),
+  organizationCanonicalIdx: index('catalog_items_org_canonical_idx').on(table.organizationId, table.canonicalKey),
 }));
 
 // ============================================================================
@@ -258,6 +261,18 @@ export const staffLeaveSchema = pgTable('staff_leave', {
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 });
+
+export const staffServicesSchema = pgTable('staff_services', {
+  id: serial('id').primaryKey(),
+  staffId: integer('staff_id').references(() => staffSchema.id, { onDelete: 'cascade' }).notNull(),
+  serviceId: integer('service_id').references(() => catalogItemsSchema.id, { onDelete: 'cascade' }).notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
+}, table => ({
+  staffServiceUnique: uniqueIndex('staff_services_staff_service_unique').on(table.staffId, table.serviceId),
+  staffIdx: index('staff_services_staff_idx').on(table.staffId),
+  serviceIdx: index('staff_services_service_idx').on(table.serviceId),
+}));
 
 export const bookingsSchema = pgTable('bookings', {
   id: serial('id').primaryKey(),

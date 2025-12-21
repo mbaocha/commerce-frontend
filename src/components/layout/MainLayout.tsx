@@ -17,9 +17,10 @@ export default function MainLayout({ title, children, rightPanel, headerActions 
 
   // Theme persistence
   React.useEffect(() => {
-    const stored = typeof window !== 'undefined' ? localStorage.getItem('theme') : null;
-    const prefersDark = typeof window !== 'undefined' &&
-      window.matchMedia &&
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    
+    const stored = localStorage.getItem('theme');
+    const prefersDark = window.matchMedia &&
       window.matchMedia('(prefers-color-scheme: dark)').matches;
 
     const initialTheme = stored ?? (prefersDark ? 'dark' : 'light');
@@ -31,8 +32,11 @@ export default function MainLayout({ title, children, rightPanel, headerActions 
   }, []);
 
   const toggleTheme = () => {
+    if (typeof document === 'undefined') return;
     const isDark = document.documentElement.classList.toggle('dark');
-    localStorage.setItem('theme', isDark ? 'dark' : 'light');
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('theme', isDark ? 'dark' : 'light');
+    }
   };
 
   // Close sidebar on route change (mobile)

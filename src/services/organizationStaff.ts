@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { catalogItemsSchema, staffSchema } from '@/models/Schema';
+import { catalogItemsSchema, staffSchema, staffServicesSchema } from '@/models/Schema';
 
 export type OrganizationStaffResult = {
   id: number;
@@ -37,41 +37,45 @@ export async function getOrganizationStaff(
     .from(staffSchema)
     .where(and(...conditions));
 
-  // Get all services to match by role
-  const allServices = await db
-    .select()
-    .from(catalogItemsSchema)
-    .where(
-      and(
-        eq(catalogItemsSchema.organizationId, organizationId),
-        eq(catalogItemsSchema.type, 'service'),
-        eq(catalogItemsSchema.isActive, true),
-      ),
-    );
+  const staffIds = staffMembers.map(s => s.id);
 
-  // Build role-to-services map
-  const roleToServices = new Map<string, OrganizationStaffResult['services']>();
-  allServices.forEach(service => {
-    const config = (service.config ?? {}) as Record<string, unknown>;
-    const serviceRole = (config.role as string)?.trim();
-    if (serviceRole) {
-      if (!roleToServices.has(serviceRole)) {
-        roleToServices.set(serviceRole, []);
-      }
-      roleToServices.get(serviceRole)!.push({
-        id: service.id,
-        name: service.name ?? '',
-      });
+  // Get service assignments via junction table
+  const serviceAssignments = staffIds.length > 0
+    ? await db
+      .select({
+        staffId: staffServicesSchema.staffId,
+        serviceId: catalogItemsSchema.id,
+        serviceName: catalogItemsSchema.name,
+      })
+      .from(staffServicesSchema)
+      .innerJoin(catalogItemsSchema, eq(staffServicesSchema.serviceId, catalogItemsSchema.id))
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, organizationId),
+          eq(catalogItemsSchema.type, 'service'),
+          eq(catalogItemsSchema.isActive, true),
+        ),
+      )
+    : [];
+
+  // Build staff-to-services map
+  const staffToServices = new Map<number, OrganizationStaffResult['services']>();
+  serviceAssignments.forEach((assignment) => {
+    if (!staffToServices.has(assignment.staffId)) {
+      staffToServices.set(assignment.staffId, []);
     }
+    staffToServices.get(assignment.staffId)!.push({
+      id: assignment.serviceId,
+      name: assignment.serviceName ?? '',
+    });
   });
 
   return staffMembers.map(staff => ({
     id: staff.id,
     name: staff.name,
-    role: staff.role,
+    role: staff.role || '', // Keep for backward compatibility but can be empty
     gender: null, // Not in schema yet
     photo: null, // Not in schema yet
-    services: roleToServices.get(staff.role.trim()) ?? [],
+    services: staffToServices.get(staff.id) ?? [],
   }));
 }
-

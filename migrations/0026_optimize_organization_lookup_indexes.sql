@@ -18,3 +18,4 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_organizations_user_id
 ON organizations(user_id)
 WHERE user_id IS NOT NULL;
 
+

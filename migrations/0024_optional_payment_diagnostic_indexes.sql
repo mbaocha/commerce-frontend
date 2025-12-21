@@ -20,3 +20,4 @@ WHERE payment_method = 'stripe';
 -- in a separate diagnostic endpoint or utility script. They should NOT be used in production
 -- hot paths like getBookingPayments, which should remain fast and simple.
 
+

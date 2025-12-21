@@ -1,15 +1,16 @@
 import { addDays, startOfDay } from 'date-fns';
-import { and, eq, gt, inArray, isNotNull, lte, lt } from 'drizzle-orm';
+import { and, eq, gt, gte, inArray, isNotNull, lt, lte } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import type { StaffAvailabilityQueryInput } from '@/libs/validation/staff-availability';
 import {
-  availabilitySettingsSchema,
   bookingsSchema,
   catalogItemsSchema,
   staffLeaveSchema,
   staffSchema,
+  staffServicesSchema,
 } from '@/models/Schema';
+
 import { getAvailabilitySettings } from './availabilitySettings';
 
 const ACTIVE_SERVICE_BOOKING_STATUSES = ['upcoming', 'confirmed', 'pending'];
@@ -63,7 +64,9 @@ function calculateDurationMinutes(start: Date, end: Date): number {
 }
 
 function combineDateTime(date: Date, time: string | null): Date | null {
-  if (!time) return null;
+  if (!time) {
+    return null;
+  }
   const [hours, minutes] = time.split(':').map(Number);
   const result = new Date(date);
   result.setHours(hours, minutes, 0, 0);
@@ -79,10 +82,14 @@ function buildBreakRanges(
   breakStart: string | null,
   breakEnd: string | null,
 ): Array<{ start: Date; end: Date }> {
-  if (!breakStart || !breakEnd) return [];
+  if (!breakStart || !breakEnd) {
+    return [];
+  }
   const start = combineDateTime(date, breakStart);
   const end = combineDateTime(date, breakEnd);
-  if (!start || !end || start >= end) return [];
+  if (!start || !end || start >= end) {
+    return [];
+  }
   return [{ start, end }];
 }
 
@@ -91,7 +98,6 @@ export async function getStaffAvailability(
 ): Promise<StaffAvailabilityResult> {
   // Get service duration if service_id provided
   let serviceDurationMinutes: number | null = null;
-  let serviceRole: string | null = null;
 
   if (input.serviceId) {
     const [service] = await db
@@ -108,9 +114,8 @@ export async function getStaffAvailability(
 
     if (service) {
       const config = (service.config ?? {}) as Record<string, any>;
-      serviceDurationMinutes =
-        Number(config.durationMinutes ?? config.duration_minutes ?? config.duration) || 60;
-      serviceRole = config.role ?? null;
+      serviceDurationMinutes
+        = Number(config.durationMinutes ?? config.duration_minutes ?? config.duration) || 60;
     }
   }
 
@@ -126,19 +131,39 @@ export async function getStaffAvailability(
   const businessStartTime = businessHour?.isOpen ? businessHour.startTime : null;
   const businessEndTime = businessHour?.isOpen ? businessHour.endTime : null;
 
-  // Get staff members
-  const staffConditions = [
+  // Get staff members - filter by service if serviceId provided, otherwise get all available staff
+  const baseConditions = [
     eq(staffSchema.organizationId, input.organizationId),
     eq(staffSchema.isAvailable, true),
   ];
 
-  if (input.role) {
-    staffConditions.push(eq(staffSchema.role, input.role));
-  } else if (serviceRole) {
-    staffConditions.push(eq(staffSchema.role, serviceRole));
+  let allStaff;
+  if (input.serviceId) {
+    // Get staff assigned to this specific service
+    allStaff = await db
+      .select({
+        id: staffSchema.id,
+        name: staffSchema.name,
+        organizationId: staffSchema.organizationId,
+        isAvailable: staffSchema.isAvailable,
+        workStartTime: staffSchema.workStartTime,
+        workEndTime: staffSchema.workEndTime,
+        breakStartTime: staffSchema.breakStartTime,
+        breakEndTime: staffSchema.breakEndTime,
+        role: staffSchema.role, // Keep for backward compatibility
+      })
+      .from(staffSchema)
+      .innerJoin(staffServicesSchema, eq(staffSchema.id, staffServicesSchema.staffId))
+      .where(
+        and(
+          ...baseConditions,
+          eq(staffServicesSchema.serviceId, input.serviceId),
+        ),
+      );
+  } else {
+    // Get all available staff (no service filter)
+    allStaff = await db.select().from(staffSchema).where(and(...baseConditions));
   }
-
-  const allStaff = await db.select().from(staffSchema).where(and(...staffConditions));
   const staffIds = allStaff.map(s => s.id);
 
   // Get leave records
@@ -192,7 +217,9 @@ export async function getStaffAvailability(
   // Group bookings by staff
   const bookingsByStaff = new Map<number, typeof bookings>();
   for (const booking of bookings) {
-    if (!booking.staffId) continue;
+    if (!booking.staffId) {
+      continue;
+    }
     const list = bookingsByStaff.get(booking.staffId) ?? [];
     list.push(booking);
     bookingsByStaff.set(booking.staffId, list);
@@ -249,7 +276,9 @@ export async function getStaffAvailability(
             const slotStart = new Date(cursor);
             const slotEnd = new Date(slotStart.getTime() + durationMinutes * 60 * 1000);
 
-            if (slotEnd > windowEnd) break;
+            if (slotEnd > windowEnd) {
+              break;
+            }
 
             // Check break overlap
             const overlapsBreak = breaks.some(range =>
@@ -264,9 +293,9 @@ export async function getStaffAvailability(
             // Apply time filters
             const slotStartTime = formatTime(slotStart);
             const slotEndTime = formatTime(slotEnd);
-            const withinTimeFilter =
-              (!input.timeFrom || slotStartTime >= input.timeFrom) &&
-              (!input.timeTo || slotEndTime <= input.timeTo);
+            const withinTimeFilter
+              = (!input.timeFrom || slotStartTime >= input.timeFrom)
+              && (!input.timeTo || slotEndTime <= input.timeTo);
 
             if (!overlapsBreak && !overlapsConflict && withinTimeFilter) {
               availableSlots.push({
@@ -285,7 +314,7 @@ export async function getStaffAvailability(
     staffResults.push({
       id: staff.id,
       name: staff.name,
-      role: staff.role,
+      role: staff.role || '', // Keep for backward compatibility but can be empty
       is_available: staff.isAvailable,
       work_schedule: {
         work_start_time: staff.workStartTime,
@@ -311,4 +340,3 @@ export async function getStaffAvailability(
     total_staff: staffResults.length,
   };
 }
-

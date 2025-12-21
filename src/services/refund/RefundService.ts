@@ -255,7 +255,7 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
     // Evaluate refund policy
     const refundContext: RefundContext = {
       organizationId: input.organizationId,
-      businessCategory: organization.businessCategory,
+      businessCategory: organization.businessCategoryId ?? null,
       bookingType: booking.bookingType,
       payments: payments.map(p => ({
         id: p.id,
@@ -737,7 +737,7 @@ export async function getRefundQuote(
 
   const refundContext: RefundContext = {
     organizationId,
-    businessCategory: organization.businessCategory,
+    businessCategory: organization.businessCategoryId ?? null,
     bookingType: booking.bookingType,
     payments: payments.map(p => ({
       id: p.id,
