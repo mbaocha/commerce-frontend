@@ -33,7 +33,9 @@ export async function GET(request: Request) {
 
         // Convert HH:MM format slots to ISO strings for formatting
         const slots = staff.availability.available_slots.map(slot => {
-          const [hours, minutes] = slot.start_time.split(':').map(Number);
+          const [hoursStr, minutesStr] = slot.start_time.split(':');
+          const hours = Number(hoursStr) || 0;
+          const minutes = Number(minutesStr) || 0;
           const date = new Date(parsed.data.date);
           date.setHours(hours, minutes, 0, 0);
           return {

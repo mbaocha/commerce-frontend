@@ -109,18 +109,18 @@ This document lists all API endpoints exposed by the DialogCart application.
 
 #### `/api/internal/bookings/[bookingCode]`
 - **Method:** `GET`, `PATCH`
-- **Description:** 
+- **Description:**
   - `GET`: Get booking details by booking code
   - `PATCH`: Reschedule or modify a booking
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id` (required)
-- **PATCH Body:** 
+- **PATCH Body:**
   ```json
   {
     "updates": {
-      "starts_at": "2024-01-20T14:00:00Z",  // Optional: New start time
-      "ends_at": "2024-01-20T15:00:00Z",    // Optional: New end time
-      "staff_id": 5,                        // Optional: Change staff (for service bookings)
+      "starts_at": "2024-01-20T14:00:00Z", // Optional: New start time
+      "ends_at": "2024-01-20T15:00:00Z", // Optional: New end time
+      "staff_id": 5, // Optional: Change staff (for service bookings)
       "notes": "Customer requested reschedule" // Optional: Notes about the change
     }
   }
@@ -147,7 +147,7 @@ This document lists all API endpoints exposed by the DialogCart application.
 - **Description:** Get payment status and details for a booking
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id` (required)
-- **Response:** 
+- **Response:**
   - `payment_required` (boolean): `true` if `balance_due > 0`, simplifies WhatsApp agent logic
   - `payment_summary`: Total amount, paid amount, balance due, currency, payment status
   - `payments`: Array of all payments for the booking
@@ -324,14 +324,18 @@ This document lists all API endpoints exposed by the DialogCart application.
 - **Query Params:**
   - `category` (string, optional): Filter by service category
   - `is_active` (boolean, optional): Filter by active status (default: true)
-- **Response:** Returns array of services with:
-  - `id`: Service ID
-  - `name`: Service name
-  - `description`: Service description/details
-  - `category`: Service category
-  - `price`: Service price
-  - `duration`: Service duration in minutes
-  - `is_active`: Active status
+- **Response:** Returns object with:
+  - `services`: Array of services with:
+    - `id`: Service ID
+    - `name`: Service name
+    - `description`: Service description/details
+    - `category`: Service category
+    - `price`: Service price
+    - `duration`: Service duration in minutes
+    - `service_family`: Service family display name (e.g., "Massage", "Haircut", "Facial")
+    - `service_family_id`: Service family ID (canonicalKey)
+    - `is_active`: Active status
+  - `business_category_id`: Organization's business category ID
 - **Note:** Lightweight response optimized for WhatsApp queries like "what services do you offer?"
 
 #### `/api/internal/organizations/[organizationId]/room-types`
@@ -341,19 +345,21 @@ This document lists all API endpoints exposed by the DialogCart application.
 - **Query Params:**
   - `is_active` (boolean, optional): Filter by active status (default: true)
   - `category` (string, optional): Filter by room category
-- **Response:** Returns array of room types with:
-  - `id`: Room type ID
-  - `name`: Room type name
-  - `description`: Room description
-  - `category`: Room category
-  - `price_per_night`: Price per night
-  - `currency`: Currency code
-  - `max_guests`: Maximum number of guests
-  - `inventory_count`: Number of available rooms
-  - `min_stay_nights`: Minimum stay requirement (if any)
-  - `max_stay_nights`: Maximum stay limit (if any)
-  - `images`: Array of image URLs
-  - `is_active`: Active status
+- **Response:** Returns object with:
+  - `room_types`: Array of room types with:
+    - `id`: Room type ID
+    - `name`: Room type name
+    - `description`: Room description
+    - `category`: Room category
+    - `price_per_night`: Price per night
+    - `currency`: Currency code
+    - `max_guests`: Maximum number of guests
+    - `inventory_count`: Number of available rooms
+    - `min_stay_nights`: Minimum stay requirement (if any)
+    - `max_stay_nights`: Maximum stay limit (if any)
+    - `images`: Array of image URLs
+    - `is_active`: Active status
+  - `business_category_id`: Organization's business category ID
 - **Note:** Lightweight response optimized for hotel/lodging queries like "what rooms do you have?"
 
 #### `/api/internal/organizations/[organizationId]/extras`
@@ -363,18 +369,20 @@ This document lists all API endpoints exposed by the DialogCart application.
 - **Query Params:**
   - `category` (string, optional): Filter by extra category
   - `is_active` (boolean, optional): Filter by active status (default: true)
-- **Response:** Returns array of extras with:
-  - `id`: Extra ID
-  - `name`: Extra name
-  - `description`: Extra description
-  - `price`: Extra price
-  - `currency`: Currency code
-  - `category`: Extra category
-  - `charge_type`: How the extra is charged (`per_night`, `per_booking`, `per_service`)
-  - `applies_to_all`: Whether extra applies to all services/rooms
-  - `applicable_services`: Array of service IDs this extra applies to
-  - `applicable_room_types`: Array of room type IDs this extra applies to
-  - `is_active`: Active status
+- **Response:** Returns object with:
+  - `extras`: Array of extras with:
+    - `id`: Extra ID
+    - `name`: Extra name
+    - `description`: Extra description
+    - `price`: Extra price
+    - `currency`: Currency code
+    - `category`: Extra category
+    - `charge_type`: How the extra is charged (`per_night`, `per_booking`, `per_service`)
+    - `applies_to_all`: Whether extra applies to all services/rooms
+    - `applicable_services`: Array of service IDs this extra applies to
+    - `applicable_room_types`: Array of room type IDs this extra applies to
+    - `is_active`: Active status
+  - `business_category_id`: Organization's business category ID
 - **Note:** Useful for queries like "Do you offer waxing add-ons?" or "What extras can I add to a massage?"
 
 #### `/api/internal/organizations/[organizationId]/staff`
@@ -511,7 +519,7 @@ This document lists all API endpoints exposed by the DialogCart application.
   - `slot_start`: Slot start time (ISO timestamp)
   - `slot_end`: Slot end time (ISO timestamp)
   - `formatted`: WhatsApp-friendly formatted string (e.g., "Today at 3:30 PM with Sarah")
-- **Note:** 
+- **Note:**
   - Computes earliest available slot considering: staff schedules, leave, existing bookings, work hours, breaks, and organization blackout rules
   - Lightweight and fast response optimized for quick availability queries
   - Returns `null` if no slots available
@@ -530,7 +538,7 @@ This document lists all API endpoints exposed by the DialogCart application.
 
 ### `/api/test`
 - **Methods:** `GET`, `POST`
-- **Description:** 
+- **Description:**
   - `GET`: Health check endpoint
   - `POST`: Seed test appointment data
 - **Access:** Public (development/testing)
@@ -567,4 +575,3 @@ Some endpoints may support locale prefixes (e.g., `/en/api/...` or `/fr/api/...`
 - `CLERK_SECRET_KEY` - For authentication
 - `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` - For client-side Clerk
 - `DATABASE_URL` - For database operations
-

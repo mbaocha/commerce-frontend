@@ -1,64 +1,24 @@
 'use server';
 
-import { eq } from 'drizzle-orm';
+// TODO: businessHoursSchema has been migrated to availability_settings
+// Business hours are now stored in availability_settings.config.business_hours
+// import { db } from '@/libs/DB';
+// import { businessHoursSchema } from '@/models/Schema';
+// import { getOrganization } from '@/utils/organization';
 
-import { db } from '@/libs/DB';
-import { businessHoursSchema } from '@/models/Schema';
-import { getOrganization } from '@/utils/organization';
-
-export async function saveBusinessHours(businessHours: any[]) {
-  try {
-    const organization = await getOrganization();
-
-    // Delete existing business hours
-    await db
-      .delete(businessHoursSchema)
-      .where(eq(businessHoursSchema.organizationId, organization.id));
-
-    // Insert new business hours
-    if (businessHours && businessHours.length > 0) {
-      const hoursToInsert = businessHours.map((hours: any) => ({
-        organizationId: organization.id,
-        dayOfWeek: hours.dayOfWeek,
-        isOpen: hours.isOpen,
-        startTime: hours.startTime,
-        endTime: hours.endTime,
-      }));
-
-      await db.insert(businessHoursSchema).values(hoursToInsert);
-    }
-
-    return {
-      success: true,
-      message: 'Business hours saved successfully',
-    };
-  } catch (error) {
-    console.error('Error saving business hours:', error);
-    return {
-      success: false,
-      error: 'Failed to save business hours',
-    };
-  }
+export async function saveBusinessHours(_businessHours: any[]) {
+  // TODO: businessHoursSchema has been migrated to availability_settings
+  // Business hours are now stored in availability_settings.config.business_hours
+  // This function is deprecated and should use availability_settings instead
+  throw new Error('This function is deprecated. Use availability_settings instead.');
 }
 
 export async function loadBusinessHours() {
-  try {
-    const organization = await getOrganization();
-
-    const businessHours = await db
-      .select()
-      .from(businessHoursSchema)
-      .where(eq(businessHoursSchema.organizationId, organization.id));
-
-    return {
-      success: true,
-      data: businessHours,
-    };
-  } catch (error) {
-    console.error('Error loading business hours:', error);
-    return {
-      success: false,
-      error: 'Failed to load business hours',
-    };
-  }
+  // TODO: businessHoursSchema has been migrated to availability_settings
+  // Business hours are now stored in availability_settings.config.business_hours
+  // This function is deprecated and should use availability_settings instead
+  return {
+    success: true,
+    data: [],
+  };
 }

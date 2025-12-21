@@ -209,25 +209,30 @@ export async function POST(req: Request) {
         }
 
         // Add MCC (Merchant Category Code) based on business category
-        if (organizationData.businessCategory) {
-          // Map categories to Stripe MCC codes
-          const mccMap: Record<string, string> = {
-            'Healthcare': '8011', // Doctors and Physicians
-            'Beauty & Wellness': '7230', // Beauty and Barber Shops
-            'Professional Services': '7375', // Information Retrieval Services
-            'Education & Training': '8241', // Schools - Correspondence
-            'Consulting': '7375', // Information Retrieval Services
-            'Other': '7375', // Information Retrieval Services
-          };
+        if (organizationData.businessCategoryId) {
+          const { getBusinessCategoryDisplayName } = await import('@/config/globalConfig');
+          const categoryDisplayName = getBusinessCategoryDisplayName(organizationData.businessCategoryId);
 
-          const mcc = mccMap[organizationData.businessCategory];
-          if (mcc) {
-            if (!accountParams.business_profile) {
-              accountParams.business_profile = {};
-            }
-            accountParams.business_profile.mcc = mcc;
-            if (DEBUG) {
-              console.log(`Setting business_profile.mcc: ${mcc} for category: ${organizationData.businessCategory}`);
+          if (categoryDisplayName) {
+            // Map categories to Stripe MCC codes
+            const mccMap: Record<string, string> = {
+              'Healthcare': '8011', // Doctors and Physicians
+              'Beauty & Wellness': '7230', // Beauty and Barber Shops
+              'Professional Services': '7375', // Information Retrieval Services
+              'Education & Training': '8241', // Schools - Correspondence
+              'Consulting': '7375', // Information Retrieval Services
+              'Other': '7375', // Information Retrieval Services
+            };
+
+            const mcc = mccMap[categoryDisplayName];
+            if (mcc) {
+              if (!accountParams.business_profile) {
+                accountParams.business_profile = {};
+              }
+              accountParams.business_profile.mcc = mcc;
+              if (DEBUG) {
+                console.log(`Setting business_profile.mcc: ${mcc} for category: ${categoryDisplayName}`);
+              }
             }
           }
         }
@@ -366,22 +371,27 @@ export async function POST(req: Request) {
           }
 
           // Add MCC for existing accounts if business category is available
-          if (organizationData.businessCategory) {
-            const mccMap: Record<string, string> = {
-              'Healthcare': '8011',
-              'Beauty & Wellness': '7230',
-              'Professional Services': '7375',
-              'Education & Training': '8241',
-              'Consulting': '7375',
-              'Other': '7375',
-            };
+          if (organizationData.businessCategoryId) {
+            const { getBusinessCategoryDisplayName } = await import('@/config/globalConfig');
+            const categoryDisplayName = getBusinessCategoryDisplayName(organizationData.businessCategoryId);
 
-            const mcc = mccMap[organizationData.businessCategory];
-            if (mcc) {
-              if (!updateParams.business_profile) {
-                updateParams.business_profile = {} as any;
+            if (categoryDisplayName) {
+              const mccMap: Record<string, string> = {
+                'Healthcare': '8011',
+                'Beauty & Wellness': '7230',
+                'Professional Services': '7375',
+                'Education & Training': '8241',
+                'Consulting': '7375',
+                'Other': '7375',
+              };
+
+              const mcc = mccMap[categoryDisplayName];
+              if (mcc) {
+                if (!updateParams.business_profile) {
+                  updateParams.business_profile = {} as any;
+                }
+                (updateParams.business_profile as any).mcc = mcc;
               }
-              (updateParams.business_profile as any).mcc = mcc;
             }
           }
 

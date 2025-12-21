@@ -783,22 +783,59 @@ export async function cancelBookingByCode(
       })
       .where(eq(bookingsSchema.id, row.id));
 
-    const cancellations = await tx
-      .insert(cancellationsSchema)
-      .values({
-        organizationId,
-        bookingType: row.bookingType,
-        bookingId: row.id,
-        cancellationType: payload.cancellationType,
-        reason: payload.reason ?? null,
-        notes: payload.notes ?? null,
-        cancelledAt: now,
-      })
-      .returning();
+    // Check if cancellation record already exists (prevent duplicates)
+    const existingCancellations = await tx
+      .select({ id: cancellationsSchema.id })
+      .from(cancellationsSchema)
+      .where(
+        and(
+          eq(cancellationsSchema.organizationId, organizationId),
+          eq(cancellationsSchema.bookingType, row.bookingType),
+          eq(cancellationsSchema.bookingId, row.id),
+        )
+      )
+      .limit(1);
 
-    const cancellationRecord = cancellations[0];
-    if (!cancellationRecord) {
-      throw new Error('Failed to record cancellation.');
+    let cancellationRecord: typeof cancellationsSchema.$inferSelect;
+
+    if (existingCancellations.length > 0 && existingCancellations[0]) {
+      // Update existing cancellation record instead of creating duplicate
+      const [updatedCancellation] = await tx
+        .update(cancellationsSchema)
+        .set({
+          cancellationType: payload.cancellationType,
+          reason: payload.reason ?? null,
+          notes: payload.notes ?? null,
+          cancelledAt: now,
+          updatedAt: now,
+        })
+        .where(eq(cancellationsSchema.id, existingCancellations[0].id))
+        .returning();
+
+      if (!updatedCancellation) {
+        throw new Error('Failed to update existing cancellation record.');
+      }
+      
+      cancellationRecord = updatedCancellation;
+    } else {
+      // Create new cancellation record
+      const cancellations = await tx
+        .insert(cancellationsSchema)
+        .values({
+          organizationId,
+          bookingType: row.bookingType,
+          bookingId: row.id,
+          cancellationType: payload.cancellationType,
+          reason: payload.reason ?? null,
+          notes: payload.notes ?? null,
+          cancelledAt: now,
+        })
+        .returning();
+
+      cancellationRecord = cancellations[0];
+      if (!cancellationRecord) {
+        throw new Error('Failed to record cancellation.');
+      }
     }
 
     // Prioritize top-level bookingCode, fallback to meta for legacy data

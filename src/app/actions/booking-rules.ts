@@ -4,9 +4,11 @@ import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { bookingRulesSchema, organizationsSchema } from '@/models/Schema';
+// TODO: bookingRulesSchema has been migrated to availability_settings
+// import { bookingRulesSchema, organizationsSchema } from '@/models/Schema';
+import { organizationsSchema } from '@/models/Schema';
 
-export async function saveBookingRules(bookingRules: any) {
+export async function saveBookingRules(_bookingRules: any) {
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -24,41 +26,10 @@ export async function saveBookingRules(bookingRules: any) {
       throw new Error('Organization not found');
     }
 
-    // Check if booking rules already exist
-    const existingRules = await db
-      .select()
-      .from(bookingRulesSchema)
-      .where(eq(bookingRulesSchema.organizationId, organization.id))
-      .limit(1);
-
-    if (existingRules.length > 0) {
-      // Update existing booking rules
-      await db
-        .update(bookingRulesSchema)
-        .set({
-          earliestBookingValue: bookingRules.earliestBookingValue,
-          earliestBookingUnit: bookingRules.earliestBookingUnit,
-          latestBookingValue: bookingRules.latestBookingValue,
-          latestBookingUnit: bookingRules.latestBookingUnit,
-          updatedAt: new Date(),
-        })
-        .where(eq(bookingRulesSchema.organizationId, organization.id));
-    } else {
-      // Create new booking rules
-      await db.insert(bookingRulesSchema).values({
-        organizationId: organization.id,
-        earliestBookingValue: bookingRules.earliestBookingValue,
-        earliestBookingUnit: bookingRules.earliestBookingUnit,
-        latestBookingValue: bookingRules.latestBookingValue,
-        latestBookingUnit: bookingRules.latestBookingUnit,
-      });
-    }
-
-    console.log('Booking rules saved successfully');
-    return {
-      success: true,
-      message: 'Booking rules saved successfully',
-    };
+    // TODO: bookingRulesSchema has been migrated to availability_settings
+    // Booking rules are now stored in availability_settings.config.booking_rules
+    // This function is deprecated and should use availability_settings instead
+    throw new Error('This function is deprecated. Use availability_settings instead.');
   } catch (error) {
     console.error('Error saving booking rules:', error);
     return {
@@ -89,15 +60,12 @@ export async function loadBookingRules() {
       };
     }
 
-    const [bookingRules] = await db
-      .select()
-      .from(bookingRulesSchema)
-      .where(eq(bookingRulesSchema.organizationId, organization.id))
-      .limit(1);
-
+    // TODO: bookingRulesSchema has been migrated to availability_settings
+    // Booking rules are now stored in availability_settings.config.booking_rules
+    // This function is deprecated and should use availability_settings instead
     return {
       success: true,
-      data: bookingRules || null,
+      data: null,
     };
   } catch (error) {
     console.error('Error loading booking rules:', error);

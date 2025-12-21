@@ -228,17 +228,30 @@ export async function POST(req: NextRequest) {
             const feedback = (subscription.cancellation_details as any)?.feedback ?? null;
             const comment = (subscription.cancellation_details as any)?.comment ?? null;
             try {
-              await db
-                .insert(subscriptionCancellationsSchema)
-                .values({
-                  organizationId: org.id,
-                  stripeSubscriptionId: subscription.id,
-                  reason: feedback,
-                  comment,
-                })
-                .onDuplicateKeyUpdate({
-                  set: { reason: feedback, comment },
-                });
+              // Check if cancellation record already exists
+              const existing = await db
+                .select()
+                .from(subscriptionCancellationsSchema)
+                .where(eq(subscriptionCancellationsSchema.stripeSubscriptionId, subscription.id))
+                .limit(1);
+              
+              if (existing.length > 0) {
+                // Update existing record
+                await db
+                  .update(subscriptionCancellationsSchema)
+                  .set({ reason: feedback, comment })
+                  .where(eq(subscriptionCancellationsSchema.stripeSubscriptionId, subscription.id));
+              } else {
+                // Insert new record
+                await db
+                  .insert(subscriptionCancellationsSchema)
+                  .values({
+                    organizationId: org.id,
+                    stripeSubscriptionId: subscription.id,
+                    reason: feedback,
+                    comment,
+                  });
+              }
               console.log('Recorded cancellation reason for org:', org.id);
             } catch (e) {
               console.error('Failed to record cancellation reason (webhook):', e);

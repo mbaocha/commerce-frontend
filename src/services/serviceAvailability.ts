@@ -1,8 +1,8 @@
 import {
   and,
   eq,
-  gte,
   gt,
+  gte,
   inArray,
   isNotNull,
   lt,
@@ -18,6 +18,7 @@ import {
   holidaysSchema,
   staffLeaveSchema,
   staffSchema,
+  staffServicesSchema,
 } from '@/models/Schema';
 
 type AvailabilityConfig = typeof availabilitySettingsSchema.$inferSelect['config'];
@@ -122,24 +123,27 @@ export async function findAvailableServiceSlots(
     return { violation: 'Selected date is marked as a holiday.' };
   }
 
-  const serviceRole
-    = typeof serviceConfig.role === 'string' && serviceConfig.role.trim().length > 0
-      ? serviceConfig.role.trim()
-      : null;
-
-  const staffConditions = [
-    eq(staffSchema.organizationId, params.organizationId),
-    eq(staffSchema.isAvailable, true),
-  ];
-
-  if (serviceRole) {
-    staffConditions.push(eq(staffSchema.role, serviceRole));
-  }
-
+  // Get staff members assigned to this service via junction table
   const staffMembers = await db
-    .select()
+    .select({
+      id: staffSchema.id,
+      name: staffSchema.name,
+      organizationId: staffSchema.organizationId,
+      isAvailable: staffSchema.isAvailable,
+      workStartTime: staffSchema.workStartTime,
+      workEndTime: staffSchema.workEndTime,
+      breakStartTime: staffSchema.breakStartTime,
+      breakEndTime: staffSchema.breakEndTime,
+    })
     .from(staffSchema)
-    .where(and(...staffConditions));
+    .innerJoin(staffServicesSchema, eq(staffSchema.id, staffServicesSchema.staffId))
+    .where(
+      and(
+        eq(staffSchema.organizationId, params.organizationId),
+        eq(staffSchema.isAvailable, true),
+        eq(staffServicesSchema.serviceId, params.serviceId),
+      ),
+    );
 
   if (staffMembers.length === 0) {
     return {

@@ -72,7 +72,10 @@ export async function GET(request: Request, context: RouteContext) {
 
     return ok(responseData);
   } catch (err) {
+    console.error('[GET /api/internal/bookings/[bookingCode]] Error:', err);
     if (err instanceof Error) {
+      console.error('Error message:', err.message);
+      console.error('Error stack:', err.stack);
       return fail(err.message, 422);
     }
     return errorResponse(err);

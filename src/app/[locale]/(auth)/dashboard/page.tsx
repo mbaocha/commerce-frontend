@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { saveOnboardingStep } from '@/app/actions/organization';
 import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
@@ -110,25 +110,29 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   }, [currentStep, redirecting, redirectCountdown]);
 
   // Countdown timer for auto-redirect
-  useEffect(() => {
-    if (redirectCountdown !== null && redirectCountdown > 0 && !redirecting) {
-      const timer = setTimeout(() => {
-        setRedirectCountdown((prev) => {
-          if (prev !== null && prev <= 1) {
-            setRedirecting(true);
-            router.push('/business-dashboard?section=settings&tab=faqs');
-            return 0;
-          }
-          return prev !== null ? prev - 1 : null;
-        });
-      }, 1000);
-
-      return () => clearTimeout(timer);
+  useEffect((): void | (() => void) => {
+    if (redirectCountdown === null || redirectCountdown <= 0 || redirecting) {
+      return;
     }
+
+    const timer = setTimeout(() => {
+      setRedirectCountdown((prev) => {
+        if (prev !== null && prev <= 1) {
+          setRedirecting(true);
+          router.push('/business-dashboard?section=settings&tab=faqs');
+          return 0;
+        }
+        return prev !== null ? prev - 1 : null;
+      });
+    }, 1000);
+
+    return () => {
+      clearTimeout(timer);
+    };
   }, [redirectCountdown, redirecting, router]);
 
   // Authoritative step from server; used to enforce back-navigation rule
-  const [serverOnboardingStep, setServerOnboardingStep] = useState<string>('');
+  const [_serverOnboardingStep, setServerOnboardingStep] = useState<string>('');
   const [formData, setFormData] = useState<FormData>({
     businessType: 'company', // 'individual' or 'company'
     businessName: '',
@@ -175,7 +179,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const [hotelAvailability, setHotelAvailability] = useState<any | null>(null);
   // Prevents rendering Stripe iframe until we pre-check completion
   const [stripePrechecked, setStripePrechecked] = useState(false);
-  const FAQsForm = require('@/features/onboarding/FAQsForm').default;
+  // const _FAQsForm = require('@/features/onboarding/FAQsForm').default;
   const PaymentMethodsForm = require('@/features/onboarding/PaymentMethodsForm').default;
   // Track hospitality room types in onboarding
   const [roomTypes, setRoomTypes] = useState<any[]>([]);
@@ -368,7 +372,13 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   ]);
 
   // Cancellation rules state
-  const [cancellationRules, setCancellationRules] = useState({
+  const [cancellationRules, setCancellationRules] = useState<{
+    policy: 'free' | 'partial' | 'none';
+    timeLimit: number;
+    refundPercentage: number;
+    reschedulingPolicy: 'allowed' | 'timeLimit' | 'notAllowed';
+    reschedulingTimeLimit: number;
+  }>({
     policy: 'free', // 'free', 'partial', 'none'
     timeLimit: 24, // hours
     refundPercentage: 50, // percentage for partial refund
@@ -389,7 +399,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     { id: 'success', label: '6. Success' },
   ];
 
-  const paymentsIndex = steps.findIndex(s => s.id === 'payments');
   const onboardIndex = steps.findIndex(s => s.id === 'onboard');
   const successIndex = steps.findIndex(s => s.id === 'success');
 
@@ -469,12 +478,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   }, []); // Only run once on mount
 
   // FAQ state - template-based system
-  const [faqTemplates, setFaqTemplates] = useState<any[]>([]);
-  const [faqAnswers, setFaqAnswers] = useState<{ [key: number]: string }>({}); // templateId -> answer
-  const [customFAQs, setCustomFAQs] = useState<Array<{ question: string; answer: string; category: string }>>([]);
+  const [_faqTemplates, setFaqTemplates] = useState<any[]>([]);
+  const [_faqAnswers, setFaqAnswers] = useState<{ [key: number]: string }>({}); // templateId -> answer
+  const [_customFAQs, setCustomFAQs] = useState<Array<{ question: string; answer: string; category: string }>>([]);
 
-  // FAQ accordion state
-  const [expandedFAQs, setExpandedFAQs] = useState<{ [key: string]: boolean }>({});
   const [isLoading, setIsLoading] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
 
@@ -881,64 +888,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     } finally {
       setIsLoading(false);
       isSavingRef.current = false;
-    }
-  };
-
-  const saveServices = async () => {
-    // Prevent multiple concurrent saves
-    if (isLoading || saveStatus === 'saving') {
-      console.log('saveServices: Skipping due to concurrent save');
-      return;
-    }
-
-    console.log('saveServices: Starting save operation');
-    console.log('saveServices: Current services state:', services);
-    console.log('saveServices: Services count:', services.length);
-    try {
-      setIsLoading(true);
-      setSaveStatus('saving');
-
-      // First, ensure organization exists (in case user jumped directly to this step)
-      console.log('saveServices: Ensuring organization exists first');
-      console.log('[saveServices] formData.businessCategory before save:', formData.businessCategory);
-      const formDataToSend = new FormData();
-      formDataToSend.append('businessType', formData.businessType);
-      formDataToSend.append('businessName', formData.businessName);
-      formDataToSend.append('firstName', formData.firstName || '');
-      formDataToSend.append('lastName', formData.lastName || '');
-      formDataToSend.append('businessCategory', formData.businessCategory || '');
-      formDataToSend.append('businessPhone', formData.businessPhone);
-      formDataToSend.append('businessAbout', formData.businessAbout);
-      formDataToSend.append('country', formData.country || 'GB');
-
-      console.log('[saveServices] Sending businessCategory to server:', formDataToSend.get('businessCategory'));
-      const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
-      const orgResult = await saveOrgAction(formDataToSend);
-      console.log('saveServices: Organization save result:', orgResult);
-
-      if (!orgResult.success) {
-        throw new Error(`Failed to save organization: ${orgResult.error}`);
-      }
-
-      const { saveServices: saveServicesAction } = await import('@/app/actions/services');
-      console.log('saveServices: Calling server action with services:', services);
-      const result = await saveServicesAction(services);
-      console.log('saveServices: Server action result:', result);
-
-      if (result.success) {
-        setSaveStatus('saved');
-        setTimeout(() => {
-          setSaveStatus('idle');
-          goToNextStep(); // Navigate to next step after successful save
-        }, 1000);
-      } else {
-        throw new Error(result.error);
-      }
-    } catch (error) {
-      console.error('Error saving services:', error);
-      setSaveStatus('error');
-    } finally {
-      setIsLoading(false);
     }
   };
 
@@ -1722,98 +1671,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     }
   };
 
-  const addFAQ = () => {
-    const newFAQ = {
-      question: '',
-      answer: '',
-      category: 'general',
-    };
-    setCustomFAQs(prev => [...prev, newFAQ]);
-  };
-
-  const toggleFAQ = (category: string) => {
-    setExpandedFAQs(prev => ({
-      ...prev,
-      [category]: !prev[category],
-    }));
-  };
-
-  const saveFAQs = async () => {
-    // Prevent multiple concurrent saves
-    if (isLoading || saveStatus === 'saving' || isSavingRef.current) {
-      return;
-    }
-
-    isSavingRef.current = true;
-    try {
-      setIsLoading(true);
-      setSaveStatus('saving');
-
-      // Prepare answers for saving
-      const answers: any[] = [];
-
-      // Add template-based answers
-      faqTemplates.forEach((template: any) => {
-        const answer = faqAnswers[template.id];
-        if (answer && answer.trim() !== '') {
-          answers.push({
-            faqTemplateId: template.id,
-            question: template.question,
-            answer,
-            category: template.category,
-            displayOrder: template.displayOrder,
-          });
-        }
-      });
-
-      // Add custom FAQs
-      customFAQs.forEach((faq, index) => {
-        if (faq.question.trim() !== '' && faq.answer.trim() !== '') {
-          answers.push({
-            faqTemplateId: null,
-            question: faq.question,
-            answer: faq.answer,
-            category: faq.category || 'general',
-            displayOrder: 100 + index, // Custom FAQs come after template FAQs
-          });
-        }
-      });
-
-      const { saveFAQAnswers } = await import('@/app/actions/faqs');
-      const result = await saveFAQAnswers(answers);
-
-      if (result.success) {
-        setSaveStatus('saved');
-        setTimeout(() => setSaveStatus('idle'), 2000);
-      } else {
-        setSaveStatus('error');
-      }
-    } catch (error) {
-      console.error('Error saving FAQs:', error);
-      setSaveStatus('error');
-    } finally {
-      setIsLoading(false);
-      isSavingRef.current = false;
-    }
-  };
-
-  const deleteRow = (index: number, type: 'holidays' | 'staff' | 'leaves' | 'faqs') => {
-    switch (type) {
-      case 'holidays':
-        setHolidays(prev => prev.filter((_, i) => i !== index));
-        break;
-      case 'staff':
-        setStaff(prev => prev.filter((_, i) => i !== index));
-        break;
-      case 'leaves':
-        setLeaves(prev => prev.filter((_, i) => i !== index));
-        break;
-      case 'faqs':
-        setCustomFAQs(prev => prev.filter((_, i) => i !== index));
-        break;
-    }
-  };
-
   if (isBootstrapping || isLoadingData) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-6">
@@ -1827,6 +1684,66 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       </div>
     );
   }
+
+  // Compute reservation fee message
+  const reservationFeeMessage = useMemo(() => {
+    const currency = getCurrencyFromCountry(formData.country);
+    const price = Number.parseFloat(serviceForm.price || '0');
+    const reserve = Number.parseFloat(serviceForm.reservationFee || '0');
+    const balance = price - reserve;
+    return `Customer pays ${formatPrice(reserve * 100, currency)} reservation fee, remaining ${formatPrice(balance * 100, currency)} due on service day`;
+  }, [formData.country, serviceForm.price, serviceForm.reservationFee]);
+
+  // Compute upcoming holidays
+  const upcomingHolidaysRows = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const upcoming = holidays
+      .filter((h) => {
+        const holidayDate = new Date(h.date);
+        holidayDate.setHours(0, 0, 0, 0);
+        return holidayDate >= today;
+      })
+      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+      .slice(0, 5);
+
+    if (upcoming.length === 0) {
+      return (
+        <tr>
+          <td colSpan={3} className="px-3 py-2 text-center text-muted-foreground">
+            No upcoming holidays
+          </td>
+        </tr>
+      );
+    }
+
+    return upcoming.map((holiday, i) => {
+      const uniqueKey = `${holiday.date}-${holiday.notes || ''}`;
+      const originalIndex = holidays.findIndex(h => `${h.date}-${h.notes || ''}` === uniqueKey);
+      return (
+        <tr key={`${uniqueKey}-${i}`}>
+          <td className="px-3 py-2 text-card-foreground">{holiday.date}</td>
+          <td className="px-3 py-2 text-card-foreground">{holiday.notes}</td>
+          <td className="px-3 py-2">
+            <div className="flex gap-2">
+              <button
+                onClick={() => editHoliday(originalIndex)}
+                className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800"
+              >
+                Edit
+              </button>
+              <button
+                onClick={() => deleteHoliday(originalIndex)}
+                className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800"
+              >
+                Delete
+              </button>
+            </div>
+          </td>
+        </tr>
+      );
+    });
+  }, [holidays]);
 
   return (
     <div className="grid min-h-screen grid-cols-1 lg:grid-cols-[260px_1fr]">
@@ -1940,10 +1857,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
         {false && currentStep === 'profile' && (
           <section className="content max-w-4xl">
-            {(() => {
-              console.log('Rendering profile section with form data:', formData);
-              return null;
-            })()}
             <header className="mb-6">
               <h1 className="text-xl font-semibold text-foreground">Step 1: Tell Us About Your Business</h1>
               <p className="mt-1 text-muted-foreground">Help us understand your business so we can set up the right features for you.</p>
@@ -2487,13 +2400,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                             <span className="text-sm text-muted-foreground">to secure booking</span>
                           </div>
                           <p className="mt-1 text-xs text-muted-foreground">
-                            {(() => {
-                              const currency = getCurrencyFromCountry(formData.country);
-                              const price = Number.parseFloat(serviceForm.price || '0');
-                              const reserve = Number.parseFloat(serviceForm.reservationFee || '0');
-                              const balance = price - reserve;
-                              return `Customer pays ${formatPrice(reserve * 100, currency)} reservation fee, remaining ${formatPrice(balance * 100, currency)} due on service day`;
-                            })()}
+                            {reservationFeeMessage}
                           </p>
                         </div>
                       </div>
@@ -2732,10 +2639,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {(() => {
-                      console.log('Rendering business hours:', { isLoadingData, businessHoursLength: businessHours.length, businessHours });
-                      return null;
-                    })()}
                     {isLoadingData
                       ? (
                           <tr>
@@ -2869,62 +2772,17 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {isLoadingData ? (
-                      <tr>
-                        <td colSpan={3} className="px-3 py-2 text-center text-muted-foreground">
-                          Loading holidays...
-                        </td>
-                      </tr>
-                    ) : (() => {
-                      // Get next 5 upcoming holidays
-                      const today = new Date();
-                      today.setHours(0, 0, 0, 0);
-                      const upcomingHolidays = holidays
-                        .filter((h) => {
-                          const holidayDate = new Date(h.date);
-                          holidayDate.setHours(0, 0, 0, 0);
-                          return holidayDate >= today;
-                        })
-                        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-                        .slice(0, 5);
-
-                      return upcomingHolidays.length > 0 ? (
-                        upcomingHolidays.map((holiday, i) => {
-                          // Find original index for edit/delete operations
-                          // Use a unique key based on date and notes to avoid issues with duplicates
-                          const uniqueKey = `${holiday.date}-${holiday.notes || ''}`;
-                          const originalIndex = holidays.findIndex(h => `${h.date}-${h.notes || ''}` === uniqueKey);
-                          return (
-                            <tr key={`${uniqueKey}-${i}`}>
-                              <td className="px-3 py-2 text-card-foreground">{holiday.date}</td>
-                              <td className="px-3 py-2 text-card-foreground">{holiday.notes}</td>
-                              <td className="px-3 py-2">
-                                <div className="flex gap-2">
-                                  <button
-                                    onClick={() => editHoliday(originalIndex)}
-                                    className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800"
-                                  >
-                                    Edit
-                                  </button>
-                                  <button
-                                    onClick={() => deleteHoliday(originalIndex)}
-                                    className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800"
-                                  >
-                                    Delete
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })
-                      ) : (
-                        <tr>
-                          <td colSpan={3} className="px-3 py-2 text-center text-muted-foreground">
-                            No upcoming holidays
-                          </td>
-                        </tr>
-                      );
-                    })()}
+                    {isLoadingData
+                      ? (
+                          <tr>
+                            <td colSpan={3} className="px-3 py-2 text-center text-muted-foreground">
+                              Loading holidays...
+                            </td>
+                          </tr>
+                        )
+                      : (
+                          upcomingHolidaysRows
+                        )}
                   </tbody>
                 </table>
                 {holidays.length > 5 && (

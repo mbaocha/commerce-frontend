@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { bookingsSchema, catalogItemsSchema, staffSchema } from '@/models/Schema';
+import { bookingsSchema, catalogItemsSchema, staffSchema, staffServicesSchema } from '@/models/Schema';
 
 export type StaffDetailsResult = {
   id: number;
@@ -42,37 +42,25 @@ export async function getStaffDetails(
     return null;
   }
 
-  // Find services this staff member can perform (by role matching)
-  // Services have a role field in config that matches staff.role
-  const allServices = await db
-    .select()
-    .from(catalogItemsSchema)
+  // Find services this staff member can perform via staff_services junction table
+  const assignedServices = await db
+    .select({
+      id: catalogItemsSchema.id,
+      name: catalogItemsSchema.name,
+      config: catalogItemsSchema.config,
+    })
+    .from(staffServicesSchema)
+    .innerJoin(catalogItemsSchema, eq(staffServicesSchema.serviceId, catalogItemsSchema.id))
     .where(
       and(
+        eq(staffServicesSchema.staffId, staffId),
         eq(catalogItemsSchema.organizationId, organizationId),
         eq(catalogItemsSchema.type, 'service'),
         eq(catalogItemsSchema.isActive, true),
       ),
     );
 
-  // Filter services where config.role matches staff.role
-  const staffServices = allServices
-    .filter(service => {
-      const config = (service.config ?? {}) as Record<string, unknown>;
-      const serviceRole = config.role as string | undefined;
-      return serviceRole && serviceRole.trim() === staff.role.trim();
-    })
-    .map(service => {
-      const config = (service.config ?? {}) as Record<string, unknown>;
-      return {
-        id: service.id,
-        name: service.name ?? '',
-        category: (config.category as string) ?? null,
-        duration_minutes: (config.durationMinutes ?? config.duration_minutes) as number | null,
-      };
-    });
-
-  // Also check bookings to find services this staff has actually performed
+  // Also check bookings to find services this staff has actually performed (for backward compatibility)
   const bookingsWithServices = await db
     .select({
       serviceId: catalogItemsSchema.id,
@@ -90,14 +78,20 @@ export async function getStaffDetails(
     )
     .groupBy(catalogItemsSchema.id, catalogItemsSchema.name, catalogItemsSchema.config);
 
-  // Merge services from role matching and actual bookings
+  // Merge services from assignments and actual bookings
   const serviceMap = new Map<number, StaffDetailsResult['services'][0]>();
-  
-  staffServices.forEach(service => {
-    serviceMap.set(service.id, service);
+
+  assignedServices.forEach((service) => {
+    const config = (service.config ?? {}) as Record<string, unknown>;
+    serviceMap.set(service.id, {
+      id: service.id,
+      name: service.name ?? '',
+      category: (config.category as string) ?? null,
+      duration_minutes: (config.durationMinutes ?? config.duration_minutes) as number | null,
+    });
   });
 
-  bookingsWithServices.forEach(booking => {
+  bookingsWithServices.forEach((booking) => {
     if (!serviceMap.has(booking.serviceId)) {
       const config = (booking.serviceConfig ?? {}) as Record<string, unknown>;
       serviceMap.set(booking.serviceId, {
@@ -112,7 +106,7 @@ export async function getStaffDetails(
   return {
     id: staff.id,
     name: staff.name,
-    role: staff.role,
+    role: staff.role || '', // Keep for backward compatibility but can be empty
     work_start_time: staff.workStartTime ?? null,
     work_end_time: staff.workEndTime ?? null,
     break_start_time: staff.breakStartTime ?? null,
@@ -124,4 +118,3 @@ export async function getStaffDetails(
     skills: [], // Not in schema yet - could be derived from services
   };
 }
-

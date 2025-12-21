@@ -12,6 +12,14 @@ export type FAQTemplate = {
   placeholderHint: string;
 };
 
+export type PaymentMethodConfig = {
+  id: string;
+  enabled: boolean;
+  displayLabel: string;
+  fullName: string;
+  notes?: string;
+};
+
 export type DefaultConfig = {
   holidays: Holiday[];
   businessHours: Array<{
@@ -27,6 +35,7 @@ export type DefaultConfig = {
     latestBookingUnit: string;
   };
   faqTemplates: FAQTemplate[];
+  paymentMethods: PaymentMethodConfig[];
 };
 
 export const defaultConfig: DefaultConfig = {
@@ -210,6 +219,12 @@ export const defaultConfig: DefaultConfig = {
       placeholderHint: 'e.g., "No referral needed for general consultations. Specialist appointments may require a referral."',
     },
   ],
+  paymentMethods: [
+    { id: 'cash', enabled: true, displayLabel: 'Cash', fullName: 'Cash' },
+    { id: 'pos', enabled: true, displayLabel: 'POS', fullName: 'POS / Card Terminal' },
+    { id: 'transfer', enabled: false, displayLabel: 'Transfer', fullName: 'Bank Transfer' },
+    { id: 'mobile_money', enabled: false, displayLabel: 'Momo', fullName: 'Mobile Money' },
+  ],
 };
 
 // Utility functions for working with default config
@@ -217,3 +232,4 @@ export const getDefaultHolidays = (): Holiday[] => defaultConfig.holidays;
 export const getDefaultBusinessHours = () => defaultConfig.businessHours;
 export const getDefaultBookingRules = () => defaultConfig.bookingRules;
 export const getDefaultFAQTemplates = (): FAQTemplate[] => defaultConfig.faqTemplates;
+export const getDefaultPaymentMethods = (): PaymentMethodConfig[] => defaultConfig.paymentMethods;

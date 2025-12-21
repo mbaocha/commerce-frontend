@@ -110,7 +110,7 @@ export async function POST(request: Request) {
               unit_amount: amountInMinor,
             },
             quantity: 1,
-          },
+          } as any, // Stripe types may be outdated
         ],
         payment_intent_data: {
           metadata,

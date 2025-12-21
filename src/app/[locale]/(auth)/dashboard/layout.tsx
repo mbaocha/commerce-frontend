@@ -19,8 +19,6 @@ export default async function DashboardLayout(props: {
   children: React.ReactNode;
   params: Promise<{ locale: string }>;
 }) {
-  const params = await props.params;
-
   return (
     <>
       <div className="shadow-md">

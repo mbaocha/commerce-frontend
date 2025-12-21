@@ -9,7 +9,7 @@ import { holidaysSchema, organizationMembersSchema, organizationsSchema } from '
 import { getOrganization } from '@/utils/organization';
 
 // Function to initialize default data for a new organization
-async function initializeDefaultData(organizationId: number, businessCategory: string) {
+async function initializeDefaultData(organizationId: number) {
   try {
     // Note: Business hours and booking rules are now stored in availability_settings table
     // They will be created when the user first saves availability settings
@@ -23,7 +23,7 @@ async function initializeDefaultData(organizationId: number, businessCategory: s
       })),
     );
 
-    console.log(`Initialized default data for organization ${organizationId} with business type: ${businessCategory}`);
+    console.log(`Initialized default data for organization ${organizationId}`);
   } catch (error) {
     console.error('Error initializing default data:', error);
     // Don't throw error here as organization creation should still succeed
@@ -67,7 +67,7 @@ export async function saveOrganization(formData: FormData) {
     const businessName = formData.get('businessName') as string;
     const firstName = formData.get('firstName') as string;
     const lastName = formData.get('lastName') as string;
-    const businessCategory = formData.get('businessCategory') as string;
+    const businessCategoryId = formData.get('businessCategoryId') as string | null;
     const businessAddress = formData.get('businessAddress') as string;
     const businessPhone = formData.get('businessPhone') as string;
     const businessAbout = formData.get('businessAbout') as string;
@@ -79,11 +79,7 @@ export async function saveOrganization(formData: FormData) {
 
     // Normalize country: treat empty string as null, so we can preserve existing value
     const normalizedCountry = (country && country.trim() !== '') ? country : null;
-    const normalizedBusinessCategory = (businessCategory && businessCategory.trim() !== '') ? businessCategory : null;
-
-    // Debug logs for category investigation
-    console.log('[saveOrganization] Incoming businessCategory:', businessCategory);
-    console.log('[saveOrganization] Normalized businessCategory:', normalizedBusinessCategory);
+    const normalizedBusinessCategoryId = (businessCategoryId && businessCategoryId.trim() !== '') ? businessCategoryId : null;
 
     /* debug: received org data */
     /*
@@ -150,9 +146,8 @@ export async function saveOrganization(formData: FormData) {
       const targetOrgId = existingOrg[0].id as number;
       const whereById = eq(organizationsSchema.id, targetOrgId);
 
-      const categoryToPersist = normalizedBusinessCategory ?? existingOrg[0].businessCategory ?? '';
-      console.log('[saveOrganization] Existing org businessCategory:', existingOrg[0].businessCategory);
-      console.log('[saveOrganization] Category to persist (update):', categoryToPersist);
+      const categoryIdToPersist = normalizedBusinessCategoryId ?? existingOrg[0].businessCategoryId ?? null;
+      console.log('[saveOrganization] CategoryId to persist (update):', categoryIdToPersist);
 
       await db
         .update(organizationsSchema)
@@ -161,7 +156,7 @@ export async function saveOrganization(formData: FormData) {
           businessName: clearedBusinessName,
           firstName: clearedFirstName,
           lastName: clearedLastName,
-          businessCategory: categoryToPersist,
+          businessCategoryId: categoryIdToPersist,
           businessAddress,
           businessPhone,
           businessAbout,
@@ -176,22 +171,28 @@ export async function saveOrganization(formData: FormData) {
         .from(organizationsSchema)
         .where(whereById)
         .limit(1);
-      console.log('[saveOrganization] Post-update businessCategory in DB:', postUpdate?.businessCategory);
+      console.log('[saveOrganization] Post-update businessCategoryId in DB:', postUpdate?.businessCategoryId);
 
       // Check if this existing user needs default data initialization
       if (existingOrg.length > 0 && existingOrg[0]) {
         const hasDefaultData = await checkIfUserHasDefaultData(existingOrg[0].id);
         if (!hasDefaultData) {
           // init default data for existing user
-          await initializeDefaultData(existingOrg[0].id, businessCategory);
+          await initializeDefaultData(existingOrg[0].id);
         }
       }
     } else {
       // Create new organization - use provided country or default to GB
       const finalCountry = normalizedCountry || 'GB';
 
-      const categoryToInsert = normalizedBusinessCategory || '';
-      console.log('[saveOrganization] Category to persist (insert):', categoryToInsert);
+      if (!normalizedBusinessCategoryId) {
+        return {
+          success: false,
+          error: 'Business category is required to create an organization.',
+        };
+      }
+
+      console.log('[saveOrganization] CategoryId to persist (insert):', normalizedBusinessCategoryId);
 
       await db
         .insert(organizationsSchema)
@@ -202,7 +203,7 @@ export async function saveOrganization(formData: FormData) {
           businessName: clearedBusinessName,
           firstName: clearedFirstName,
           lastName: clearedLastName,
-          businessCategory: categoryToInsert,
+          businessCategoryId: normalizedBusinessCategoryId,
           businessAddress,
           businessPhone,
           businessAbout,
@@ -223,7 +224,7 @@ export async function saveOrganization(formData: FormData) {
 
       // Initialize default data for new organization
       if (newOrg) {
-        await initializeDefaultData(newOrg.id, businessCategory);
+        await initializeDefaultData(newOrg.id);
 
         // If we have a Clerk orgId, also create the membership record
         if (orgId && userId) {
@@ -251,7 +252,7 @@ export async function saveOrganization(formData: FormData) {
         businessName: clearedBusinessName,
         firstName: clearedFirstName,
         lastName: clearedLastName,
-        businessCategory: finalOrg?.businessCategory || businessCategory,
+        businessCategoryId: finalOrg?.businessCategoryId ?? normalizedBusinessCategoryId ?? null,
         businessAddress,
         businessPhone,
         businessAbout,

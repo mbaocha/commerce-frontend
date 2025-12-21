@@ -31,6 +31,8 @@ const isProtectedRoute = createRouteMatcher([
   '/:locale/api/stripe(.*)',
   '/api/test-data(.*)',
   '/:locale/api/test-data(.*)',
+  '/api/internal(.*)', // Include internal API routes
+  '/:locale/api/internal(.*)',
 ]);
 
 export default function middleware(
@@ -51,13 +53,18 @@ export default function middleware(
       return NextResponse.redirect(url, 308);
     }
   }
-  if (
-    request.nextUrl.pathname.includes('/sign-in')
+  // Check if route needs Clerk authentication (protected routes or internal API routes)
+  const needsAuth = request.nextUrl.pathname.includes('/sign-in')
     || request.nextUrl.pathname.includes('/sign-up')
     || isProtectedRoute(request)
-  ) {
+    || request.nextUrl.pathname.startsWith('/api/internal');
+
+  if (needsAuth) {
     return clerkMiddleware(async (auth, req) => {
-      if (isProtectedRoute(req)) {
+      // Only call auth.protect() for protected routes that are NOT internal API routes
+      // Internal API routes should handle their own authentication logic without redirecting
+      const isInternalApiRoute = req.nextUrl.pathname.startsWith('/api/internal');
+      if (isProtectedRoute(req) && !isInternalApiRoute) {
         const locale
           = req.nextUrl.pathname.match(/(\/.*)\/dashboard/)?.at(1) ?? '';
 
@@ -91,6 +98,11 @@ export default function middleware(
         return NextResponse.next();
       }
 
+      // Internal API routes need auth but don't need i18n middleware
+      if (req.nextUrl.pathname.startsWith('/api/internal')) {
+        return NextResponse.next();
+      }
+
       if (req.nextUrl.pathname.startsWith('/api/')) {
         return NextResponse.next();
       }
@@ -107,6 +119,8 @@ export const config = {
     '/((?!.+[\\.][\\w]+$|_next|monitoring|api).*)',
     '/',
     '/api/auth(.*)', // Allow Clerk API routes
+    '/api/internal(.*)', // Include internal API routes for Clerk auth
+    '/:locale/api/internal(.*)', // Include localized internal API routes
     '/api/stripe/create-checkout-session',
     '/:locale/api/stripe/create-checkout-session',
     '/api/payments/save-plan',

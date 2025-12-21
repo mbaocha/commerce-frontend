@@ -10,6 +10,10 @@ export async function saveWhatsApp(phoneNumber: string, integrationType: string)
   try {
     const organization = await getOrganization();
 
+    if (!organization) {
+      return { success: false, error: 'Organization not found' };
+    }
+
     // Check if WhatsApp integration already exists
     const [existingIntegration] = await db
       .select()
@@ -58,6 +62,10 @@ export async function saveWhatsApp(phoneNumber: string, integrationType: string)
 export async function loadWhatsApp() {
   try {
     const organization = await getOrganization();
+
+    if (!organization) {
+      return { success: true, data: null };
+    }
 
     const [whatsappIntegration] = await db
       .select()

@@ -2,6 +2,7 @@
 
 import { auth } from '@clerk/nextjs/server';
 import { and, desc, eq } from 'drizzle-orm';
+import { cache } from 'react';
 
 import { db } from '@/libs/DB';
 import {
@@ -12,62 +13,40 @@ import {
 /**
  * Get the current user's organization from Clerk org context
  * Falls back to legacy userId lookup for backward compatibility
+ *
+ * Uses Next.js cache() for request-scoped caching to ensure
+ * organization is resolved once per request, even when called
+ * from multiple parallel server actions.
  */
-export async function getOrganization() {
+export const getOrganization = cache(async () => {
   const { userId, orgId } = await auth();
   if (!userId) {
     throw new Error('Unauthorized');
   }
 
-  console.log('[getOrganization] auth context', { userId, orgId });
-
-  // Try to get organization by Clerk orgId first (multi-tenant)
+  // Optimized: Single query with JOIN for multi-tenant path
   if (orgId) {
-    const [organization] = await db
-      .select()
+    const [result] = await db
+      .select({
+        organization: organizationsSchema,
+      })
       .from(organizationsSchema)
+      .innerJoin(
+        organizationMembersSchema,
+        and(
+          eq(organizationMembersSchema.organizationId, organizationsSchema.id),
+          eq(organizationMembersSchema.clerkUserId, userId),
+        ),
+      )
       .where(eq(organizationsSchema.clerkOrgId, orgId))
       .limit(1);
 
-    console.log('[getOrganization] lookup by clerkOrgId', {
-      orgId,
-      found: Boolean(organization),
-      organizationId: organization?.id,
-    });
-
-    if (organization) {
-      // Verify user is a member of this organization
-      const [member] = await db
-        .select()
-        .from(organizationMembersSchema)
-        .where(
-          and(
-            eq(organizationMembersSchema.organizationId, organization.id),
-            eq(organizationMembersSchema.clerkUserId, userId),
-          ),
-        )
-        .limit(1);
-
-      console.log('[getOrganization] membership check', {
-        organizationId: organization.id,
-        memberFound: Boolean(member),
-      });
-
-      if (member) {
-        console.log('[getOrganization] returning organization via clerkOrgId branch', {
-          organizationId: organization.id,
-        });
-        return organization;
-      }
-      console.warn('[getOrganization] clerk org found but no matching membership; falling back to userId lookup', {
-        organizationId: organization.id,
-        userId,
-      });
+    if (result?.organization) {
+      return result.organization;
     }
   }
 
-  // Fallback: Try legacy userId lookup for backward compatibility
-  // This will be removed after migration is complete
+  // Fallback: Legacy userId lookup for backward compatibility
   const [organization] = await db
     .select()
     .from(organizationsSchema)
@@ -75,21 +54,8 @@ export async function getOrganization() {
     .orderBy(desc(organizationsSchema.updatedAt))
     .limit(1);
 
-  console.log('[getOrganization] fallback lookup by userId', {
-    userId,
-    organizationId: organization?.id,
-  });
-
-  if (!organization) {
-    console.warn('[getOrganization] no organization found for user', { userId });
-    return null;
-  }
-
-  console.log('[getOrganization] returning organization via userId fallback', {
-    organizationId: organization.id,
-  });
-  return organization;
-}
+  return organization || null;
+});
 
 /**
  * Create a database organization linked to a Clerk Organization
@@ -99,10 +65,10 @@ export async function createOrganizationForClerkOrg(
   userId: string,
   data: {
     businessType?: string;
+    businessCategoryId?: string;
     businessName: string;
     firstName?: string;
     lastName?: string;
-    businessCategory?: string;
     businessAddress?: string;
     businessPhone?: string;
     businessAbout?: string;
@@ -120,6 +86,10 @@ export async function createOrganizationForClerkOrg(
     return existing;
   }
 
+  if (!data.businessCategoryId || data.businessCategoryId.trim() === '') {
+    throw new Error('businessCategoryId is required to create an organization');
+  }
+
   // Create the organization
   const [newOrg] = await db
     .insert(organizationsSchema)
@@ -130,7 +100,7 @@ export async function createOrganizationForClerkOrg(
       businessName: data.businessName,
       firstName: data.firstName,
       lastName: data.lastName,
-      businessCategory: data.businessCategory,
+      businessCategoryId: data.businessCategoryId,
       businessAddress: data.businessAddress,
       businessPhone: data.businessPhone,
       businessAbout: data.businessAbout,

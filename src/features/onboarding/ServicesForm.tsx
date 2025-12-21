@@ -2,17 +2,23 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
+import {
+  type BusinessFamilySummary,
+  getGlobalConfig,
+} from '@/config/globalConfig';
+import { getBusinessTypeForOrg } from '@/utils/businessType';
 import { formatPrice, getCurrencyFromCountry, getCurrencySymbol } from '@/utils/currency';
 
 type Mode = 'onboarding' | 'settings';
 
 export type Service = {
+  id?: number;
   name: string;
-  role: string;
   price: string;
   duration: string;
   details: string;
   reservationFee: string;
+  canonicalKey?: string;
 };
 
 type ServicesFormProps = {
@@ -27,6 +33,9 @@ export default function ServicesForm(props: ServicesFormProps) {
   const { initialServices, mode = 'settings', onChange, onSubmit, country: countryProp } = props;
 
   const [services, setServices] = useState<Service[]>(initialServices || []);
+  const [familyOptions, setFamilyOptions] = useState<BusinessFamilySummary[]>([]);
+  const [businessType, setBusinessType] = useState<string | null>(null);
+  const [businessCategoryId, setBusinessCategoryId] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialServices) {
@@ -51,7 +60,7 @@ export default function ServicesForm(props: ServicesFormProps) {
           countryLoadedRef.current = true;
           return cachedCountry;
         }
-      } catch (e) {
+      } catch {
         // Ignore cache errors
       }
     }
@@ -59,11 +68,11 @@ export default function ServicesForm(props: ServicesFormProps) {
   });
   const [form, setForm] = useState<Service>({
     name: '',
-    role: '',
     price: '',
     duration: '',
     details: '',
     reservationFee: '',
+    canonicalKey: '',
   });
 
   // Update country when prop changes
@@ -80,38 +89,55 @@ export default function ServicesForm(props: ServicesFormProps) {
   const cacheTTL = 30000; // 30 seconds
 
   useEffect(() => {
-    // Debug: incoming initial services
-    console.log('[ServicesForm] mount initialServices len=', Array.isArray(initialServices) ? initialServices.length : 'undefined', 'mode=', mode);
     let cancelled = false;
     async function load() {
-      // Load user's country only if not provided as prop and not already loaded from cache
-      if (!countryProp && !countryLoadedRef.current) {
-        try {
-          const orgMod = await import('@/app/actions/organization');
-          const orgResult = await orgMod.loadOrganization();
-          if (!cancelled && orgResult?.success && orgResult.data?.country) {
+      // Always load organization to get businessCategoryId for family loading
+      try {
+        const orgMod = await import('@/app/actions/organization');
+        const orgResult = await orgMod.loadOrganization();
+        if (!cancelled && orgResult?.success && orgResult.data) {
+          // Load country if not provided as prop and not already loaded from cache
+          if (!countryProp && !countryLoadedRef.current && orgResult.data.country) {
             setUserCountry(orgResult.data.country);
             countryLoadedRef.current = true;
             // Cache country to prevent flicker on next mount
             if (mode === 'settings' && typeof window !== 'undefined') {
               try {
                 sessionStorage.setItem('services_form_country', orgResult.data.country);
-              } catch (e) {
+              } catch {
                 // Ignore cache errors
               }
             }
           }
-        } catch (e) {
-          console.error('Error loading organization country:', e);
+
+          // Always derive business type and load families if applicable
+          const derivedType = getBusinessTypeForOrg(orgResult.data) ?? null;
+          setBusinessType(derivedType);
+          setBusinessCategoryId(orgResult.data.businessCategoryId ?? null);
+          if (derivedType === 'services' && orgResult.data.businessCategoryId) {
+            const config = getGlobalConfig();
+            const families = (config as any)?.business_categories?.[orgResult.data.businessCategoryId]?.families ?? {};
+            const options: BusinessFamilySummary[] = Object.entries(families).map(([id, def]: [string, any]) => ({
+              id,
+              display_name: def.display_name,
+            }));
+            setFamilyOptions(options);
+          } else {
+            setFamilyOptions([]);
+          }
         }
-      } else if (countryProp) {
-        // If country prop is provided, use it and cache it
+      } catch (error) {
+        console.error('Error loading organization:', error);
+      }
+
+      // Handle country prop if provided
+      if (countryProp && !countryLoadedRef.current) {
         setUserCountry(countryProp);
         countryLoadedRef.current = true;
         if (mode === 'settings' && typeof window !== 'undefined') {
           try {
             sessionStorage.setItem('services_form_country', countryProp);
-          } catch (e) {
+          } catch {
             // Ignore cache errors
           }
         }
@@ -119,7 +145,6 @@ export default function ServicesForm(props: ServicesFormProps) {
 
       if (initialServices) {
         hasLoadedRef.current = true;
-        return;
       }
 
       // Check cache first (only in settings mode to avoid remount refetch)
@@ -136,10 +161,9 @@ export default function ServicesForm(props: ServicesFormProps) {
               onChange?.(parsed);
               setIsLoading(false);
               hasLoadedRef.current = true;
-              console.log('[ServicesForm] using cached data, services len=', parsed.length);
               return; // Skip API call
-            } catch (e) {
-              console.error('Error parsing cached services:', e);
+            } catch {
+              // ignore parse errors
             }
           }
         }
@@ -150,37 +174,37 @@ export default function ServicesForm(props: ServicesFormProps) {
         }
       }
 
+      // Always fetch fresh services to ensure latest data
       setIsLoading(true);
       setError(null);
       try {
         const mod = await import('@/app/actions/services');
-        const res = await mod.loadServices();
-        console.log('[ServicesForm] loadServices result success=', res?.success, 'rows=', Array.isArray(res?.data) ? res.data.length : 'NA');
-        if (!cancelled && res?.success) {
-          const mappedServices = (res.data || []).map((s: any) => ({
+        const servicesRes = await mod.loadServices();
+        if (!cancelled && servicesRes?.success) {
+          const mappedServices = (servicesRes.data || []).map((s: any) => ({
+            id: s.id,
             name: s.name ?? '',
-            role: s.role ?? '',
             price: String(s.price ?? ''),
             duration: String((s.durationMinutes ?? s.duration) ?? ''),
             details: s.details ?? '',
             reservationFee: String(s.reservationFee ?? ''),
+            canonicalKey: s.canonicalKey ?? '',
           }));
           setServices(mappedServices);
           onChange?.(mappedServices);
           hasLoadedRef.current = true;
-          console.log('[ServicesForm] state set; services len=', mappedServices.length);
 
           // Cache the data
           if (mode === 'settings' && typeof window !== 'undefined') {
             try {
               sessionStorage.setItem(cacheKey, JSON.stringify(mappedServices));
               sessionStorage.setItem(cacheTimestampKey, Date.now().toString());
-            } catch (e) {
-              console.error('Error caching services:', e);
+            } catch {
+              // ignore cache errors
             }
           }
         }
-      } catch (e: any) {
+      } catch {
         if (!cancelled) {
           setError('Failed to load services');
         }
@@ -194,7 +218,7 @@ export default function ServicesForm(props: ServicesFormProps) {
     return () => {
       cancelled = true;
     };
-  }, [initialServices, mode, countryProp]);
+  }, [initialServices, mode, countryProp, onChange]);
 
   const title = useMemo(() => (
     mode === 'onboarding' ? 'Step 2: Add Your Services' : 'Services'
@@ -208,19 +232,56 @@ export default function ServicesForm(props: ServicesFormProps) {
     setForm(prev => ({ ...prev, [field]: value }));
   };
 
+  const resolveFamilyLabel = (key?: string | null) => {
+    if (!key) {
+      return 'Unmapped (legacy)';
+    }
+    const match = familyOptions.find(f => f.id === key);
+    return match?.display_name ?? key;
+  };
+
+  const requiresCanonical = useMemo(
+    () => businessType === 'services' && familyOptions.length > 0,
+    [businessType, familyOptions.length],
+  );
+
+  const servicesMissingCanonical = useMemo(
+    () => services.filter(s => !s.canonicalKey || s.canonicalKey.trim() === ''),
+    [services],
+  );
+
   const openForm = () => {
-    setForm({ name: '', role: '', price: '', duration: '', details: '', reservationFee: '' });
+    setForm({
+      name: '',
+      price: '',
+      duration: '',
+      details: '',
+      reservationFee: '',
+      canonicalKey: '',
+    });
     setEditingIndex(null);
     setShowForm(true);
   };
 
   const editService = (index: number) => {
     setEditingIndex(index);
-    setForm(services[index] ?? { name: '', role: '', price: '', duration: '', details: '', reservationFee: '' });
+    setForm(services[index] ?? {
+      name: '',
+      price: '',
+      duration: '',
+      details: '',
+      reservationFee: '',
+      canonicalKey: '',
+    });
     setShowForm(true);
   };
 
   const saveService = async () => {
+    if (requiresCanonical && !form.canonicalKey) {
+      setError('Select a service type to continue.');
+      return;
+    }
+
     const updated = editingIndex !== null
       ? services.map((s, i) => (i === editingIndex ? form : s))
       : [...services, form];
@@ -228,21 +289,54 @@ export default function ServicesForm(props: ServicesFormProps) {
     setIsLoading(true);
     setError(null);
     try {
-      setServices(updated);
-      onChange?.(updated);
       // Persist immediately when user clicks Add/Update in the modal
       const mod = await import('@/app/actions/services');
       const res = await mod.saveServices(updated);
       if (!(res as any)?.success) {
         throw new Error((res as any)?.error || 'Failed to save services');
       }
+
+      // Clear cache to force fresh reload
+      if (mode === 'settings' && typeof window !== 'undefined') {
+        try {
+          sessionStorage.removeItem(cacheKey);
+          sessionStorage.removeItem(cacheTimestampKey);
+        } catch {
+          // Ignore cache errors
+        }
+      }
+
+      // Reload services from database to get fresh data with IDs
+      const servicesRes = await mod.loadServices();
+      if (servicesRes?.success && Array.isArray(servicesRes.data)) {
+        const mappedServices = (servicesRes.data || []).map((s: any) => ({
+          id: s.id,
+          name: s.name ?? '',
+          price: String(s.price ?? ''),
+          duration: String((s.durationMinutes ?? s.duration) ?? ''),
+          details: s.details ?? '',
+          reservationFee: String(s.reservationFee ?? ''),
+          canonicalKey: s.canonicalKey ?? '',
+        }));
+        setServices(mappedServices);
+        onChange?.(mappedServices);
+        hasLoadedRef.current = false; // Reset to allow future reloads
+      }
+
       setSuccess(editingIndex !== null ? 'Service updated' : 'Service added');
       // Reset form and close modal
-      setForm({ name: '', role: '', price: '', duration: '', details: '', reservationFee: '' });
+      setForm({
+        name: '',
+        price: '',
+        duration: '',
+        details: '',
+        reservationFee: '',
+        canonicalKey: '',
+      });
       setEditingIndex(null);
       setShowForm(false);
-    } catch (e: any) {
-      setError(e?.message || 'Failed to save services');
+    } catch (error: any) {
+      setError(error?.message || 'Failed to save services');
     } finally {
       setIsLoading(false);
     }
@@ -254,16 +348,42 @@ export default function ServicesForm(props: ServicesFormProps) {
       setIsLoading(true);
       setError(null);
       try {
-        setServices(updated);
-        onChange?.(updated);
         const mod = await import('@/app/actions/services');
         const res = await mod.saveServices(updated);
         if (!(res as any)?.success) {
           throw new Error((res as any)?.error || 'Failed to save services');
         }
+
+        // Clear cache to force fresh reload
+        if (mode === 'settings' && typeof window !== 'undefined') {
+          try {
+            sessionStorage.removeItem(cacheKey);
+            sessionStorage.removeItem(cacheTimestampKey);
+          } catch {
+            // Ignore cache errors
+          }
+        }
+
+        // Reload services from database to get fresh data
+        const servicesRes = await mod.loadServices();
+        if (servicesRes?.success && Array.isArray(servicesRes.data)) {
+          const mappedServices = (servicesRes.data || []).map((s: any) => ({
+            id: s.id,
+            name: s.name ?? '',
+            price: String(s.price ?? ''),
+            duration: String((s.durationMinutes ?? s.duration) ?? ''),
+            details: s.details ?? '',
+            reservationFee: String(s.reservationFee ?? ''),
+            canonicalKey: s.canonicalKey ?? '',
+          }));
+          setServices(mappedServices);
+          onChange?.(mappedServices);
+          hasLoadedRef.current = false; // Reset to allow future reloads
+        }
+
         setSuccess('Service deleted');
-      } catch (e: any) {
-        setError(e?.message || 'Failed to delete service');
+      } catch (error: any) {
+        setError(error?.message || 'Failed to delete service');
       } finally {
         setIsLoading(false);
       }
@@ -276,6 +396,15 @@ export default function ServicesForm(props: ServicesFormProps) {
     setError(null);
     setSuccess(null);
     try {
+      if (requiresCanonical) {
+        const missing = services.some(s => !s.canonicalKey);
+        if (missing) {
+          setIsLoading(false);
+          setError('Select a service type for each service before saving.');
+          return;
+        }
+      }
+
       if (onSubmit) {
         await onSubmit(services);
       } else {
@@ -283,8 +412,8 @@ export default function ServicesForm(props: ServicesFormProps) {
         await mod.saveServices(services);
       }
       setSuccess('Services saved successfully');
-    } catch (e: any) {
-      setError(e?.message || 'Failed to save services');
+    } catch (error: any) {
+      setError(error?.message || 'Failed to save services');
     } finally {
       setIsLoading(false);
     }
@@ -297,6 +426,22 @@ export default function ServicesForm(props: ServicesFormProps) {
 
   return (
     <div className="rounded-lg border border-border bg-card p-6">
+      {servicesMissingCanonical.length > 0 && (
+        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+          <div className="flex items-start gap-2">
+            <span className="mt-0.5 text-lg">⚠️</span>
+            <div>
+              <div className="font-semibold">Action needed: add service types</div>
+              <div>
+                {servicesMissingCanonical.length}
+                {' '}
+                service(s) are missing a service type. Select a type for each service before configuring bookings.
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {mode === 'onboarding' && subtitle && (
         <header className="mb-6">
           <h1 className="text-xl font-semibold text-foreground">{title}</h1>
@@ -310,7 +455,7 @@ export default function ServicesForm(props: ServicesFormProps) {
           <thead className="bg-muted">
             <tr className="border-b border-border">
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Service</th>
-              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Role</th>
+              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Type</th>
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Price</th>
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Duration (mins)</th>
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Payment</th>
@@ -320,13 +465,23 @@ export default function ServicesForm(props: ServicesFormProps) {
           </thead>
           <tbody className="divide-y divide-border">
             {services.map((s, i) => {
+              const rowKey = s.name || `service-${i}`;
               const sPrice = Number.parseFloat(s.price || '0');
               const sReserve = Number.parseFloat(s.reservationFee || '0');
               const sBalance = sPrice - sReserve;
               return (
-                <tr key={`${s.name}-${i}`}>
+                <tr key={rowKey}>
                   <td className="px-3 py-2 text-card-foreground">{s.name || 'Service name'}</td>
-                  <td className="px-3 py-2 text-card-foreground">{s.role || 'Role'}</td>
+                  <td className="px-3 py-2 text-card-foreground">
+                    <div className="flex items-center gap-2">
+                      <span>{resolveFamilyLabel(s.canonicalKey)}</span>
+                      {!s.canonicalKey && (
+                        <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold uppercase text-amber-700">
+                          Missing type
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   <td className="px-3 py-2 text-card-foreground">{s.price ? formatPrice(Number.parseFloat(s.price) * 100, userCurrency) : 'Price'}</td>
                   <td className="px-3 py-2 text-card-foreground">{s.duration ? `${s.duration} mins` : 'Duration'}</td>
                   <td className="px-3 py-2 text-card-foreground">
@@ -350,8 +505,8 @@ export default function ServicesForm(props: ServicesFormProps) {
                   <td className="px-3 py-2 text-card-foreground">{s.details || 'Details'}</td>
                   <td className="px-3 py-2">
                     <div className="flex gap-2">
-                      <button onClick={() => editService(i)} className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800">Edit</button>
-                      <button onClick={() => deleteService(i)} className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800">Delete</button>
+                      <button type="button" onClick={() => editService(i)} className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800">Edit</button>
+                      <button type="button" onClick={() => deleteService(i)} className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800">Delete</button>
                     </div>
                   </td>
                 </tr>
@@ -362,40 +517,65 @@ export default function ServicesForm(props: ServicesFormProps) {
       </div>
 
       <div className="mt-6 flex gap-3">
-        <button onClick={openForm} className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50">
+        <button type="button" onClick={openForm} className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50">
           Add Service
         </button>
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
           <div className="mx-4 max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border border-border bg-background p-6">
             <h3 className="mb-4 text-lg font-semibold">{editingIndex !== null ? 'Edit Service' : 'Add New Service'}</h3>
 
             <div className="space-y-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">Service Name</label>
-                <input type="text" value={form.name} onChange={e => setField('name', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter service name" />
+                <label className="mb-1 block text-sm font-medium" htmlFor="service-name">Service Name</label>
+                <input id="service-name" type="text" value={form.name} onChange={event => setField('name', event.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter service name" />
               </div>
 
               <div>
-                <label className="mb-1 block text-sm font-medium">Role</label>
-                <input type="text" value={form.role} onChange={e => setField('role', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter role" />
+                <label className="mb-1 block text-sm font-medium" htmlFor="service-family">
+                  Service Type
+                  {familyOptions.length > 0 && <span className="text-red-500">*</span>}
+                </label>
+                <select
+                  id="service-family"
+                  value={form.canonicalKey || ''}
+                  onChange={event => setField('canonicalKey', event.target.value)}
+                  className="w-full rounded-md border border-input bg-background px-3 py-2"
+                  disabled={familyOptions.length === 0}
+                >
+                  <option value="">
+                    {!businessCategoryId || !businessType || businessType !== 'services'
+                      ? 'Set business category to load types'
+                      : 'Select service type'}
+                  </option>
+                  {familyOptions.map(option => (
+                    <option key={option.id} value={option.id}>
+                      {option.display_name}
+                    </option>
+                  ))}
+                </select>
+                {familyOptions.length === 0 && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Service types load automatically from your business category. Legacy services remain usable.
+                  </p>
+                )}
               </div>
 
               <div>
-                <label className="mb-1 block text-sm font-medium">Price</label>
-                <input type="number" value={form.price} onChange={e => setField('price', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter price" />
+                <label className="mb-1 block text-sm font-medium" htmlFor="service-price">Price</label>
+                <input id="service-price" type="number" value={form.price} onChange={event => setField('price', event.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter price" />
               </div>
 
               <div>
-                <label className="mb-1 block text-sm font-medium">Duration (minutes)</label>
-                <input type="number" value={form.duration} onChange={e => setField('duration', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter duration" />
+                <label className="mb-1 block text-sm font-medium" htmlFor="service-duration">Duration (minutes)</label>
+                <input id="service-duration" type="number" value={form.duration} onChange={event => setField('duration', event.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter duration" />
               </div>
 
               <div>
-                <label className="mb-1 block text-sm font-medium">Details</label>
-                <textarea value={form.details} onChange={e => setField('details', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter details" rows={3} />
+                <label className="mb-1 block text-sm font-medium" htmlFor="service-details">Details</label>
+                <textarea id="service-details" value={form.details} onChange={event => setField('details', event.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter details" rows={3} />
               </div>
             </div>
 
@@ -404,10 +584,10 @@ export default function ServicesForm(props: ServicesFormProps) {
 
               <div className="space-y-4">
                 <div>
-                  <label className="mb-1 block text-sm font-medium text-card-foreground">Reservation Fee</label>
+                  <label className="mb-1 block text-sm font-medium text-card-foreground" htmlFor="service-reservation-fee">Reservation Fee</label>
                   <div className="flex items-center gap-2">
                     <span className="text-sm text-muted-foreground">{getCurrencySymbol(userCurrency)}</span>
-                    <input type="number" min="0" step="0.01" value={form.reservationFee || ''} onChange={e => setField('reservationFee', e.target.value)} className="w-32 rounded-md border border-input bg-background px-3 py-2" placeholder="0.00" />
+                    <input id="service-reservation-fee" type="number" min="0" step="0.01" value={form.reservationFee || ''} onChange={event => setField('reservationFee', event.target.value)} className="w-32 rounded-md border border-input bg-background px-3 py-2" placeholder="0.00" />
                     <span className="text-sm text-muted-foreground">to secure booking</span>
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">
@@ -426,10 +606,10 @@ export default function ServicesForm(props: ServicesFormProps) {
             </div>
 
             <div className="mt-6 flex gap-3">
-              <button onClick={saveService} disabled={isLoading} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
+              <button type="button" onClick={saveService} disabled={isLoading} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
                 {isLoading ? 'Saving...' : (editingIndex !== null ? 'Update Service' : 'Add Service')}
               </button>
-              <button onClick={() => setShowForm(false)} disabled={isLoading} className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50">
+              <button type="button" onClick={() => setShowForm(false)} disabled={isLoading} className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50">
                 Cancel
               </button>
             </div>
@@ -439,7 +619,7 @@ export default function ServicesForm(props: ServicesFormProps) {
 
       <div className={`mt-6 ${mode === 'onboarding' ? '' : 'flex gap-3'}`}>
         {mode === 'settings' && (
-          <button onClick={save} disabled={isLoading} className="rounded-md bg-secondary px-4 py-2 text-sm text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50">
+          <button type="button" onClick={save} disabled={isLoading} className="rounded-md bg-secondary px-4 py-2 text-sm text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50">
             {isLoading ? 'Saving…' : 'Save Services'}
           </button>
         )}

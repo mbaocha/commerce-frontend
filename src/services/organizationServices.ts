@@ -1,0 +1,94 @@
+import { and, eq } from 'drizzle-orm';
+
+import { listFamiliesForBusinessCategory } from '@/config/globalConfig';
+import { db } from '@/libs/DB';
+import { catalogItemsSchema, organizationsSchema } from '@/models/Schema';
+
+export type OrganizationServicesResult = {
+  id: number;
+  name: string;
+  description: string | null;
+  category: string | null;
+  price: string;
+  duration: number;
+  service_family: string | null; // Display name of the service family
+  service_family_id: string | null; // canonicalKey (ID)
+  is_active: boolean;
+};
+
+export async function getOrganizationServices(
+  organizationId: number,
+  options?: {
+    category?: string;
+    isActive?: boolean;
+  },
+): Promise<{ services: OrganizationServicesResult[]; business_category_id: string | null }> {
+  // Get organization to access businessCategoryId
+  const [organization] = await db
+    .select({ businessCategoryId: organizationsSchema.businessCategoryId })
+    .from(organizationsSchema)
+    .where(eq(organizationsSchema.id, organizationId))
+    .limit(1);
+
+  const conditions = [
+    eq(catalogItemsSchema.organizationId, organizationId),
+    eq(catalogItemsSchema.type, 'service'),
+  ];
+
+  if (options?.isActive !== undefined) {
+    conditions.push(eq(catalogItemsSchema.isActive, options.isActive));
+  } else {
+    // Default to active only
+    conditions.push(eq(catalogItemsSchema.isActive, true));
+  }
+
+  const services = await db
+    .select()
+    .from(catalogItemsSchema)
+    .where(and(...conditions));
+
+  // Get all families for this business category to build lookup map
+  const families = organization?.businessCategoryId
+    ? listFamiliesForBusinessCategory(organization.businessCategoryId)
+    : [];
+  const familyMap = new Map<string, string>();
+  families.forEach((family) => {
+    familyMap.set(family.id, family.display_name);
+  });
+
+  const mappedServices = services
+    .map((service) => {
+      const config = (service.config ?? {}) as Record<string, unknown>;
+
+      // Filter by category if provided
+      const category = (config.category as string) ?? null;
+      if (options?.category && category !== options.category) {
+        return null;
+      }
+
+      // Resolve service family display name from canonicalKey
+      const canonicalKey = service.canonicalKey;
+      const serviceFamilyId = canonicalKey ?? null;
+      const serviceFamily = canonicalKey && familyMap.has(canonicalKey)
+        ? familyMap.get(canonicalKey)!
+        : null;
+
+      return {
+        id: service.id,
+        name: service.name ?? '',
+        description: (config.details as string) ?? null,
+        category,
+        price: String(config.price ?? '0'),
+        duration: Number(config.durationMinutes ?? 0),
+        service_family: serviceFamily,
+        service_family_id: serviceFamilyId,
+        is_active: service.isActive ?? false,
+      };
+    })
+    .filter(service => service !== null) as OrganizationServicesResult[];
+
+  return {
+    services: mappedServices,
+    business_category_id: organization?.businessCategoryId ?? null,
+  };
+}

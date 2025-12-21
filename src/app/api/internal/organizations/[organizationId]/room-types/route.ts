@@ -27,12 +27,12 @@ export async function GET(request: Request, context: RouteContext) {
 
     const isActive = isActiveRaw !== null ? isActiveRaw === 'true' : undefined;
 
-    const roomTypes = await getRoomTypes(organizationId, {
+    const result = await getRoomTypes(organizationId, {
       isActive,
       category,
     });
 
-    return ok({ room_types: roomTypes }, 200);
+    return ok({ room_types: result.room_types, business_category_id: result.business_category_id }, 200);
   } catch (err) {
     if (err instanceof Error) {
       return fail(err.message, 422);
@@ -40,4 +40,3 @@ export async function GET(request: Request, context: RouteContext) {
     return errorResponse(err);
   }
 }
-

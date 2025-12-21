@@ -1,3 +1,8 @@
+import { ensureGlobalConfigLoaded } from '@/config/globalConfig';
+
+// Ensure semantic global config is loaded once at startup
+ensureGlobalConfigLoaded();
+
 // Polyfill browser globals in Node.js context (must be at top level)
 // This prevents "self is not defined" and "window.location is undefined" errors
 if (typeof global !== 'undefined') {

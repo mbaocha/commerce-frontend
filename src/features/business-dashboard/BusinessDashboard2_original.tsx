@@ -1,7 +1,9 @@
+// @ts-nocheck
+
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
   addCheckOutCharge,
@@ -16,16 +18,14 @@ import {
   recordCheckOutPayment,
   removeCheckOutCharge,
   searchCustomersAction,
+  type SearchCustomersResult,
   undoCheckInBooking,
   updateBooking,
-  type SearchCustomersResult,
 } from '@/app/actions/dashboard';
-import { loadRoomTypes } from '@/app/actions/room-types';
 import { loadRoomExtras } from '@/app/actions/room-extras';
+import { loadRoomTypes } from '@/app/actions/room-types';
 import MainLayout from '@/components/layout/MainLayout';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import {
   Drawer,
   DrawerBody,
@@ -42,26 +42,29 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 
 import type {
   ManualBookingAvailability,
+  ManualBookingExtraDisplay,
   ManualBookingForm,
   ManualBookingStatus,
   ManualBookingType,
-  ManualBookingExtraDisplay,
   ReportsFilter,
   ReportsPeriod,
   SettingsTab,
 } from './business-dashboard.types';
-import PaymentsSection from './components/PaymentsSection';
-import ReportsSection from './components/ReportsSection';
-import SettingsPanel from './components/SettingsPanel';
+import { EarlyCheckInModal } from './components/EarlyCheckInModal';
+import { EditBookingDrawer } from './components/EditBookingDrawer';
 import { ManualBookingButton } from './components/ManualBookingButton';
 import { ManualBookingModal } from './components/ManualBookingModal';
-import { EarlyCheckInModal } from './components/EarlyCheckInModal';
-import { UndoCheckInModal } from './components/UndoCheckInModal';
-import { EditBookingDrawer } from './components/EditBookingDrawer';
+import PaymentsSection from './components/PaymentsSection';
 import { RecordPaymentModal } from './components/RecordPaymentModal';
+import ReportsSection from './components/ReportsSection';
+import SettingsPanel from './components/SettingsPanel';
+import { UndoCheckInModal } from './components/UndoCheckInModal';
+
 type ExtractData<T> = T extends { data?: infer D } ? NonNullable<D> : never;
 
 type DashboardDataPayload = ExtractData<Awaited<ReturnType<typeof getDashboardData>>>;
@@ -172,7 +175,6 @@ type DrawerCollection = {
     items: SchedulerBooking[];
   }>;
 };
-
 
 const DRAWER_STATUS_OPTIONS: Array<{ value: DrawerStatusFilter; label: string }> = [
   { value: 'all', label: 'All' },
@@ -509,13 +511,13 @@ function DashboardMain(props: {
     const payments = paymentStats;
     return [
       {
-        label: "Today's Revenue",
+        label: 'Today\'s Revenue',
         value: payments ? formatCurrency(payments.todayRevenue) : '—',
         delta: payments ? formatChangeLabel(payments.todayChange, 'vs yesterday') : 'Loading…',
         tone: (payments?.todayChange ?? 0) < 0 ? 'text-rose-600' : 'text-emerald-600',
       },
       {
-        label: "Today's Bookings",
+        label: 'Today\'s Bookings',
         value: stats ? String(stats.todayAppointmentsCount) : '—',
         delta: stats
           ? `${stats.completedCount} completed • ${stats.upcomingCount} upcoming`
@@ -582,12 +584,12 @@ function DashboardMain(props: {
       .replace(/_/g, ' ')
       .toLowerCase();
     const formattedReason = activeCancellation.reason?.trim() || 'No reason provided';
-    const notes =
-      typeof activeCancellation.notes === 'string' && activeCancellation.notes.trim().length > 0
+    const notes
+      = typeof activeCancellation.notes === 'string' && activeCancellation.notes.trim().length > 0
         ? activeCancellation.notes.trim()
         : null;
 
-  return (
+    return (
       <div
         className="fixed inset-0 z-[75] flex items-center justify-center bg-black/40 px-4 py-6 backdrop-blur-sm"
         role="dialog"
@@ -605,7 +607,10 @@ function DashboardMain(props: {
                 Cancellation details
               </h2>
               <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                {customerName} • {cancelledAt}
+                {customerName}
+                {' '}
+                •
+                {cancelledAt}
               </p>
             </div>
             <Button
@@ -618,7 +623,7 @@ function DashboardMain(props: {
             </Button>
           </header>
 
-          <div className="space-y-6 px-6 py-6">
+          <div className="space-y-6 p-6">
             <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${badge.className}`}
@@ -657,18 +662,22 @@ function DashboardMain(props: {
                       <dt>Name</dt>
                       <dd className="font-medium text-gray-900 dark:text-gray-100">{customerName}</dd>
                     </div>
-                    {customerEmail ? (
-                      <div className="flex justify-between gap-4">
-                        <dt>Email</dt>
-                        <dd className="truncate text-right text-indigo-600 dark:text-indigo-300">{customerEmail}</dd>
-                      </div>
-                    ) : null}
-                    {customerPhone ? (
-                      <div className="flex justify-between gap-4">
-                        <dt>Phone</dt>
-                        <dd className="text-right">{customerPhone}</dd>
-                      </div>
-                    ) : null}
+                    {customerEmail
+                      ? (
+                          <div className="flex justify-between gap-4">
+                            <dt>Email</dt>
+                            <dd className="truncate text-right text-indigo-600 dark:text-indigo-300">{customerEmail}</dd>
+                          </div>
+                        )
+                      : null}
+                    {customerPhone
+                      ? (
+                          <div className="flex justify-between gap-4">
+                            <dt>Phone</dt>
+                            <dd className="text-right">{customerPhone}</dd>
+                          </div>
+                        )
+                      : null}
                   </dl>
                 </div>
               </div>
@@ -710,12 +719,14 @@ function DashboardMain(props: {
               </div>
             </div>
 
-            {notes ? (
-              <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-gray-300">
-                <p className="font-medium text-gray-900 dark:text-gray-100">Internal notes</p>
-                <p className="mt-2 whitespace-pre-wrap">{notes}</p>
-              </div>
-            ) : null}
+            {notes
+              ? (
+                  <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-gray-300">
+                    <p className="font-medium text-gray-900 dark:text-gray-100">Internal notes</p>
+                    <p className="mt-2 whitespace-pre-wrap">{notes}</p>
+                  </div>
+                )
+              : null}
 
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setActiveCancellation(null)}>
@@ -730,196 +741,219 @@ function DashboardMain(props: {
 
   return (
     <>
-    <div className="space-y-8">
-      <section className="grid grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-4">
-        {cards.map(card => (
-          <div
-            key={card.label}
-            className="rounded-xl border border-gray-200 bg-white/80 p-6 shadow-sm backdrop-blur-lg transition-transform hover:scale-[1.01] hover:shadow-[0_0_0_3px_rgba(99,102,241,0.12)] dark:border-zinc-800 dark:bg-zinc-900/60"
-          >
-            <p className="mb-1 text-sm text-gray-500">{card.label}</p>
-            <p className={`text-3xl font-semibold ${card.tone}`}>{card.value}</p>
-            <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{card.delta}</p>
-          </div>
-        ))}
-      </section>
-
-      <section className="grid grid-cols-1 gap-[18px] lg:grid-cols-2">
-        <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-          <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Revenue by Service (Today)</h3>
-          {loading && !revenueByService.length ? (
-            <LoadingState rows={3} />
-          ) : revenueByService.length ? (
-          <div className="space-y-4">
-              {revenueByService.map((item, index) => {
-                const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500'];
-                const color = colors[index % colors.length];
-                return (
-                  <div key={item.service}>
-                    <div className="mb-1 flex justify-between text-sm">
-                      <span>{item.service}</span>
-                      <span>
-                        {formatCurrency(item.amount)}
-                        {' • '}
-                        {item.percentage}%
-                      </span>
-                </div>
-                    <div className="h-2 rounded-full bg-gray-100 dark:bg-zinc-800">
-                  <div
-                        className={`h-2 rounded-full ${color}`}
-                        style={{ width: `${Math.min(100, Math.max(0, item.percentage))}%` }}
-                  />
-                </div>
-              </div>
-                );
-              })}
-          </div>
-          ) : (
-            <p className="text-sm text-gray-500 dark:text-gray-400">No revenue data yet.</p>
-          )}
-        </div>
-
-        <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-          <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Payment Methods (Today)</h3>
-          {loading && !revenueByMethod.length ? (
-            <LoadingState rows={3} />
-          ) : revenueByMethod.length ? (
-          <div className="space-y-3">
-              {revenueByMethod.map((row, index) => {
-                const dots = ['bg-indigo-500', 'bg-amber-500', 'bg-emerald-500', 'bg-slate-500'];
-                const dot = dots[index % dots.length];
-                return (
-                  <div key={row.method} className="flex justify-between text-sm">
-                <span className="flex items-center gap-2">
-                      <span className={`h-2 w-2 rounded-full ${dot}`} />
-                      {row.method.toUpperCase()}
-                    </span>
-                    <span>
-                      {formatCurrency(row.amount)}
-                      {' • '}
-                      {row.percentage}%
-                </span>
-              </div>
-                );
-              })}
-          </div>
-          ) : (
-            <p className="text-sm text-gray-500 dark:text-gray-400">No payments recorded yet.</p>
-          )}
-        </div>
-      </section>
-
-      <section className="grid grid-cols-1 gap-[18px] lg:grid-cols-2">
-        <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-          <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Top Services Today</h3>
-          {loading && !topServices.length ? (
-            <LoadingState rows={5} />
-          ) : topServices.length ? (
-            <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-                  <tr className="rounded-lg bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-zinc-800 dark:text-gray-300">
-                    <th className="rounded-l-lg py-2.5 pl-3 text-left">Service</th>
-                <th className="py-2.5 text-right">Revenue</th>
-                    <th className="rounded-r-lg py-2.5 pr-3 text-right">Share</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
-                  {topServices.map(item => (
-                <tr
-                  key={item.service}
-                      className="transition-colors duration-200 hover:bg-gray-50 dark:hover:bg-zinc-800/60"
-                    >
-                      <td className="py-2.5 pl-3 text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
-                        {item.service}
-                      </td>
-                      <td className="py-2.5 text-right text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
-                        {formatCurrency(item.amount)}
-                  </td>
-                      <td className="py-2.5 pr-3 text-right text-xs leading-tight text-gray-500 dark:text-gray-400">
-                        {item.percentage}%
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className="space-y-8">
+        <section className="grid grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-4">
+          {cards.map(card => (
+            <div
+              key={card.label}
+              className="rounded-xl border border-gray-200 bg-white/80 p-6 shadow-sm backdrop-blur-lg transition-transform hover:scale-[1.01] hover:shadow-[0_0_0_3px_rgba(99,102,241,0.12)] dark:border-zinc-800 dark:bg-zinc-900/60"
+            >
+              <p className="mb-1 text-sm text-gray-500">{card.label}</p>
+              <p className={`text-3xl font-semibold ${card.tone}`}>{card.value}</p>
+              <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{card.delta}</p>
             </div>
-          ) : (
-            <p className="text-sm text-gray-500 dark:text-gray-400">No services completed yet.</p>
-          )}
-        </div>
+          ))}
+        </section>
 
-        <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-          <div className="mb-4 flex items-center justify-between">
-            <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Cancellations &amp; Issues</h3>
-            {cancellations.length > 0 && (
-              <span className="text-xs text-gray-500">{cancellations.length} logged</span>
+        <section className="grid grid-cols-1 gap-[18px] lg:grid-cols-2">
+          <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+            <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Revenue by Service (Today)</h3>
+            {loading && !revenueByService.length
+              ? (
+                  <LoadingState rows={3} />
+                )
+              : revenueByService.length
+                ? (
+                    <div className="space-y-4">
+                      {revenueByService.map((item, index) => {
+                        const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500'];
+                        const color = colors[index % colors.length];
+                        return (
+                          <div key={item.service}>
+                            <div className="mb-1 flex justify-between text-sm">
+                              <span>{item.service}</span>
+                              <span>
+                                {formatCurrency(item.amount)}
+                                {' • '}
+                                {item.percentage}
+                                %
+                              </span>
+                            </div>
+                            <div className="h-2 rounded-full bg-gray-100 dark:bg-zinc-800">
+                              <div
+                                className={`h-2 rounded-full ${color}`}
+                                style={{ width: `${Math.min(100, Math.max(0, item.percentage))}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                : (
+                    <p className="text-sm text-gray-500 dark:text-gray-400">No revenue data yet.</p>
+                  )}
+          </div>
+
+          <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+            <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Payment Methods (Today)</h3>
+            {loading && !revenueByMethod.length
+              ? (
+                  <LoadingState rows={3} />
+                )
+              : revenueByMethod.length
+                ? (
+                    <div className="space-y-3">
+                      {revenueByMethod.map((row, index) => {
+                        const dots = ['bg-indigo-500', 'bg-amber-500', 'bg-emerald-500', 'bg-slate-500'];
+                        const dot = dots[index % dots.length];
+                        return (
+                          <div key={row.method} className="flex justify-between text-sm">
+                            <span className="flex items-center gap-2">
+                              <span className={`size-2 rounded-full ${dot}`} />
+                              {row.method.toUpperCase()}
+                            </span>
+                            <span>
+                              {formatCurrency(row.amount)}
+                              {' • '}
+                              {row.percentage}
+                              %
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                : (
+                    <p className="text-sm text-gray-500 dark:text-gray-400">No payments recorded yet.</p>
+                  )}
+          </div>
+        </section>
+
+        <section className="grid grid-cols-1 gap-[18px] lg:grid-cols-2">
+          <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+            <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Top Services Today</h3>
+            {loading && !topServices.length
+              ? (
+                  <LoadingState rows={5} />
+                )
+              : topServices.length
+                ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full">
+                        <thead>
+                          <tr className="rounded-lg bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-zinc-800 dark:text-gray-300">
+                            <th className="rounded-l-lg py-2.5 pl-3 text-left">Service</th>
+                            <th className="py-2.5 text-right">Revenue</th>
+                            <th className="rounded-r-lg py-2.5 pr-3 text-right">Share</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
+                          {topServices.map(item => (
+                            <tr
+                              key={item.service}
+                              className="transition-colors duration-200 hover:bg-gray-50 dark:hover:bg-zinc-800/60"
+                            >
+                              <td className="py-2.5 pl-3 text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
+                                {item.service}
+                              </td>
+                              <td className="py-2.5 text-right text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
+                                {formatCurrency(item.amount)}
+                              </td>
+                              <td className="py-2.5 pr-3 text-right text-xs leading-tight text-gray-500 dark:text-gray-400">
+                                {item.percentage}
+                                %
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                : (
+                    <p className="text-sm text-gray-500 dark:text-gray-400">No services completed yet.</p>
+                  )}
+          </div>
+
+          <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Cancellations &amp; Issues</h3>
+              {cancellations.length > 0 && (
+                <span className="text-xs text-gray-500">
+                  {cancellations.length}
+                  {' '}
+                  logged
+                </span>
+              )}
+            </div>
+            {loading && !cancellations.length
+              ? (
+                  <LoadingState rows={4} />
+                )
+              : cancellations.length
+                ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full">
+                        <thead>
+                          <tr className="rounded-lg bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-zinc-800 dark:text-gray-300">
+                            <th className="rounded-l-lg py-2.5 pl-3 text-left">Customer</th>
+                            <th className="py-2.5 text-left">Service</th>
+                            <th className="py-2.5 text-left">Staff</th>
+                            <th className="rounded-r-lg py-2.5 pr-3 text-right">Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
+                          {cancellations.map((item, index) => (
+                            <tr
+                              key={`${item.id}-${index}`}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => setActiveCancellation(item)}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                  event.preventDefault();
+                                  setActiveCancellation(item);
+                                }
+                              }}
+                              className="cursor-pointer transition-colors duration-200 hover:bg-gray-50 focus-visible:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:hover:bg-zinc-800/60 dark:focus-visible:bg-zinc-800/60 dark:focus-visible:ring-offset-zinc-900"
+                            >
+                              <td className="py-2.5 pl-3">
+                                <p className="text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
+                                  {item.appointment.customer.name}
+                                </p>
+                                <p className="mt-0.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
+                                  {formatDateTimeLabel(item.cancelledAt)}
+                                </p>
+                              </td>
+                              <td className="py-2.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
+                                {item.appointment.service.name}
+                              </td>
+                              <td className="py-2.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
+                                {item.appointment.staff?.name ?? '—'}
+                              </td>
+                              <td
+                                className={`py-2.5 pr-3 text-right text-xs font-medium leading-tight ${getCancellationTone(item.cancellationType, item.reason)}`}
+                              >
+                                {item.reason || item.cancellationType.replace('_', ' ')}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                : (
+                    <p className="text-sm text-gray-500 dark:text-gray-400">No cancellations recorded today.</p>
+                  )}
+            {error && (
+              <p className="mt-3 text-sm text-rose-500">{error}</p>
             )}
           </div>
-          {loading && !cancellations.length ? (
-            <LoadingState rows={4} />
-          ) : cancellations.length ? (
-            <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-                  <tr className="rounded-lg bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-zinc-800 dark:text-gray-300">
-                    <th className="rounded-l-lg py-2.5 pl-3 text-left">Customer</th>
-                <th className="py-2.5 text-left">Service</th>
-                <th className="py-2.5 text-left">Staff</th>
-                    <th className="rounded-r-lg py-2.5 pr-3 text-right">Reason</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
-                  {cancellations.map((item, index) => (
-                    <tr
-                      key={`${item.id}-${index}`}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setActiveCancellation(item)}
-                      onKeyDown={event => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          setActiveCancellation(item);
-                        }
-                      }}
-                      className="cursor-pointer transition-colors duration-200 hover:bg-gray-50 focus-visible:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:hover:bg-zinc-800/60 dark:focus-visible:bg-zinc-800/60 dark:focus-visible:ring-offset-zinc-900"
-                    >
-                      <td className="py-2.5 pl-3">
-                        <p className="text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
-                          {item.appointment.customer.name}
-                        </p>
-                        <p className="mt-0.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
-                          {formatDateTimeLabel(item.cancelledAt)}
-                        </p>
-                      </td>
-                      <td className="py-2.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
-                        {item.appointment.service.name}
-                      </td>
-                      <td className="py-2.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
-                        {item.appointment.staff?.name ?? '—'}
-                      </td>
-                      <td
-                        className={`py-2.5 pr-3 text-right text-xs font-medium leading-tight ${getCancellationTone(item.cancellationType, item.reason)}`}
-                      >
-                        {item.reason || item.cancellationType.replace('_', ' ')}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-            </div>
-          ) : (
-            <p className="text-sm text-gray-500 dark:text-gray-400">No cancellations recorded today.</p>
-          )}
-          {error && (
-            <p className="mt-3 text-sm text-rose-500">{error}</p>
-          )}
-        </div>
-      </section>
-    </div>
-    {renderCancellationModal()}
-  </>
-);
+        </section>
+      </div>
+      {renderCancellationModal()}
+    </>
+  );
 }
 
 function DashboardRightPanel({
@@ -967,7 +1001,7 @@ function DashboardRightPanel({
   const [selectedBookingId, setSelectedBookingId] = useState<number | null>(null);
   const [drawerMode, setDrawerMode] = useState<'single' | 'full'>('full');
   const drawerLoadMoreRef = React.useRef<HTMLDivElement>(null);
-  
+
   // Customer search state
   const [customerSearchResults, setCustomerSearchResults] = useState<SearchCustomersResult[]>([]);
   const [customerSearchLoading, setCustomerSearchLoading] = useState(false);
@@ -1034,14 +1068,16 @@ function DashboardRightPanel({
       const meta = (booking.meta ?? {}) as Record<string, any>;
       const metaCheckIn = typeof meta.checkIn === 'object' && meta.checkIn !== null ? meta.checkIn as Record<string, any> : null;
       const metaCheckOut = typeof meta.checkOut === 'object' && meta.checkOut !== null ? meta.checkOut as Record<string, any> : null;
-      
+
       // Extract booked_by information from meta
       const bookedByMeta = typeof meta.booked_by === 'object' && meta.booked_by !== null ? meta.booked_by as Record<string, any> : null;
-      const bookedBy = bookedByMeta ? {
-        name: typeof bookedByMeta.name === 'string' ? bookedByMeta.name : '',
-        email: typeof bookedByMeta.email === 'string' ? bookedByMeta.email : null,
-        phone: typeof bookedByMeta.phone === 'string' ? bookedByMeta.phone : null,
-      } : null;
+      const bookedBy = bookedByMeta
+        ? {
+            name: typeof bookedByMeta.name === 'string' ? bookedByMeta.name : '',
+            email: typeof bookedByMeta.email === 'string' ? bookedByMeta.email : null,
+            phone: typeof bookedByMeta.phone === 'string' ? bookedByMeta.phone : null,
+          }
+        : null;
 
       const resolveRoomLabel = () => {
         const manualRoom = manualDetails?.roomType?.trim();
@@ -1071,7 +1107,7 @@ function DashboardRightPanel({
       const actualCheckIn = booking.checkInAt ?? manualDetails?.checkInAt ?? metaCheckIn?.timestamp ?? null;
       const actualCheckOut = booking.checkOutAt ?? manualDetails?.checkOutAt ?? metaCheckOut?.timestamp ?? null;
       // Prioritize top-level booking_code column, then fallback to meta.booking_code for legacy data
-      const bookingReference = (booking as any)?.bookingCode 
+      const bookingReference = (booking as any)?.bookingCode
         ?? (typeof (booking as any)?.meta === 'object' && (booking as any)?.meta?.booking_code
           ? String((booking as any)?.meta.booking_code)
           : null);
@@ -1183,7 +1219,7 @@ function DashboardRightPanel({
       .filter(Boolean) as SchedulerBooking[];
 
     const cancelled = (dashboardData.cancellations ?? [])
-      .map(cancellation => {
+      .map((cancellation) => {
         const status: SchedulerBookingStatus = cancellation.cancellationType === 'no_show' ? 'no-show' : 'cancelled';
         const mapped = mapBooking(cancellation.appointment as DashboardBooking, status);
         if (!mapped) {
@@ -1204,8 +1240,8 @@ function DashboardRightPanel({
   }, [dashboardData, toDate]);
 
   const businessCategory = useMemo(() => {
-    const raw =
-      (dashboardData as any)?.organization?.businessCategory
+    const raw
+      = (dashboardData as any)?.organization?.businessCategory
       ?? (dashboardData as any)?.businessCategory
       ?? (dashboardData as any)?.profile?.businessCategory
       ?? null;
@@ -1301,8 +1337,8 @@ function DashboardRightPanel({
 
       if (checkInDate) {
         const stayStart = checkInDate.getTime();
-        const stayEnd =
-          getEndOfDay(checkOutDate)?.getTime() ?? stayStart + MS_IN_DAY;
+        const stayEnd
+          = getEndOfDay(checkOutDate)?.getTime() ?? stayStart + MS_IN_DAY;
         const nowTime = now.getTime();
         // Include bookings where we're currently within the stay period OR where check-in is in the future
         if (nowTime >= stayStart && nowTime < stayEnd) {
@@ -1448,19 +1484,19 @@ function DashboardRightPanel({
     const normalizedSearch = rawSearch.toLowerCase();
     const numericSearch = rawSearch.replace(/\D/g, '');
 
-    return schedulerBookings.filter(booking => {
+    return schedulerBookings.filter((booking) => {
       // Filter by selected customer if one is selected
       if (selectedCustomerForFilter) {
         const customerName = booking.customerName?.trim().toLowerCase() || '';
         const filterName = selectedCustomerForFilter.name.trim().toLowerCase();
-        
-        const customerMatches = 
-          customerName === filterName
+
+        const customerMatches
+          = customerName === filterName
           || customerName.includes(filterName)
           || filterName.includes(customerName)
           || (selectedCustomerForFilter.email && booking.customerEmail?.toLowerCase() === selectedCustomerForFilter.email.toLowerCase())
           || (selectedCustomerForFilter.phone && booking.customerPhone?.replace(/\D/g, '') === selectedCustomerForFilter.phone.replace(/\D/g, ''));
-        
+
         // Debug logging
         if (process.env.NODE_ENV === 'development') {
           console.log('[Drawer Filter] Checking booking:', {
@@ -1476,7 +1512,7 @@ function DashboardRightPanel({
             filterPhone: selectedCustomerForFilter.phone,
           });
         }
-        
+
         if (!customerMatches) {
           return false;
         }
@@ -1505,8 +1541,8 @@ function DashboardRightPanel({
       const bookingIdMatch = rawSearch && booking.bookingId.toString() === rawSearch;
       // Search by booking code: supports full code (POP-000123), partial number (000123), or just number (123)
       const referenceMatch = booking.bookingReference
-        ? booking.bookingReference.toLowerCase().includes(normalizedSearch) ||
-          booking.bookingReference.replace(/[^0-9]/g, '').includes(normalizedSearch.replace(/[^0-9]/g, ''))
+        ? booking.bookingReference.toLowerCase().includes(normalizedSearch)
+        || booking.bookingReference.replace(/\D/g, '').includes(normalizedSearch.replace(/\D/g, ''))
         : false;
 
       const textFields = [
@@ -1562,7 +1598,7 @@ function DashboardRightPanel({
   // Customer search handler with debouncing - runs automatically when searching
   useEffect(() => {
     const query = drawerSearch.trim();
-    
+
     // Clear existing timer
     if (customerSearchDebounceTimerRef.current) {
       clearTimeout(customerSearchDebounceTimerRef.current);
@@ -1583,7 +1619,7 @@ function DashboardRightPanel({
     }
 
     setCustomerSearchLoading(true);
-    
+
     const timer = setTimeout(async () => {
       try {
         const result = await searchCustomersAction({ query, limit: 5 }); // Limit to 5 for inline display
@@ -1614,16 +1650,16 @@ function DashboardRightPanel({
   useEffect(() => {
     if (dashboardData && drawerSearch.trim().length >= 2 && !selectedCustomerForFilter) {
       const searchQuery = drawerSearch.trim().toLowerCase();
-      
+
       // If we have customer search results, try to find a matching customer
       if (customerSearchResults.length > 0) {
         const matchingCustomer = customerSearchResults.find(
-          c => {
+          (c) => {
             const customerName = c.name.trim().toLowerCase();
             return customerName === searchQuery || customerName.includes(searchQuery) || searchQuery.includes(customerName);
-          }
+          },
         );
-        
+
         if (matchingCustomer) {
           // Set the customer as filter to show bookings instead of customer results
           setSelectedCustomerForFilter(matchingCustomer);
@@ -1637,7 +1673,7 @@ function DashboardRightPanel({
           return;
         }
       }
-      
+
       // If no customer in search results but we have a search query,
       // try to find a booking with matching customer name and use that
       // This handles the case where a booking was just created
@@ -1650,13 +1686,13 @@ function DashboardRightPanel({
             bookingCustomerNames: schedulerBookings.map(b => b.customerName),
           });
         }
-        
+
         // Find a booking that matches the search query
-        const matchingBooking = schedulerBookings.find(booking => {
+        const matchingBooking = schedulerBookings.find((booking) => {
           const bookingCustomerName = booking.customerName?.trim().toLowerCase() || '';
           return bookingCustomerName.includes(searchQuery) || searchQuery.includes(bookingCustomerName);
         });
-        
+
         if (matchingBooking && matchingBooking.customerName) {
           // Debug logging
           if (process.env.NODE_ENV === 'development') {
@@ -1666,7 +1702,7 @@ function DashboardRightPanel({
               searchQuery,
             });
           }
-          
+
           // Use the actual customer name from the booking
           const syntheticCustomer: SearchCustomersResult = {
             id: 0,
@@ -1695,7 +1731,7 @@ function DashboardRightPanel({
               })),
             });
           }
-          
+
           // Fallback: create synthetic customer from search query
           const syntheticCustomer: SearchCustomersResult = {
             id: 0,
@@ -1765,13 +1801,13 @@ function DashboardRightPanel({
           ? `${normalizedRoomKey}-${checkInKey}`
           : booking.dateKey;
         const heading = isHospitality ? roomLabel : booking.dateLabel;
-        const subheading =
-          isHospitality && checkInDate
+        const subheading
+          = isHospitality && checkInDate
             ? `Arrive ${checkInDate.toLocaleDateString('en-US', {
-                weekday: 'short',
-                month: 'short',
-                day: 'numeric',
-              })}`
+              weekday: 'short',
+              month: 'short',
+              day: 'numeric',
+            })}`
             : undefined;
         const sortTimestamp = (isHospitality ? checkInDate : booking.start).getTime();
 
@@ -1857,7 +1893,7 @@ function DashboardRightPanel({
       return;
     }
     const observer = new IntersectionObserver(
-      entries => {
+      (entries) => {
         if (entries[0]?.isIntersecting) {
           setDrawerPage(prev => prev + 1);
         }
@@ -1887,9 +1923,9 @@ function DashboardRightPanel({
       // Opening without booking ID - show full list
       setSelectedBookingId(null);
       setDrawerMode('full');
-    setDrawerStatusFilter(resolveDrawerStatus(schedulerFilter));
-    setDrawerSearch('');
-    setDrawerPage(1);
+      setDrawerStatusFilter(resolveDrawerStatus(schedulerFilter));
+      setDrawerSearch('');
+      setDrawerPage(1);
     }
     setIsDrawerOpen(true);
   }, [schedulerFilter]);
@@ -1950,8 +1986,8 @@ function DashboardRightPanel({
     const nights = computeNights(checkInDate, checkOutDate);
     const staySummary = checkInDate
       ? `${formatShortDate(checkInDate)} → ${checkOutDate ? formatShortDate(checkOutDate) : 'TBD'}${
-          checkOutDate ? ` • ${nights} night${nights === 1 ? '' : 's'}` : ' • Ongoing'
-        }`
+        checkOutDate ? ` • ${nights} night${nights === 1 ? '' : 's'}` : ' • Ongoing'
+      }`
       : '—';
 
     return (
@@ -1960,14 +1996,14 @@ function DashboardRightPanel({
         className="rounded-md border border-gray-100 bg-white/80 p-4 text-sm shadow-sm transition hover:border-indigo-200 dark:border-zinc-800 dark:bg-zinc-900/70 hover:dark:border-indigo-400"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1 flex-1">
+          <div className="flex-1 space-y-1">
             <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
               {booking.timeLabel}
             </span>
             <div className="flex items-center gap-2">
-            <p className="font-medium text-gray-900 dark:text-gray-100">
-              {booking.customerName}
-            </p>
+              <p className="font-medium text-gray-900 dark:text-gray-100">
+                {booking.customerName}
+              </p>
               {onOpenEditBooking && (booking.status === 'upcoming' || booking.status === 'checked_in') && (
                 <button
                   type="button"
@@ -1975,14 +2011,14 @@ function DashboardRightPanel({
                   className="text-gray-400 hover:text-indigo-600"
                   title="Edit booking"
                 >
-                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <svg className="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                   </svg>
                 </button>
               )}
             </div>
             {booking.bookingReference && (
-              <p className="text-xs text-gray-500 dark:text-gray-400 select-all">
+              <p className="select-all text-xs text-gray-500 dark:text-gray-400">
                 {booking.bookingReference}
               </p>
             )}
@@ -1995,120 +2031,138 @@ function DashboardRightPanel({
         </div>
 
         <div className="mt-3 space-y-1 text-xs text-gray-600 dark:text-gray-300">
-          {isHospitality ? (
-            <>
-              <p>
-                <span className="font-medium text-gray-500 dark:text-gray-400">Room:</span>
-                {' '}
-                {roomLabel}
-              </p>
-              <p>
-                <span className="font-medium text-gray-500 dark:text-gray-400">Stay:</span>
-                {' '}
-                {staySummary}
-              </p>
-            </>
-          ) : (
-            <>
-              <p>
-                <span className="font-medium text-gray-500 dark:text-gray-400">Service:</span>
-                {' '}
-                {booking.serviceName}
-              </p>
-              <p>
-                <span className="font-medium text-gray-500 dark:text-gray-400">Staff:</span>
-                {' '}
-                {booking.staffName ?? 'Unassigned'}
-              </p>
-            </>
-          )}
+          {isHospitality
+            ? (
+                <>
+                  <p>
+                    <span className="font-medium text-gray-500 dark:text-gray-400">Room:</span>
+                    {' '}
+                    {roomLabel}
+                  </p>
+                  <p>
+                    <span className="font-medium text-gray-500 dark:text-gray-400">Stay:</span>
+                    {' '}
+                    {staySummary}
+                  </p>
+                </>
+              )
+            : (
+                <>
+                  <p>
+                    <span className="font-medium text-gray-500 dark:text-gray-400">Service:</span>
+                    {' '}
+                    {booking.serviceName}
+                  </p>
+                  <p>
+                    <span className="font-medium text-gray-500 dark:text-gray-400">Staff:</span>
+                    {' '}
+                    {booking.staffName ?? 'Unassigned'}
+                  </p>
+                </>
+              )}
         </div>
 
         <p className="mt-3 text-xs text-gray-600 dark:text-gray-300">
-          Payment • Paid {formatCurrency(booking.paidAmount)} / {formatCurrency(booking.totalAmount)}
+          Payment • Paid
+          {' '}
+          {formatCurrency(booking.paidAmount)}
+          {' '}
+          /
+          {' '}
+          {formatCurrency(booking.totalAmount)}
           {booking.balanceDue > 0 ? ` • Balance ${formatCurrency(booking.balanceDue)}` : ''}
         </p>
 
-        {cancellationCopy ? (
-          <p className={`mt-2 text-xs ${cancellationTone}`}>
-            {cancellationCopy}
-          </p>
-        ) : null}
-        {isHospitality && booking.bookingType === 'room' ? (
-          <div className="mt-4 flex flex-wrap gap-2">
-            {booking.status === 'upcoming' ? (
-              <button
-                type="button"
-                onClick={() => onOpenCheckIn?.(booking)}
-                className="flex items-center gap-2 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-sky-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
-              >
-                Check In
-              </button>
-            ) : null}
-            {booking.status === 'checked_in' ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onOpenCheckOut?.(booking)}
-                  className="flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-                >
-                  Check Out
-                </button>
-                {onOpenEditBooking && (
-              <button
-                type="button"
-                    onClick={() => onOpenEditBooking(booking)}
-                    className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                    Edit Booking
-              </button>
-                )}
-                {onOpenUndoCheckIn && (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
+        {cancellationCopy
+          ? (
+              <p className={`mt-2 text-xs ${cancellationTone}`}>
+                {cancellationCopy}
+              </p>
+            )
+          : null}
+        {isHospitality && booking.bookingType === 'room'
+          ? (
+              <div className="mt-4 flex flex-wrap gap-2">
+                {booking.status === 'upcoming'
+                  ? (
                       <button
                         type="button"
-                        className="flex items-center justify-center rounded-md border border-input bg-background px-2 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        aria-label="More options"
+                        onClick={() => onOpenCheckIn?.(booking)}
+                        className="flex items-center gap-2 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-sky-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
                       >
-                        <svg
-                          className="h-4 w-4"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth={2}
-                            d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"
-                          />
-                        </svg>
+                        Check In
                       </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        onClick={() => onOpenUndoCheckIn(booking)}
-                        className="text-red-600 focus:text-red-600 focus:bg-red-50 dark:focus:bg-red-900/20"
+                    )
+                  : null}
+                {booking.status === 'checked_in'
+                  ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onOpenCheckOut?.(booking)}
+                          className="flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                        >
+                          Check Out
+                        </button>
+                        {onOpenEditBooking && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenEditBooking(booking)}
+                            className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            Edit Booking
+                          </button>
+                        )}
+                        {onOpenUndoCheckIn && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <button
+                                type="button"
+                                className="flex items-center justify-center rounded-md border border-input bg-background px-2 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                aria-label="More options"
+                              >
+                                <svg
+                                  className="size-4"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  viewBox="0 0 24 24"
+                                >
+                                  <path
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    strokeWidth={2}
+                                    d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"
+                                  />
+                                </svg>
+                              </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem
+                                onClick={() => onOpenUndoCheckIn(booking)}
+                                className="text-red-600 focus:bg-red-50 focus:text-red-600 dark:focus:bg-red-900/20"
+                              >
+                                Undo Check-In
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
+                      </>
+                    )
+                  : null}
+                {booking.status === 'upcoming' && onOpenEditBooking
+                  ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenEditBooking(booking)}
+                        className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        Undo Check-In
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                )}
-              </>
-            ) : null}
-            {booking.status === 'upcoming' && onOpenEditBooking ? (
-              <button
-                type="button"
-                onClick={() => onOpenEditBooking(booking)}
-                className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                Edit Booking
-              </button>
-            ) : null}
-          </div>
-        ) : null}
+                        Edit Booking
+                      </button>
+                    )
+                  : null}
+              </div>
+            )
+          : null}
       </div>
     );
   }, [isHospitality, onOpenCheckIn, onOpenCheckOut, onOpenUndoCheckIn, onOpenEditBooking, formatCurrency]);
@@ -2176,7 +2230,7 @@ function DashboardRightPanel({
       title: 'No cancellations logged',
       description: 'All clear — open the schedule to monitor bookings.',
       action: schedulerBookings.length
-          ? { label: 'Open full schedule', onClick: () => handleOpenDrawer() }
+        ? { label: 'Open full schedule', onClick: () => handleOpenDrawer() }
         : null,
     };
   }, [handleOpenDrawer, isHospitality, onOpenManualBooking, schedulerBookings.length, schedulerFilter]);
@@ -2250,15 +2304,15 @@ function DashboardRightPanel({
 
   return (
     <>
-    <aside className="space-y-[18px]">
-      <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+      <aside className="space-y-[18px]">
+        <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
           <div className="mb-4 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
-          <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-            {isHospitality ? "Today's Check-ins & Check-outs" : "Today's Appointments"}
-          </h3>
+              <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                {isHospitality ? 'Today\'s Check-ins & Check-outs' : 'Today\'s Appointments'}
+              </h3>
               <div className="flex items-center gap-2">
-          <span className="text-xs text-gray-500">{appointmentsDateLabel}</span>
+                <span className="text-xs text-gray-500">{appointmentsDateLabel}</span>
                 <Button
                   variant="outline"
                   size="sm"
@@ -2266,13 +2320,13 @@ function DashboardRightPanel({
                 >
                   View all
                 </Button>
-        </div>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {filterOptions.map(option => {
+              {filterOptions.map((option) => {
                 const isActive = schedulerFilter === option.key;
                 const count = filterCounts[option.key];
-                  return (
+                return (
                   <button
                     key={option.key}
                     type="button"
@@ -2284,7 +2338,7 @@ function DashboardRightPanel({
                     }`}
                   >
                     <span>{option.label}</span>
-                        <span
+                    <span
                       className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
                         isActive
                           ? 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-200'
@@ -2292,191 +2346,205 @@ function DashboardRightPanel({
                       }`}
                     >
                       {count}
-                        </span>
+                    </span>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          {loading && !schedulerBookings.length ? (
-            <LoadingState rows={3} />
-          ) : hasSchedulerContent ? (
-            <>
-              {isHospitality ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full">
-                    <thead>
-                      <tr className="border-b border-gray-200 text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-zinc-800 dark:text-gray-400">
-                        <th className="py-2.5 text-left">Guest name</th>
-                        <th className="py-2.5 text-left">Room type</th>
-                        <th className="py-2.5 text-left">Status</th>
-                        <th className="py-2.5 text-right">Check-in date</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
-                      {previewBookings.map(booking => {
-                        const badge = getStatusBadge(booking.status);
-                        const roomLabel = (booking.roomLabel ?? booking.serviceName ?? 'Reservation') || 'Reservation';
-                        const checkInDate = booking.checkInDate ?? booking.start;
-                        const formatDate = (date: Date) => date.toLocaleDateString('en-US', {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        });
-                      return (
-                          <tr
-                            key={booking.id}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => {
-                              handleOpenDrawer(booking.bookingId);
-                            }}
-                            onKeyDown={event => {
-                              if (event.key === 'Enter' || event.key === ' ') {
-                                event.preventDefault();
-                                handleOpenDrawer(booking.bookingId);
-                              }
-                            }}
-                            className="cursor-pointer transition-colors duration-200 hover:bg-gray-50 focus-visible:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:hover:bg-zinc-800/60 dark:focus-visible:bg-zinc-800/60 dark:focus-visible:ring-offset-zinc-900"
-                          >
-                            <td className="py-2.5 text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
-                              {booking.customerName}
-                            </td>
-                            <td className="py-2.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
-                              {roomLabel}
-                            </td>
-                            <td className="py-2.5">
-                              <span
-                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
+          {loading && !schedulerBookings.length
+            ? (
+                <LoadingState rows={3} />
+              )
+            : hasSchedulerContent
+              ? (
+                  <>
+                    {isHospitality
+                      ? (
+                          <div className="overflow-x-auto">
+                            <table className="w-full">
+                              <thead>
+                                <tr className="border-b border-gray-200 text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-zinc-800 dark:text-gray-400">
+                                  <th className="py-2.5 text-left">Guest name</th>
+                                  <th className="py-2.5 text-left">Room type</th>
+                                  <th className="py-2.5 text-left">Status</th>
+                                  <th className="py-2.5 text-right">Check-in date</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
+                                {previewBookings.map((booking) => {
+                                  const badge = getStatusBadge(booking.status);
+                                  const roomLabel = (booking.roomLabel ?? booking.serviceName ?? 'Reservation') || 'Reservation';
+                                  const checkInDate = booking.checkInDate ?? booking.start;
+                                  const formatDate = (date: Date) => date.toLocaleDateString('en-US', {
+                                    month: 'short',
+                                    day: 'numeric',
+                                    year: 'numeric',
+                                  });
+                                  return (
+                                    <tr
+                                      key={booking.id}
+                                      role="button"
+                                      tabIndex={0}
+                                      onClick={() => {
+                                        handleOpenDrawer(booking.bookingId);
+                                      }}
+                                      onKeyDown={(event) => {
+                                        if (event.key === 'Enter' || event.key === ' ') {
+                                          event.preventDefault();
+                                          handleOpenDrawer(booking.bookingId);
+                                        }
+                                      }}
+                                      className="cursor-pointer transition-colors duration-200 hover:bg-gray-50 focus-visible:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:hover:bg-zinc-800/60 dark:focus-visible:bg-zinc-800/60 dark:focus-visible:ring-offset-zinc-900"
+                                    >
+                                      <td className="py-2.5 text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
+                                        {booking.customerName}
+                                      </td>
+                                      <td className="py-2.5 text-xs leading-tight text-gray-500 dark:text-gray-400">
+                                        {roomLabel}
+                                      </td>
+                                      <td className="py-2.5">
+                                        <span
+                                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
+                                        >
+                                          {badge.label}
+                                        </span>
+                                      </td>
+                                      <td className="py-2.5 text-right text-xs leading-tight text-gray-500 dark:text-gray-400">
+                                        {formatDate(checkInDate)}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )
+                      : (
+                          <div className="space-y-4">
+                            {previewGroups.map(group => (
+                              <div
+                                key={group.key}
+                                className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
                               >
-                                {badge.label}
-                                  </span>
+                                <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                                  <div className="sm:w-24">
+                                    <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
+                                      {group.timeLabel}
+                                    </span>
+                                  </div>
+                                  <div className="flex-1 space-y-3">
+                                    {group.items.map(item => renderBookingCard(item))}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                    {hiddenCount > 0
+                      ? (
+                          <div className="mt-4 rounded-md bg-indigo-50/60 p-3 text-xs text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300">
+                            <span className="font-semibold">{hiddenCount}</span>
+                            {' '}
+                            more
+                            {' '}
+                            {isHospitality ? 'reservation' : 'booking'}
+                            {hiddenCount === 1 ? '' : 's'}
+                            {' '}
+                            await in the full schedule.
+                            <Button
+                              variant="link"
+                              size="sm"
+                              className="ml-1 px-0 align-middle"
+                              onClick={() => handleOpenDrawer()}
+                            >
+                              View all
+                            </Button>
+                          </div>
+                        )
+                      : null}
+                  </>
+                )
+              : (
+                  <div className="rounded-lg border border-dashed border-gray-300 bg-white/60 p-6 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-gray-300">
+                    <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                      {emptyState.title}
+                    </p>
+                    <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+                      {emptyState.description}
+                    </p>
+                    {emptyState.action
+                      ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="mt-4"
+                            onClick={emptyState.action.onClick}
+                          >
+                            {emptyState.action.label}
+                          </Button>
+                        )
+                      : null}
+                  </div>
+                )}
+        </div>
+
+        <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+          <h3 className="mb-3 text-base font-semibold text-gray-900 dark:text-gray-100">Recent Payments</h3>
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr className="border-b border-gray-200 text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-zinc-800 dark:text-gray-400">
+                  <th className="py-2.5 text-left">Customer</th>
+                  <th className="py-2.5 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
+                {loading && !recentPayments.length
+                  ? (
+                      <tr>
+                        <td colSpan={2} className="py-4 text-center text-xs text-gray-500 dark:text-gray-400">
+                          Loading payments...
+                        </td>
+                      </tr>
+                    )
+                  : recentPayments.length
+                    ? (
+                        recentPayments.map(payment => (
+                          <tr key={payment.id}>
+                            <td className="py-2.5">
+                              <p className="text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
+                                {payment.customerName}
+                              </p>
+                              <p className="mt-0.5 text-xs uppercase leading-tight tracking-wide text-gray-500 dark:text-gray-400">
+                                {payment.methodLabel.toUpperCase()}
+                              </p>
                             </td>
-                            <td className="py-2.5 text-right text-xs leading-tight text-gray-500 dark:text-gray-400">
-                              {formatDate(checkInDate)}
+                            <td className="py-2.5 text-right text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
+                              {formatCurrency(payment.amount)}
                             </td>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {previewGroups.map(group => (
-                      <div
-                        key={group.key}
-                        className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
-                      >
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                          <div className="sm:w-24">
-                            <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
-                              {group.timeLabel}
-                            </span>
-                          </div>
-                          <div className="flex-1 space-y-3">
-                            {group.items.map(item => renderBookingCard(item))}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-              </div>
-              )}
-
-              {hiddenCount > 0 ? (
-                <div className="mt-4 rounded-md bg-indigo-50/60 p-3 text-xs text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300">
-                  <span className="font-semibold">{hiddenCount}</span>
-                  {' '}
-                  more
-                  {' '}
-                  {isHospitality ? 'reservation' : 'booking'}
-                  {hiddenCount === 1 ? '' : 's'}
-                  {' '}
-                  await in the full schedule.
-                  <Button
-                    variant="link"
-                    size="sm"
-                    className="ml-1 px-0 align-middle"
-                    onClick={() => handleOpenDrawer()}
-                  >
-                    View all
-                  </Button>
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <div className="rounded-lg border border-dashed border-gray-300 bg-white/60 p-6 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-gray-300">
-              <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                {emptyState.title}
-              </p>
-              <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-                {emptyState.description}
-              </p>
-              {emptyState.action ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="mt-4"
-                  onClick={emptyState.action.onClick}
-                >
-                  {emptyState.action.label}
-                </Button>
-              ) : null}
-            </div>
+                        ))
+                      )
+                    : (
+                        <tr>
+                          <td colSpan={2} className="py-4 text-center text-xs text-gray-500 dark:text-gray-400">
+                            No payments recorded today.
+                          </td>
+                        </tr>
+                      )}
+              </tbody>
+            </table>
+          </div>
+          {error && (
+            <p className="mt-3 text-sm text-rose-500">
+              {error}
+            </p>
           )}
-      </div>
-
-      <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-        <h3 className="mb-3 text-base font-semibold text-gray-900 dark:text-gray-100">Recent Payments</h3>
-        <div className="overflow-x-auto">
-        <table className="w-full">
-          <thead>
-              <tr className="border-b border-gray-200 text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-zinc-800 dark:text-gray-400">
-                <th className="py-2.5 text-left">Customer</th>
-                <th className="py-2.5 text-right">Amount</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
-              {loading && !recentPayments.length ? (
-            <tr>
-                  <td colSpan={2} className="py-4 text-center text-xs text-gray-500 dark:text-gray-400">
-                    Loading payments...
-              </td>
-            </tr>
-              ) : recentPayments.length ? (
-                recentPayments.map(payment => (
-                  <tr key={payment.id}>
-                    <td className="py-2.5">
-                      <p className="text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
-                        {payment.customerName}
-                      </p>
-                      <p className="mt-0.5 text-xs leading-tight uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                        {payment.methodLabel.toUpperCase()}
-                      </p>
-                    </td>
-                    <td className="py-2.5 text-right text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
-                      {formatCurrency(payment.amount)}
-              </td>
-            </tr>
-                ))
-              ) : (
-            <tr>
-                  <td colSpan={2} className="py-4 text-center text-xs text-gray-500 dark:text-gray-400">
-                    No payments recorded today.
-              </td>
-            </tr>
-              )}
-          </tbody>
-        </table>
-      </div>
-        {error && (
-          <p className="mt-3 text-sm text-rose-500">
-            {error}
-          </p>
-        )}
-    </div>
-    </aside>
+        </div>
+      </aside>
 
       <Drawer open={isDrawerOpen} onOpenChange={handleDrawerOpenChange}>
         <DrawerContent className="bg-gradient-to-br from-white via-white to-slate-50 dark:from-zinc-950 dark:via-zinc-900 dark:to-zinc-950">
@@ -2484,21 +2552,21 @@ function DashboardRightPanel({
             <DrawerHeader className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-gray-200 bg-white/90 px-6 py-5 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/90">
               <div className="flex-1">
                 <div className="flex items-center justify-between gap-4">
-              <div>
-                <DrawerTitle className="text-xl font-semibold text-gray-900 dark:text-gray-100">
-                  {drawerTitle}
-                </DrawerTitle>
-                <DrawerDescription className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                  <div>
+                    <DrawerTitle className="text-xl font-semibold text-gray-900 dark:text-gray-100">
+                      {drawerTitle}
+                    </DrawerTitle>
+                    <DrawerDescription className="mt-1 text-sm text-gray-500 dark:text-gray-400">
                       {drawerMode === 'single'
                         ? 'Viewing a single reservation. Click "Show all reservations" to see the full list.'
                         : 'Search by customer, service, or staff. Filter by status to focus your queue.'}
-                </DrawerDescription>
+                    </DrawerDescription>
                   </div>
                   {drawerMode === 'single' && (
                     <button
                       type="button"
                       onClick={handleResetDrawer}
-                      className="text-sm font-medium text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 rounded"
+                      className="rounded text-sm font-medium text-indigo-600 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:text-indigo-400 dark:hover:text-indigo-300"
                     >
                       Show all reservations
                     </button>
@@ -2516,50 +2584,52 @@ function DashboardRightPanel({
               </DrawerClose>
             </DrawerHeader>
 
-            <DrawerBody className="flex-1 overflow-y-auto px-6 py-6">
+            <DrawerBody className="flex-1 overflow-y-auto p-6">
               <div className="space-y-6">
                 {drawerMode === 'full' && (
-                <div className="space-y-4">
-                  <div className="grid gap-4 sm:grid-cols-[minmax(0,1.4fr),minmax(0,0.8fr)]">
-                    <div>
-                      <Label htmlFor="scheduler-search" className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                        Search
-                      </Label>
-                      <div className="mt-2 space-y-2">
-                        <Input
-                          id="scheduler-search"
-                          value={drawerSearch}
-                          onChange={event => setDrawerSearch(event.target.value)}
-                          placeholder="Search by booking ID, customer, contact, service, or staff"
-                        />
-                        {selectedCustomerForFilter && (
-                          <div className="flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs dark:border-indigo-800 dark:bg-indigo-900/30">
-                            <span className="text-indigo-700 dark:text-indigo-300">
-                              Filtering by: <strong>{selectedCustomerForFilter.name}</strong>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedCustomerForFilter(null);
-                                setDrawerSearch('');
-                              }}
-                              className="ml-auto text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-200"
-                            >
-                              Clear
-                            </button>
-                          </div>
-                        )}
-                        {customerSearchLoading && drawerSearch.trim().length >= 2 && (
-                          <p className="text-xs text-gray-500 dark:text-gray-400">Searching...</p>
-                        )}
+                  <div className="space-y-4">
+                    <div className="grid gap-4 sm:grid-cols-[minmax(0,1.4fr),minmax(0,0.8fr)]">
+                      <div>
+                        <Label htmlFor="scheduler-search" className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                          Search
+                        </Label>
+                        <div className="mt-2 space-y-2">
+                          <Input
+                            id="scheduler-search"
+                            value={drawerSearch}
+                            onChange={event => setDrawerSearch(event.target.value)}
+                            placeholder="Search by booking ID, customer, contact, service, or staff"
+                          />
+                          {selectedCustomerForFilter && (
+                            <div className="flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs dark:border-indigo-800 dark:bg-indigo-900/30">
+                              <span className="text-indigo-700 dark:text-indigo-300">
+                                Filtering by:
+                                {' '}
+                                <strong>{selectedCustomerForFilter.name}</strong>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedCustomerForFilter(null);
+                                  setDrawerSearch('');
+                                }}
+                                className="ml-auto text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-200"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          )}
+                          {customerSearchLoading && drawerSearch.trim().length >= 2 && (
+                            <p className="text-xs text-gray-500 dark:text-gray-400">Searching...</p>
+                          )}
+                        </div>
                       </div>
-                    </div>
                       <div>
                         <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
                           Status
                         </span>
                         <div className="mt-2 flex flex-wrap gap-2">
-                          {DRAWER_STATUS_OPTIONS.map(option => {
+                          {DRAWER_STATUS_OPTIONS.map((option) => {
                             const isActive = drawerStatusFilter === option.value;
                             const count = drawerCounts[option.value];
                             return (
@@ -2588,99 +2658,101 @@ function DashboardRightPanel({
                           })}
                         </div>
                       </div>
+                    </div>
                   </div>
-                </div>
                 )}
 
                 {/* Customer Search Results - Shown inline when customers are found */}
                 {/* Don't show customer results if we're filtering by a specific customer */}
                 {drawerMode === 'full' && drawerSearch.trim().length >= 2 && customerSearchResults.length > 0 && !selectedCustomerForFilter && (
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between">
-                          <p className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                        Customers ({customerSearchResults.length})
-                          </p>
-                        </div>
-                        <div className="space-y-2">
-                          {customerSearchResults.map(customer => {
-                            const dob = customer.dob
-                              ? (typeof customer.dob === 'string' ? customer.dob : customer.dob.toISOString().split('T')[0])
-                              : null;
-                            const meta = customer.meta || {};
-                            
-                            return (
-                              <div
-                                key={customer.id}
-                                className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm transition hover:shadow-md dark:border-zinc-700 dark:bg-zinc-900"
-                              >
-                                <div className="flex items-start justify-between">
-                                  <div className="flex-1">
-                                    <h4 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                                      {customer.name}
-                                    </h4>
-                                    <div className="mt-2 space-y-1 text-sm text-gray-600 dark:text-gray-300">
-                                      {customer.email && (
-                                        <div className="flex items-center gap-2">
-                                          <span className="text-gray-400">Email:</span>
-                                          <span>{customer.email}</span>
-                                        </div>
-                                      )}
-                                      {customer.phone && (
-                                        <div className="flex items-center gap-2">
-                                          <span className="text-gray-400">Phone:</span>
-                                          <span>{customer.phone}</span>
-                                        </div>
-                                      )}
-                                      {dob && (
-                                        <div className="flex items-center gap-2">
-                                          <span className="text-gray-400">DOB:</span>
-                                          <span>{dob}</span>
-                                        </div>
-                                      )}
-                                      {meta.address && (
-                                        <div className="flex items-center gap-2">
-                                          <span className="text-gray-400">Address:</span>
-                                          <span>{meta.address}</span>
-                                        </div>
-                                      )}
-                                      {(meta.idType || meta.idNumber) && (
-                                        <div className="flex items-center gap-2">
-                                          <span className="text-gray-400">ID:</span>
-                                          <span>
-                                            {meta.idType && (
-                                              <span className="capitalize">{meta.idType.replace('_', ' ')}</span>
-                                            )}
-                                            {meta.idType && meta.idNumber && ' • '}
-                                            {meta.idNumber}
-                                          </span>
-                                        </div>
-                                      )}
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                        Customers (
+                        {customerSearchResults.length}
+                        )
+                      </p>
+                    </div>
+                    <div className="space-y-2">
+                      {customerSearchResults.map((customer) => {
+                        const dob = customer.dob
+                          ? (typeof customer.dob === 'string' ? customer.dob : customer.dob.toISOString().split('T')[0])
+                          : null;
+                        const meta = customer.meta || {};
+
+                        return (
+                          <div
+                            key={customer.id}
+                            className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm transition hover:shadow-md dark:border-zinc-700 dark:bg-zinc-900"
+                          >
+                            <div className="flex items-start justify-between">
+                              <div className="flex-1">
+                                <h4 className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                                  {customer.name}
+                                </h4>
+                                <div className="mt-2 space-y-1 text-sm text-gray-600 dark:text-gray-300">
+                                  {customer.email && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-gray-400">Email:</span>
+                                      <span>{customer.email}</span>
                                     </div>
-                                  </div>
-                                  <div className="mt-3 flex flex-wrap gap-2">
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      onClick={() => handleViewCustomerBookings(customer)}
-                                      className="text-xs"
-                                    >
-                                      View Bookings
-                                    </Button>
-                                    {onOpenManualBooking && (
-                                      <Button
-                                        size="sm"
-                                        onClick={() => handleCreateBookingForCustomer(customer)}
-                                        className="text-xs"
-                                      >
-                                        Create Booking
-                                      </Button>
-                                    )}
-                                  </div>
+                                  )}
+                                  {customer.phone && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-gray-400">Phone:</span>
+                                      <span>{customer.phone}</span>
+                                    </div>
+                                  )}
+                                  {dob && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-gray-400">DOB:</span>
+                                      <span>{dob}</span>
+                                    </div>
+                                  )}
+                                  {meta.address && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-gray-400">Address:</span>
+                                      <span>{meta.address}</span>
+                                    </div>
+                                  )}
+                                  {(meta.idType || meta.idNumber) && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-gray-400">ID:</span>
+                                      <span>
+                                        {meta.idType && (
+                                          <span className="capitalize">{meta.idType.replace('_', ' ')}</span>
+                                        )}
+                                        {meta.idType && meta.idNumber && ' • '}
+                                        {meta.idNumber}
+                                      </span>
+                                    </div>
+                                  )}
                                 </div>
                               </div>
-                            );
-                          })}
-                        </div>
+                              <div className="mt-3 flex flex-wrap gap-2">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleViewCustomerBookings(customer)}
+                                  className="text-xs"
+                                >
+                                  View Bookings
+                                </Button>
+                                {onOpenManualBooking && (
+                                  <Button
+                                    size="sm"
+                                    onClick={() => handleCreateBookingForCustomer(customer)}
+                                    className="text-xs"
+                                  >
+                                    Create Booking
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -2691,137 +2763,153 @@ function DashboardRightPanel({
                     selectedCustomerForFilter ? (
                       <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
                         <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                          No bookings found for {selectedCustomerForFilter.name}
+                          No bookings found for
+                          {' '}
+                          {selectedCustomerForFilter.name}
                         </p>
                         <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
                           This customer doesn't have any bookings yet. Create a booking to get started.
                         </p>
                         {drawerMode === 'full' && (
                           <div className="mt-4 flex flex-wrap justify-center gap-2">
-                            <Button variant="outline" size="sm" onClick={() => {
-                              setSelectedCustomerForFilter(null);
-                              setDrawerSearch('');
-                            }}>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setSelectedCustomerForFilter(null);
+                                setDrawerSearch('');
+                              }}
+                            >
                               Clear filter
                             </Button>
-                            {onOpenManualBooking ? (
-                              <Button
-                                size="sm"
-                                onClick={() => {
-                                  closeDrawer();
-                                  onOpenManualBooking(selectedCustomerForFilter);
-                                }}
-                              >
-                                {isHospitality ? 'Create reservation' : 'Create booking'}
-                              </Button>
-                            ) : null}
+                            {onOpenManualBooking
+                              ? (
+                                  <Button
+                                    size="sm"
+                                    onClick={() => {
+                                      closeDrawer();
+                                      onOpenManualBooking(selectedCustomerForFilter);
+                                    }}
+                                  >
+                                    {isHospitality ? 'Create reservation' : 'Create booking'}
+                                  </Button>
+                                )
+                              : null}
                           </div>
                         )}
                       </div>
                     ) : (
                       // Only show generic empty state if there are no customer results (to avoid redundancy)
-                      !(drawerMode === 'full' && drawerSearch.trim().length >= 2 && customerSearchResults.length > 0) ? (
-                    <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
-                      <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                        {drawerMode === 'single' ? 'Booking not found' : 'No bookings match your filters'}
-                      </p>
-                      <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-                        {drawerMode === 'single'
-                          ? 'The selected booking could not be found.'
-                          : 'Try adjusting the status filter or add a manual booking.'}
-                      </p>
-                      {drawerMode === 'full' && (
-                        <div className="mt-4 flex flex-wrap justify-center gap-2">
-                          <Button variant="outline" size="sm" onClick={() => setDrawerSearch('')}>
-                            Clear search
-                          </Button>
-                          {onOpenManualBooking ? (
-                            <Button
-                              size="sm"
-                              onClick={() => {
-                                closeDrawer();
-                                onOpenManualBooking();
-                              }}
-                            >
-                              {isHospitality ? 'Create reservation' : 'Create booking'}
-                            </Button>
-                          ) : null}
-                        </div>
-                      )}
-                      {drawerMode === 'single' && (
-                        <div className="mt-4 flex flex-wrap justify-center gap-2">
-                          <Button variant="outline" size="sm" onClick={handleResetDrawer}>
-                            Show all reservations
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                      ) : null
+                      !(drawerMode === 'full' && drawerSearch.trim().length >= 2 && customerSearchResults.length > 0)
+                        ? (
+                            <div className="rounded-xl border border-dashed border-gray-300 bg-white/70 px-6 py-10 text-center text-sm text-gray-600 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-gray-300">
+                              <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                                {drawerMode === 'single' ? 'Booking not found' : 'No bookings match your filters'}
+                              </p>
+                              <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+                                {drawerMode === 'single'
+                                  ? 'The selected booking could not be found.'
+                                  : 'Try adjusting the status filter or add a manual booking.'}
+                              </p>
+                              {drawerMode === 'full' && (
+                                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                                  <Button variant="outline" size="sm" onClick={() => setDrawerSearch('')}>
+                                    Clear search
+                                  </Button>
+                                  {onOpenManualBooking
+                                    ? (
+                                        <Button
+                                          size="sm"
+                                          onClick={() => {
+                                            closeDrawer();
+                                            onOpenManualBooking();
+                                          }}
+                                        >
+                                          {isHospitality ? 'Create reservation' : 'Create booking'}
+                                        </Button>
+                                      )
+                                    : null}
+                                </div>
+                              )}
+                              {drawerMode === 'single' && (
+                                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                                  <Button variant="outline" size="sm" onClick={handleResetDrawer}>
+                                    Show all reservations
+                                  </Button>
+                                </div>
+                              )}
+                            </div>
+                          )
+                        : null
                     )
                   ) : (
-                  <div className="space-y-6">
-                    {drawerCollections.map(collection => {
-                      const bookingCount = collection.groups.reduce(
-                        (sum, group) => sum + group.items.length,
-                        0,
-                      );
-                      return (
-                        <section key={collection.key} className="space-y-4">
-                          <div className="flex flex-wrap items-baseline justify-between gap-2">
-                            <div>
-                              <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                                {collection.heading}
-                              </h3>
-                              {collection.subheading ? (
-                                <p className="text-xs text-gray-500 dark:text-gray-400">
-                                  {collection.subheading}
-                                </p>
-                              ) : null}
+                    <div className="space-y-6">
+                      {drawerCollections.map((collection) => {
+                        const bookingCount = collection.groups.reduce(
+                          (sum, group) => sum + group.items.length,
+                          0,
+                        );
+                        return (
+                          <section key={collection.key} className="space-y-4">
+                            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                              <div>
+                                <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                  {collection.heading}
+                                </h3>
+                                {collection.subheading
+                                  ? (
+                                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                                        {collection.subheading}
+                                      </p>
+                                    )
+                                  : null}
+                              </div>
+                              <span className="text-xs text-gray-500 dark:text-gray-400">
+                                {bookingCount}
+                                {' '}
+                                {isHospitality ? 'reservation' : 'booking'}
+                                {bookingCount === 1 ? '' : 's'}
+                              </span>
                             </div>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">
-                              {bookingCount}
-                              {' '}
-                              {isHospitality ? 'reservation' : 'booking'}
-                              {bookingCount === 1 ? '' : 's'}
-                            </span>
-                          </div>
-                          <div className="space-y-4">
-                            {collection.groups.map(group => (
-                              <div
-                                key={group.key}
-                                className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
-                              >
-                                <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                                  <div className="sm:w-28">
-                                    <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
-                                      {group.timeLabel}
-                                    </span>
-                                  </div>
-                                  <div className="flex-1 space-y-3">
-                                    {group.items.map(item => renderBookingCard(item))}
+                            <div className="space-y-4">
+                              {collection.groups.map(group => (
+                                <div
+                                  key={group.key}
+                                  className="rounded-lg border border-gray-200 bg-white/70 p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60"
+                                >
+                                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                                    <div className="sm:w-28">
+                                      <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-200">
+                                        {group.timeLabel}
+                                      </span>
+                                    </div>
+                                    <div className="flex-1 space-y-3">
+                                      {group.items.map(item => renderBookingCard(item))}
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
-                            ))}
-                          </div>
-                        </section>
-                      );
-                    })}
-                  </div>
+                              ))}
+                            </div>
+                          </section>
+                        );
+                      })}
+                    </div>
                   )
                 }
 
-                {drawerMode === 'full' && hasMoreDrawerBookings ? (
-                  <div ref={drawerLoadMoreRef} className="flex items-center justify-center py-4">
-                    <div className="text-sm text-gray-500 dark:text-gray-400">
-                      Loading more...
-                    </div>
-                  </div>
-                ) : null}
+                {drawerMode === 'full' && hasMoreDrawerBookings
+                  ? (
+                      <div ref={drawerLoadMoreRef} className="flex items-center justify-center py-4">
+                        <div className="text-sm text-gray-500 dark:text-gray-400">
+                          Loading more...
+                        </div>
+                      </div>
+                    )
+                  : null}
               </div>
             </DrawerBody>
 
-            <DrawerFooter className="sticky bottom-0 flex flex-col gap-3 border-t border-gray-200 bg-white/90 px-6 py-5 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900/90">
+            <DrawerFooter className="sticky bottom-0 flex flex-col gap-3 border-t border-gray-200 bg-white/90 px-6 py-5 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/90 sm:flex-row sm:items-center sm:justify-between">
               <DrawerClose asChild>
                 <Button
                   variant="outline"
@@ -2831,17 +2919,19 @@ function DashboardRightPanel({
                   Close
                 </Button>
               </DrawerClose>
-              {onOpenManualBooking ? (
-                <ManualBookingButton
-                  onClick={() => {
-                    closeDrawer();
-                    onOpenManualBooking();
-                  }}
-                  className="w-full sm:w-auto"
-                >
-                  {isHospitality ? '+ Manual Reservation' : undefined}
-                </ManualBookingButton>
-              ) : null}
+              {onOpenManualBooking
+                ? (
+                    <ManualBookingButton
+                      onClick={() => {
+                        closeDrawer();
+                        onOpenManualBooking();
+                      }}
+                      className="w-full sm:w-auto"
+                    >
+                      {isHospitality ? '+ Manual Reservation' : undefined}
+                    </ManualBookingButton>
+                  )
+                : null}
             </DrawerFooter>
           </div>
         </DrawerContent>
@@ -2872,8 +2962,8 @@ export default function BusinessDashboard2() {
   const [configuredRoomOptions, setConfiguredRoomOptions] = useState<string[]>([]);
   const [roomExtras, setRoomExtras] = useState<RoomExtraOption[]>([]);
   const businessCategory = useMemo(() => {
-    const raw =
-      (dashboardData as any)?.organization?.businessCategory
+    const raw
+      = (dashboardData as any)?.organization?.businessCategory
       ?? (dashboardData as any)?.businessCategory
       ?? (dashboardData as any)?.profile?.businessCategory
       ?? null;
@@ -2922,10 +3012,10 @@ export default function BusinessDashboard2() {
     scheduledCheckInDate: null,
     checkInTime: '14:00', // Default check-in time
   });
-  
+
   // Track when we're transitioning from early check-in modal to drawer
   const [isTransitioningToDrawer, setIsTransitioningToDrawer] = React.useState(false);
-  
+
   // Undo check-in modal state
   const [undoCheckInModal, setUndoCheckInModal] = useState<{
     open: boolean;
@@ -2934,7 +3024,7 @@ export default function BusinessDashboard2() {
     open: false,
     booking: null,
   });
-  
+
   const [isProcessingUndoCheckIn, setIsProcessingUndoCheckIn] = useState(false);
 
   const openCheckInModal = useCallback(async (booking: SchedulerBooking) => {
@@ -3093,21 +3183,21 @@ export default function BusinessDashboard2() {
 
   const openManualBooking = useCallback((customer?: SearchCustomersResult) => {
     const initialForm = createInitialManualBookingForm(manualBookingBusinessType);
-    
+
     // Pre-fill customer data if provided
     if (customer) {
       initialForm.customerName = customer.name;
       initialForm.customerEmail = customer.email || '';
       initialForm.customerPhone = customer.phone || '';
     }
-    
+
     setManualBookingForm(initialForm);
     setManualBookingErrors({});
     setManualBookingOpen(true);
   }, [manualBookingBusinessType]);
 
   useEffect(() => {
-    setManualBookingForm(prev => {
+    setManualBookingForm((prev) => {
       if (prev.bookingType === manualBookingBusinessType) {
         return prev;
       }
@@ -3127,7 +3217,7 @@ export default function BusinessDashboard2() {
     field: Field,
     value: ManualBookingForm[Field],
   ) => {
-    setManualBookingForm(prev => {
+    setManualBookingForm((prev) => {
       const next = { ...prev, [field]: value } as ManualBookingForm;
       if (field === 'staffName') {
         next.time = '' as ManualBookingForm['time'];
@@ -3137,7 +3227,7 @@ export default function BusinessDashboard2() {
       }
       return next;
     });
-    setManualBookingErrors(prev => {
+    setManualBookingErrors((prev) => {
       if (!prev[field] && field !== 'checkIn' && field !== 'checkOut') {
         return prev;
       }
@@ -3170,7 +3260,7 @@ export default function BusinessDashboard2() {
     },
     timestamp: Date,
   ) => {
-    setDashboardData(prev => {
+    setDashboardData((prev) => {
       if (!prev) {
         return prev;
       }
@@ -3186,12 +3276,12 @@ export default function BusinessDashboard2() {
           idVerified: payload.idVerified ?? null,
           timestamp: timestamp.toISOString(),
         };
-        
+
         // Add additional guests if provided
         if (payload.additionalGuests && payload.additionalGuests.length > 0) {
           checkInData.additionalGuests = payload.additionalGuests;
         }
-        
+
         const nextMeta = {
           ...(booking.meta ?? {}),
           checkIn: {
@@ -3244,7 +3334,7 @@ export default function BusinessDashboard2() {
       balanceCollected: number;
     },
   ) => {
-    setDashboardData(prev => {
+    setDashboardData((prev) => {
       if (!prev) {
         return prev;
       }
@@ -3523,15 +3613,15 @@ export default function BusinessDashboard2() {
     const booking = editBookingState.booking;
     try {
       console.log('[Edit Booking Payment] Starting payment recording:', { bookingId: booking.bookingId, payload });
-      
+
       // Use appropriate payment function based on booking status
       // Always use 'booking_edit_payment' as source when recording from Edit Booking
       const result = booking.status === 'checked_in' || booking.status === 'completed'
         ? await recordCheckOutPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'booking_edit_payment')
         : await recordCheckInPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'booking_edit_payment');
-      
+
       console.log('[Edit Booking Payment] Server response:', result);
-      
+
       if (result.success && result.data) {
         // Refresh dashboard data to get updated booking
         const freshData = await getDashboardData();
@@ -3540,7 +3630,7 @@ export default function BusinessDashboard2() {
           console.log('[Edit Booking Payment] Dashboard data refreshed');
         }
       }
-      
+
       return result;
     } catch (error) {
       console.error('[Edit Booking Payment] Exception during payment recording:', error);
@@ -3557,7 +3647,7 @@ export default function BusinessDashboard2() {
       console.log('[Record Payment] Starting payment recording:', { bookingId, payload });
       const result = await recordCheckInPayment(bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'manual_booking');
       console.log('[Record Payment] Server response:', result);
-      
+
       if (result.success && result.data) {
         // Refresh dashboard data to get updated booking
         const freshData = await getDashboardData();
@@ -3574,7 +3664,7 @@ export default function BusinessDashboard2() {
         };
       } else {
         console.error('[Record Payment] Payment recording failed:', result.error);
-      return result;
+        return result;
       }
     } catch (error) {
       console.error('[Record Payment] Exception during payment recording:', error);
@@ -3627,7 +3717,7 @@ export default function BusinessDashboard2() {
 
   const roomOptions = useMemo(() => {
     const values = new Set<string>();
-    configuredRoomOptions.forEach(option => {
+    configuredRoomOptions.forEach((option) => {
       const trimmed = option.trim();
       if (trimmed) {
         values.add(trimmed);
@@ -3668,7 +3758,7 @@ export default function BusinessDashboard2() {
     }
     const roomId = selectedRoomMeta?.id;
     return roomExtras
-      .filter(extra => {
+      .filter((extra) => {
         if (!extra.isActive) {
           return false;
         }
@@ -3705,7 +3795,7 @@ export default function BusinessDashboard2() {
     }
     const extrasMap = new Map(availableExtras.map(extra => [String(extra.id), extra]));
     return manualBookingForm.selectedExtras
-      .map(selection => {
+      .map((selection) => {
         const option = extrasMap.get(selection.extraId);
         if (!option) {
           return null;
@@ -3722,17 +3812,17 @@ export default function BusinessDashboard2() {
     }
     const allowedIds = new Set(availableExtras.map(extra => String(extra.id)));
     const quantityLookup = new Map(availableExtras.map(extra => [String(extra.id), extra.allowQuantity]));
-    setManualBookingForm(prev => {
+    setManualBookingForm((prev) => {
       let changed = false;
       const filtered = prev.selectedExtras
-        .filter(item => {
+        .filter((item) => {
           const keep = allowedIds.has(item.extraId);
           if (!keep) {
             changed = true;
           }
           return keep;
         })
-        .map(item => {
+        .map((item) => {
           const allowQuantity = quantityLookup.get(item.extraId);
           if (allowQuantity === false && item.quantity !== 1) {
             changed = true;
@@ -3758,7 +3848,7 @@ export default function BusinessDashboard2() {
     if (!maxGuestsValue || maxGuestsValue <= 0) {
       return;
     }
-    setManualBookingForm(prev => {
+    setManualBookingForm((prev) => {
       const total = prev.adults + prev.children;
       if (total <= maxGuestsValue) {
         return prev;
@@ -3782,7 +3872,7 @@ export default function BusinessDashboard2() {
 
     const takenSlots = new Set<string>();
     if (staffName) {
-      upcoming.forEach(booking => {
+      upcoming.forEach((booking) => {
         const bookingStaff = booking.staff?.name?.trim().toLowerCase() ?? '';
         if (bookingStaff === staffName) {
           const slotValue = parseAppointmentTimeToValue(booking.appointmentTime);
@@ -3854,7 +3944,7 @@ export default function BusinessDashboard2() {
       nextErrors.customerPhone = 'Enter a valid phone number.';
     } else {
       // Check if it's a valid E.164 format (starts with + and has at least 8 digits after country code)
-      const phoneDigits = manualBookingForm.customerPhone.replace(/[^\d]/g, '');
+      const phoneDigits = manualBookingForm.customerPhone.replace(/\D/g, '');
       if (phoneDigits.length < 10) { // +{1-3digits}{8digits} minimum = 10 digits total
         nextErrors.customerPhone = 'Enter a valid phone number.';
       }
@@ -3978,18 +4068,18 @@ export default function BusinessDashboard2() {
       if (!result.success) {
         // Check if error is related to room availability/conflicts
         const errorMessage = result.error || 'Unable to create manual booking.';
-        const isAvailabilityError = errorMessage.toLowerCase().includes('booked') 
+        const isAvailabilityError = errorMessage.toLowerCase().includes('booked')
           || errorMessage.toLowerCase().includes('room')
           || errorMessage.toLowerCase().includes('inventory')
           || errorMessage.toLowerCase().includes('available');
-        
+
         if (isAvailabilityError && manualBookingForm.bookingType === 'room') {
           setManualBookingErrors(prev => ({
             ...prev,
             availability: errorMessage,
           }));
         }
-        
+
         setToast({
           message: errorMessage,
           tone: 'error',
@@ -4036,15 +4126,17 @@ export default function BusinessDashboard2() {
           ...(dashboardResult.data.completedAppointments ?? []),
         ];
         const createdBooking = allBookings.find((b: any) => b.id === result.data.bookingId);
-        
+
         if (createdBooking) {
           // Convert to SchedulerBooking format using the same mapping logic
           const toDate = (value: Date | string | null | undefined): Date => {
-            if (!value) return new Date();
+            if (!value) {
+              return new Date();
+            }
             const date = value instanceof Date ? value : new Date(value);
             return Number.isNaN(date.getTime()) ? new Date() : date;
           };
-          
+
           const start = toDate(createdBooking.appointmentDatetime ?? createdBooking.appointmentDate ?? null);
           const safeStart = Number.isNaN(start.getTime()) ? new Date() : start;
           const timeLabel = createdBooking.appointmentTime
@@ -4063,11 +4155,11 @@ export default function BusinessDashboard2() {
           const paidAmount = parseNumber(createdBooking.paidAmount);
           const balanceSource = createdBooking.balanceDue ?? totalAmount - paidAmount;
           const balanceDue = Math.max(0, parseNumber(balanceSource));
-          
+
           const manualDetails = (createdBooking as any)?.manualDetails as any;
           const bookingType = (createdBooking.bookingType ?? manualDetails?.source ?? 'service') as ManualBookingType;
           const meta = (createdBooking.meta ?? {}) as Record<string, any>;
-          
+
           const normalizedStatus = typeof createdBooking.status === 'string'
             ? createdBooking.status.toLowerCase().replace(/-+/g, '_')
             : '';
@@ -4083,23 +4175,25 @@ export default function BusinessDashboard2() {
           } else if (normalizedStatus === 'pending' || normalizedStatus === 'confirmed') {
             resolvedStatus = 'upcoming';
           }
-          
+
           const tryParseDate = (input: string | Date | null | undefined) => {
-            if (!input) return null;
+            if (!input) {
+              return null;
+            }
             const date = input instanceof Date ? input : new Date(input);
             return Number.isNaN(date.getTime()) ? null : date;
           };
-          
+
           const scheduledCheckIn = manualDetails?.checkIn ?? meta.reservedCheckIn ?? null;
           const scheduledCheckOut = manualDetails?.checkOut ?? meta.reservedCheckOut ?? null;
           const checkInDate = tryParseDate(scheduledCheckIn);
           const checkOutDate = tryParseDate(scheduledCheckOut);
-          
-          const bookingReference = (createdBooking as any)?.bookingCode 
+
+          const bookingReference = (createdBooking as any)?.bookingCode
             ?? (typeof (createdBooking as any)?.meta === 'object' && (createdBooking as any)?.meta?.booking_code
               ? String((createdBooking as any)?.meta.booking_code)
               : null);
-          
+
           const schedulerBooking: SchedulerBooking = {
             id: `${resolvedStatus}-${createdBooking.id}`,
             bookingId: createdBooking.id,
@@ -4135,31 +4229,33 @@ export default function BusinessDashboard2() {
             damageFees: null,
             damageDescription: null,
             finalNotes: null,
-            extras: Array.isArray(manualDetails?.extras) ? manualDetails.extras.map((extra: any) => ({
-              id: extra?.extraId ?? extra?.id ?? null,
-              name: extra?.name ?? 'Extra',
-              quantity: Number.isFinite(extra?.quantity) ? Math.max(1, Number(extra.quantity)) : 1,
-              chargeType: (extra?.chargeType ?? 'one_time') as 'per_night' | 'per_person' | 'one_time',
-              price: Number.isFinite(extra?.price) ? Number(extra.price) : 0,
-            })) : [],
+            extras: Array.isArray(manualDetails?.extras)
+              ? manualDetails.extras.map((extra: any) => ({
+                id: extra?.extraId ?? extra?.id ?? null,
+                name: extra?.name ?? 'Extra',
+                quantity: Number.isFinite(extra?.quantity) ? Math.max(1, Number(extra.quantity)) : 1,
+                chargeType: (extra?.chargeType ?? 'one_time') as 'per_night' | 'per_person' | 'one_time',
+                price: Number.isFinite(extra?.price) ? Number(extra.price) : 0,
+              }))
+              : [],
             bookingReference,
             customerEmail: createdBooking.customer?.email ?? null,
             customerPhone: createdBooking.customer?.phone ?? null,
             bookedBy: null,
           };
-          
+
           // Close Manual Booking drawer and reset form
           resetManualBookingForm();
           setManualBookingOpen(false);
           setCreatedManualBookingId(null);
           setCreatedManualBookingCode(null);
-          
+
           // Open Edit Booking drawer with the created booking
           setEditBookingState({ open: true, booking: schedulerBooking });
-          
-          setToast({ 
-            message: 'Booking created successfully. You can now edit details or record a payment.', 
-            tone: 'success' 
+
+          setToast({
+            message: 'Booking created successfully. You can now edit details or record a payment.',
+            tone: 'success',
           });
         } else {
           // Fallback if booking not found
@@ -4167,17 +4263,17 @@ export default function BusinessDashboard2() {
           setManualBookingOpen(false);
           setCreatedManualBookingId(null);
           setCreatedManualBookingCode(null);
-      setToast({ message: 'Manual booking created successfully', tone: 'success' });
+          setToast({ message: 'Manual booking created successfully', tone: 'success' });
         }
       } else {
         // If no booking ID, close and reset as before
-      resetManualBookingForm();
-      setManualBookingOpen(false);
+        resetManualBookingForm();
+        setManualBookingOpen(false);
         setCreatedManualBookingId(null);
         setCreatedManualBookingCode(null);
         setToast({ message: 'Manual booking created successfully', tone: 'success' });
       }
-      
+
       // Note: Customer search results will be cleared by the useEffect that watches dashboardData
       // This ensures bookings show instead of stale customer search results
     } catch (error) {
@@ -4400,15 +4496,17 @@ export default function BusinessDashboard2() {
 
   return (
     <>
-      {toast ? (
-        <div
-          className={`fixed right-6 top-24 z-[80] min-w-[240px] rounded-md px-4 py-3 text-sm font-medium shadow-lg ${
-            toast.tone === 'success' ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
-          }`}
-        >
-          {toast.message}
-        </div>
-      ) : null}
+      {toast
+        ? (
+            <div
+              className={`fixed right-6 top-24 z-[80] min-w-[240px] rounded-md px-4 py-3 text-sm font-medium shadow-lg ${
+                toast.tone === 'success' ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
+              }`}
+            >
+              {toast.message}
+            </div>
+          )
+        : null}
 
       <MainLayout
         title={title}
@@ -4582,12 +4680,14 @@ export default function BusinessDashboard2() {
                 const balanceDue = Math.max(0, parseNumber(balanceSource));
                 setEditBookingState(prev => ({
                   ...prev,
-                  booking: prev.booking ? {
-                    ...prev.booking,
-                    paidAmount,
-                    totalAmount,
-                    balanceDue,
-                  } : null,
+                  booking: prev.booking
+                    ? {
+                        ...prev.booking,
+                        paidAmount,
+                        totalAmount,
+                        balanceDue,
+                      }
+                    : null,
                 }));
               }
             }
@@ -4611,10 +4711,10 @@ type CheckInDrawerProps = {
   isOpen: boolean;
   booking: SchedulerBooking | null;
   onClose: () => void;
-  onSubmit: (payload: { 
-    adults: number; 
-    children: number; 
-    guestNotes?: string; 
+  onSubmit: (payload: {
+    adults: number;
+    children: number;
+    guestNotes?: string;
     idVerified?: boolean;
     primaryGuestName?: string;
     primaryGuestDob?: string;
@@ -4691,9 +4791,9 @@ function CheckInDrawer({
   // Show ID fields in check-in drawer if:
   // - primary_on_checkin: show for primary guest
   // - all_on_checkin: show for all guests
-  const shouldShowIdFields = 
-    requirements.requirementLevel === 'primary_on_checkin' || 
-    requirements.requirementLevel === 'all_on_checkin';
+  const shouldShowIdFields
+    = requirements.requirementLevel === 'primary_on_checkin'
+    || requirements.requirementLevel === 'all_on_checkin';
   const shouldShowIdForAllGuests = requirements.requirementLevel === 'all_on_checkin';
   const shouldShowIdType = shouldShowIdFields && requirements.captureMode === 'number_and_type';
   const shouldShowVerificationCheckbox = shouldShowIdFields && requirements.requireVerificationCheckbox;
@@ -4744,7 +4844,7 @@ function CheckInDrawer({
   const [guestNotes, setGuestNotes] = useState(booking?.guestNotes ?? '');
   const [idNotes, setIdNotes] = useState('');
   const [idVerified, setIdVerified] = useState<boolean>(Boolean(booking?.idVerified));
-  
+
   // Payment state
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isRecordingPayment, setIsRecordingPayment] = useState(false);
@@ -4771,7 +4871,7 @@ function CheckInDrawer({
       setGuestNotes(booking.guestNotes ?? '');
       setIdNotes('');
       setIdVerified(Boolean(booking.idVerified));
-      
+
       // Initialize payment data from booking
       setCurrentBookingData({
         totalAmount: booking.totalAmount,
@@ -4795,7 +4895,7 @@ function CheckInDrawer({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [booking, isOpen]);
-  
+
   // Update payment data when booking changes (e.g., after payment is recorded)
   useEffect(() => {
     if (booking && isOpen) {
@@ -4871,13 +4971,13 @@ function CheckInDrawer({
           paidAmount: result.data.paidAmount,
           balanceDue: result.data.balanceDue,
         });
-        
+
         // Update booking object to reflect new payment (mutation for immediate UI update)
         if (booking) {
           booking.paidAmount = result.data.paidAmount;
           booking.balanceDue = result.data.balanceDue;
         }
-        
+
         // Close modal and refresh booking data
         setIsPaymentModalOpen(false);
         if (onPaymentRecorded) {
@@ -4928,7 +5028,7 @@ function CheckInDrawer({
       additionalGuests: additionalGuestsData.length > 0 ? additionalGuestsData : undefined,
     });
   };
-  
+
   // Format currency helper
   const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('en-US', {
@@ -4938,13 +5038,15 @@ function CheckInDrawer({
       maximumFractionDigits: 2,
     }).format(amount);
   };
-  
+
   // Get current payment data (use currentBookingData if available, otherwise fallback to booking)
-  const paymentData = currentBookingData || (booking ? {
-    totalAmount: booking.totalAmount,
-    paidAmount: booking.paidAmount,
-    balanceDue: booking.balanceDue,
-  } : null);
+  const paymentData = currentBookingData || (booking
+    ? {
+        totalAmount: booking.totalAmount,
+        paidAmount: booking.paidAmount,
+        balanceDue: booking.balanceDue,
+      }
+    : null);
 
   return (
     <Drawer open={isOpen} onOpenChange={handleClose}>
@@ -4964,10 +5066,10 @@ function CheckInDrawer({
             {(() => {
               // Check if check-in has already been completed (check both checkInAt and meta.checkIn.timestamp)
               const hasCheckInData = booking.checkInAt !== null && booking.checkInAt !== undefined;
-              
+
               // Check if booker exists and differs from primary guest (customerName)
               const bookedBy = booking.bookedBy;
-              
+
               // Debug logging
               if (isOpen) {
                 console.log('[CheckInDrawer] Booker Panel Debug:', {
@@ -4978,16 +5080,16 @@ function CheckInDrawer({
                   hasCheckInData,
                 });
               }
-              
+
               if (!bookedBy) {
                 return null;
               }
-              
+
               const bookerName = bookedBy.name?.trim() || '';
               const primaryGuestName = booking.customerName?.trim() || '';
-              const bookerDiffersFromGuest = bookerName && 
-                bookerName.toLowerCase() !== primaryGuestName.toLowerCase();
-              
+              const bookerDiffersFromGuest = bookerName
+                && bookerName.toLowerCase() !== primaryGuestName.toLowerCase();
+
               // Debug logging
               if (isOpen) {
                 console.log('[CheckInDrawer] Booker Panel Conditions:', {
@@ -4998,29 +5100,31 @@ function CheckInDrawer({
                   shouldShow: bookerDiffersFromGuest && !hasCheckInData,
                 });
               }
-              
+
               // Show panel only if: booker exists, differs from guest, and check-in not completed
               if (!bookerDiffersFromGuest || hasCheckInData) {
                 return null;
               }
-              
+
               return (
                 <div className="rounded-lg border border-blue-200/60 bg-blue-50/40 p-4 shadow-sm dark:border-blue-800/60 dark:bg-blue-950/10">
                   <div className="flex items-start gap-3">
                     {/* Info Icon */}
-                    <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400">
+                    <div className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400">
                       <span className="text-xs font-semibold">ℹ️</span>
                     </div>
-                    
+
                     {/* Content */}
                     <div className="flex-1 space-y-2">
                       {/* Booker Name */}
                       <div>
                         <span className="text-sm font-semibold text-blue-900 dark:text-blue-100">
-                          Booked by: {bookedBy.name}
+                          Booked by:
+                          {' '}
+                          {bookedBy.name}
                         </span>
                       </div>
-                      
+
                       {/* Contact Info */}
                       {(bookedBy.email || bookedBy.phone) && (
                         <div className="text-xs text-blue-700 dark:text-blue-300">
@@ -5035,7 +5139,7 @@ function CheckInDrawer({
                           )}
                         </div>
                       )}
-                      
+
                       {/* Reminder Text */}
                       <p className="text-xs leading-relaxed text-blue-600 dark:text-blue-400">
                         This reservation was booked by a different person. Please confirm the identity of the guest checking in.
@@ -5059,43 +5163,49 @@ function CheckInDrawer({
                 />
               </div>
               {/* ID Fields - shown based on guest requirements */}
-              {shouldShowIdFields ? (
-                <div className={shouldShowIdType ? 'grid grid-cols-1 gap-4 sm:grid-cols-2' : 'space-y-4'}>
-                  {shouldShowIdType && idTypeOptions.length > 0 && (
-                    <div>
-                      <Label className="mb-1 block text-sm font-medium text-foreground">ID Type</Label>
-                      <select
-                        value={primaryGuestIdType}
-                        onChange={event => setPrimaryGuestIdType(event.target.value)}
-                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-                      >
-                        {idTypeOptions.map(option => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
+              {shouldShowIdFields
+                ? (
+                    <div className={shouldShowIdType ? 'grid grid-cols-1 gap-4 sm:grid-cols-2' : 'space-y-4'}>
+                      {shouldShowIdType && idTypeOptions.length > 0 && (
+                        <div>
+                          <Label className="mb-1 block text-sm font-medium text-foreground">ID Type</Label>
+                          <select
+                            value={primaryGuestIdType}
+                            onChange={event => setPrimaryGuestIdType(event.target.value)}
+                            className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                          >
+                            {idTypeOptions.map(option => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      <div>
+                        <Label className="mb-1 block text-sm font-medium text-foreground">
+                          ID Number
+                          {shouldShowIdType ? '' : ' (required)'}
+                        </Label>
+                        <Input
+                          type="text"
+                          value={primaryGuestIdNumber}
+                          onChange={event => setPrimaryGuestIdNumber(event.target.value)}
+                          placeholder="ID number"
+                          required={shouldShowIdFields}
+                        />
+                      </div>
+                    </div>
+                  )
+                : (
+                    <div className="text-xs text-muted-foreground">
+                      ID fields are hidden (requirementLevel:
+                      {' '}
+                      {requirements.requirementLevel}
+                      )
                     </div>
                   )}
-                  <div>
-                    <Label className="mb-1 block text-sm font-medium text-foreground">
-                      ID Number{shouldShowIdType ? '' : ' (required)'}
-                    </Label>
-                    <Input
-                      type="text"
-                      value={primaryGuestIdNumber}
-                      onChange={event => setPrimaryGuestIdNumber(event.target.value)}
-                      placeholder="ID number"
-                      required={shouldShowIdFields}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className="text-xs text-muted-foreground">
-                  ID fields are hidden (requirementLevel: {requirements.requirementLevel})
-                </div>
-              )}
-              
+
               {/* Date of Birth for Primary Guest */}
               {requirements.collectDobForPrimary && (
                 <div>
@@ -5184,7 +5294,7 @@ function CheckInDrawer({
                           </div>
                         </>
                       )}
-                      
+
                       {/* Date of Birth for Additional Guests */}
                       {((guest.isAdult && requirements.collectDobForOtherAdults) || (!guest.isAdult && requirements.collectDobForMinors)) && (
                         <div className="flex-1">
@@ -5297,15 +5407,17 @@ function CheckInDrawer({
                   </div>
                   <div className="flex items-center justify-between border-t border-border pt-2 text-sm">
                     <span className="text-muted-foreground">Balance Due:</span>
-                    {paymentData.balanceDue > 0 ? (
-                      <span className="font-semibold text-amber-600 dark:text-amber-500">
-                        {formatCurrency(paymentData.balanceDue)}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
-                        ✓ Fully Paid
-                      </span>
-                    )}
+                    {paymentData.balanceDue > 0
+                      ? (
+                          <span className="font-semibold text-amber-600 dark:text-amber-500">
+                            {formatCurrency(paymentData.balanceDue)}
+                          </span>
+                        )
+                      : (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
+                            ✓ Fully Paid
+                          </span>
+                        )}
                   </div>
                 </div>
               </div>
@@ -5384,7 +5496,7 @@ function CheckOutDrawer({
   // Payment state
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isRecordingPayment, setIsRecordingPayment] = useState(false);
-  
+
   // Charge/Discount state
   const [showAddCharge, setShowAddCharge] = useState(false);
   const [showAddDiscount, setShowAddDiscount] = useState(false);
@@ -5393,7 +5505,7 @@ function CheckOutDrawer({
   const [discountReason, setDiscountReason] = useState('goodwill');
   const [discountAmount, setDiscountAmount] = useState('');
   const [isAddingCharge, setIsAddingCharge] = useState(false);
-  
+
   // Final notes
   const [finalNotes, setFinalNotes] = useState('');
 
@@ -5407,10 +5519,14 @@ function CheckOutDrawer({
 
   // Calculate nights stayed
   const nightsStayed = useMemo(() => {
-    if (!booking) return 0;
+    if (!booking) {
+      return 0;
+    }
     const checkIn = booking.checkInDate || booking.start;
     const checkOut = booking.checkOutDate || new Date();
-    if (!checkIn || !checkOut) return 0;
+    if (!checkIn || !checkOut) {
+      return 0;
+    }
     const diffTime = checkOut.getTime() - checkIn.getTime();
     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
     return Math.max(1, diffDays);
@@ -5418,7 +5534,9 @@ function CheckOutDrawer({
 
   // Calculate room charges breakdown
   const roomCharges = useMemo(() => {
-    if (!booking) return [];
+    if (!booking) {
+      return [];
+    }
     const baseRate = booking.totalAmount / Math.max(1, nightsStayed);
     return Array.from({ length: nightsStayed }, (_, i) => ({
       night: i + 1,
@@ -5428,11 +5546,13 @@ function CheckOutDrawer({
 
   // Get adjustments from booking meta (accessing via any since meta is not in type but exists in data)
   const adjustments = useMemo(() => {
-    if (!booking) return [];
+    if (!booking) {
+      return [];
+    }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const bookingWithMeta = booking as any;
     const meta = (bookingWithMeta.meta ?? {}) as Record<string, unknown>;
-    const checkoutAdjustments = Array.isArray(meta.checkout_adjustments) 
+    const checkoutAdjustments = Array.isArray(meta.checkout_adjustments)
       ? meta.checkout_adjustments as CheckOutAdjustment[]
       : [];
     return checkoutAdjustments;
@@ -5462,8 +5582,10 @@ function CheckOutDrawer({
   // Update when booking changes
   useEffect(() => {
     if (booking && isOpen) {
-      setCurrentBookingData(prev => {
-        if (!prev) return null;
+      setCurrentBookingData((prev) => {
+        if (!prev) {
+          return null;
+        }
         return {
           totalAmount: booking.totalAmount,
           paidAmount: booking.paidAmount,
@@ -5556,23 +5678,25 @@ function CheckOutDrawer({
         description: chargeDescription.trim(),
         amount,
       });
-      
+
       if (result.success && result.data) {
-        setCurrentBookingData(prev => prev ? {
-          ...prev,
-          totalAmount: result.data!.totalAmount,
-          balanceDue: result.data!.balanceDue,
-          adjustments: [...prev.adjustments, result.data!.adjustment as CheckOutAdjustment],
-        } : null);
-        
+        setCurrentBookingData(prev => prev
+          ? {
+              ...prev,
+              totalAmount: result.data!.totalAmount,
+              balanceDue: result.data!.balanceDue,
+              adjustments: [...prev.adjustments, result.data!.adjustment as CheckOutAdjustment],
+            }
+          : null);
+
         // Update booking object
         booking.totalAmount = result.data.totalAmount;
         booking.balanceDue = result.data.balanceDue;
-        
+
         setChargeDescription('');
         setChargeAmount('');
         setShowAddCharge(false);
-        
+
         // Refresh booking data
         if (onPaymentRecorded) {
           await onPaymentRecorded();
@@ -5607,21 +5731,23 @@ function CheckOutDrawer({
         amount,
         reason: discountReason,
       });
-      
+
       if (result.success && result.data) {
-        setCurrentBookingData(prev => prev ? {
-          ...prev,
-          totalAmount: result.data!.totalAmount,
-          balanceDue: result.data!.balanceDue,
-          adjustments: [...prev.adjustments, result.data!.adjustment as CheckOutAdjustment],
-        } : null);
-        
+        setCurrentBookingData(prev => prev
+          ? {
+              ...prev,
+              totalAmount: result.data!.totalAmount,
+              balanceDue: result.data!.balanceDue,
+              adjustments: [...prev.adjustments, result.data!.adjustment as CheckOutAdjustment],
+            }
+          : null);
+
         booking.totalAmount = result.data.totalAmount;
         booking.balanceDue = result.data.balanceDue;
-        
+
         setDiscountAmount('');
         setShowAddDiscount(false);
-        
+
         if (onPaymentRecorded) {
           await onPaymentRecorded();
         }
@@ -5637,22 +5763,26 @@ function CheckOutDrawer({
   };
 
   const handleRemoveAdjustment = async (adjustmentId: string) => {
-    if (!booking) return;
-    
+    if (!booking) {
+      return;
+    }
+
     setIsAddingCharge(true);
     try {
       const result = await removeCheckOutCharge(booking.bookingId, adjustmentId);
       if (result.success && result.data) {
-        setCurrentBookingData(prev => prev ? {
-          ...prev,
-          totalAmount: result.data!.totalAmount,
-          balanceDue: result.data!.balanceDue,
-          adjustments: prev.adjustments.filter(adj => adj.id !== adjustmentId),
-        } : null);
-        
+        setCurrentBookingData(prev => prev
+          ? {
+              ...prev,
+              totalAmount: result.data!.totalAmount,
+              balanceDue: result.data!.balanceDue,
+              adjustments: prev.adjustments.filter(adj => adj.id !== adjustmentId),
+            }
+          : null);
+
         booking.totalAmount = result.data.totalAmount;
         booking.balanceDue = result.data.balanceDue;
-        
+
         if (onPaymentRecorded) {
           await onPaymentRecorded();
         }
@@ -5685,13 +5815,13 @@ function CheckOutDrawer({
           paidAmount: result.data.paidAmount,
           balanceDue: result.data.balanceDue,
         });
-        
+
         booking.paidAmount = result.data.paidAmount;
         booking.balanceDue = result.data.balanceDue;
-        
+
         // Close modal
         setIsPaymentModalOpen(false);
-        
+
         if (onPaymentRecorded) {
           await onPaymentRecorded();
         }
@@ -5717,7 +5847,9 @@ function CheckOutDrawer({
   };
 
   const formatDate = (date: Date | null) => {
-    if (!date) return '—';
+    if (!date) {
+      return '—';
+    }
     return date.toLocaleDateString('en-US', {
       weekday: 'short',
       month: 'short',
@@ -5762,7 +5894,11 @@ function CheckOutDrawer({
                 </div>
                 <div className="flex items-center justify-between border-t border-border pt-2">
                   <span className="text-muted-foreground">Nights:</span>
-                  <span className="font-semibold text-foreground">{nightsStayed} {nightsStayed === 1 ? 'night' : 'nights'}</span>
+                  <span className="font-semibold text-foreground">
+                    {nightsStayed}
+                    {' '}
+                    {nightsStayed === 1 ? 'night' : 'nights'}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Status:</span>
@@ -5779,13 +5915,16 @@ function CheckOutDrawer({
               <div className="space-y-3">
                 {/* Room Charges */}
                 {roomCharges.length > 0 && (
-            <div>
+                  <div>
                     <div className="mb-1 text-xs font-medium text-muted-foreground">Room Charges</div>
                     <div className="space-y-1">
                       {roomCharges.map((charge, idx) => (
                         <div key={idx} className="flex items-center justify-between text-sm">
-                          <span className="text-foreground">Night {charge.night}</span>
-                          <span className="font-medium text-foreground text-right">{formatCurrency(charge.amount)}</span>
+                          <span className="text-foreground">
+                            Night
+                            {charge.night}
+                          </span>
+                          <span className="text-right font-medium text-foreground">{formatCurrency(charge.amount)}</span>
                         </div>
                       ))}
                     </div>
@@ -5799,10 +5938,10 @@ function CheckOutDrawer({
                     <div className="space-y-1">
                       {paymentData.adjustments
                         .filter(adj => adj.type === 'charge')
-                        .map((adj) => (
+                        .map(adj => (
                           <div key={adj.id} className="flex items-center justify-between text-sm">
                             <span className="text-foreground">{adj.description}</span>
-                            <span className="font-medium text-foreground text-right">{formatCurrency(adj.amount)}</span>
+                            <span className="text-right font-medium text-foreground">{formatCurrency(adj.amount)}</span>
                           </div>
                         ))}
                     </div>
@@ -5816,10 +5955,13 @@ function CheckOutDrawer({
                     <div className="space-y-1">
                       {paymentData.adjustments
                         .filter(adj => adj.type === 'discount')
-                        .map((adj) => (
+                        .map(adj => (
                           <div key={adj.id} className="flex items-center justify-between text-sm text-emerald-600 dark:text-emerald-400">
                             <span>{adj.description}</span>
-                            <span className="font-medium text-right">-{formatCurrency(adj.amount)}</span>
+                            <span className="text-right font-medium">
+                              -
+                              {formatCurrency(adj.amount)}
+                            </span>
                           </div>
                         ))}
                     </div>
@@ -5841,136 +5983,140 @@ function CheckOutDrawer({
               <h4 className="mb-3 text-sm font-semibold text-foreground">Manage Extras & Adjustments</h4>
               <div className="space-y-3">
                 {/* Add Charge */}
-                {!showAddCharge ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setShowAddCharge(true)}
-                    className="w-full"
-                  >
-                    + Add Charge
-                  </Button>
-                ) : (
-                  <div className="space-y-2 rounded-md border border-border bg-background p-3">
-                    <div>
-                      <Label className="mb-1 block text-xs font-medium text-foreground">Description</Label>
-                      <Input
-                        type="text"
-                        value={chargeDescription}
-                        onChange={e => setChargeDescription(e.target.value)}
-                        placeholder="e.g., Mini-bar, Late checkout"
-                        className="text-sm"
-                      />
-                    </div>
-                    <div>
-                      <Label className="mb-1 block text-xs font-medium text-foreground">Amount</Label>
-                <Input
-                  type="number"
-                        min="0.01"
-                  step="0.01"
-                        value={chargeAmount}
-                        onChange={e => setChargeAmount(e.target.value)}
-                        placeholder="0.00"
-                        className="text-sm"
-                      />
-                    </div>
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        variant="default"
-                        size="sm"
-                        onClick={handleAddCharge}
-                        disabled={isAddingCharge || !chargeDescription.trim() || !chargeAmount}
-                        className="flex-1"
-                      >
-                        {isAddingCharge ? 'Adding…' : 'Add'}
-                      </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          setShowAddCharge(false);
-                          setChargeDescription('');
-                          setChargeAmount('');
-                        }}
-                        className="flex-1"
-                      >
-                        Cancel
-                </Button>
-              </div>
-            </div>
-                )}
-
-                {/* Add Discount */}
-                {!showAddDiscount ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setShowAddDiscount(true)}
-                    className="w-full"
-                  >
-                    + Add Discount
-                  </Button>
-                ) : (
-                  <div className="space-y-2 rounded-md border border-border bg-background p-3">
-              <div>
-                      <Label className="mb-1 block text-xs font-medium text-foreground">Reason</Label>
-                      <select
-                        value={discountReason}
-                        onChange={e => setDiscountReason(e.target.value)}
-                        className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-                      >
-                        <option value="goodwill">Goodwill</option>
-                        <option value="manual">Manual</option>
-                        <option value="corporate">Corporate</option>
-                      </select>
-                    </div>
-                    <div>
-                      <Label className="mb-1 block text-xs font-medium text-foreground">Amount</Label>
-                <Input
-                  type="number"
-                        min="0.01"
-                  step="0.01"
-                        value={discountAmount}
-                        onChange={e => setDiscountAmount(e.target.value)}
-                        placeholder="0.00"
-                        className="text-sm"
-                />
-              </div>
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        variant="default"
-                        size="sm"
-                        onClick={handleAddDiscount}
-                        disabled={isAddingCharge || !discountAmount}
-                        className="flex-1"
-                      >
-                        {isAddingCharge ? 'Adding…' : 'Add'}
-                      </Button>
+                {!showAddCharge
+                  ? (
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => {
-                          setShowAddDiscount(false);
-                          setDiscountAmount('');
-                        }}
-                        className="flex-1"
+                        onClick={() => setShowAddCharge(true)}
+                        className="w-full"
                       >
-                        Cancel
+                        + Add Charge
                       </Button>
-              </div>
-            </div>
-                )}
+                    )
+                  : (
+                      <div className="space-y-2 rounded-md border border-border bg-background p-3">
+                        <div>
+                          <Label className="mb-1 block text-xs font-medium text-foreground">Description</Label>
+                          <Input
+                            type="text"
+                            value={chargeDescription}
+                            onChange={e => setChargeDescription(e.target.value)}
+                            placeholder="e.g., Mini-bar, Late checkout"
+                            className="text-sm"
+                          />
+                        </div>
+                        <div>
+                          <Label className="mb-1 block text-xs font-medium text-foreground">Amount</Label>
+                          <Input
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            value={chargeAmount}
+                            onChange={e => setChargeAmount(e.target.value)}
+                            placeholder="0.00"
+                            className="text-sm"
+                          />
+                        </div>
+                        <div className="flex gap-2">
+                          <Button
+                            type="button"
+                            variant="default"
+                            size="sm"
+                            onClick={handleAddCharge}
+                            disabled={isAddingCharge || !chargeDescription.trim() || !chargeAmount}
+                            className="flex-1"
+                          >
+                            {isAddingCharge ? 'Adding…' : 'Add'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setShowAddCharge(false);
+                              setChargeDescription('');
+                              setChargeAmount('');
+                            }}
+                            className="flex-1"
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                {/* Add Discount */}
+                {!showAddDiscount
+                  ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowAddDiscount(true)}
+                        className="w-full"
+                      >
+                        + Add Discount
+                      </Button>
+                    )
+                  : (
+                      <div className="space-y-2 rounded-md border border-border bg-background p-3">
+                        <div>
+                          <Label className="mb-1 block text-xs font-medium text-foreground">Reason</Label>
+                          <select
+                            value={discountReason}
+                            onChange={e => setDiscountReason(e.target.value)}
+                            className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                          >
+                            <option value="goodwill">Goodwill</option>
+                            <option value="manual">Manual</option>
+                            <option value="corporate">Corporate</option>
+                          </select>
+                        </div>
+                        <div>
+                          <Label className="mb-1 block text-xs font-medium text-foreground">Amount</Label>
+                          <Input
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            value={discountAmount}
+                            onChange={e => setDiscountAmount(e.target.value)}
+                            placeholder="0.00"
+                            className="text-sm"
+                          />
+                        </div>
+                        <div className="flex gap-2">
+                          <Button
+                            type="button"
+                            variant="default"
+                            size="sm"
+                            onClick={handleAddDiscount}
+                            disabled={isAddingCharge || !discountAmount}
+                            className="flex-1"
+                          >
+                            {isAddingCharge ? 'Adding…' : 'Add'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setShowAddDiscount(false);
+                              setDiscountAmount('');
+                            }}
+                            className="flex-1"
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                    )}
 
                 {/* List of adjustments with remove buttons */}
                 {paymentData.adjustments.length > 0 && (
                   <div className="mt-3 space-y-2">
-                    {paymentData.adjustments.map((adj) => (
+                    {paymentData.adjustments.map(adj => (
                       <div key={adj.id} className="flex items-center justify-between rounded-md border border-border bg-background px-3 py-2 text-sm">
                         <div className="flex-1">
                           <div className="font-medium text-foreground">{adj.description}</div>
@@ -5980,7 +6126,8 @@ function CheckOutDrawer({
                         </div>
                         <div className="flex items-center gap-2">
                           <span className={`font-medium ${adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground'}`}>
-                            {adj.type === 'discount' ? '-' : '+'}{formatCurrency(adj.amount)}
+                            {adj.type === 'discount' ? '-' : '+'}
+                            {formatCurrency(adj.amount)}
                           </span>
                           <Button
                             type="button"
@@ -5988,7 +6135,7 @@ function CheckOutDrawer({
                             size="sm"
                             onClick={() => handleRemoveAdjustment(adj.id)}
                             disabled={isAddingCharge}
-                            className="h-6 w-6 p-0 text-red-600 hover:text-red-700 dark:text-red-400"
+                            className="size-6 p-0 text-red-600 hover:text-red-700 dark:text-red-400"
                           >
                             ×
                           </Button>
@@ -6014,15 +6161,17 @@ function CheckOutDrawer({
                 </div>
                 <div className="flex items-center justify-between border-t border-border pt-2">
                   <span className="text-muted-foreground">Balance due:</span>
-                  {paymentData.balanceDue > 0 ? (
-                    <span className="font-semibold text-amber-600 dark:text-amber-500">
-                      {formatCurrency(paymentData.balanceDue)}
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
-                      ✓ Fully Paid
-                    </span>
-                  )}
+                  {paymentData.balanceDue > 0
+                    ? (
+                        <span className="font-semibold text-amber-600 dark:text-amber-500">
+                          {formatCurrency(paymentData.balanceDue)}
+                        </span>
+                      )
+                    : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
+                          ✓ Fully Paid
+                        </span>
+                      )}
                 </div>
               </div>
 

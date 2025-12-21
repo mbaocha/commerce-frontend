@@ -17,9 +17,10 @@ export default function MainLayout({ title, children, rightPanel, headerActions 
 
   // Theme persistence
   React.useEffect(() => {
-    const stored = typeof window !== 'undefined' ? localStorage.getItem('theme') : null;
-    const prefersDark = typeof window !== 'undefined' &&
-      window.matchMedia &&
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    
+    const stored = localStorage.getItem('theme');
+    const prefersDark = window.matchMedia &&
       window.matchMedia('(prefers-color-scheme: dark)').matches;
 
     const initialTheme = stored ?? (prefersDark ? 'dark' : 'light');
@@ -31,8 +32,11 @@ export default function MainLayout({ title, children, rightPanel, headerActions 
   }, []);
 
   const toggleTheme = () => {
+    if (typeof document === 'undefined') return;
     const isDark = document.documentElement.classList.toggle('dark');
-    localStorage.setItem('theme', isDark ? 'dark' : 'light');
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('theme', isDark ? 'dark' : 'light');
+    }
   };
 
   // Close sidebar on route change (mobile)
@@ -84,7 +88,7 @@ export default function MainLayout({ title, children, rightPanel, headerActions 
             <div className="flex flex-col lg:flex-row gap-6 md:gap-8">
               <div className="flex-1 min-w-0">{children}</div>
               {rightPanel ? (
-                <aside className="w-full lg:w-80 xl:w-96 shrink-0">{rightPanel}</aside>
+                <aside className="w-full lg:w-[400px] xl:w-[480px] shrink-0">{rightPanel}</aside>
               ) : null}
             </div>
           </div>

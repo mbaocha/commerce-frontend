@@ -37,14 +37,18 @@ import {
 const vector = customType<{ data: number[] | null; driverData: string | null }>({
   dataType: () => 'vector(768)',
   toDriver: (value: number[] | null) => {
-    if (!value) return null;
+    if (!value) {
+      return null;
+    }
     return `[${value.join(',')}]`;
   },
   fromDriver: (value: string | null) => {
-    if (!value) return null;
+    if (!value) {
+      return null;
+    }
     // Parse '[0.1,0.2,0.3]' to number[]
-    const cleaned = value.replace(/[\[\]]/g, '');
-    return cleaned.split(',').map(parseFloat);
+    const cleaned = value.replace(/[[\]]/g, '');
+    return cleaned.split(',').map(Number.parseFloat);
   },
 });
 
@@ -111,7 +115,7 @@ export const organizationsSchema = pgTable('organizations', {
   businessName: varchar('business_name', { length: 255 }).notNull(),
   firstName: varchar('first_name', { length: 100 }), // For individuals
   lastName: varchar('last_name', { length: 100 }), // For individuals
-  businessCategory: varchar('business_category', { length: 100 }),
+  businessCategoryId: varchar('business_category_id', { length: 100 }),
   businessAddress: text('business_address'),
   businessPhone: varchar('business_phone', { length: 50 }),
   businessAbout: text('business_about'),
@@ -135,6 +139,7 @@ export const organizationsSchema = pgTable('organizations', {
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 }, table => ({
   clerkOrgIdIdx: uniqueIndex('clerk_org_id_idx').on(table.clerkOrgId),
+  businessCategoryIdIdx: index('business_category_id_idx').on(table.businessCategoryId),
 }));
 
 // Organization Members - Track which users belong to which organizations
@@ -158,6 +163,7 @@ export const catalogItemsSchema = pgTable('catalog_items', {
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   type: catalogItemTypeEnum('type').notNull(),
   name: varchar('name', { length: 255 }).notNull(),
+  canonicalKey: varchar('canonical_key', { length: 255 }),
   config: jsonb('config').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
   isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
@@ -165,6 +171,7 @@ export const catalogItemsSchema = pgTable('catalog_items', {
 }, table => ({
   organizationIdx: index('catalog_items_organization_idx').on(table.organizationId),
   organizationTypeIdx: index('catalog_items_organization_type_idx').on(table.organizationId, table.type),
+  organizationCanonicalIdx: index('catalog_items_org_canonical_idx').on(table.organizationId, table.canonicalKey),
 }));
 
 // ============================================================================
@@ -254,6 +261,18 @@ export const staffLeaveSchema = pgTable('staff_leave', {
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
 });
+
+export const staffServicesSchema = pgTable('staff_services', {
+  id: serial('id').primaryKey(),
+  staffId: integer('staff_id').references(() => staffSchema.id, { onDelete: 'cascade' }).notNull(),
+  serviceId: integer('service_id').references(() => catalogItemsSchema.id, { onDelete: 'cascade' }).notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
+}, table => ({
+  staffServiceUnique: uniqueIndex('staff_services_staff_service_unique').on(table.staffId, table.serviceId),
+  staffIdx: index('staff_services_staff_idx').on(table.staffId),
+  serviceIdx: index('staff_services_service_idx').on(table.serviceId),
+}));
 
 export const bookingsSchema = pgTable('bookings', {
   id: serial('id').primaryKey(),
@@ -572,5 +591,46 @@ export const availabilitySettingsSchema = pgTable('availability_settings', {
   return {
     organizationIdUnique: uniqueIndex('availability_settings_organization_id_unique').on(table.organizationId),
     organizationIdIdx: index('availability_settings_organization_id_idx').on(table.organizationId),
+  };
+});
+
+// Payment Options Settings - Front-desk operational payment configurations
+export const paymentOptionsSettingsSchema = pgTable('payment_options_settings', {
+  id: uuid('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  config: jsonb('config').$type<{
+    paymentMethods: Array<{
+      id: string; // e.g., 'cash', 'pos', 'transfer', 'mobile_money', 'online', 'other'
+      enabled: boolean;
+      displayLabel: string; // Short label for chips (e.g., 'Cash', 'POS', 'Momo')
+      fullName: string; // Full method name (e.g., 'Cash', 'POS / Card Terminal', 'Mobile Money')
+      notes?: string; // Optional notes/description
+    }>;
+  }>().notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
+}, (table) => {
+  return {
+    organizationIdUnique: uniqueIndex('payment_options_settings_organization_id_unique').on(table.organizationId),
+    organizationIdIdx: index('payment_options_settings_organization_id_idx').on(table.organizationId),
+  };
+});
+
+// Audit Logs - Track all cancellation and refund actions
+export const auditLogsSchema = pgTable('audit_logs', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  action: varchar('action', { length: 50 }).notNull(), // 'booking_cancelled', 'booking_refunded', etc.
+  entityType: varchar('entity_type', { length: 20 }).notNull(), // 'booking', 'cancellation', 'refund'
+  entityId: integer('entity_id').notNull(),
+  userId: varchar('user_id', { length: 255 }), // Clerk user ID
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
+  description: text('description'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+}, (table) => {
+  return {
+    organizationIdx: index('audit_logs_organization_idx').on(table.organizationId),
+    entityIdx: index('audit_logs_entity_idx').on(table.entityType, table.entityId),
+    createdAtIdx: index('audit_logs_created_at_idx').on(table.createdAt),
   };
 });

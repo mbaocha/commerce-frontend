@@ -26,12 +26,12 @@ export async function GET(request: Request, context: RouteContext) {
     const isActiveRaw = url.searchParams.get('is_active');
     const isActive = isActiveRaw !== null ? isActiveRaw === 'true' : undefined;
 
-    const extras = await getOrganizationExtras(organizationId, {
+    const result = await getOrganizationExtras(organizationId, {
       category,
       isActive,
     });
 
-    return ok({ extras }, 200);
+    return ok({ extras: result.extras, business_category_id: result.business_category_id }, 200);
   } catch (err) {
     if (err instanceof Error) {
       return fail(err.message, 422);
@@ -39,4 +39,3 @@ export async function GET(request: Request, context: RouteContext) {
     return errorResponse(err);
   }
 }
-

@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { catalogItemsSchema } from '@/models/Schema';
+import { catalogItemsSchema, organizationsSchema } from '@/models/Schema';
 
 export type OrganizationExtrasResult = {
   id: number;
@@ -23,7 +23,14 @@ export async function getOrganizationExtras(
     category?: string;
     isActive?: boolean;
   },
-): Promise<OrganizationExtrasResult[]> {
+): Promise<{ extras: OrganizationExtrasResult[]; business_category_id: string | null }> {
+  // Get organization to access businessCategoryId
+  const [organization] = await db
+    .select({ businessCategoryId: organizationsSchema.businessCategoryId })
+    .from(organizationsSchema)
+    .where(eq(organizationsSchema.id, organizationId))
+    .limit(1);
+
   const conditions = [
     eq(catalogItemsSchema.organizationId, organizationId),
     eq(catalogItemsSchema.type, 'extra'),
@@ -41,18 +48,20 @@ export async function getOrganizationExtras(
     .from(catalogItemsSchema)
     .where(and(...conditions));
 
-  return extras
-    .map(extra => {
+  const mappedExtras = extras
+    .map((extra) => {
       const config = (extra.config ?? {}) as Record<string, unknown>;
       const appliesToAll = Boolean(config.appliesToAll ?? config.applies_to_all);
-      
+
       // Extract applicable services/rooms
-      const applicableServices = Array.isArray(config.applicableServices ?? config.applicable_services)
-        ? (config.applicableServices ?? config.applicable_services as unknown[]).map(v => Number(v)).filter(n => Number.isFinite(n))
+      const applicableServicesRaw = config.applicableServices ?? config.applicable_services;
+      const applicableServices = Array.isArray(applicableServicesRaw)
+        ? applicableServicesRaw.map((v: unknown) => Number(v)).filter((n: number) => Number.isFinite(n))
         : [];
-      
-      const applicableRooms = Array.isArray(config.applicableRooms ?? config.applicable_rooms)
-        ? (config.applicableRooms ?? config.applicable_rooms as unknown[]).map(v => Number(v)).filter(n => Number.isFinite(n))
+
+      const applicableRoomsRaw = config.applicableRooms ?? config.applicable_rooms;
+      const applicableRooms = Array.isArray(applicableRoomsRaw)
+        ? applicableRoomsRaw.map((v: unknown) => Number(v)).filter((n: number) => Number.isFinite(n))
         : [];
 
       // Filter by category if provided
@@ -75,6 +84,10 @@ export async function getOrganizationExtras(
         is_active: extra.isActive ?? false,
       };
     })
-    .filter((extra): extra is OrganizationExtrasResult => extra !== null);
-}
+    .filter(extra => extra !== null) as OrganizationExtrasResult[];
 
+  return {
+    extras: mappedExtras,
+    business_category_id: organization?.businessCategoryId ?? null,
+  };
+}
