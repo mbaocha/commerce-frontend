@@ -14,7 +14,7 @@ export const bookingSearchSchema = z.object({
   status: z.enum(['upcoming', 'completed', 'cancelled', 'no-show', 'pending', 'confirmed']).optional(),
   status_in: z.string().optional(), // Comma-separated list of statuses
   // Booking type
-  booking_type: z.enum(['service', 'room']).optional(),
+  booking_type: z.enum(['service', 'reservation']).optional(),
   // Pagination
   limit: z.coerce.number().int().min(1).max(100).default(20),
   offset: z.coerce.number().int().min(0).default(0),

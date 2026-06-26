@@ -44,7 +44,8 @@ export async function saveRoomExtras(extras: RoomExtraInput[]) {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'extra'),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'extra'),
         ),
       );
 
@@ -102,7 +103,8 @@ export async function saveRoomExtras(extras: RoomExtraInput[]) {
       .map(extra => ({
         organizationId: organization.id,
         name: extra.name,
-        type: 'extra' as const,
+        type: 'reservation' as const,
+        canonicalKey: 'extra',
         config: {
           description: extra.description,
           price: Number(extra.price.toFixed(2)),
@@ -139,7 +141,8 @@ export async function saveRoomExtras(extras: RoomExtraInput[]) {
           and(
             eq(catalogItemsSchema.id, extra.id!),
             eq(catalogItemsSchema.organizationId, organization.id),
-            eq(catalogItemsSchema.type, 'extra'),
+            eq(catalogItemsSchema.type, 'reservation'),
+            eq(catalogItemsSchema.canonicalKey, 'extra'),
           ),
         );
     }
@@ -175,7 +178,8 @@ export async function loadRoomExtras() {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'extra'),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'extra'),
         ),
       );
 
@@ -223,7 +227,8 @@ export async function loadRoomTypesForExtras() {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'room_type'),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'room'),
         ),
       );
 

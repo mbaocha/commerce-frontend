@@ -97,13 +97,17 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/bookings`
 - **Method:** `POST`
 - **Description:** Create a new booking
+- **One-liner:** Create a service or reservation booking in one call.
 - **Access:** Public (internal API)
 - **Body:** Booking payload with validation
 - **Headers:** `x-booking-hold-minutes` (optional, default: 15)
+- **Response (201):**
+  - `booking`: `{ id, booking_code, status, total_amount, hold_expires_at, starts_at, ends_at, reservation_fee, type }`
 
 #### `/api/internal/bookings/intent`
 - **Method:** `POST`
 - **Description:** Create payment intent for a booking
+- **One-liner:** Generate a payment intent for an existing booking.
 - **Access:** Public (internal API)
 - **Body:** `{ booking_id, payment: { amount, currency, method: 'stripe' } }`
 
@@ -112,6 +116,7 @@ This document lists all API endpoints exposed by the DialogCart application.
 - **Description:**
   - `GET`: Get booking details by booking code
   - `PATCH`: Reschedule or modify a booking
+- **One-liner:** Fetch or update a booking by its code.
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id` (required)
 - **PATCH Body:**
@@ -134,17 +139,20 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/bookings/[bookingCode]/cancel`
 - **Method:** `POST`
 - **Description:** Cancel a booking by booking code
+- **One-liner:** Cancel a booking using its booking code.
 - **Access:** Public (internal API)
 
 #### `/api/internal/bookings/[bookingCode]/cancellation-quote`
 - **Method:** `GET`
 - **Description:** Get cancellation quote for a booking
+- **One-liner:** Retrieve fees/refund quote before canceling.
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id` (required)
 
 #### `/api/internal/bookings/[bookingCode]/payment-status`
 - **Method:** `GET`
 - **Description:** Get payment status and details for a booking
+- **One-liner:** Check payment status and balances for a booking.
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id` (required)
 - **Response:**
@@ -156,6 +164,7 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/bookings/[bookingCode]/payment-url`
 - **Method:** `GET`
 - **Description:** Retrieve payment URL for an existing booking (if payment intent was created)
+- **One-liner:** Get a reusable payment link for a booking.
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id` (required)
 - **Response:**
@@ -168,6 +177,7 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/bookings/[bookingCode]/confirm`
 - **Method:** `POST`
 - **Description:** Manually confirm a booking (e.g., after offline payment or if webhook failed)
+- **One-liner:** Manually set a booking to confirmed.
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id` (required)
 - **Response:**
@@ -184,6 +194,7 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/bookings/[bookingCode]/confirmation`
 - **Method:** `GET`
 - **Description:** Get formatted booking confirmation message ready for WhatsApp
+- **One-liner:** Fetch a WhatsApp-ready confirmation message for a booking.
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id` (required)
 - **Response:**
@@ -208,6 +219,7 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/customers`
 - **Method:** `POST`
 - **Description:** Register/upsert a customer
+- **One-liner:** Create or update a customer record.
 - **Access:** Public (internal API)
 - **Body:** Customer registration payload with validation
 
@@ -216,16 +228,19 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/organizations/[organizationId]/details`
 - **Method:** `GET`
 - **Description:** Get organization details
+- **One-liner:** Fetch org profile/settings for the given ID.
 - **Access:** Public (internal API)
 
 #### `/api/internal/organizations/[organizationId]/customers`
 - **Method:** `GET`
 - **Description:** Get customers for an organization
+- **One-liner:** List customers belonging to an organization.
 - **Access:** Public (internal API)
 
 #### `/api/internal/organizations/[organizationId]/customers/[customerId]/bookings`
 - **Method:** `GET`
 - **Description:** Get booking history for a customer
+- **One-liner:** List bookings for a specific customer in an org.
 - **Access:** Public (internal API)
 - **Alternative:** `/api/internal/organizations/[organizationId]/bookings?customer_phone={phone}`
 - **Query Params:**
@@ -243,6 +258,7 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/organizations/[organizationId]/bookings/search`
 - **Method:** `GET`
 - **Description:** Universal booking search endpoint - flexible search across all bookings with customer, date, and status filters
+- **One-liner:** Search bookings (service/reservation) with rich filters.
 - **Access:** Public (internal API)
 - **Query Params:**
   - **Customer Filters** (at least one optional):
@@ -258,7 +274,7 @@ This document lists all API endpoints exposed by the DialogCart application.
     - `status_in` (string, optional): Comma-separated list of statuses (e.g., "upcoming,confirmed")
     - `upcoming_only` (boolean, optional): Quick filter for upcoming bookings only
   - **Other Filters** (optional):
-    - `booking_type` (enum, optional): Filter by type (`service`, `room`)
+    - `booking_type` (enum, optional): Filter by type (`service`, `reservation`)
     - `has_balance_due` (boolean, optional): Only bookings with outstanding balance
   - **Pagination** (optional):
     - `limit` (number, optional, default: 20, max: 100): Number of results per page
@@ -270,10 +286,11 @@ This document lists all API endpoints exposed by the DialogCart application.
   - `bookings`: Array of booking results with:
     - `id`: Booking ID
     - `booking_code`: Booking code
-    - `booking_type`: 'service' or 'room'
+    - `booking_type`: 'service' or 'reservation'
     - `status`: Booking status
     - `starts_at`, `ends_at`: Booking time range (ISO timestamps)
-    - `service_name` or `room_type_name`: Item name
+    - `item`: `{ id, name, canonical_key, domain }`
+    - `service_name` or `room_name` (legacy `room_type_name` also returned): Item name
     - `staff_name`: Staff member name (for services)
     - `total_amount`, `paid_amount`, `balance_due`: Payment amounts
     - `currency`: Currency code
@@ -295,6 +312,7 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/customers/[customerId]/financial-summary`
 - **Method:** `GET`
 - **Description:** Get comprehensive financial summary for a customer across all bookings
+- **One-liner:** Summarize a customer's balances and booking spend.
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id` (required)
 - **Response:**
@@ -320,11 +338,13 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/organizations/[organizationId]/services`
 - **Method:** `GET`
 - **Description:** Get list of active services for an organization (lightweight service discovery)
+- **One-liner:** List active services for an organization.
 - **Access:** Public (internal API)
 - **Query Params:**
   - `category` (string, optional): Filter by service category
   - `is_active` (boolean, optional): Filter by active status (default: true)
 - **Response:** Returns object with:
+  - `catalog_last_updated_at`: ISO timestamp of the most recent catalog item update for the org (tenant-wide)
   - `services`: Array of services with:
     - `id`: Service ID
     - `name`: Service name
@@ -338,52 +358,33 @@ This document lists all API endpoints exposed by the DialogCart application.
   - `business_category_id`: Organization's business category ID
 - **Note:** Lightweight response optimized for WhatsApp queries like "what services do you offer?"
 
-#### `/api/internal/organizations/[organizationId]/room-types`
+#### `/api/internal/organizations/[organizationId]/reservation`
 - **Method:** `GET`
-- **Description:** Get list of active room types for an organization (hotel/lodging discovery)
+- **Description:** Reservation discovery for reservation (room) tenants, combining room types and extras
+- **One-liner:** List active rooms and extras for reservations.
 - **Access:** Public (internal API)
 - **Query Params:**
-  - `is_active` (boolean, optional): Filter by active status (default: true)
-  - `category` (string, optional): Filter by room category
+  - `is_active` (boolean, optional, default: true): Applies to both room types and extras
+  - `room_category` (string, optional): Filter room types by category
+  - `extra_category` (string, optional): Filter extras by category
 - **Response:** Returns object with:
-  - `room_types`: Array of room types with:
-    - `id`: Room type ID
-    - `name`: Room type name
-    - `description`: Room description
-    - `category`: Room category
-    - `price_per_night`: Price per night
-    - `currency`: Currency code
-    - `max_guests`: Maximum number of guests
-    - `inventory_count`: Number of available rooms
-    - `min_stay_nights`: Minimum stay requirement (if any)
-    - `max_stay_nights`: Maximum stay limit (if any)
-    - `images`: Array of image URLs
-    - `is_active`: Active status
+  - `catalog_last_updated_at`: ISO timestamp of the most recent catalog item update for the org
   - `business_category_id`: Organization's business category ID
-- **Note:** Lightweight response optimized for hotel/lodging queries like "what rooms do you have?"
-
-#### `/api/internal/organizations/[organizationId]/extras`
-- **Method:** `GET`
-- **Description:** Get list of add-ons/extras available for an organization
-- **Access:** Public (internal API)
-- **Query Params:**
-  - `category` (string, optional): Filter by extra category
-  - `is_active` (boolean, optional): Filter by active status (default: true)
-- **Response:** Returns object with:
+  - `rooms`: Array of rooms with:
+    - `id`, `name`, `description`, `category`, `price_per_night`, `currency`,
+      `max_guests`, `inventory_count`, `min_stay_nights`, `max_stay_nights`,
+      `images`, `is_active`
   - `extras`: Array of extras with:
-    - `id`: Extra ID
-    - `name`: Extra name
-    - `description`: Extra description
-    - `price`: Extra price
-    - `currency`: Currency code
-    - `category`: Extra category
-    - `charge_type`: How the extra is charged (`per_night`, `per_booking`, `per_service`)
-    - `applies_to_all`: Whether extra applies to all services/rooms
-    - `applicable_services`: Array of service IDs this extra applies to
-    - `applicable_room_types`: Array of room type IDs this extra applies to
-    - `is_active`: Active status
-  - `business_category_id`: Organization's business category ID
-- **Note:** Useful for queries like "Do you offer waxing add-ons?" or "What extras can I add to a massage?"
+    - `id`, `name`, `description`, `price`, `currency`, `category`, `charge_type`,
+      `applies_to_all`, `applicable_services`, `applicable_room_types`, `is_active`
+- **Note:** Lightweight response optimized for hotel/reservation discovery in a single call
+
+> **Deprecated:** The following endpoints are deprecated. Use `/api/internal/organizations/[organizationId]/reservation` instead.
+>
+> - `/api/internal/organizations/[organizationId]/room-types`
+> - `/api/internal/organizations/[organizationId]/extras`
+>
+> Both now return HTTP 410 Gone with a message directing consumers to `/reservation`. The `/reservation` endpoint supports `is_active`, `room_category`, and `extra_category` filters and returns both room types and extras in one payload.
 
 #### `/api/internal/organizations/[organizationId]/staff`
 - **Method:** `GET`
@@ -452,18 +453,21 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/availability/services`
 - **Method:** `GET`
 - **Description:** Get service availability
+- **One-liner:** Return time slots for a service on a date.
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id`, date range
 
-#### `/api/internal/availability/lodging`
+#### `/api/internal/availability/reservation`
 - **Method:** `GET`
-- **Description:** Get lodging (hotel) availability
+- **Description:** Get reservation (room) availability
+- **One-liner:** Return available room types for a date range.
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id`, date range
 
 #### `/api/internal/availability/staff`
 - **Method:** `GET`
 - **Description:** Get staff availability for a specific date
+- **One-liner:** Show staff availability/slots for a date (optionally by service/role).
 - **Access:** Public (internal API)
 - **Query Params:**
   - `organization_id` (number, required): Organization ID
@@ -485,6 +489,7 @@ This document lists all API endpoints exposed by the DialogCart application.
 #### `/api/internal/staff/[staffId]`
 - **Method:** `GET`
 - **Description:** Get detailed information about a specific staff member
+- **One-liner:** Fetch staff profile and schedule context.
 - **Access:** Public (internal API)
 - **Query Params:** `organization_id` (required)
 - **Response:**
@@ -503,26 +508,6 @@ This document lists all API endpoints exposed by the DialogCart application.
   - `photo`: Staff photo URL (currently null - not in schema yet)
   - `skills`: Array of skills (currently empty - not in schema yet)
 - **Note:** Useful for queries like "Who will attend to me?" or "Tell me about Sarah". Services are inferred from role matching and actual booking history
-
-#### `/api/internal/organizations/[organizationId]/next-available`
-- **Method:** `GET`
-- **Description:** Get the next available appointment slot for a service
-- **Access:** Public (internal API)
-- **Query Params:**
-  - `service_id` (number, required): Service ID
-  - `date` (ISO date string, optional, default: today): Date to search from (YYYY-MM-DD)
-  - `duration_minutes` (number, optional): Required duration (auto-detected from service_id if not provided)
-- **Response:** Returns the earliest available slot:
-  - `service_id`: Service ID
-  - `staff_id`: Staff member ID
-  - `staff_name`: Staff member name
-  - `slot_start`: Slot start time (ISO timestamp)
-  - `slot_end`: Slot end time (ISO timestamp)
-  - `formatted`: WhatsApp-friendly formatted string (e.g., "Today at 3:30 PM with Sarah")
-- **Note:**
-  - Computes earliest available slot considering: staff schedules, leave, existing bookings, work hours, breaks, and organization blackout rules
-  - Lightweight and fast response optimized for quick availability queries
-  - Returns `null` if no slots available
 
 ### Payments (Internal)
 

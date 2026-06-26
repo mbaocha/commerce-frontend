@@ -34,7 +34,8 @@ export async function getRoomTypes(
 
   const conditions = [
     eq(catalogItemsSchema.organizationId, organizationId),
-    eq(catalogItemsSchema.type, 'room_type'),
+    eq(catalogItemsSchema.type, 'reservation'),
+    eq(catalogItemsSchema.canonicalKey, 'room'),
   ];
 
   if (options?.isActive !== undefined) {

@@ -21,3 +21,13 @@ WHERE payment_method = 'stripe';
 -- hot paths like getBookingPayments, which should remain fast and simple.
 
 
+
+
+
+
+
+
+
+
+
+

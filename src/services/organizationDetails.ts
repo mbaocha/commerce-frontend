@@ -43,8 +43,8 @@ export async function getOrganizationDetails(organizationId: number) {
 
   const catalog: CatalogGroup = {
     services: catalogItems.filter(item => item.type === 'service'),
-    room_types: catalogItems.filter(item => item.type === 'room_type'),
-    extras: catalogItems.filter(item => item.type === 'extra'),
+    room_types: catalogItems.filter(item => item.type === 'reservation' && item.canonicalKey === 'room'),
+    extras: catalogItems.filter(item => item.type === 'reservation' && item.canonicalKey === 'extra'),
   };
 
   const [availabilitySettings] = await db

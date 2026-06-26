@@ -20,7 +20,8 @@ export async function saveRoomTypes(rooms: any[]) {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'room_type'),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'room'),
         ),
       );
 
@@ -62,7 +63,8 @@ export async function saveRoomTypes(rooms: any[]) {
       .map(r => ({
         organizationId: organization.id,
         name: r.name,
-        type: 'room_type' as const,
+        type: 'reservation' as const,
+        canonicalKey: 'room',
         config: {
           category: r.category,
           description: r.description,
@@ -97,12 +99,14 @@ export async function saveRoomTypes(rooms: any[]) {
             maxStayNights: room.maxStayNights,
             images: room.images,
           },
+          updatedAt: new Date(),
         })
         .where(
           and(
             eq(catalogItemsSchema.id, room.id!),
             eq(catalogItemsSchema.organizationId, organization.id),
-            eq(catalogItemsSchema.type, 'room_type'),
+            eq(catalogItemsSchema.type, 'reservation'),
+            eq(catalogItemsSchema.canonicalKey, 'room'),
           ),
         );
     }
@@ -112,7 +116,7 @@ export async function saveRoomTypes(rooms: any[]) {
       await db.insert(catalogItemsSchema).values(roomsToInsert);
     }
 
-    // Delete rooms that are no longer in the list
+    // Soft-delete rooms that are no longer in the list
     const incomingIds = new Set(
       roomsToSave.map(r => r.id).filter((id): id is number => id !== null),
     );
@@ -121,7 +125,11 @@ export async function saveRoomTypes(rooms: any[]) {
     if (roomsToDelete.length > 0) {
       const idsToDelete = roomsToDelete.map(r => r.id);
       await db
-        .delete(catalogItemsSchema)
+        .update(catalogItemsSchema)
+        .set({
+          isActive: false,
+          updatedAt: new Date(),
+        })
         .where(inArray(catalogItemsSchema.id, idsToDelete));
     }
 
@@ -145,17 +153,16 @@ export async function loadRoomTypes() {
     if (!organization) {
       return { success: true, data: [] };
     }
-    console.log('[room-types.load] orgId=', organization.id);
     const rooms = await db
       .select()
       .from(catalogItemsSchema)
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'room_type'),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'room'),
         ),
       );
-    console.log('[room-types.load] rows=', rooms.length);
 
     // Transform DB format to form format
     const transformed = rooms.map((r) => {

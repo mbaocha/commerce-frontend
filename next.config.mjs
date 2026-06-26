@@ -1,12 +1,10 @@
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 
 import withBundleAnalyzer from '@next/bundle-analyzer';
 import { withSentryConfig } from '@sentry/nextjs';
 import createJiti from 'jiti';
 import withNextIntl from 'next-intl/plugin';
-
-const require = createRequire(import.meta.url);
 
 const jiti = createJiti(fileURLToPath(import.meta.url));
 
@@ -14,6 +12,11 @@ jiti('./src/libs/Env');
 
 // Use standard relative path - should work with both webpack and Turbopack
 const withNextIntlConfig = withNextIntl();
+
+// Get the project root directory to fix the lockfile warning
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+const projectRoot = resolve(__dirname);
 
 const bundleAnalyzer = withBundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
@@ -27,6 +30,8 @@ export default withSentryConfig(
       // Avoid double-invocation of effects and mounts in development
       // See: https://react.dev/reference/react/StrictMode#fixing-bugs-found-by-double-rendering-in-development
       reactStrictMode: process.env.NODE_ENV === 'production',
+      // Fix workspace root detection warning by explicitly setting the root
+      outputFileTracingRoot: projectRoot,
       serverExternalPackages: ['@electric-sql/pglite', '@xenova/transformers'],
       experimental: {
         // Optimize compilation
@@ -37,7 +42,7 @@ export default withSentryConfig(
       webpack: (config, { dev, isServer }) => {
         // Note: Polyfills are handled in instrumentation.ts to avoid breaking vendor bundles
         // The BannerPlugin approach was causing "exports is not defined" errors
-        
+
         // Fix "exports is not defined" error - ensure proper module resolution
         if (isServer) {
           config.resolve = {

@@ -1,9 +1,21 @@
+/* eslint-disable simple-import-sort/imports */
 import { randomUUID } from 'node:crypto';
 
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  lt,
+  sql,
+} from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
+import { BookingError } from '@/libs/errors/bookingErrors';
 import type { BookingPayload } from '@/libs/validation/booking';
+import type { CancelBookingInput } from '@/libs/validation/cancellation';
 import {
   bookingsSchema,
   cancellationsSchema,
@@ -11,13 +23,13 @@ import {
   customersSchema,
   organizationsSchema,
   paymentsSchema,
+  staffServicesSchema,
   staffSchema,
 } from '@/models/Schema';
-import type { CancelBookingInput } from '@/libs/validation/cancellation';
 
 type DBClient = typeof db;
 
-type BookingType = 'service' | 'room';
+type BookingType = 'service' | 'room' | 'reservation';
 
 type BookingOptions = {
   holdMinutes: number;
@@ -117,6 +129,9 @@ export type CreateBookingResult = {
     status: string;
     total_amount: number;
     hold_expires_at: string;
+    starts_at: string;
+    ends_at: string;
+    reservation_fee: number | null;
     type: BookingType;
   };
 };
@@ -129,16 +144,21 @@ export async function createBooking(
     return createServiceBooking(payload, options);
   }
 
-  return createRoomBooking(payload, options);
+  return createRoomBooking(
+    payload as Extract<BookingPayload, { type: 'room' | 'reservation'; bookingKind?: string }>,
+    options,
+  );
 }
+
+const ACTIVE_SERVICE_BOOKING_STATUSES: string[] = ['pending', 'confirmed'];
 
 async function createServiceBooking(
   payload: Extract<BookingPayload, { type: 'service' }>,
   options: BookingOptions,
 ): Promise<CreateBookingResult> {
-  if (!payload.staffId) {
-    throw new Error('staff_id is required for service bookings.');
-  }
+  const windowStart = payload.startTime;
+  const windowEnd = payload.windowEndTime && payload.windowEndTime > windowStart ? payload.windowEndTime : null;
+  const isExactStart = !windowEnd || windowEnd.getTime() === windowStart.getTime();
 
   const [serviceItem] = await db
     .select()
@@ -153,8 +173,127 @@ async function createServiceBooking(
     .limit(1);
 
   if (!serviceItem) {
-    throw new Error('Service not found or inactive.');
+    throw new BookingError('SERVICE_NOT_FOUND', { service_id: payload.itemId });
   }
+
+  const serviceConfig = (serviceItem.config ?? {}) as Record<string, unknown>;
+  const durationMinutes
+    = extractNumber(
+      serviceConfig.durationMinutes
+      ?? serviceConfig.duration_minutes
+      ?? serviceConfig.duration
+      ?? serviceConfig.defaultDuration,
+    ) ?? null;
+
+  if (!durationMinutes || durationMinutes <= 0) {
+    throw new BookingError('SERVICE_CONFIGURATION_ERROR', { service_id: payload.itemId });
+  }
+
+  const durationMs = durationMinutes * 60 * 1000;
+
+  if (windowEnd && windowEnd < windowStart) {
+    throw new BookingError('INVALID_TIME_WINDOW', {
+      start_time: windowStart.toISOString(),
+      end_time: windowEnd.toISOString(),
+    });
+  }
+
+  // Resolve staff assigned to the service
+  const staffMembers = await db
+    .select({
+      id: staffSchema.id,
+      workStartTime: staffSchema.workStartTime,
+      workEndTime: staffSchema.workEndTime,
+    })
+    .from(staffSchema)
+    .innerJoin(staffServicesSchema, eq(staffSchema.id, staffServicesSchema.staffId))
+    .where(
+      and(
+        eq(staffSchema.organizationId, payload.organizationId),
+        eq(staffSchema.isAvailable, true),
+        eq(staffServicesSchema.serviceId, payload.itemId),
+      ),
+    );
+
+  if (staffMembers.length === 0) {
+    throw new BookingError('NO_STAFF_AVAILABLE', { service_id: payload.itemId });
+  }
+
+  let staffIds = staffMembers.map(staff => staff.id);
+
+  if (payload.staffId) {
+    if (!staffIds.includes(payload.staffId)) {
+      throw new BookingError('NO_STAFF_AVAILABLE', { service_id: payload.itemId, staff_id: payload.staffId });
+    }
+    staffIds = [payload.staffId, ...staffIds.filter(id => id !== payload.staffId)];
+  }
+  const conflictWindowEnd = windowEnd ?? new Date(windowStart.getTime() + durationMs);
+
+  const workTimes = new Map<number, { start: string | null; end: string | null }>();
+  staffMembers.forEach((staff) => {
+    workTimes.set(staff.id, { start: staff.workStartTime, end: staff.workEndTime });
+  });
+
+  const { chosenSlot, resolvedStaffId } = await db.transaction(async (trx) => {
+    const staffIdArray = sql.join(staffIds.map(id => sql`${id}`), sql.raw(', '));
+    // Lock potentially conflicting bookings for involved staff within the window to prevent race conditions
+    await trx.execute(
+      sql`SELECT id FROM bookings WHERE organization_id = ${payload.organizationId} AND booking_type = 'service' AND staff_id = ANY(ARRAY[${staffIdArray}]::int4[]) AND starts_at < ${conflictWindowEnd} AND ends_at > ${windowStart} FOR UPDATE`,
+    );
+
+    const bookingConflicts = await trx
+      .select({
+        staffId: bookingsSchema.staffId,
+        startTime: bookingsSchema.startsAt,
+        endTime: bookingsSchema.endsAt,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, payload.organizationId),
+          eq(bookingsSchema.bookingType, 'service'),
+          isNotNull(bookingsSchema.staffId),
+          inArray(bookingsSchema.staffId, staffIds),
+          inArray(bookingsSchema.status, ACTIVE_SERVICE_BOOKING_STATUSES),
+          lt(bookingsSchema.startsAt, conflictWindowEnd),
+          gt(bookingsSchema.endsAt, windowStart),
+        ),
+      );
+
+    const conflictMap = new Map<number, Array<{ start: Date; end: Date }>>();
+    for (const booking of bookingConflicts) {
+      if (!booking.staffId || !booking.startTime || !booking.endTime) {
+        continue;
+      }
+      const list = conflictMap.get(booking.staffId) ?? [];
+      list.push({ start: booking.startTime, end: booking.endTime });
+      conflictMap.set(booking.staffId, list);
+    }
+
+    const slot = findEarliestSlotForAnyStaff({
+      staffIds,
+      conflictMap,
+      windowStart,
+      windowEnd,
+      durationMs,
+      exactStart: isExactStart,
+      workTimes,
+    });
+
+    if (!slot) {
+      throw new BookingError('BOOKING_CONFLICT', {
+        window_start: windowStart.toISOString(),
+        ...(windowEnd ? { window_end: windowEnd.toISOString() } : {}),
+        service_id: payload.itemId,
+        duration_minutes: durationMinutes,
+      });
+    }
+
+    return { chosenSlot: slot, resolvedStaffId: slot.staffId };
+  });
+
+  const chosenStartTime = chosenSlot.start;
+  const chosenEndTime = chosenSlot.end;
 
   const addonsRecords = payload.addons.length
     ? await db
@@ -163,7 +302,8 @@ async function createServiceBooking(
       .where(
         and(
           eq(catalogItemsSchema.organizationId, payload.organizationId),
-          eq(catalogItemsSchema.type, 'extra'),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'extra'),
           inArray(
             catalogItemsSchema.id,
             payload.addons.map(addon => addon.id),
@@ -173,7 +313,7 @@ async function createServiceBooking(
     : [];
 
   if (addonsRecords.length !== payload.addons.length) {
-    throw new Error('One or more addons are invalid.');
+    throw new BookingError('ADDON_INVALID', { service_id: payload.itemId });
   }
 
   const addonsMeta: OptionMeta[] = addonsRecords.map((record) => {
@@ -191,16 +331,23 @@ async function createServiceBooking(
     const price = addon.price ?? 0;
     return sum + price * addon.quantity;
   }, 0);
+  const reservationFee = extractNumber(
+    serviceConfig.reservationFee
+      ?? serviceConfig.reservation_fee
+      ?? serviceConfig.deposit
+      ?? 0,
+  ) ?? 0;
+
   const totalAmount = roundCurrency(basePrice + addonsTotal);
   const holdExpiresAt = computeHoldExpiry(options.holdMinutes);
-  
+
   // Generate sequential booking code (same as manual booking)
   const bookingCode = await generateSequentialBookingCode(payload.organizationId);
 
   const meta: BookingMeta = {
     booking_code: bookingCode,
     hold_expires_at: holdExpiresAt.toISOString(),
-    staff_id: payload.staffId,
+    staff_id: resolvedStaffId,
     addons: addonsMeta,
   };
 
@@ -210,16 +357,16 @@ async function createServiceBooking(
     catalogItemId: payload.itemId,
     bookingType: 'service',
     status: 'pending',
-    startsAt: payload.startTime,
-    endsAt: payload.endTime,
+    startsAt: chosenStartTime,
+    endsAt: chosenEndTime,
     totalAmount: totalAmount.toFixed(2),
     paidAmount: '0.00',
     balanceDue: totalAmount.toFixed(2),
     notes: null,
     meta: meta as Record<string, unknown>,
-    staffId: payload.staffId,
+    staffId: resolvedStaffId,
     roomId: null,
-    bookingCode: bookingCode, // Set top-level booking_code column
+    bookingCode, // Set top-level booking_code column
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -230,7 +377,7 @@ async function createServiceBooking(
     .returning();
 
   if (!booking) {
-    throw new Error('Failed to create booking.');
+    throw new BookingError('BOOKING_CREATION_FAILED');
   }
 
   return {
@@ -240,25 +387,167 @@ async function createServiceBooking(
       status: booking.status,
       total_amount: totalAmount,
       hold_expires_at: holdExpiresAt.toISOString(),
+      starts_at: chosenStartTime.toISOString(),
+      ends_at: chosenEndTime.toISOString(),
+      reservation_fee: reservationFee,
       type: 'service',
     },
   };
 }
 
+function findEarliestSlotForAnyStaff({
+  staffIds,
+  conflictMap,
+  windowStart,
+  windowEnd,
+  durationMs,
+  exactStart,
+  workTimes,
+}: {
+  staffIds: number[];
+  conflictMap: Map<number, Array<{ start: Date; end: Date }>>;
+  windowStart: Date;
+  windowEnd: Date | null;
+  durationMs: number;
+  exactStart: boolean;
+  workTimes: Map<number, { start: string | null; end: string | null }>;
+}): { staffId: number; start: Date; end: Date } | null {
+  for (const staffId of staffIds) {
+    const conflicts = (conflictMap.get(staffId) ?? []).sort((a, b) => a.start.getTime() - b.start.getTime());
+    const workTime = workTimes.get(staffId);
+    const slotStart = findEarliestSlot(conflicts, windowStart, windowEnd, durationMs, exactStart, workTime);
+    if (slotStart) {
+      return {
+        staffId,
+        start: slotStart,
+        end: new Date(slotStart.getTime() + durationMs),
+      };
+    }
+  }
+
+  return null;
+}
+
+function findEarliestSlot(
+  conflicts: Array<{ start: Date; end: Date }>,
+  windowStart: Date,
+  windowEnd: Date | null,
+  durationMs: number,
+  exactStart: boolean,
+  workTime?: { start: string | null; end: string | null },
+): Date | null {
+  const candidate = new Date(windowStart);
+
+  const fitsWork = (start: Date, end: Date) => {
+    if (!workTime) {
+      return true;
+    }
+    return isWithinWorkHours(start, end, workTime.start, workTime.end);
+  };
+
+  if (exactStart) {
+    const endCandidate = new Date(candidate.getTime() + durationMs);
+    const overlaps = conflicts.some(conflict => rangesOverlap(candidate, endCandidate, conflict));
+    return !overlaps && fitsWork(candidate, endCandidate) ? candidate : null;
+  }
+
+  let cursor = new Date(windowStart);
+  const windowLimit = windowEnd ?? new Date(windowStart.getTime() + durationMs);
+
+  for (const conflict of conflicts) {
+    const endCursor = new Date(cursor.getTime() + durationMs);
+    // If the current cursor fits before this conflict, return it
+    if (cursor.getTime() + durationMs <= conflict.start.getTime() && cursor.getTime() + durationMs <= windowLimit.getTime()) {
+      if (fitsWork(cursor, endCursor)) {
+        return cursor;
+      }
+    }
+
+    // Move cursor past this conflict
+    if (conflict.end.getTime() > cursor.getTime()) {
+      cursor = new Date(conflict.end);
+    }
+
+    // If cursor already beyond window, stop
+    if (cursor.getTime() + durationMs > windowLimit.getTime()) {
+      return null;
+    }
+  }
+
+  // After iterating conflicts, check final cursor
+  const endCursor = new Date(cursor.getTime() + durationMs);
+  if (cursor.getTime() + durationMs <= windowLimit.getTime() && fitsWork(cursor, endCursor)) {
+    return cursor;
+  }
+
+  return null;
+}
+
+function rangesOverlap(
+  startA: Date,
+  endA: Date,
+  rangeB: { start: Date; end: Date },
+) {
+  return startA < rangeB.end && endA > rangeB.start;
+}
+
+function isWithinWorkHours(start: Date, end: Date, workStart: string | null, workEnd: string | null) {
+  if (!workStart && !workEnd) {
+    return true;
+  }
+
+  const parseTime = (base: Date, timeStr: string | null) => {
+    if (!timeStr) {
+      return null;
+    }
+    const [hRaw, mRaw] = timeStr.split(':');
+    const h = Number(hRaw);
+    const m = Number(mRaw);
+    if (Number.isNaN(h) || Number.isNaN(m)) {
+      return null;
+    }
+    const d = new Date(base);
+    d.setHours(h, m, 0, 0);
+    return d;
+  };
+
+  const dayStart = parseTime(start, workStart);
+  const dayEnd = parseTime(start, workEnd);
+
+  if (dayStart && start < dayStart) {
+    return false;
+  }
+  if (dayEnd && end > dayEnd) {
+    return false;
+  }
+
+  return true;
+}
+
 async function createRoomBooking(
-  payload: Extract<BookingPayload, { type: 'room' }>,
+  payload: Extract<BookingPayload, { type: 'room' | 'reservation'; bookingKind?: string }>,
   options: BookingOptions,
 ): Promise<CreateBookingResult> {
-  // Validate availability rules before creating booking
-  const { findAvailableLodging } = await import('@/services/lodgingAvailability');
-  const availability = await findAvailableLodging({
+  const checkIn = payload.checkIn;
+  const checkOut = payload.checkOut;
+
+  if (checkIn >= checkOut) {
+    throw new BookingError('INVALID_DATE_RANGE', {
+      check_in: checkIn.toISOString(),
+      check_out: checkOut.toISOString(),
+    });
+  }
+
+  const { findAvailableReservations } = await import('@/services/reservationAvailability');
+  const availability = await findAvailableReservations({
     organizationId: payload.organizationId,
-    checkIn: payload.checkIn,
-    checkOut: payload.checkOut,
+    checkIn,
+    checkOut,
+    guests: payload.guests,
   });
 
   if (availability.violation) {
-    throw new Error(availability.violation);
+    throw new BookingError('INVALID_DATE_RANGE', { violation: availability.violation }, availability.violation);
   }
 
   const [roomItem] = await db
@@ -268,13 +557,38 @@ async function createRoomBooking(
       and(
         eq(catalogItemsSchema.id, payload.itemId),
         eq(catalogItemsSchema.organizationId, payload.organizationId),
-        eq(catalogItemsSchema.type, 'room_type'),
+        eq(catalogItemsSchema.type, 'reservation'),
+        eq(catalogItemsSchema.canonicalKey, 'room'),
       ),
     )
     .limit(1);
 
   if (!roomItem) {
-    throw new Error('Room type not found or inactive.');
+    throw new BookingError('ROOM_CONFIGURATION_ERROR', { item_id: payload.itemId });
+  }
+
+  const roomConfig = (roomItem.config ?? {}) as Record<string, unknown>;
+  const inventoryCount = extractNumber(roomConfig.inventoryCount ?? roomConfig.inventory_count) ?? 0;
+  const capacity = extractNumber(roomConfig.capacity ?? roomConfig.maxGuests ?? roomConfig.max_guests) ?? null;
+  const minStay = extractNumber(roomConfig.minStayNights ?? roomConfig.min_stay_nights) ?? null;
+  const maxStay = extractNumber(roomConfig.maxStayNights ?? roomConfig.max_stay_nights) ?? null;
+
+  if (!inventoryCount || inventoryCount <= 0) {
+    throw new BookingError('ROOM_CONFIGURATION_ERROR', { item_id: payload.itemId, reason: 'inventory_missing' });
+  }
+
+  const nights = Math.max(1, Math.round((checkOut.getTime() - checkIn.getTime()) / (1000 * 60 * 60 * 24)));
+
+  const enforceStayRules = payload.bookingKind === 'reservation';
+
+  if (enforceStayRules && minStay && nights < minStay) {
+    throw new BookingError('MIN_STAY_VIOLATION', { nights, min_stay: minStay });
+  }
+  if (enforceStayRules && maxStay && nights > maxStay) {
+    throw new BookingError('MAX_STAY_VIOLATION', { nights, max_stay: maxStay });
+  }
+  if (capacity && payload.guests && payload.guests > capacity) {
+    throw new BookingError('ROOM_CONFIGURATION_ERROR', { capacity, guests: payload.guests });
   }
 
   const extrasRecords = payload.extras.length
@@ -284,7 +598,8 @@ async function createRoomBooking(
       .where(
         and(
           eq(catalogItemsSchema.organizationId, payload.organizationId),
-          eq(catalogItemsSchema.type, 'extra'),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'extra'),
           inArray(
             catalogItemsSchema.id,
             payload.extras.map(extra => extra.id),
@@ -294,7 +609,7 @@ async function createRoomBooking(
     : [];
 
   if (extrasRecords.length !== payload.extras.length) {
-    throw new Error('One or more extras are invalid.');
+    throw new BookingError('ADDON_INVALID', { item_id: payload.itemId });
   }
 
   const extrasMeta: OptionMeta[] = extrasRecords.map((record) => {
@@ -307,7 +622,6 @@ async function createRoomBooking(
     };
   });
 
-  const nights = Math.max(1, Math.round((payload.checkOut.getTime() - payload.checkIn.getTime()) / (1000 * 60 * 60 * 24)));
   const basePricePerNight
     = extractNumber((roomItem.config ?? {})?.pricePerNight ?? (roomItem.config ?? {})?.price_per_night) ?? 0;
   const baseTotal = basePricePerNight * nights;
@@ -317,7 +631,7 @@ async function createRoomBooking(
   }, 0);
   const totalAmount = roundCurrency(baseTotal + extrasTotal);
   const holdExpiresAt = computeHoldExpiry(options.holdMinutes);
-  
+
   // Generate sequential booking code (same as manual booking)
   const bookingCode = await generateSequentialBookingCode(payload.organizationId);
 
@@ -344,15 +658,46 @@ async function createRoomBooking(
     meta: meta as Record<string, unknown>,
     staffId: null,
     roomId: payload.itemId,
-    bookingCode: bookingCode, // Set top-level booking_code column
+    bookingCode, // Set top-level booking_code column
     createdAt: new Date(),
     updatedAt: new Date(),
   };
 
-  const [booking] = await db
-    .insert(bookingsSchema)
-    .values(insertValues)
-    .returning();
+  const [booking] = await db.transaction(async (trx) => {
+    // Lock overlapping bookings for this room type to prevent overselling
+    await trx.execute(
+      sql`SELECT id FROM bookings WHERE organization_id = ${payload.organizationId} AND booking_type IN ('room', 'reservation') AND catalog_item_id = ${payload.itemId} AND starts_at < ${checkOut} AND ends_at > ${checkIn} FOR UPDATE`,
+    );
+
+    const overlappingCountResult = await trx
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, payload.organizationId),
+          inArray(bookingsSchema.bookingType, ['room', 'reservation']),
+          eq(bookingsSchema.catalogItemId, payload.itemId),
+          lt(bookingsSchema.startsAt, checkOut),
+          gt(bookingsSchema.endsAt, checkIn),
+        ),
+      );
+
+    const overlappingCount = Number(overlappingCountResult[0]?.count ?? 0);
+    if (overlappingCount >= inventoryCount) {
+      throw new BookingError('NO_INVENTORY', {
+        check_in: checkIn.toISOString(),
+        check_out: checkOut.toISOString(),
+        room_type_id: payload.itemId,
+      });
+    }
+
+    const inserted = await trx
+      .insert(bookingsSchema)
+      .values(insertValues)
+      .returning();
+
+    return inserted;
+  });
 
   if (!booking) {
     throw new Error('Failed to create booking.');
@@ -365,6 +710,9 @@ async function createRoomBooking(
       status: booking.status,
       total_amount: totalAmount,
       hold_expires_at: holdExpiresAt.toISOString(),
+      starts_at: checkIn.toISOString(),
+      ends_at: checkOut.toISOString(),
+      reservation_fee: null,
       type: 'room',
     },
   };
@@ -792,7 +1140,7 @@ export async function cancelBookingByCode(
           eq(cancellationsSchema.organizationId, organizationId),
           eq(cancellationsSchema.bookingType, row.bookingType),
           eq(cancellationsSchema.bookingId, row.id),
-        )
+        ),
       )
       .limit(1);
 
@@ -815,11 +1163,10 @@ export async function cancelBookingByCode(
       if (!updatedCancellation) {
         throw new Error('Failed to update existing cancellation record.');
       }
-      
       cancellationRecord = updatedCancellation;
     } else {
       // Create new cancellation record
-      const cancellations = await tx
+      const [newCancellation] = await tx
         .insert(cancellationsSchema)
         .values({
           organizationId,
@@ -832,10 +1179,10 @@ export async function cancelBookingByCode(
         })
         .returning();
 
-      cancellationRecord = cancellations[0];
-      if (!cancellationRecord) {
+      if (!newCancellation) {
         throw new Error('Failed to record cancellation.');
       }
+      cancellationRecord = newCancellation;
     }
 
     // Prioritize top-level bookingCode, fallback to meta for legacy data

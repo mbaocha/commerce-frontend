@@ -33,7 +33,8 @@ export async function getOrganizationExtras(
 
   const conditions = [
     eq(catalogItemsSchema.organizationId, organizationId),
-    eq(catalogItemsSchema.type, 'extra'),
+    eq(catalogItemsSchema.type, 'reservation'),
+    eq(catalogItemsSchema.canonicalKey, 'extra'),
   ];
 
   if (options?.isActive !== undefined) {

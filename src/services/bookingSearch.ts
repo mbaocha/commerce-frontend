@@ -14,17 +14,27 @@ import { getCustomerByContact } from './customers';
 export type BookingSearchResult = {
   id: number;
   booking_code: string;
-  booking_type: 'service' | 'room';
+  booking_type: 'service' | 'reservation';
   status: string;
   starts_at: Date;
   ends_at: Date;
+  /**
+   * Backward-compatible fields; derived from the unified item object.
+   */
   service_name: string | null;
+  room_name: string | null;
   room_type_name: string | null;
   staff_name: string | null;
   total_amount: string;
   paid_amount: string;
   balance_due: string;
   currency: string | null;
+  item: {
+    id: number;
+    name: string;
+    canonical_key: string;
+    domain: 'service' | 'reservation';
+  };
   customer: {
     id: number;
     name: string;
@@ -108,6 +118,9 @@ export async function searchBookings(
   // Booking type filter
   if (input.booking_type) {
     conditions.push(eq(bookingsSchema.bookingType, input.booking_type));
+  } else {
+    // Explicitly constrain to supported domains
+    conditions.push(inArray(bookingsSchema.bookingType, ['service', 'reservation']));
   }
 
   // Balance due filter
@@ -115,11 +128,35 @@ export async function searchBookings(
     conditions.push(sql`(${bookingsSchema.balanceDue})::numeric > 0`);
   }
 
+  // Canonical/domain alignment: extras are not bookings
+  const domainConditions = (() => {
+    if (input.booking_type === 'service') {
+      return [
+        eq(bookingsSchema.bookingType, 'service'),
+        eq(catalogItemsSchema.canonicalKey, 'service'),
+      ];
+    }
+    if (input.booking_type === 'reservation') {
+      return [
+        eq(bookingsSchema.bookingType, 'reservation'),
+        eq(catalogItemsSchema.canonicalKey, 'room'),
+      ];
+    }
+    // No booking_type filter: allow service + reservation only
+    return [
+      inArray(bookingsSchema.bookingType, ['service', 'reservation']),
+      inArray(catalogItemsSchema.canonicalKey, ['service', 'room']),
+    ];
+  })();
+
+  const allConditions = and(...conditions, ...domainConditions);
+
   // Get total count
   const [countResult] = await db
     .select({ count: sql<number>`count(*)` })
     .from(bookingsSchema)
-    .where(and(...conditions));
+    .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+    .where(allConditions);
 
   const total = Number(countResult?.count ?? 0);
 
@@ -156,8 +193,9 @@ export async function searchBookings(
       customerName: customersSchema.name,
       customerPhone: customersSchema.phone,
       customerEmail: customersSchema.email,
+      itemId: catalogItemsSchema.id,
       itemName: catalogItemsSchema.name,
-      itemType: catalogItemsSchema.type,
+      itemCanonicalKey: catalogItemsSchema.canonicalKey,
       itemConfig: catalogItemsSchema.config,
       staffName: staffSchema.name,
     })
@@ -165,7 +203,7 @@ export async function searchBookings(
     .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
     .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
     .leftJoin(staffSchema, eq(bookingsSchema.staffId, staffSchema.id))
-    .where(and(...conditions))
+    .where(allConditions)
     .orderBy(orderBy)
     .limit(input.limit + 1) // Fetch one extra to determine has_more
     .offset(input.offset);
@@ -199,27 +237,44 @@ export async function searchBookings(
 
   // Format results
   const results: BookingSearchResult[] = actualBookings.map(booking => {
+    // Guardrails: enforce domain/canonical alignment
+    if (booking.bookingType === 'service' && booking.itemCanonicalKey !== 'service') {
+      throw new Error(`Service booking ${booking.bookingCode ?? booking.id} has non-service canonical: ${booking.itemCanonicalKey ?? 'null'}`);
+    }
+    if (booking.bookingType === 'reservation' && booking.itemCanonicalKey !== 'room') {
+      throw new Error(`Reservation booking ${booking.bookingCode ?? booking.id} missing room canonical`);
+    }
+
     const payment = paymentsByBookingId.get(booking.id);
     const totalPaid = payment?.totalPaid ?? booking.paidAmount ?? '0';
-    
+
     // Extract currency from itemConfig or payment
     const config = (booking.itemConfig ?? {}) as Record<string, unknown>;
     const currency = payment?.currency ?? (config.currency as string) ?? null;
 
+    const item = {
+      id: booking.itemId,
+      name: booking.itemName,
+      canonical_key: booking.itemCanonicalKey ?? '',
+      domain: booking.bookingType as 'service' | 'reservation',
+    };
+
     return {
       id: booking.id,
       booking_code: booking.bookingCode ?? '',
-      booking_type: booking.bookingType as 'service' | 'room',
+      booking_type: booking.bookingType as 'service' | 'reservation',
       status: booking.status,
       starts_at: booking.startsAt,
       ends_at: booking.endsAt,
-      service_name: booking.itemType === 'service' ? booking.itemName : null,
-      room_type_name: booking.itemType === 'room_type' ? booking.itemName : null,
+      service_name: booking.bookingType === 'service' ? booking.itemName : null,
+      room_name: booking.bookingType === 'reservation' ? booking.itemName : null,
+      room_type_name: booking.bookingType === 'reservation' ? booking.itemName : null,
       staff_name: booking.staffName,
       total_amount: booking.totalAmount ?? '0',
       paid_amount: totalPaid,
       balance_due: booking.balanceDue ?? '0',
       currency,
+      item,
       customer: {
         id: booking.customerId,
         name: booking.customerName,

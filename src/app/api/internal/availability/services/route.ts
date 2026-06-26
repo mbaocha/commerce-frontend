@@ -25,7 +25,8 @@ export async function GET(request: Request) {
 
     const responseData: typeof result.data & { formatted?: string; formatted_slots?: any[]; tenant_context?: any } = { ...result.data };
 
-    // Add WhatsApp formatting if requested
+    // Presentation concern: formatting is kept for backward compatibility.
+    // TODO: move WhatsApp formatting to a higher-level template/orchestration layer.
     if (formatWhatsApp && result.data.available_slots) {
       const timezone = await getOrganizationTimezone(parsed.data.organizationId);
       const formatted = formatAvailabilitySlots(

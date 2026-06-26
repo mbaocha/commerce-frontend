@@ -1,4 +1,8 @@
+import { sql } from 'drizzle-orm';
+
+import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
+import { catalogItemsSchema } from '@/models/Schema';
 import { getOrganizationServices } from '@/services/organizationServices';
 
 type RouteContext = {
@@ -26,12 +30,30 @@ export async function GET(request: Request, context: RouteContext) {
     const isActiveRaw = url.searchParams.get('is_active');
     const isActive = isActiveRaw !== null ? isActiveRaw === 'true' : undefined;
 
-    const result = await getOrganizationServices(organizationId, {
-      category,
-      isActive,
-    });
+    const [result, maxUpdatedRow] = await Promise.all([
+      getOrganizationServices(organizationId, {
+        category,
+        isActive,
+      }),
+      db
+        .select({
+          maxUpdatedAt: sql<string>`max(${catalogItemsSchema.updatedAt})`,
+        })
+        .from(catalogItemsSchema)
+        .where(sql`${catalogItemsSchema.organizationId} = ${organizationId}`),
+    ]);
 
-    return ok({ services: result.services, business_category_id: result.business_category_id }, 200);
+    const maxUpdatedAtRaw = maxUpdatedRow?.[0]?.maxUpdatedAt ?? null;
+    const catalogLastUpdated = maxUpdatedAtRaw ? new Date(maxUpdatedAtRaw).toISOString() : null;
+
+    return ok(
+      {
+        catalog_last_updated_at: catalogLastUpdated,
+        services: result.services,
+        business_category_id: result.business_category_id,
+      },
+      200,
+    );
   } catch (err) {
     if (err instanceof Error) {
       return fail(err.message, 422);

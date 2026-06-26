@@ -4,6 +4,7 @@ import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
 import { defaultConfig } from '@/config/defaults';
+import { findBusinessCategoryIdByDisplayName } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { holidaysSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
@@ -68,6 +69,7 @@ export async function saveOrganization(formData: FormData) {
     const firstName = formData.get('firstName') as string;
     const lastName = formData.get('lastName') as string;
     const businessCategoryId = formData.get('businessCategoryId') as string | null;
+    const businessCategoryDisplayName = formData.get('businessCategory') as string | null;
     const businessAddress = formData.get('businessAddress') as string;
     const businessPhone = formData.get('businessPhone') as string;
     const businessAbout = formData.get('businessAbout') as string;
@@ -79,7 +81,11 @@ export async function saveOrganization(formData: FormData) {
 
     // Normalize country: treat empty string as null, so we can preserve existing value
     const normalizedCountry = (country && country.trim() !== '') ? country : null;
-    const normalizedBusinessCategoryId = (businessCategoryId && businessCategoryId.trim() !== '') ? businessCategoryId : null;
+    // Resolve category ID: prefer explicit businessCategoryId, fall back to translating display name
+    const resolvedCategoryId = (businessCategoryId && businessCategoryId.trim() !== '')
+      ? businessCategoryId
+      : findBusinessCategoryIdByDisplayName(businessCategoryDisplayName);
+    const normalizedBusinessCategoryId = resolvedCategoryId || null;
 
     /* debug: received org data */
     /*

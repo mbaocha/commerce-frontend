@@ -19,6 +19,7 @@ export type CustomerBookingResult = {
   starts_at: Date;
   ends_at: Date;
   service_name: string | null;
+  room_name: string | null;
   room_type_name: string | null;
   staff_name: string | null;
   total_amount: string;
@@ -154,7 +155,8 @@ export async function getCustomerBookings(
       starts_at: booking.startsAt,
       ends_at: booking.endsAt,
       service_name: booking.itemType === 'service' ? booking.itemName : null,
-      room_type_name: booking.itemType === 'room_type' ? booking.itemName : null,
+      room_name: booking.itemType === 'reservation' ? booking.itemName : null,
+      room_type_name: booking.itemType === 'reservation' ? booking.itemName : null,
       staff_name: booking.staffName,
       total_amount: booking.totalAmount ?? '0',
       paid_amount: totalPaid,

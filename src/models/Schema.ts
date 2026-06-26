@@ -156,7 +156,7 @@ export const organizationMembersSchema = pgTable('organization_members', {
   userIdx: index('org_members_user_idx').on(table.clerkUserId),
 }));
 
-export const catalogItemTypeEnum = pgEnum('catalog_item_type', ['room_type', 'service', 'extra']);
+export const catalogItemTypeEnum = pgEnum('catalog_item_type', ['service', 'reservation']);
 
 export const catalogItemsSchema = pgTable('catalog_items', {
   id: serial('id').primaryKey(),
@@ -172,6 +172,7 @@ export const catalogItemsSchema = pgTable('catalog_items', {
   organizationIdx: index('catalog_items_organization_idx').on(table.organizationId),
   organizationTypeIdx: index('catalog_items_organization_type_idx').on(table.organizationId, table.type),
   organizationCanonicalIdx: index('catalog_items_org_canonical_idx').on(table.organizationId, table.canonicalKey),
+  organizationUpdatedIdx: index('catalog_items_org_updated_idx').on(table.organizationId, table.updatedAt),
 }));
 
 // ============================================================================
@@ -272,37 +273,6 @@ export const staffServicesSchema = pgTable('staff_services', {
   staffServiceUnique: uniqueIndex('staff_services_staff_service_unique').on(table.staffId, table.serviceId),
   staffIdx: index('staff_services_staff_idx').on(table.staffId),
   serviceIdx: index('staff_services_service_idx').on(table.serviceId),
-}));
-
-export const bookingsSchema = pgTable('bookings', {
-  id: serial('id').primaryKey(),
-  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  customerId: integer('customer_id').references(() => customersSchema.id, { onDelete: 'cascade' }).notNull(),
-  catalogItemId: integer('catalog_item_id').references(() => catalogItemsSchema.id, { onDelete: 'cascade' }).notNull(),
-  bookingType: varchar('booking_type', { length: 20 }).$type<'service' | 'room'>().notNull(),
-  status: varchar('status', { length: 20 }).notNull(),
-  startsAt: timestamp('starts_at', { mode: 'date', withTimezone: true }).notNull(),
-  endsAt: timestamp('ends_at', { mode: 'date', withTimezone: true }).notNull(),
-  totalAmount: numeric('total_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
-  paidAmount: numeric('paid_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
-  balanceDue: numeric('balance_due', { precision: 12, scale: 2 }).default('0.00').notNull(),
-  notes: text('notes'),
-  meta: jsonb('meta').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
-  staffId: integer('staff_id')
-    .references(() => staffSchema.id, { onDelete: 'set null' }),
-  roomId: integer('room_id'),
-  bookingCode: varchar('booking_code', { length: 50 }), // Per-organization sequential booking code (e.g., POP-000001)
-  createdBy: varchar('created_by', { length: 255 }), // Clerk user ID who created this booking
-  updatedBy: varchar('updated_by', { length: 255 }), // Clerk user ID who last updated this booking
-  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
-}, table => ({
-  organizationIdx: index('bookings_organization_id_idx').on(table.organizationId),
-  bookingTypeIdx: index('bookings_booking_type_idx').on(table.bookingType),
-  statusIdx: index('bookings_status_idx').on(table.status),
-  timeWindowIdx: index('bookings_time_window_idx').on(table.startsAt, table.endsAt),
-  bookingCodeIdx: index('bookings_booking_code_idx').on(table.bookingCode),
-  orgCodeUnique: uniqueIndex('bookings_org_code_unique_idx').on(table.organizationId, table.bookingCode),
 }));
 
 export const whatsappIntegrationsSchema = pgTable('whatsapp_integrations', {
@@ -453,6 +423,37 @@ export const customersSchema = pgTable('customers', {
     ),
   };
 });
+
+export const bookingsSchema = pgTable('bookings', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  customerId: integer('customer_id').references(() => customersSchema.id, { onDelete: 'cascade' }).notNull(),
+  catalogItemId: integer('catalog_item_id').references(() => catalogItemsSchema.id, { onDelete: 'cascade' }).notNull(),
+  bookingType: varchar('booking_type', { length: 20 }).$type<'service' | 'room' | 'reservation'>().notNull(),
+  status: varchar('status', { length: 20 }).notNull(),
+  startsAt: timestamp('starts_at', { mode: 'date', withTimezone: true }).notNull(),
+  endsAt: timestamp('ends_at', { mode: 'date', withTimezone: true }).notNull(),
+  totalAmount: numeric('total_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
+  paidAmount: numeric('paid_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
+  balanceDue: numeric('balance_due', { precision: 12, scale: 2 }).default('0.00').notNull(),
+  notes: text('notes'),
+  meta: jsonb('meta').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
+  staffId: integer('staff_id')
+    .references(() => staffSchema.id, { onDelete: 'set null' }),
+  roomId: integer('room_id'),
+  bookingCode: varchar('booking_code', { length: 50 }), // Per-organization sequential booking code (e.g., POP-000001)
+  createdBy: varchar('created_by', { length: 255 }), // Clerk user ID who created this booking
+  updatedBy: varchar('updated_by', { length: 255 }), // Clerk user ID who last updated this booking
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
+}, table => ({
+  organizationIdx: index('bookings_organization_id_idx').on(table.organizationId),
+  bookingTypeIdx: index('bookings_booking_type_idx').on(table.bookingType),
+  statusIdx: index('bookings_status_idx').on(table.status),
+  timeWindowIdx: index('bookings_time_window_idx').on(table.startsAt, table.endsAt),
+  bookingCodeIdx: index('bookings_booking_code_idx').on(table.bookingCode),
+  orgCodeUnique: uniqueIndex('bookings_org_code_unique_idx').on(table.organizationId, table.bookingCode),
+}));
 
 // Payments - Unified payments table supporting multiple booking types
 export const paymentsSchema = pgTable('payments', {

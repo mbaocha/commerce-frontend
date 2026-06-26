@@ -29,7 +29,8 @@ const roomBookingSchema = z
   .object({
     organization_id: positiveInt,
     customer_id: positiveInt,
-    booking_type: z.union([z.literal('room'), z.literal('lodging')]),
+    // Domain is reservation; 'room' accepted as legacy alias for compatibility.
+    booking_type: z.union([z.literal('room'), z.literal('reservation')]),
     item_id: positiveInt,
     check_in: z
       .string()
@@ -52,7 +53,8 @@ const roomBookingSchema = z
     }
   })
   .transform(data => ({
-    type: 'room' as const,
+    type: 'reservation' as const, // domain vocabulary
+    bookingKind: data.booking_type,
     organizationId: data.organization_id,
     customerId: data.customer_id,
     itemId: data.item_id,
@@ -74,18 +76,21 @@ const serviceBookingSchema = z
       .datetime({ offset: true, message: 'start_time must be an ISO-8601 timestamp with timezone' }),
     end_time: z
       .string()
-      .datetime({ offset: true, message: 'end_time must be an ISO-8601 timestamp with timezone' }),
+      .datetime({ offset: true, message: 'end_time must be an ISO-8601 timestamp with timezone' })
+      .optional(),
     addons: addonsSchema,
   })
   .superRefine((data, ctx) => {
-    const start = new Date(data.start_time);
-    const end = new Date(data.end_time);
-    if (start >= end) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'start_time must be before end_time',
-        path: ['start_time'],
-      });
+    if (data.end_time) {
+      const start = new Date(data.start_time);
+      const end = new Date(data.end_time);
+      if (end < start) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'end_time cannot be before start_time',
+          path: ['end_time'],
+        });
+      }
     }
   })
   .transform(data => ({
@@ -95,7 +100,7 @@ const serviceBookingSchema = z
     itemId: data.item_id,
     staffId: data.staff_id ?? null,
     startTime: new Date(data.start_time),
-    endTime: new Date(data.end_time),
+    windowEndTime: data.end_time ? new Date(data.end_time) : null,
     addons: data.addons,
   }));
 

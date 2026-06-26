@@ -30,7 +30,7 @@ export const customerBookingsQuerySchema = z
       .optional()
       .transform(value => value === 'true' || value === '1'),
     status: z.enum(['upcoming', 'completed', 'cancelled', 'no-show']).optional(),
-    booking_type: z.enum(['service', 'room']).optional(),
+    booking_type: z.enum(['service', 'reservation']).optional(),
     date_from: z.string().datetime({ offset: true }).optional().transform(value => value ? new Date(value) : undefined),
     date_to: z.string().datetime({ offset: true }).optional().transform(value => value ? new Date(value) : undefined),
     limit: z.coerce.number().int().positive().max(100).optional().default(20),

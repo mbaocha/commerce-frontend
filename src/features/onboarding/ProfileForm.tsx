@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 import { getEnabledCountriesForSelect } from '@/config/countries';
+import { listBusinessCategories } from '@/config/globalConfig';
 
 type Mode = 'onboarding' | 'settings';
 
@@ -130,7 +131,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               businessName: res.data.businessName || '',
               firstName: res.data.firstName || '',
               lastName: res.data.lastName || '',
-              businessCategory: res.data.businessCategory || '',
+              businessCategory: res.data.businessCategoryId || '',
               businessPhone: res.data.businessPhone || '',
               businessAbout: res.data.businessAbout || '',
               country: res.data.country || 'GB',
@@ -202,7 +203,7 @@ export default function ProfileForm(props: ProfileFormProps) {
         formDataToSend.append('businessName', formData.businessName);
         formDataToSend.append('firstName', formData.firstName || '');
         formDataToSend.append('lastName', formData.lastName || '');
-        formDataToSend.append('businessCategory', formData.businessCategory);
+        formDataToSend.append('businessCategoryId', formData.businessCategory);
         formDataToSend.append('businessPhone', formData.businessPhone);
         formDataToSend.append('businessAbout', formData.businessAbout);
         formDataToSend.append('country', formData.country);
@@ -335,13 +336,9 @@ export default function ProfileForm(props: ProfileFormProps) {
               className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <option value="">Select Category</option>
-              <option value="Healthcare">Healthcare</option>
-              <option value="Beauty & Wellness">Beauty & Wellness</option>
-              <option value="Hospitality & Accommodation">Hospitality & Accommodation</option>
-              <option value="Professional Services">Professional Services</option>
-              <option value="Education & Training">Education & Training</option>
-              <option value="Consulting">Consulting</option>
-              <option value="Other">Other</option>
+              {listBusinessCategories().map(cat => (
+                <option key={cat.id} value={cat.id}>{cat.display_name}</option>
+              ))}
             </select>
           </div>
 

@@ -245,9 +245,18 @@ export default function ServicesForm(props: ServicesFormProps) {
     [businessType, familyOptions.length],
   );
 
+  const validFamilyKeySet = useMemo(
+    () => new Set(familyOptions.map(f => f.id)),
+    [familyOptions],
+  );
+
   const servicesMissingCanonical = useMemo(
-    () => services.filter(s => !s.canonicalKey || s.canonicalKey.trim() === ''),
-    [services],
+    () => services.filter(s =>
+      !s.canonicalKey
+      || s.canonicalKey.trim() === ''
+      || (familyOptions.length > 0 && !validFamilyKeySet.has(s.canonicalKey)),
+    ),
+    [services, familyOptions, validFamilyKeySet],
   );
 
   const openForm = () => {
@@ -397,10 +406,12 @@ export default function ServicesForm(props: ServicesFormProps) {
     setSuccess(null);
     try {
       if (requiresCanonical) {
-        const missing = services.some(s => !s.canonicalKey);
-        if (missing) {
+        const invalid = services.find(
+          s => !s.canonicalKey || s.canonicalKey.trim() === '' || !validFamilyKeySet.has(s.canonicalKey),
+        );
+        if (invalid) {
           setIsLoading(false);
-          setError('Select a service type for each service before saving.');
+          setError(`"${invalid.name || 'A service'}" has an invalid or missing service type. Edit it and select a valid type.`);
           return;
         }
       }
@@ -465,7 +476,7 @@ export default function ServicesForm(props: ServicesFormProps) {
           </thead>
           <tbody className="divide-y divide-border">
             {services.map((s, i) => {
-              const rowKey = s.name || `service-${i}`;
+              const rowKey = s.id ? `id-${s.id}` : `idx-${i}`;
               const sPrice = Number.parseFloat(s.price || '0');
               const sReserve = Number.parseFloat(s.reservationFee || '0');
               const sBalance = sPrice - sReserve;
@@ -475,9 +486,9 @@ export default function ServicesForm(props: ServicesFormProps) {
                   <td className="px-3 py-2 text-card-foreground">
                     <div className="flex items-center gap-2">
                       <span>{resolveFamilyLabel(s.canonicalKey)}</span>
-                      {!s.canonicalKey && (
+                      {(!s.canonicalKey || (familyOptions.length > 0 && !validFamilyKeySet.has(s.canonicalKey!))) && (
                         <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold uppercase text-amber-700">
-                          Missing type
+                          {s.canonicalKey ? 'Invalid type' : 'Missing type'}
                         </span>
                       )}
                     </div>

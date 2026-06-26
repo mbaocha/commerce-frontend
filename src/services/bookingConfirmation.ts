@@ -6,6 +6,7 @@ export type BookingConfirmationResult = {
   details: {
     booking_type: 'service' | 'room';
     service_name?: string;
+    room_name?: string;
     room_type_name?: string;
     date: string;
     time: string;
@@ -122,6 +123,7 @@ export async function getBookingConfirmation(
     details: {
       booking_type: booking.bookingType as 'service' | 'room',
       service_name: booking.bookingType === 'service' ? booking.itemName ?? undefined : undefined,
+      room_name: booking.bookingType === 'room' ? booking.itemName ?? undefined : undefined,
       room_type_name: booking.bookingType === 'room' ? booking.itemName ?? undefined : undefined,
       date: dateStr,
       time: timeStr,

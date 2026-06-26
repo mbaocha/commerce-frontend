@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { saveOnboardingStep } from '@/app/actions/organization';
 import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
 import { defaultConfig } from '@/config/defaults';
+import { listBusinessCategories } from '@/config/globalConfig';
 import { formatPrice, getCurrencyFromCountry, getCurrencySymbol, getPlanPriceConfig } from '@/utils/currency';
 
 // TypeScript interfaces
@@ -21,13 +22,14 @@ type FormData = {
 };
 
 type Service = {
+  id?: number;
   name: string;
   role: string;
   price: string;
   duration: string;
   details: string;
-  // Payment configuration fields
   reservationFee: string;
+  canonicalKey?: string;
 };
 
 type Holiday = {
@@ -189,7 +191,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   useEffect(() => {
     let cancelled = false;
     async function loadRooms() {
-      if (formData.businessCategory !== 'Hospitality & Accommodation') {
+      if (formData.businessCategory !== 'hospitality') {
         return;
       }
       try {
@@ -211,7 +213,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   useEffect(() => {
     let cancelled = false;
     async function loadExtras() {
-      if (formData.businessCategory !== 'Hospitality & Accommodation') {
+      if (formData.businessCategory !== 'hospitality') {
         setRoomExtras([]);
         return;
       }
@@ -545,7 +547,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   businessName: d.organization.businessName || '',
                   firstName: d.organization.firstName || '',
                   lastName: d.organization.lastName || '',
-                  businessCategory: d.organization.businessCategory || '',
+                  businessCategory: d.organization.businessCategoryId || '',
                   businessPhone: d.organization.businessPhone || '',
                   businessAbout: d.organization.businessAbout || '',
                   country: d.organization.country || 'GB',
@@ -604,9 +606,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   id: service.id,
                   name: service.name,
                   role: service.role,
-                  price: Number(service.price),
-                  durationMinutes: service.durationMinutes,
+                  price: String(service.price ?? ''),
+                  duration: String(service.durationMinutes ?? ''),
                   details: service.details || '',
+                  reservationFee: String(service.reservationFee ?? ''),
+                  canonicalKey: service.canonicalKey ?? '',
                 }));
                 console.log('[onboarding.load] mapped services len=', loadedServices.length, 'sample=', loadedServices[0]);
                 setServices(loadedServices);
@@ -646,7 +650,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             businessName: orgResult.data.businessName || '',
             firstName: orgResult.data.firstName || '',
             lastName: orgResult.data.lastName || '',
-            businessCategory: orgResult.data.businessCategory || '',
+            businessCategory: orgResult.data.businessCategoryId || '',
             businessPhone: orgResult.data.businessPhone || '',
             businessAbout: orgResult.data.businessAbout || '',
             country: orgResult.data.country || 'GB',
@@ -851,12 +855,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       formDataToSend.append('businessName', currentFormData.businessName);
       formDataToSend.append('firstName', currentFormData.firstName || '');
       formDataToSend.append('lastName', currentFormData.lastName || '');
-      formDataToSend.append('businessCategory', currentFormData.businessCategory || '');
+      formDataToSend.append('businessCategoryId', currentFormData.businessCategory || '');
       formDataToSend.append('businessPhone', currentFormData.businessPhone);
       formDataToSend.append('businessAbout', currentFormData.businessAbout);
       formDataToSend.append('country', currentFormData.country || 'GB');
 
-      console.log('[saveOrganization] Sending businessCategory to server:', formDataToSend.get('businessCategory'));
+      console.log('[saveOrganization] Sending businessCategoryId to server:', formDataToSend.get('businessCategoryId'));
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       const result = await saveOrgAction(formDataToSend);
 
@@ -1265,7 +1269,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       fd.append('businessName', formData.businessName);
       fd.append('firstName', formData.firstName || '');
       fd.append('lastName', formData.lastName || '');
-      fd.append('businessCategory', formData.businessCategory || '');
+      fd.append('businessCategoryId', formData.businessCategory || '');
       fd.append('businessPhone', formData.businessPhone || '');
       fd.append('businessAbout', formData.businessAbout || '');
 
@@ -1346,7 +1350,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       formDataToSend.append('businessName', formData.businessName);
       formDataToSend.append('firstName', formData.firstName || '');
       formDataToSend.append('lastName', formData.lastName || '');
-      formDataToSend.append('businessCategory', formData.businessCategory);
+      formDataToSend.append('businessCategoryId', formData.businessCategory);
       formDataToSend.append('businessPhone', formData.businessPhone);
       formDataToSend.append('businessAbout', formData.businessAbout);
       formDataToSend.append('country', formData.country || 'GB');
@@ -1671,21 +1675,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     }
   };
 
-  if (isBootstrapping || isLoadingData) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-background p-6">
-        <div className="flex flex-col items-center gap-3 text-center">
-          <div className="size-10 animate-spin rounded-full border-4 border-primary border-t-transparent" aria-hidden="true" />
-          <div className="space-y-1">
-            <p className="text-sm font-medium text-foreground">Loading your setup</p>
-            <p className="text-xs text-muted-foreground">Please wait while we fetch your latest onboarding data.</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Compute reservation fee message
+  // Must run on every render (before any conditional return) — Rules of Hooks
   const reservationFeeMessage = useMemo(() => {
     const currency = getCurrencyFromCountry(formData.country);
     const price = Number.parseFloat(serviceForm.price || '0');
@@ -1694,7 +1684,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     return `Customer pays ${formatPrice(reserve * 100, currency)} reservation fee, remaining ${formatPrice(balance * 100, currency)} due on service day`;
   }, [formData.country, serviceForm.price, serviceForm.reservationFee]);
 
-  // Compute upcoming holidays
   const upcomingHolidaysRows = useMemo(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -1744,6 +1733,20 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       );
     });
   }, [holidays]);
+
+  if (isBootstrapping || isLoadingData) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="size-10 animate-spin rounded-full border-4 border-primary border-t-transparent" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">Loading your setup</p>
+            <p className="text-xs text-muted-foreground">Please wait while we fetch your latest onboarding data.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="grid min-h-screen grid-cols-1 lg:grid-cols-[260px_1fr]">
@@ -1816,7 +1819,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 fd.append('businessName', data.businessName || '');
                 fd.append('firstName', data.firstName || '');
                 fd.append('lastName', data.lastName || '');
-                fd.append('businessCategory', data.businessCategory || '');
+                fd.append('businessCategoryId', data.businessCategory || '');
                 fd.append('businessPhone', data.businessPhone || '');
                 fd.append('businessAbout', data.businessAbout || '');
                 fd.append('country', data.country || 'GB');
@@ -1952,13 +1955,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <option value="">Select Category</option>
-                    <option value="Healthcare">Healthcare</option>
-                    <option value="Beauty & Wellness">Beauty & Wellness</option>
-                    <option value="Hospitality & Accommodation">Hospitality & Accommodation</option>
-                    <option value="Professional Services">Professional Services</option>
-                    <option value="Education & Training">Education & Training</option>
-                    <option value="Consulting">Consulting</option>
-                    <option value="Other">Other</option>
+                    {listBusinessCategories().map(cat => (
+                      <option key={cat.id} value={cat.id}>{cat.display_name}</option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -2019,7 +2018,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
         {/* Services/Rooms Section (kept mounted) */}
         <section className={`content max-w-5xl ${currentStep === 'services' ? '' : 'hidden'}`}>
-          {formData.businessCategory === 'Hospitality & Accommodation' ? (
+          {formData.businessCategory === 'hospitality' ? (
             <>
               <RoomTypeForm
                 mode="onboarding"
@@ -2036,11 +2035,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     fd.append('businessName', formData.businessName);
                     fd.append('firstName', formData.firstName || '');
                     fd.append('lastName', formData.lastName || '');
-                    fd.append('businessCategory', formData.businessCategory || '');
+                    fd.append('businessCategoryId', formData.businessCategory || '');
                     fd.append('businessPhone', formData.businessPhone || '');
                     fd.append('businessAbout', formData.businessAbout || '');
                     fd.append('country', formData.country || 'GB');
-                    console.log('[RoomTypeForm onSubmit] Sending businessCategory to server:', fd.get('businessCategory'));
+                    console.log('[RoomTypeForm onSubmit] Sending businessCategoryId to server:', fd.get('businessCategoryId'));
                     const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                     const orgResult = await saveOrgAction(fd);
                     if (!orgResult.success) {
@@ -2103,7 +2102,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       fd.append('businessName', formData.businessName);
                       fd.append('firstName', formData.firstName || '');
                       fd.append('lastName', formData.lastName || '');
-                      fd.append('businessCategory', formData.businessCategory || '');
+                      fd.append('businessCategoryId', formData.businessCategory || '');
                       fd.append('businessPhone', formData.businessPhone || '');
                       fd.append('businessAbout', formData.businessAbout || '');
                       fd.append('country', formData.country || 'GB');
@@ -2168,7 +2167,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     fd.append('businessName', formData.businessName);
                     fd.append('firstName', formData.firstName || '');
                     fd.append('lastName', formData.lastName || '');
-                    fd.append('businessCategory', formData.businessCategory || '');
+                    fd.append('businessCategoryId', formData.businessCategory || '');
                     fd.append('businessPhone', formData.businessPhone || '');
                     fd.append('businessAbout', formData.businessAbout || '');
                     fd.append('country', formData.country || 'GB');
@@ -2442,7 +2441,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
         {/* Availability Section (kept mounted) */}
         <section className={`content max-w-6xl ${currentStep === 'availability' ? '' : 'hidden'}`}>
-          {formData.businessCategory === 'Hospitality & Accommodation' ? (
+          {formData.businessCategory === 'hospitality' ? (
             <>
               <HotelAvailabilityForm
                 mode="onboarding"
@@ -2458,11 +2457,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     fd.append('businessName', formData.businessName);
                     fd.append('firstName', formData.firstName || '');
                     fd.append('lastName', formData.lastName || '');
-                    fd.append('businessCategory', formData.businessCategory || '');
+                    fd.append('businessCategoryId', formData.businessCategory || '');
                     fd.append('businessPhone', formData.businessPhone || '');
                     fd.append('businessAbout', formData.businessAbout || '');
                     fd.append('country', formData.country || 'GB');
-                    console.log('[HotelAvailabilityForm onSubmit] Sending businessCategory to server:', fd.get('businessCategory'));
+                    console.log('[HotelAvailabilityForm onSubmit] Sending businessCategoryId to server:', fd.get('businessCategoryId'));
                     const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                     const orgResult = await saveOrgAction(fd);
                     if (!orgResult.success) {
@@ -2541,11 +2540,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     fd.append('businessName', formData.businessName);
                     fd.append('firstName', formData.firstName || '');
                     fd.append('lastName', formData.lastName || '');
-                    fd.append('businessCategory', formData.businessCategory || '');
+                    fd.append('businessCategoryId', formData.businessCategory || '');
                     fd.append('businessPhone', formData.businessPhone || '');
                     fd.append('businessAbout', formData.businessAbout || '');
                     fd.append('country', formData.country || 'GB');
-                    console.log('[GeneralAvailabilityForm onSubmit] Sending businessCategory to server:', fd.get('businessCategory'));
+                    console.log('[GeneralAvailabilityForm onSubmit] Sending businessCategoryId to server:', fd.get('businessCategoryId'));
                     const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                     const orgResult = await saveOrgAction(fd);
                     if (!orgResult.success) {

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const lodgingAvailabilitySchema = z
+const reservationAvailabilitySchema = z
   .object({
     organization_id: z.coerce
       .number({
@@ -52,10 +52,10 @@ const lodgingAvailabilitySchema = z
     guests: data.guests ?? 1,
   }));
 
-export type LodgingAvailabilityInput = z.infer<typeof lodgingAvailabilitySchema>;
+export type ReservationAvailabilityInput = z.infer<typeof reservationAvailabilitySchema>;
 
-export function validateLodgingAvailabilityParams(data: unknown) {
-  return lodgingAvailabilitySchema.safeParse(data);
+export function validateReservationAvailabilityParams(data: unknown) {
+  return reservationAvailabilitySchema.safeParse(data);
 }
 
 const serviceAvailabilitySchema = z

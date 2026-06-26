@@ -19,3 +19,13 @@ ON organizations(user_id)
 WHERE user_id IS NOT NULL;
 
 
+
+
+
+
+
+
+
+
+
+

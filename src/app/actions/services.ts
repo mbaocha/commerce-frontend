@@ -68,6 +68,12 @@ export async function saveServices(services: any[]) {
       referencedServiceIds.map(r => r.catalogItemId).filter((id): id is number => id !== null),
     );
 
+    // Build lookup for revive (case-insensitive)
+    const existingByName = new Map<string, any>();
+    existingServices.forEach((s) => {
+      existingByName.set((s.name ?? '').toLowerCase(), s);
+    });
+
     // Normalize and filter incoming services
     const servicesToSave = services
       .map((service: any) => {
@@ -79,8 +85,18 @@ export async function saveServices(services: any[]) {
         const canonicalKeyRaw = typeof service?.canonicalKey === 'string' ? service.canonicalKey : '';
         const canonicalKey = canonicalKeyRaw?.trim() || '';
 
+        // Revive instead of recreate if an inactive service with same name exists
+        let reviveId: number | null = null;
+        if (!service?.id && name) {
+          const match = existingByName.get(name.toLowerCase());
+          if (match && match.isActive === false) {
+            reviveId = match.id;
+          }
+        }
+
         return {
           id: service?.id ? Number.parseInt(String(service.id)) : null,
+          reviveId,
           name,
           priceStr,
           durationStr,
@@ -104,7 +120,7 @@ export async function saveServices(services: any[]) {
       if (!allowedFamilyKeys.has(svc.canonicalKey)) {
         return {
           success: false,
-          error: 'Selected service type is not valid for this business category.',
+          error: `"${svc.name}" has an invalid service type ("${svc.canonicalKey}"). Edit that service and select a valid type.`,
         };
       }
     }
@@ -142,6 +158,8 @@ export async function saveServices(services: any[]) {
             canonical_id: service.canonicalKey || null,
           },
           canonicalKey: service.canonicalKey || null,
+          isActive: true,
+          updatedAt: new Date(),
         })
         .where(
           and(
@@ -152,12 +170,37 @@ export async function saveServices(services: any[]) {
         );
     }
 
-    // Insert new services
+    // Insert new services (or revive existing inactive)
     if (servicesToInsert.length > 0) {
-      await db.insert(catalogItemsSchema).values(servicesToInsert);
+      const toRevive = servicesToInsert.filter(s => (s as any).reviveId);
+      for (const revive of toRevive) {
+        const reviveId = (revive as any).reviveId as number;
+        await db
+          .update(catalogItemsSchema)
+          .set({
+            name: revive.name,
+            type: 'service',
+            config: revive.config,
+            canonicalKey: revive.canonicalKey,
+            isActive: true,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(catalogItemsSchema.id, reviveId),
+              eq(catalogItemsSchema.organizationId, organization.id),
+              eq(catalogItemsSchema.type, 'service'),
+            ),
+          );
+      }
+
+      const toInsert = servicesToInsert.filter(s => !(s as any).reviveId);
+      if (toInsert.length > 0) {
+        await db.insert(catalogItemsSchema).values(toInsert);
+      }
     }
 
-    // Delete services that are no longer in the list, BUT only if they're not referenced by appointments
+    // Soft-delete services that are no longer in the list, BUT only if they're not referenced by appointments
     const incomingIds = new Set(
       servicesToSave.map(s => s.id).filter((id): id is number => id !== null),
     );
@@ -168,7 +211,11 @@ export async function saveServices(services: any[]) {
     if (servicesToDelete.length > 0) {
       const idsToDelete = servicesToDelete.map(s => s.id);
       await db
-        .delete(catalogItemsSchema)
+        .update(catalogItemsSchema)
+        .set({
+          isActive: false,
+          updatedAt: new Date(),
+        })
         .where(inArray(catalogItemsSchema.id, idsToDelete));
     }
 

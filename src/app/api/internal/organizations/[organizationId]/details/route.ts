@@ -1,5 +1,10 @@
+import { sql } from 'drizzle-orm';
+
+import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
+import { catalogItemsSchema } from '@/models/Schema';
 import { getOrganizationDetails } from '@/services/organizationDetails';
+import { getBusinessTypeForOrg } from '@/utils/businessType';
 
 function parseOrganizationId(raw: string) {
   const value = Number(raw);
@@ -30,8 +35,22 @@ export async function GET(_request: Request, context: RouteContext) {
       return fail('Organization not found', 404);
     }
 
+    const derivedBusinessType = getBusinessTypeForOrg(details.organization);
+    const [maxUpdatedRow] = await db
+      .select({
+        maxUpdatedAt: sql<string>`max(${catalogItemsSchema.updatedAt})`,
+      })
+      .from(catalogItemsSchema)
+      .where(sql`${catalogItemsSchema.organizationId} = ${organizationId}`);
+    const catalogLastUpdated = maxUpdatedRow?.maxUpdatedAt
+      ? new Date(maxUpdatedRow.maxUpdatedAt).toISOString()
+      : null;
+
     return ok({
       organization: details.organization,
+      business_category_id: details.organization.businessCategoryId ?? null,
+      business_type: derivedBusinessType,
+      catalog_last_updated_at: catalogLastUpdated,
       catalog: details.catalog,
       availability: details.availability,
     });

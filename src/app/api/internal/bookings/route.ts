@@ -1,6 +1,7 @@
 import type { ZodError } from 'zod';
 
-import { error as errorResponse, fail, ok } from '@/libs/http/responses';
+import { BookingError, bookingErrorResponse } from '@/libs/errors/bookingErrors';
+import { ok } from '@/libs/http/responses';
 import { validateBookingPayload } from '@/libs/validation/booking';
 import { createBooking } from '@/services/bookings';
 
@@ -12,8 +13,13 @@ export async function POST(request: Request) {
     const parsed = validateBookingPayload(payload);
 
     if (!parsed.success) {
-      const message = formatValidationMessage(parsed.error);
-      return fail(message, 422, parsed.error.flatten());
+      return bookingErrorResponse(
+        new BookingError(
+          'VALIDATION_ERROR',
+          { issues: parsed.error.flatten() },
+          formatValidationMessage(parsed.error),
+        ),
+      );
     }
 
     const holdMinutesHeader = request.headers.get('x-booking-hold-minutes');
@@ -24,14 +30,20 @@ export async function POST(request: Request) {
     return ok({ booking: result.booking }, 201);
   } catch (err) {
     if (err instanceof SyntaxError) {
-      return fail('Invalid JSON payload', 400);
+      return bookingErrorResponse(new BookingError('INVALID_JSON'));
+    }
+
+    if (err instanceof BookingError) {
+      return bookingErrorResponse(err);
     }
 
     if (err instanceof Error) {
-      return fail(err.message, 422);
+      return bookingErrorResponse(
+        new BookingError('INTERNAL_ERROR', { message: err.message }),
+      );
     }
 
-    return errorResponse(err);
+    return bookingErrorResponse(new BookingError('INTERNAL_ERROR'));
   }
 }
 

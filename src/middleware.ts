@@ -14,6 +14,11 @@ const intlMiddleware = createMiddleware({
   defaultLocale: AppConfig.defaultLocale,
 });
 
+// Check if Clerk is properly configured to avoid hangs during compilation
+const isClerkConfigured = Boolean(
+  process.env.CLERK_SECRET_KEY && process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
+);
+
 const isProtectedRoute = createRouteMatcher([
   '/dashboard(.*)',
   '/:locale/dashboard(.*)',
@@ -54,17 +59,30 @@ export default function middleware(
     }
   }
   // Check if route needs Clerk authentication (protected routes or internal API routes)
-  const needsAuth = request.nextUrl.pathname.includes('/sign-in')
-    || request.nextUrl.pathname.includes('/sign-up')
-    || isProtectedRoute(request)
+  // Note: sign-in and sign-up routes should NOT require auth - they're used to authenticate
+  const needsAuth = isProtectedRoute(request)
     || request.nextUrl.pathname.startsWith('/api/internal');
 
-  if (needsAuth) {
+  // Always run Clerk middleware for sign-in/sign-up routes and protected routes
+  // This allows Clerk to handle authentication flows properly
+  const shouldRunClerkMiddleware = isClerkConfigured && (
+    needsAuth
+    || request.nextUrl.pathname.includes('/sign-in')
+    || request.nextUrl.pathname.includes('/sign-up')
+    || request.nextUrl.pathname.startsWith('/api/auth')
+  );
+
+  if (shouldRunClerkMiddleware) {
     return clerkMiddleware(async (auth, req) => {
       // Only call auth.protect() for protected routes that are NOT internal API routes
       // Internal API routes should handle their own authentication logic without redirecting
+      // Sign-in/sign-up routes should NOT be protected
       const isInternalApiRoute = req.nextUrl.pathname.startsWith('/api/internal');
-      if (isProtectedRoute(req) && !isInternalApiRoute) {
+      const isAuthRoute = req.nextUrl.pathname.includes('/sign-in')
+        || req.nextUrl.pathname.includes('/sign-up')
+        || req.nextUrl.pathname.startsWith('/api/auth');
+      
+      if (isProtectedRoute(req) && !isInternalApiRoute && !isAuthRoute) {
         const locale
           = req.nextUrl.pathname.match(/(\/.*)\/dashboard/)?.at(1) ?? '';
 
@@ -109,6 +127,13 @@ export default function middleware(
 
       return intlMiddleware(req);
     })(request, event);
+  }
+
+  // If Clerk is not configured but auth is needed, log warning and continue
+  if (needsAuth && !isClerkConfigured) {
+    console.warn(
+      '[Middleware] Clerk not configured. Skipping authentication. Set CLERK_SECRET_KEY and NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY environment variables.',
+    );
   }
 
   return intlMiddleware(request);

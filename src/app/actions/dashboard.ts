@@ -1,5 +1,7 @@
 'use server';
 
+/* eslint-disable no-console */
+
 import { auth } from '@clerk/nextjs/server';
 import { addDays, format, startOfDay, subDays } from 'date-fns';
 import { and, desc, eq, gt, gte, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
@@ -2287,7 +2289,7 @@ export async function getReportsFilterOptions() {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          inArray(catalogItemsSchema.type, ['service', 'room_type']),
+          inArray(catalogItemsSchema.type, ['service', 'reservation']),
         ),
       )
       .orderBy(catalogItemsSchema.name);
@@ -2349,7 +2351,8 @@ export async function get7DayUtilization() {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'room_type'),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'room'),
           eq(catalogItemsSchema.isActive, true),
         ),
       );
@@ -2522,7 +2525,8 @@ export async function get7DayForecast() {
       .where(
         and(
           eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'room_type'),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'room'),
           eq(catalogItemsSchema.isActive, true),
         ),
       );
@@ -3374,7 +3378,8 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
       const itemName = booking.bookingType === 'service'
         ? (payload.serviceName?.trim() || 'Manual service')
         : (payload.roomType?.trim() || 'Manual room');
-      const itemType = booking.bookingType === 'service' ? 'service' : 'room_type';
+      const itemType = booking.bookingType === 'service' ? 'service' : 'reservation';
+      const itemCanonical = booking.bookingType === 'service' ? null : 'room';
 
       const [existingItem] = await db
         .select()
@@ -3384,6 +3389,7 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
             eq(catalogItemsSchema.organizationId, organization.id),
             eq(catalogItemsSchema.type, itemType),
             eq(catalogItemsSchema.name, itemName),
+            itemCanonical ? eq(catalogItemsSchema.canonicalKey, itemCanonical) : undefined,
           ),
         )
         .limit(1);
@@ -3400,6 +3406,7 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
           .values({
             organizationId: organization.id,
             type: itemType,
+            ...(itemCanonical ? { canonicalKey: itemCanonical } : {}),
             name: itemName,
             config: booking.bookingType === 'room'
               ? { pricePerNight: payload.totalPrice || parseNumeric(booking.totalAmount) }
@@ -3656,7 +3663,8 @@ export async function createManualBooking(payload: ManualBookingPayload) {
     const itemName = payload.bookingType === 'service'
       ? (payload.serviceName?.trim() || 'Manual service')
       : (payload.roomType?.trim() || 'Manual room');
-    const itemType = payload.bookingType === 'service' ? 'service' : 'room_type';
+    const itemType = payload.bookingType === 'service' ? 'service' : 'reservation';
+    const itemCanonical = payload.bookingType === 'service' ? null : 'room';
 
     const [existingItem] = await db
       .select()
@@ -3666,6 +3674,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
           eq(catalogItemsSchema.organizationId, organization.id),
           eq(catalogItemsSchema.type, itemType),
           eq(catalogItemsSchema.name, itemName),
+          itemCanonical ? eq(catalogItemsSchema.canonicalKey, itemCanonical) : undefined,
         ),
       )
       .limit(1);
@@ -3678,6 +3687,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         .values({
           organizationId: organization.id,
           type: itemType,
+          ...(itemCanonical ? { canonicalKey: itemCanonical } : {}),
           name: itemName,
           config: payload.bookingType === 'room'
             ? { pricePerNight: payload.totalPrice }
@@ -3817,7 +3827,8 @@ export async function createManualBooking(payload: ManualBookingPayload) {
           and(
             eq(catalogItemsSchema.id, catalogItemId),
             eq(catalogItemsSchema.organizationId, organization.id),
-            eq(catalogItemsSchema.type, 'room_type'),
+            eq(catalogItemsSchema.type, 'reservation'),
+            eq(catalogItemsSchema.canonicalKey, 'room'),
           ),
         )
         .limit(1);
