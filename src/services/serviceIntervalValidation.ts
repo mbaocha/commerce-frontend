@@ -86,6 +86,8 @@ export async function validateServiceStaffInterval(
     /** When true, enforce rescheduling_policy against startsAt. */
     enforceReschedulePolicy?: boolean;
     now?: Date;
+    /** Create checks hold-aware overlaps under its existing scheduling locks. */
+    forExactCreate?: boolean;
   },
 ): Promise<{ ok: true } | { ok: false; error: IntervalValidationFailure }> {
   const now = params.now ?? new Date();
@@ -327,6 +329,21 @@ export async function validateServiceStaffInterval(
         },
       };
     }
+  }
+
+  if (params.forExactCreate) {
+    const latestHours = config.booking_rules?.latestBookingHours;
+    if (typeof latestHours === 'number' && latestHours > 0
+      && startsAt.getTime() - now.getTime() > latestHours * 3600000) {
+      return {
+        ok: false,
+        error: {
+          code: 'replacement_unavailable',
+          message: 'Requested time is beyond the booking window.',
+        },
+      };
+    }
+    return { ok: true };
   }
 
   const overlaps = await client

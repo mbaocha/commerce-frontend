@@ -5,6 +5,10 @@ export type BookingErrorCode =
   | 'INVALID_TIME_WINDOW'
   | 'NO_AVAILABILITY'
   | 'NO_STAFF_AVAILABLE'
+  | 'INVALID_IDEMPOTENCY_KEY'
+  | 'BOOKING_CUSTOMER_NOT_FOUND'
+  | 'IDEMPOTENCY_CONFLICT'
+  | 'IDEMPOTENCY_IN_PROGRESS'
   | 'BOOKING_CONFLICT'
   | 'INVALID_DATE_RANGE'
   | 'NO_INVENTORY'
@@ -28,6 +32,10 @@ export const BOOKING_ERRORS: Record<BookingErrorCode, BookingErrorDescriptor> = 
   INVALID_TIME_WINDOW: { http: 422, message: 'Invalid time window' },
   NO_AVAILABILITY: { http: 409, message: 'No availability in the selected time window' },
   NO_STAFF_AVAILABLE: { http: 409, message: 'No staff available for the selected service' },
+  INVALID_IDEMPOTENCY_KEY: { http: 422, message: 'A valid Idempotency-Key is required for exact bookings' },
+  BOOKING_CUSTOMER_NOT_FOUND: { http: 404, message: 'Customer not found in the organization' },
+  IDEMPOTENCY_CONFLICT: { http: 409, message: 'Idempotency-Key was reused with different booking details' },
+  IDEMPOTENCY_IN_PROGRESS: { http: 409, message: 'An operation with this Idempotency-Key is already in progress' },
   BOOKING_CONFLICT: { http: 409, message: 'No non-overlapping slot available in the selected time window' },
   INVALID_DATE_RANGE: { http: 422, message: 'Invalid date range' },
   NO_INVENTORY: { http: 409, message: 'No rooms available for the selected dates' },

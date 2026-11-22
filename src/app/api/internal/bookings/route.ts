@@ -1,6 +1,7 @@
 import type { ZodError } from 'zod';
 
 import { BookingError, bookingErrorResponse } from '@/libs/errors/bookingErrors';
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { ok } from '@/libs/http/responses';
 import { validateBookingPayload } from '@/libs/validation/booking';
 import { createBooking } from '@/services/bookings';
@@ -26,7 +27,20 @@ export async function POST(request: Request) {
       ? undefined
       : normalizeHoldMinutes(request.headers.get('x-booking-hold-minutes'));
 
-    const result = await createBooking(parsed.data, { holdMinutes });
+    let idempotencyKey: string | undefined;
+    if (parsed.data.type === 'service' && parsed.data.expectedEndTime) {
+      const authError = assertInternalServiceAuth(request);
+      if (authError) return authError;
+      idempotencyKey = request.headers.get('Idempotency-Key')?.trim();
+      if (!idempotencyKey || idempotencyKey.length > 255) {
+        return bookingErrorResponse(new BookingError('INVALID_IDEMPOTENCY_KEY'));
+      }
+    }
+
+    const result = await createBooking(parsed.data, {
+      holdMinutes,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+    });
 
     return ok({ booking: result.booking }, 201);
   } catch (err) {

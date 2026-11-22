@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
 import { POST } from '@/app/api/internal/bookings/route';
 import { createBooking } from '@/services/bookings';
 
@@ -99,6 +100,50 @@ describe('POST /api/internal/bookings — hold minutes precedence', () => {
     expect(createBooking).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: 'reservation', bookingKind: 'room' }),
       { holdMinutes: 15 },
+    );
+  });
+});
+
+describe('POST /api/internal/bookings — exact booking authorization', () => {
+  function exactRequest(secret: string, key?: string) {
+    return new Request('http://localhost/api/internal/bookings', {
+      method: 'POST',
+      headers: {
+        'x-internal-service-key': secret,
+        ...(key === undefined ? {} : { 'Idempotency-Key': key }),
+      },
+      body: JSON.stringify({
+        booking_type: 'service', organization_id: 1, customer_id: 10, item_id: 5,
+        start_time: '2026-08-31T15:00:00Z', expected_end_time: '2026-08-31T15:30:00Z',
+      }),
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setInternalAuthSecretForTests('gate-a-secret');
+  });
+  afterEach(resetInternalAuthForTests);
+
+  it('rejects an untrusted request before calling booking or replay', async () => {
+    expect((await POST(exactRequest('wrong-secret', 'operation'))).status).toBe(401);
+    expect(createBooking).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, ' ', 'x'.repeat(256)])('rejects a missing or invalid key', async (key) => {
+    const result = await POST(exactRequest('gate-a-secret', key));
+    expect(result.status).toBe(422);
+    expect(await result.json()).toMatchObject({ error: { code: 'INVALID_IDEMPOTENCY_KEY' } });
+    expect(createBooking).not.toHaveBeenCalled();
+  });
+
+  it('passes the authorized key to the existing service', async () => {
+    vi.mocked(createBooking).mockResolvedValueOnce({ booking: { id: 11 } } as Awaited<ReturnType<typeof createBooking>>);
+    const result = await POST(exactRequest('gate-a-secret', 'operation'));
+    expect(result.status).toBe(201);
+    expect(createBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedEndTime: new Date('2026-08-31T15:30:00Z') }),
+      { idempotencyKey: 'operation', holdMinutes: undefined },
     );
   });
 });

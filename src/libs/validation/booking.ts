@@ -98,11 +98,22 @@ const serviceBookingSchema = z
       .string()
       .datetime({ offset: true, message: 'end_time must be an ISO-8601 timestamp with timezone' })
       .optional(),
+    expected_end_time: z.string().datetime({ offset: true }).optional(),
     addons: addonsSchema,
     booked_for: z.unknown().optional(),
     booking_subject: z.unknown().optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.expected_end_time && (
+      data.end_time !== undefined || new Date(data.expected_end_time) <= new Date(data.start_time)
+    )) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'expected_end_time must follow start_time and cannot be combined with end_time',
+        path: ['expected_end_time'],
+      });
+    }
+
     if (data.end_time) {
       const start = new Date(data.start_time);
       const end = new Date(data.end_time);
@@ -142,6 +153,7 @@ const serviceBookingSchema = z
       staffId: data.staff_id ?? null,
       startTime: new Date(data.start_time),
       windowEndTime: data.end_time ? new Date(data.end_time) : null,
+      ...(data.expected_end_time ? { expectedEndTime: new Date(data.expected_end_time) } : {}),
       addons: data.addons,
       bookedFor,
     };

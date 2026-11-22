@@ -111,3 +111,23 @@ describe('validateBookingPayload — room subject rejection', () => {
     ).toBe(false);
   });
 });
+
+describe('exact service interval', () => {
+  it('accepts a later aware endpoint without changing window semantics', () => {
+    const parsed = validateBookingPayload({
+      ...baseServicePayload, expected_end_time: '2026-08-11T10:45:00+01:00',
+    });
+    expect(parsed).toMatchObject({
+      success: true, data: { expectedEndTime: new Date('2026-08-11T09:45:00Z'), windowEndTime: null },
+    });
+  });
+
+  it.each([
+    { expected_end_time: '2026-08-11T10:45:00' },
+    { expected_end_time: '2026-08-11T10:00:00+01:00' },
+    { expected_end_time: '2026-08-11T09:59:00+01:00' },
+    { expected_end_time: '2026-08-11T10:45:00+01:00', end_time: '2026-08-11T10:45:00+01:00' },
+  ])('rejects an invalid or mixed interval contract: %j', (interval) => {
+    expect(validateBookingPayload({ ...baseServicePayload, ...interval }).success).toBe(false);
+  });
+});

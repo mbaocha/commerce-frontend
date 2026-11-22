@@ -1,5 +1,5 @@
 /* eslint-disable simple-import-sort/imports */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import {
   and,
@@ -19,6 +19,7 @@ import { BookingError } from '@/libs/errors/bookingErrors';
 import type { BookingPayload } from '@/libs/validation/booking';
 import type { CancelBookingInput } from '@/libs/validation/cancellation';
 import {
+  availabilitySettingsSchema,
   bookingsSchema,
   cancellationsSchema,
   catalogItemsSchema,
@@ -29,8 +30,10 @@ import {
   staffSchema,
 } from '@/models/Schema';
 import { resolveServiceBookingHoldMinutes } from '@/libs/validation/servicePaymentSettings';
+import { claimIdempotencyKey, completeIdempotencyKey } from '@/services/idempotency';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
 import { acquireServiceStaffSchedulingLocks } from '@/services/schedulingLock';
+import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { resolveServiceRecipient } from '@/services/serviceRecipient';
 import {
   buildCreateServiceBookingResponse,
@@ -50,6 +53,7 @@ type BookingType = 'service' | 'room' | 'reservation';
 type BookingOptions = {
   /** Room/reservation hold override from request header; ignored for service bookings. */
   holdMinutes?: number;
+  idempotencyKey?: string;
 };
 
 type OptionMeta = {
@@ -174,15 +178,93 @@ export async function createBooking(
 
 const ACTIVE_SERVICE_BOOKING_STATUSES: string[] = ['pending', 'confirmed', 'upcoming'];
 
+const EXACT_CREATE_OPERATION = 'booking.create_exact';
+type ServiceBookingPayload = Extract<BookingPayload, { type: 'service' }>;
+
+function fingerprintExactServiceBooking(payload: ServiceBookingPayload, end: Date): string {
+  const canonical = JSON.stringify({
+    organizationId: payload.organizationId,
+    customerId: payload.customerId,
+    serviceId: payload.itemId,
+    startsAt: payload.startTime.toISOString(),
+    endsAt: end.toISOString(),
+    staffId: payload.staffId ?? null,
+    bookedFor: payload.bookedFor ?? null,
+    addons: payload.addons,
+  }, (_, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
 async function createServiceBooking(
-  payload: Extract<BookingPayload, { type: 'service' }>,
-  _options: BookingOptions,
+  payload: ServiceBookingPayload,
+  options: BookingOptions,
 ): Promise<CreateBookingResult> {
+  const expectedEnd = payload.expectedEndTime;
+  if (!expectedEnd) {
+    return placeServiceBooking(payload);
+  }
+
+  if (payload.windowEndTime || !Number.isFinite(payload.startTime.getTime())
+    || !Number.isFinite(expectedEnd.getTime()) || expectedEnd <= payload.startTime) {
+    throw new BookingError('INVALID_TIME_WINDOW');
+  }
+  const key = options.idempotencyKey?.trim();
+  if (!key || key.length > 255) {
+    throw new BookingError('INVALID_IDEMPOTENCY_KEY');
+  }
+  const requestFingerprint = fingerprintExactServiceBooking(payload, expectedEnd);
+  return db.transaction(async (tx) => {
+    const [customer] = await tx.select({ id: customersSchema.id })
+      .from(customersSchema)
+      .where(and(
+        eq(customersSchema.organizationId, payload.organizationId),
+        eq(customersSchema.id, payload.customerId),
+      ))
+      .limit(1);
+    if (!customer) {
+      throw new BookingError('BOOKING_CUSTOMER_NOT_FOUND');
+    }
+
+    const claim = await claimIdempotencyKey(tx, {
+      organizationId: payload.organizationId,
+      operation: EXACT_CREATE_OPERATION,
+      idempotencyKey: key,
+      requestFingerprint,
+    });
+    if (claim.kind === 'conflict') {
+      throw new BookingError('IDEMPOTENCY_CONFLICT');
+    }
+    if (claim.kind === 'in_progress') {
+      throw new BookingError('IDEMPOTENCY_IN_PROGRESS');
+    }
+    if (claim.kind === 'replay') {
+      const result = claim.record.response as CreateBookingResult | null;
+      if (typeof result?.booking?.id !== 'number' || !result.booking.booking_code) {
+        throw new BookingError('INTERNAL_ERROR');
+      }
+      return result;
+    }
+
+    const result = await placeServiceBooking(payload, tx);
+    await completeIdempotencyKey(tx, claim.record.id, result);
+    return result;
+  });
+}
+
+async function placeServiceBooking(
+  payload: ServiceBookingPayload,
+  transaction?: BookingTx,
+): Promise<CreateBookingResult> {
+  const reader = transaction ?? db;
   const windowStart = payload.startTime;
+  const expectedEnd = payload.expectedEndTime;
   const windowEnd = payload.windowEndTime && payload.windowEndTime > windowStart ? payload.windowEndTime : null;
   const isExactStart = !windowEnd || windowEnd.getTime() === windowStart.getTime();
 
-  const [serviceItem] = await db
+  const [serviceItem] = await reader
     .select()
     .from(catalogItemsSchema)
     .where(
@@ -195,20 +277,13 @@ async function createServiceBooking(
     .limit(1);
 
   if (!serviceItem) {
-    throw new BookingError('SERVICE_NOT_FOUND', { service_id: payload.itemId });
+    throw new BookingError(expectedEnd ? 'BOOKING_CONFLICT' : 'SERVICE_NOT_FOUND', { service_id: payload.itemId });
   }
 
   const serviceConfig = (serviceItem.config ?? {}) as Record<string, unknown>;
-  const durationMinutes
-    = extractNumber(
-      serviceConfig.durationMinutes
-      ?? serviceConfig.duration_minutes
-      ?? serviceConfig.duration
-      ?? serviceConfig.defaultDuration,
-    ) ?? null;
-
-  if (!durationMinutes || durationMinutes <= 0) {
-    throw new BookingError('SERVICE_CONFIGURATION_ERROR', { service_id: payload.itemId });
+  const durationMinutes = readServiceDuration(serviceConfig);
+  if (!durationMinutes) {
+    throw new BookingError(expectedEnd ? 'BOOKING_CONFLICT' : 'SERVICE_CONFIGURATION_ERROR', { service_id: payload.itemId });
   }
 
   const durationMs = durationMinutes * 60 * 1000;
@@ -221,7 +296,7 @@ async function createServiceBooking(
   }
 
   // Resolve staff assigned to the service
-  const staffMembers = await db
+  const staffMembers = await reader
     .select({
       id: staffSchema.id,
       workStartTime: staffSchema.workStartTime,
@@ -247,9 +322,11 @@ async function createServiceBooking(
     if (!staffIds.includes(payload.staffId)) {
       throw new BookingError('NO_STAFF_AVAILABLE', { service_id: payload.itemId, staff_id: payload.staffId });
     }
-    staffIds = [payload.staffId, ...staffIds.filter(id => id !== payload.staffId)];
+    staffIds = expectedEnd
+      ? [payload.staffId]
+      : [payload.staffId, ...staffIds.filter(id => id !== payload.staffId)];
   }
-  const conflictWindowEnd = windowEnd ?? new Date(windowStart.getTime() + durationMs);
+  const conflictWindowEnd = expectedEnd ?? windowEnd ?? new Date(windowStart.getTime() + durationMs);
 
   const workTimes = new Map<number, { start: string | null; end: string | null }>();
   staffMembers.forEach((staff) => {
@@ -260,7 +337,7 @@ async function createServiceBooking(
   });
 
   const addonsRecords = payload.addons.length
-    ? await db
+    ? await reader
       .select()
       .from(catalogItemsSchema)
       .where(
@@ -302,7 +379,12 @@ async function createServiceBooking(
 
   const totalAmount = roundCurrency(basePrice + addonsTotal);
 
-  const availabilitySettings = await getAvailabilitySettings(payload.organizationId);
+  const availabilitySettings = transaction
+    ? (await transaction.select({ config: availabilitySettingsSchema.config })
+        .from(availabilitySettingsSchema)
+        .where(eq(availabilitySettingsSchema.organizationId, payload.organizationId))
+        .limit(1))[0]
+    : await getAvailabilitySettings(payload.organizationId);
   const serviceHoldMinutes = resolveServiceBookingHoldMinutes(availabilitySettings?.config);
 
   const bookedForResolved = resolveBookedForCreate(payload.bookedFor ?? null);
@@ -312,8 +394,12 @@ async function createServiceBooking(
 
   // Advisory lock + conflict check + code allocation + insert must share one transaction.
   // Overlap-row FOR UPDATE alone cannot serialize empty-slot races.
-  const { booking, bookingCode, chosenStartTime, chosenEndTime, holdExpiresAt, createdAt } = await db.transaction(async (trx) => {
+  const insertBooking = async (trx: BookingTx) => {
     await acquireServiceStaffSchedulingLocks(trx, payload.organizationId, staffIds);
+
+    const exactCandidates = expectedEnd
+      ? await exactServiceCandidates(trx, payload, staffIds, expectedEnd, durationMinutes)
+      : null;
 
     const bookingConflicts = await trx
       .select({
@@ -359,13 +445,13 @@ async function createServiceBooking(
     }
 
     const slot = findEarliestSlotForAnyStaff({
-      staffIds,
+      staffIds: exactCandidates ?? staffIds,
       conflictMap,
       windowStart,
       windowEnd,
       durationMs,
       exactStart: isExactStart,
-      workTimes,
+      workTimes: exactCandidates ? new Map() : workTimes,
     });
 
     if (!slot) {
@@ -430,8 +516,11 @@ async function createServiceBooking(
       holdExpiresAt,
       createdAt,
     };
-  });
+  };
 
+  const { booking, bookingCode, chosenStartTime, chosenEndTime, holdExpiresAt, createdAt } = transaction
+    ? await insertBooking(transaction)
+    : await db.transaction(insertBooking);
   return buildCreateServiceBookingResponse({
     id: booking.id,
     bookingCode,
@@ -445,6 +534,67 @@ async function createServiceBooking(
     currency,
     createdAt,
   });
+}
+
+function readServiceDuration(config: Record<string, unknown>): number | null {
+  const duration = extractNumber(
+    config.durationMinutes ?? config.duration_minutes ?? config.duration ?? config.defaultDuration,
+  );
+  return duration != null && duration > 0 ? duration : null;
+}
+
+async function exactServiceCandidates(
+  trx: BookingTx,
+  payload: Extract<BookingPayload, { type: 'service' }>,
+  lockedStaffIds: number[],
+  expectedEnd: Date,
+  quotedDuration: number,
+): Promise<number[]> {
+  const [service] = await trx
+    .select({ config: catalogItemsSchema.config })
+    .from(catalogItemsSchema)
+    .innerJoin(organizationsSchema, eq(organizationsSchema.id, catalogItemsSchema.organizationId))
+    .where(and(
+      eq(catalogItemsSchema.id, payload.itemId),
+      eq(catalogItemsSchema.organizationId, payload.organizationId),
+      eq(catalogItemsSchema.type, 'service'),
+      eq(catalogItemsSchema.isActive, true),
+    ))
+    .limit(1);
+  const duration = service ? readServiceDuration(service.config ?? {}) : null;
+  if (duration !== quotedDuration
+    || expectedEnd.getTime() !== payload.startTime.getTime() + quotedDuration * 60000) {
+    throw new BookingError('BOOKING_CONFLICT', { service_id: payload.itemId });
+  }
+
+  const eligible = await trx
+    .select({ id: staffSchema.id })
+    .from(staffSchema)
+    .innerJoin(staffServicesSchema, eq(staffServicesSchema.staffId, staffSchema.id))
+    .where(and(
+      eq(staffSchema.organizationId, payload.organizationId),
+      eq(staffSchema.isAvailable, true),
+      eq(staffServicesSchema.serviceId, payload.itemId),
+      inArray(staffSchema.id, lockedStaffIds),
+    ));
+  const eligibleIds = new Set(eligible.map(staff => staff.id));
+  const candidates: number[] = [];
+  const now = clock.now();
+  for (const staffId of lockedStaffIds) {
+    if (!eligibleIds.has(staffId)) continue;
+    const validation = await validateServiceStaffInterval(trx, {
+      organizationId: payload.organizationId,
+      staffId,
+      startsAt: payload.startTime,
+      endsAt: expectedEnd,
+      // Service availability constructs intervals from UTC schedule fields.
+      timezone: 'UTC',
+      forExactCreate: true,
+      now,
+    });
+    if (validation.ok) candidates.push(staffId);
+  }
+  return candidates;
 }
 
 function findEarliestSlotForAnyStaff({
@@ -872,11 +1022,13 @@ export async function generateSequentialBookingCodeInTx(
   tx: BookingTx,
   organizationId: number,
 ): Promise<string> {
+  // Code allocation changes no key columns. Keep this lock compatible with
+  // organization foreign-key checks held by exact-create claims.
   const orgResult = await tx.execute(
     sql`SELECT booking_code_prefix, next_booking_number
         FROM organizations
         WHERE id = ${organizationId}
-        FOR UPDATE`,
+        FOR NO KEY UPDATE`,
   );
 
   const rows = orgResult.rows || (Array.isArray(orgResult) ? orgResult : []);

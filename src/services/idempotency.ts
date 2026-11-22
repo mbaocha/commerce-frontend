@@ -78,7 +78,10 @@ export async function claimIdempotencyKey(
     return { kind: 'conflict', record };
   }
 
-  if (record.status === 'completed' && record.response) {
+  if (record.status === 'completed') {
+    if (!record.response) {
+      throw new Error('Completed idempotency record has no response');
+    }
     return { kind: 'replay', record };
   }
 

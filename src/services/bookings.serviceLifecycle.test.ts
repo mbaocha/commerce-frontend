@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/libs/DB';
-import { bookingsSchema } from '@/models/Schema';
+import { availabilitySettingsSchema, bookingsSchema, catalogItemsSchema, customersSchema, staffLeaveSchema, staffSchema } from '@/models/Schema';
 import { createBooking } from '@/services/bookings';
+import { claimIdempotencyKey, completeIdempotencyKey } from '@/services/idempotency';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
 
 vi.mock('@/libs/DB', () => ({
@@ -18,6 +19,11 @@ vi.mock('@/libs/DB', () => ({
 
 vi.mock('@/services/availabilitySettings', () => ({
   getAvailabilitySettings: vi.fn(),
+}));
+
+vi.mock('@/services/idempotency', () => ({
+  claimIdempotencyKey: vi.fn(),
+  completeIdempotencyKey: vi.fn(),
 }));
 
 const staffMember = {
@@ -187,5 +193,164 @@ describe('createBooking — service lifecycle at create', () => {
     }
     expect(result.booking.booking_code).toBe('TEST-000042');
     expect(result.booking.id).toBe(101);
+  });
+});
+
+describe('exact service placement under the scheduling transaction', () => {
+  const start = new Date('2099-08-31T09:00:00Z');
+  const end = new Date('2099-08-31T09:45:00Z');
+  const payload = {
+    type: 'service' as const, organizationId: 1, customerId: 10, itemId: 5,
+    startTime: start, expectedEndTime: end, windowEndTime: null, addons: [], bookedFor: null,
+  };
+
+  function setup(options: {
+    eligible?: number[];
+    breaks?: number[];
+    leave?: boolean;
+    overlap?: boolean;
+    duration?: number;
+    fee?: number;
+    commitError?: boolean;
+  } = {}) {
+    const record = {
+      id: 101, organizationId: 1, operation: 'booking.create_exact', idempotencyKey: 'operation',
+      requestFingerprint: 'same', status: 'processing' as const, response: null,
+    };
+    vi.mocked(claimIdempotencyKey).mockResolvedValue({ kind: 'claimed', record });
+    vi.mocked(completeIdempotencyKey).mockResolvedValue(undefined);
+    const values = vi.fn().mockImplementation(row => ({
+      returning: async () => [{ id: 100, status: row.status, createdAt: start }],
+    }));
+    const execute = vi.fn().mockResolvedValue({
+      rows: [{ booking_code_prefix: 'TEST', next_booking_number: 42 }],
+    });
+    vi.mocked(db.transaction).mockImplementation(async (run) => {
+      let candidate = 0;
+      let staffRead = 0;
+      const trx = {
+        execute,
+        select: () => ({
+          from: (table: unknown) => ({
+            innerJoin: () => ({
+              where: () => table === catalogItemsSchema
+                ? { limit: async () => [{ config: { durationMinutes: options.duration ?? 45 } }] }
+                : Promise.resolve(staffRead++ === 0
+                  ? [staffMember, { ...staffMember, id: 8 }]
+                  : (options.eligible ?? [7, 8]).map(id => ({ id }))),
+            }),
+            where: () => table === bookingsSchema
+              ? Promise.resolve(options.overlap ? [{
+                staffId: 7, startTime: start, endTime: end, status: 'confirmed', createdAt: start,
+              }] : [])
+              : { limit: async () => {
+                if (table === customersSchema) return [{ id: 10 }];
+                if (table === catalogItemsSchema) {
+                  return [{ config: { durationMinutes: 45, reservationFee: options.fee ?? 0 } }];
+                }
+                if (table === staffSchema) {
+                  candidate = (options.eligible ?? [7, 8])[candidate === 0 ? 0 : 1] ?? 7;
+                  return [{
+                    isAvailable: true,
+                    ...(options.breaks?.includes(candidate) ? { breakStartTime: '09:00', breakEndTime: '09:20' } : {}),
+                  }];
+                }
+                if (table === availabilitySettingsSchema) {
+                  return [{ config: { business_hours: [{
+                    dayOfWeek: start.getUTCDay(), isOpen: true, startTime: '08:00', endTime: '17:00',
+                  }] } }];
+                }
+                return table === staffLeaveSchema && options.leave ? [{ staffId: 7 }] : [];
+              } },
+          }),
+        }),
+        insert: () => ({ values }),
+        update: () => ({ set: () => ({ where: async () => [] }) }),
+      };
+      const result = await run(trx as never);
+      if (options.commitError) throw new Error('connection lost after commit');
+      return result;
+    });
+    return { values, execute, record };
+  }
+
+  it('assigns another eligible staff member at the exact interval after an overlap', async () => {
+    const { values, execute } = setup({ overlap: true });
+    await createBooking({ ...payload, staffId: null }, { idempotencyKey: 'operation' });
+    expect(execute).toHaveBeenCalled();
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ staffId: 8, startsAt: start, endsAt: end }));
+  });
+
+  it('creates a hold for the exact requested staff and interval when payment is required', async () => {
+    const { values } = setup({ fee: 10, eligible: [8] });
+    const result = await createBooking({ ...payload, staffId: 8 }, { idempotencyKey: 'operation' });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ staffId: 8, startsAt: start, endsAt: end, status: 'pending' }));
+    expect(result.booking.status).toBe('pending');
+  });
+
+  it.each([
+    { eligible: [8] }, { duration: 30 }, { breaks: [7] }, { leave: true }, { overlap: true },
+  ])('rejects a stale strict interval without substituting staff: %j', async (options) => {
+    const { values } = setup(options);
+    await expect(createBooking({ ...payload, staffId: 7 }, { idempotencyKey: 'operation' })).rejects.toMatchObject({ code: 'BOOKING_CONFLICT' });
+    expect(values).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a transaction whose commit outcome is unknown', async () => {
+    vi.clearAllMocks();
+    const { values } = setup({ commitError: true });
+    await expect(createBooking({ ...payload, staffId: null }, { idempotencyKey: 'operation' })).rejects.toThrow('connection lost after commit');
+    expect(values).toHaveBeenCalledTimes(1);
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the committed booking on replay after losing the first response', async () => {
+    const { values, record } = setup({ commitError: true });
+    const options = { idempotencyKey: 'operation' };
+    await expect(createBooking({ ...payload, staffId: null }, options))
+      .rejects.toThrow('connection lost after commit');
+    const response = vi.mocked(completeIdempotencyKey).mock.lastCall![2];
+    expect(response).toMatchObject({ booking: { id: 100 } });
+
+    const receipt = { ...record, status: 'completed' as const, response };
+    vi.mocked(claimIdempotencyKey).mockResolvedValue({ kind: 'replay', record: receipt });
+    vi.mocked(db.transaction).mockImplementation(async (run) => run({
+      select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ id: 10 }] }) }) }),
+    } as never));
+    await expect(createBooking({ ...payload, staffId: null }, options)).resolves.toEqual(response);
+    expect(values).toHaveBeenCalledTimes(1);
+  });
+
+  it('fingerprints canonical instants and recipient fields but distinguishes required staff', async () => {
+    setup();
+    const options = { idempotencyKey: 'operation' };
+    const bookingSubject = { name: 'Pat', reference: 'x' };
+    const first = { ...payload, staffId: null, bookedFor: bookingSubject };
+    await createBooking(first, options);
+    const original = vi.mocked(claimIdempotencyKey).mock.lastCall!;
+    expect(vi.mocked(completeIdempotencyKey).mock.lastCall?.[0]).toBe(original[0]);
+    expect(original[1].requestFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+    await createBooking({
+      ...first,
+      startTime: new Date('2099-08-31T10:00:00+01:00'),
+      bookedFor: { reference: 'x', name: 'Pat' },
+    }, options);
+    expect(vi.mocked(claimIdempotencyKey).mock.lastCall?.[1].requestFingerprint)
+      .toBe(original[1].requestFingerprint);
+    await createBooking({ ...first, staffId: 7 }, options);
+    expect(vi.mocked(claimIdempotencyKey).mock.lastCall?.[1].requestFingerprint)
+      .not.toBe(original[1].requestFingerprint);
+  });
+
+  it.each([
+    ['conflict', 'IDEMPOTENCY_CONFLICT'],
+    ['in_progress', 'IDEMPOTENCY_IN_PROGRESS'],
+  ] as const)('returns a typed error for an idempotency %s', async (kind, code) => {
+    const { values, record } = setup();
+    vi.mocked(claimIdempotencyKey).mockResolvedValue({ kind, record });
+    await expect(createBooking({ ...payload, staffId: null }, { idempotencyKey: 'operation' }))
+      .rejects.toMatchObject({ code });
+    expect(values).not.toHaveBeenCalled();
   });
 });
