@@ -1,0 +1,405 @@
+/**
+ * Canonical Core-facing service appointment reschedule (date/time only).
+ * Uses shared staff scheduling advisory locks + cancel-style idempotency/CAS.
+ */
+
+import { and, eq, sql } from 'drizzle-orm';
+
+import { db } from '@/libs/DB';
+import { bookingsSchema } from '@/models/Schema';
+import type { CanonicalAppointment, CanonicalRescheduleResult } from '@/types/appointment';
+import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
+import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
+
+import {
+  findOwnedBookingByCode,
+  fingerprintRescheduleRequest,
+  toCanonicalAppointment,
+  toProviderRevision,
+  type OwnedBookingRow,
+} from './appointments';
+import {
+  claimIdempotencyKey,
+  completeIdempotencyKey,
+  failIdempotencyKey,
+  lockBookingRowForUpdate,
+} from './idempotency';
+import { acquireServiceStaffSchedulingLock } from './schedulingLock';
+import { validateServiceStaffInterval } from './serviceIntervalValidation';
+
+export const RESCHEDULE_OPERATION = 'booking.reschedule';
+
+const RESCHEDULABLE = new Set<string>(RESCHEDULABLE_STATUSES);
+
+export type RescheduleAppointmentInput = {
+  organizationId: number;
+  customerId: number;
+  bookingCode: string;
+  newStartsAt: Date;
+  /** When provided, must equal newStartsAt + existing appointment duration. */
+  newEndsAt?: Date | null;
+  expectedRevision: string;
+  reason?: string | null;
+  availabilityFingerprint?: string | null;
+  idempotencyKey: string;
+};
+
+export type RescheduleAppointmentOutcome =
+  | { ok: true; status: 200; data: CanonicalRescheduleResult }
+  | { ok: false; status: number; code: string; message: string };
+
+function durationMs(row: Pick<OwnedBookingRow, 'startsAt' | 'endsAt'>): number {
+  return row.endsAt.getTime() - row.startsAt.getTime();
+}
+
+function toOwnedFromLocked(
+  locked: {
+    id: number;
+    organizationId: number;
+    customerId: number;
+    catalogItemId: number;
+    bookingType: string;
+    status: string;
+    startsAt: Date;
+    endsAt: Date;
+    totalAmount: string;
+    paidAmount: string;
+    balanceDue: string;
+    bookingCode: string | null;
+    meta: Record<string, unknown> | null;
+    updatedAt: Date;
+    staffId: number | null;
+  },
+  base: OwnedBookingRow,
+): OwnedBookingRow {
+  return {
+    ...base,
+    ...locked,
+    meta: (locked.meta ?? {}) as Record<string, unknown>,
+  };
+}
+
+function appendRescheduleNote(existing: string | null, reason: string | null | undefined): string | undefined {
+  if (!reason || !reason.trim()) {
+    return undefined;
+  }
+  const line = `[Rescheduled] ${reason.trim()}`;
+  return existing ? `${existing}\n${line}` : line;
+}
+
+export async function rescheduleAppointmentByCode(
+  input: RescheduleAppointmentInput,
+): Promise<RescheduleAppointmentOutcome> {
+  const preview = await findOwnedBookingByCode({
+    organizationId: input.organizationId,
+    customerId: input.customerId,
+    bookingCode: input.bookingCode,
+  });
+
+  if (!preview) {
+    return { ok: false, status: 404, code: 'not_found', message: 'Booking not found.' };
+  }
+
+  const derivedEndsAt = new Date(input.newStartsAt.getTime() + durationMs(preview));
+  if (input.newEndsAt && input.newEndsAt.getTime() !== derivedEndsAt.getTime()) {
+    return {
+      ok: false,
+      status: 422,
+      code: 'duration_mismatch',
+      message: 'new_ends_at must equal new_starts_at plus the existing appointment duration.',
+    };
+  }
+
+  const newEndsAt = derivedEndsAt;
+  const newStartsAtIso = input.newStartsAt.toISOString();
+  const newEndsAtIso = newEndsAt.toISOString();
+
+  const fingerprint = fingerprintRescheduleRequest({
+    organizationId: input.organizationId,
+    customerId: input.customerId,
+    bookingCode: input.bookingCode,
+    newStartsAt: newStartsAtIso,
+    newEndsAt: newEndsAtIso,
+    expectedRevision: input.expectedRevision,
+    reason: input.reason,
+    availabilityFingerprint: input.availabilityFingerprint,
+  });
+
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+      await tx.execute(sql`SET LOCAL statement_timeout = '15s'`);
+
+      const claim = await claimIdempotencyKey(tx, {
+        organizationId: input.organizationId,
+        operation: RESCHEDULE_OPERATION,
+        idempotencyKey: input.idempotencyKey,
+        requestFingerprint: fingerprint,
+      });
+
+      if (claim.kind === 'conflict') {
+        return {
+          ok: false as const,
+          status: 409,
+          code: 'idempotency_conflict',
+          message: 'Idempotency-Key was reused with a different request payload.',
+        };
+      }
+
+      if (claim.kind === 'replay' && claim.record.response) {
+        const stored = claim.record.response as unknown as CanonicalRescheduleResult;
+        return {
+          ok: true as const,
+          status: 200,
+          data: {
+            ...stored,
+            replayed: true,
+            operation_id: input.idempotencyKey,
+          },
+        };
+      }
+
+      if (claim.kind === 'in_progress') {
+        return {
+          ok: false as const,
+          status: 409,
+          code: 'idempotency_in_progress',
+          message: 'A reschedule with this Idempotency-Key is already in progress.',
+        };
+      }
+
+      const recordId = claim.record.id;
+
+      const row = await findOwnedBookingByCode({
+        organizationId: input.organizationId,
+        customerId: input.customerId,
+        bookingCode: input.bookingCode,
+        client: tx as unknown as typeof db,
+      });
+
+      if (!row) {
+        const failure = {
+          ok: false as const,
+          status: 404,
+          code: 'not_found',
+          message: 'Booking not found.',
+        };
+        await failIdempotencyKey(tx, recordId, failure);
+        return failure;
+      }
+
+      if (row.bookingType !== 'service') {
+        const failure = {
+          ok: false as const,
+          status: 422,
+          code: 'not_reschedulable_status',
+          message: 'Only service appointments can be rescheduled via this endpoint.',
+        };
+        await failIdempotencyKey(tx, recordId, failure);
+        return failure;
+      }
+
+      await lockBookingRowForUpdate(tx, row.id);
+
+      const [locked] = await tx
+        .select({
+          id: bookingsSchema.id,
+          organizationId: bookingsSchema.organizationId,
+          customerId: bookingsSchema.customerId,
+          catalogItemId: bookingsSchema.catalogItemId,
+          bookingType: bookingsSchema.bookingType,
+          status: bookingsSchema.status,
+          startsAt: bookingsSchema.startsAt,
+          endsAt: bookingsSchema.endsAt,
+          totalAmount: bookingsSchema.totalAmount,
+          paidAmount: bookingsSchema.paidAmount,
+          balanceDue: bookingsSchema.balanceDue,
+          bookingCode: bookingsSchema.bookingCode,
+          meta: bookingsSchema.meta,
+          updatedAt: bookingsSchema.updatedAt,
+          staffId: bookingsSchema.staffId,
+          notes: bookingsSchema.notes,
+        })
+        .from(bookingsSchema)
+        .where(eq(bookingsSchema.id, row.id))
+        .limit(1);
+
+      if (!locked) {
+        const failure = {
+          ok: false as const,
+          status: 404,
+          code: 'not_found',
+          message: 'Booking not found.',
+        };
+        await failIdempotencyKey(tx, recordId, failure);
+        return failure;
+      }
+
+      const currentRevision = toProviderRevision(locked.updatedAt);
+      if (input.expectedRevision !== currentRevision) {
+        const failure = {
+          ok: false as const,
+          status: 409,
+          code: 'stale_revision',
+          message: 'Booking was modified since the last read; refresh and retry.',
+        };
+        await failIdempotencyKey(tx, recordId, failure);
+        return failure;
+      }
+
+      const statusLower = locked.status.toLowerCase();
+      if (!RESCHEDULABLE.has(statusLower)) {
+        const failure = {
+          ok: false as const,
+          status: 422,
+          code: 'not_reschedulable_status',
+          message: `Cannot reschedule a booking with status '${locked.status}'.`,
+        };
+        await failIdempotencyKey(tx, recordId, failure);
+        return failure;
+      }
+
+      if (!locked.staffId) {
+        const failure = {
+          ok: false as const,
+          status: 422,
+          code: 'replacement_unavailable',
+          message: 'Appointment has no assigned staff and cannot be rescheduled.',
+        };
+        await failIdempotencyKey(tx, recordId, failure);
+        return failure;
+      }
+
+      const lockedDuration = locked.endsAt.getTime() - locked.startsAt.getTime();
+      const authoritativeEnds = new Date(input.newStartsAt.getTime() + lockedDuration);
+      if (authoritativeEnds.getTime() !== newEndsAt.getTime()) {
+        const failure = {
+          ok: false as const,
+          status: 409,
+          code: 'concurrent_modification',
+          message: 'Appointment duration changed during reschedule; retry with a fresh revision.',
+        };
+        await failIdempotencyKey(tx, recordId, failure);
+        return failure;
+      }
+
+      const timezone = await getOrganizationTimezone(input.organizationId);
+      const previousOwned = toOwnedFromLocked(locked, row);
+      const previous: CanonicalAppointment = await toCanonicalAppointment(previousOwned);
+
+      await acquireServiceStaffSchedulingLock(tx, input.organizationId, locked.staffId);
+
+      const interval = await validateServiceStaffInterval(tx, {
+        organizationId: input.organizationId,
+        staffId: locked.staffId,
+        startsAt: input.newStartsAt,
+        endsAt: authoritativeEnds,
+        timezone,
+        excludeBookingId: locked.id,
+        enforceReschedulePolicy: true,
+      });
+
+      if (!interval.ok) {
+        const failure = {
+          ok: false as const,
+          status: interval.error.code === 'replacement_unavailable' ? 409 : 422,
+          code: interval.error.code,
+          message: interval.error.message,
+        };
+        await failIdempotencyKey(tx, recordId, failure);
+        return failure;
+      }
+
+      const now = new Date();
+      const noteUpdate = appendRescheduleNote(locked.notes, input.reason);
+
+      const updated = await tx
+        .update(bookingsSchema)
+        .set({
+          startsAt: input.newStartsAt,
+          endsAt: authoritativeEnds,
+          updatedAt: now,
+          ...(noteUpdate !== undefined ? { notes: noteUpdate } : {}),
+        })
+        .where(
+          and(
+            eq(bookingsSchema.id, locked.id),
+            eq(bookingsSchema.status, locked.status),
+            eq(bookingsSchema.catalogItemId, locked.catalogItemId),
+            eq(bookingsSchema.staffId, locked.staffId),
+          ),
+        )
+        .returning({
+          id: bookingsSchema.id,
+          updatedAt: bookingsSchema.updatedAt,
+          startsAt: bookingsSchema.startsAt,
+          endsAt: bookingsSchema.endsAt,
+          status: bookingsSchema.status,
+          bookingCode: bookingsSchema.bookingCode,
+          organizationId: bookingsSchema.organizationId,
+          customerId: bookingsSchema.customerId,
+          catalogItemId: bookingsSchema.catalogItemId,
+          bookingType: bookingsSchema.bookingType,
+          totalAmount: bookingsSchema.totalAmount,
+          paidAmount: bookingsSchema.paidAmount,
+          balanceDue: bookingsSchema.balanceDue,
+          meta: bookingsSchema.meta,
+          staffId: bookingsSchema.staffId,
+        });
+
+      if (!updated[0]) {
+        const failure = {
+          ok: false as const,
+          status: 409,
+          code: 'concurrent_modification',
+          message: 'Booking changed during reschedule; retry with a fresh revision.',
+        };
+        await failIdempotencyKey(tx, recordId, failure);
+        return failure;
+      }
+
+      const after = updated[0];
+      const appointment = await toCanonicalAppointment(
+        toOwnedFromLocked(after, row),
+      );
+
+      const result: CanonicalRescheduleResult = {
+        operation_id: input.idempotencyKey,
+        replayed: false,
+        previous,
+        appointment,
+        provider_revision: toProviderRevision(after.updatedAt),
+        side_effects: {
+          refund_executed: false,
+          notification_dispatched: false,
+          audit_recorded: false,
+        },
+      };
+
+      await completeIdempotencyKey(tx, recordId, result as unknown as Record<string, unknown>);
+
+      return {
+        ok: true as const,
+        status: 200,
+        data: result,
+      };
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Reschedule failed';
+    if (
+      message.includes('lock timeout')
+      || message.includes('could not obtain lock')
+      || message.includes('canceling statement due to lock timeout')
+    ) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'lock_timeout',
+        message: 'Could not reschedule booking: another operation is in progress. Retry shortly.',
+      };
+    }
+    throw error;
+  }
+}
+
+export { fingerprintRescheduleRequest };

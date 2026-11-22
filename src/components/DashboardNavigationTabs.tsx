@@ -51,7 +51,7 @@ export function DashboardNavigationTabs() {
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {section && section.length > 0 ? (section[0]?.toUpperCase() ?? '') + section.slice(1) : section}
+                {section === 'payments' ? 'Financials' : section && section.length > 0 ? (section[0]?.toUpperCase() ?? '') + section.slice(1) : section}
               </Link>
             );
           })}

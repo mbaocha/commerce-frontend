@@ -13,6 +13,8 @@ export type BookingConfirmationResult = {
     duration_minutes: number;
     staff_name?: string;
     customer_name: string;
+    booked_for?: { name: string } | null;
+    service_recipient_name?: string;
     total_amount: string;
     paid_amount: string;
     balance_due: string;
@@ -61,13 +63,12 @@ export async function getBookingConfirmation(
     return null;
   }
 
-  const totalAmount = parseFloat(booking.totalAmount ?? '0');
-  const paidAmount = parseFloat(booking.paidAmount ?? '0');
-  const balanceDue = totalAmount - paidAmount;
-  
-  // Extract currency from itemConfig or default to USD
-  const itemConfig = booking.itemConfig ?? {};
-  const currency = (itemConfig.currency as string) ?? 'USD';
+  const totalAmount = booking.total;
+  const paidAmount = booking.paid;
+  const balanceDue = booking.balance_due;
+  const currency = booking.currency ?? 'USD';
+  const startsAt = new Date(booking.start);
+  const endsAt = new Date(booking.end);
 
   let paymentStatus: 'paid-in-full' | 'partial-payment' | 'no-payment';
   if (balanceDue <= 0) {
@@ -79,31 +80,35 @@ export async function getBookingConfirmation(
   }
 
   const durationMinutes = Math.round(
-    (booking.endsAt.getTime() - booking.startsAt.getTime()) / (1000 * 60),
+    (endsAt.getTime() - startsAt.getTime()) / (1000 * 60),
   );
 
-  const dateStr = formatDate(booking.startsAt);
-  const timeStr = formatTime(booking.startsAt);
+  const dateStr = formatDate(startsAt);
+  const timeStr = formatTime(startsAt);
   const durationStr = formatDuration(durationMinutes);
 
-  // Build formatted message
-  let message = `✅ Booking Confirmed\n\n`;
-  message += `Booking Code: ${booking.bookingCode ?? 'N/A'}\n\n`;
+  const isService = booking.booking_type === 'service';
+  const recipientName = isService
+    ? (booking.service_recipient_name ?? booking.customer)
+    : booking.customer;
 
-  if (booking.bookingType === 'service') {
-    message += `Service: ${booking.itemName ?? 'N/A'}\n`;
-    if (booking.staffName) {
-      message += `Staff: ${booking.staffName}\n`;
+  let message = `✅ Booking Confirmed\n\n`;
+  message += `Booking Code: ${booking.booking_code ?? 'N/A'}\n\n`;
+
+  if (isService) {
+    message += `Service: ${booking.item_name ?? 'N/A'}\n`;
+    if (booking.staff_name) {
+      message += `Staff: ${booking.staff_name}\n`;
     }
   } else {
-    message += `Room: ${booking.itemName ?? 'N/A'}\n`;
+    message += `Room: ${booking.item_name ?? 'N/A'}\n`;
   }
 
   message += `Date: ${dateStr}\n`;
   message += `Time: ${timeStr}\n`;
   message += `Duration: ${durationStr}\n\n`;
 
-  message += `Customer: ${booking.customerName ?? 'N/A'}\n\n`;
+  message += `${isService ? 'Service for' : 'Customer'}: ${recipientName ?? 'N/A'}\n\n`;
 
   message += `Payment Summary:\n`;
   message += `Total: ${currency} ${totalAmount.toFixed(2)}\n`;
@@ -113,23 +118,28 @@ export async function getBookingConfirmation(
   }
   message += `Status: ${paymentStatus === 'paid-in-full' ? 'Paid in Full' : paymentStatus === 'partial-payment' ? 'Partial Payment' : 'Payment Pending'}\n`;
 
-  if (booking.notes) {
-    message += `\nNotes: ${booking.notes}`;
-  }
-
   return {
-    booking_code: booking.bookingCode ?? '',
+    booking_code: booking.booking_code ?? '',
     formatted_message: message,
     details: {
-      booking_type: booking.bookingType as 'service' | 'room',
-      service_name: booking.bookingType === 'service' ? booking.itemName ?? undefined : undefined,
-      room_name: booking.bookingType === 'room' ? booking.itemName ?? undefined : undefined,
-      room_type_name: booking.bookingType === 'room' ? booking.itemName ?? undefined : undefined,
+      booking_type: booking.booking_type as 'service' | 'room',
+      service_name: isService ? booking.item_name ?? undefined : undefined,
+      room_name: booking.booking_type === 'room' ? booking.item_name ?? undefined : undefined,
+      room_type_name: booking.booking_type === 'room' ? booking.item_name ?? undefined : undefined,
       date: dateStr,
       time: timeStr,
       duration_minutes: durationMinutes,
-      staff_name: booking.staffName ?? undefined,
-      customer_name: booking.customerName ?? 'N/A',
+      staff_name: booking.staff_name ?? undefined,
+      customer_name: booking.customer,
+      ...(isService
+        ? {
+            // Person-compat only: name-only public projection. Never dump subject JSON.
+            booked_for: booking.booked_for
+              ? { name: booking.booked_for.name }
+              : null,
+            service_recipient_name: recipientName,
+          }
+        : {}),
       total_amount: totalAmount.toFixed(2),
       paid_amount: paidAmount.toFixed(2),
       balance_due: balanceDue.toFixed(2),
@@ -139,4 +149,3 @@ export async function getBookingConfirmation(
     },
   };
 }
-

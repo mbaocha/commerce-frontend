@@ -3,7 +3,8 @@
 import { and, eq, inArray } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { catalogItemsSchema } from '@/models/Schema';
+import { catalogItemsSchema, knowledgeChunksSchema } from '@/models/Schema';
+import { embedBatch } from '@/utils/embeddings';
 import { getOrganization } from '@/utils/organization';
 
 export async function saveRoomTypes(rooms: any[]) {
@@ -133,6 +134,11 @@ export async function saveRoomTypes(rooms: any[]) {
         .where(inArray(catalogItemsSchema.id, idsToDelete));
     }
 
+    // Re-index room descriptions into knowledge_chunks (non-blocking)
+    indexRoomChunks(organization.id).catch(err =>
+      console.error('[saveRoomTypes] Embedding failed (non-blocking):', err),
+    );
+
     return {
       success: true,
       message: 'Room types saved successfully',
@@ -143,6 +149,61 @@ export async function saveRoomTypes(rooms: any[]) {
       success: false,
       error: 'Failed to save room types',
     };
+  }
+}
+
+async function indexRoomChunks(orgId: number) {
+  const activeRooms = await db
+    .select()
+    .from(catalogItemsSchema)
+    .where(
+      and(
+        eq(catalogItemsSchema.organizationId, orgId),
+        eq(catalogItemsSchema.isActive, true),
+        eq(catalogItemsSchema.type, 'reservation'),
+        eq(catalogItemsSchema.canonicalKey, 'room'),
+      ),
+    );
+
+  const withDescription = activeRooms.filter((r) => {
+    const description = ((r.config ?? {}) as Record<string, any>).description;
+    return typeof description === 'string' && description.trim().length > 0;
+  });
+
+  // Clear existing room chunks for this org
+  await db
+    .delete(knowledgeChunksSchema)
+    .where(
+      and(
+        eq(knowledgeChunksSchema.orgId, orgId),
+        eq(knowledgeChunksSchema.sourceType, 'room'),
+      ),
+    );
+
+  if (withDescription.length === 0) return;
+
+  const rows = withDescription.map((room) => {
+    const cfg = (room.config ?? {}) as Record<string, any>;
+    const description = (cfg.description as string).trim();
+    const parts: string[] = [`Room: ${room.name}`];
+    if (cfg.category) parts.push(`Category: ${cfg.category}`);
+    if (cfg.maxGuests) parts.push(`Max guests: ${cfg.maxGuests}`);
+    if (cfg.pricePerNight && cfg.currency) parts.push(`Price: ${cfg.currency} ${cfg.pricePerNight}/night`);
+    return { room, description, embedText: `[${parts.join(' | ')}]\n${description}` };
+  });
+
+  try {
+    const embeddings = await embedBatch(rows.map(r => r.embedText));
+    const valid = rows.map((r, i) => ({
+      orgId,
+      sourceType: 'room' as const,
+      sourceId: r.room.id,
+      content: r.description,
+      embedding: embeddings[i]!,
+    }));
+    if (valid.length > 0) await db.insert(knowledgeChunksSchema).values(valid);
+  } catch (err) {
+    console.error('[indexRoomChunks] Batch embedding failed:', err);
   }
 }
 

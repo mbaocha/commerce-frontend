@@ -1,6 +1,11 @@
 'use server';
 
 import {
+  resolveServiceBookingHoldMinutes,
+  validateServiceBookingHoldMinutesForAdmin,
+} from '@/libs/validation/servicePaymentSettings';
+import {
+  buildDefaultAvailabilityConfig,
   getAvailabilitySettings,
   saveAvailabilitySettings,
 } from '@/services/availabilitySettings';
@@ -142,6 +147,9 @@ export async function saveAvailabilitySettingsAction(config: {
       notes?: string;
     }>;
   };
+  servicePaymentSettings?: {
+    serviceBookingHoldMinutes: number;
+  };
 }) {
   try {
     const organization = await getOrganization();
@@ -152,8 +160,28 @@ export async function saveAvailabilitySettingsAction(config: {
       };
     }
 
-    // Transform to availability settings format
+    // Merge with existing config so unrelated sections are preserved
+    const existing = await getAvailabilitySettings(organization.id);
+    const existingConfig = existing?.config ?? buildDefaultAvailabilityConfig();
+
+    let servicePaymentSettings = existingConfig.service_payment_settings;
+    if (config.servicePaymentSettings !== undefined) {
+      const validated = validateServiceBookingHoldMinutesForAdmin(
+        config.servicePaymentSettings.serviceBookingHoldMinutes,
+      );
+      if (!validated.ok) {
+        return {
+          success: false,
+          error: validated.error,
+        };
+      }
+      servicePaymentSettings = {
+        serviceBookingHoldMinutes: validated.value,
+      };
+    }
+
     const availabilityConfig: AvailabilityConfig = {
+      ...existingConfig,
       business_hours: transformBusinessHours(config.businessHours),
       booking_rules: transformBookingRules(config.bookingRules),
       cancellation_rules: transformCancellationRules(config.cancellationRules),
@@ -161,6 +189,7 @@ export async function saveAvailabilitySettingsAction(config: {
         reschedulingPolicy: config.cancellationRules.reschedulingPolicy,
         reschedulingTimeLimit: config.cancellationRules.reschedulingTimeLimit,
       }),
+      service_payment_settings: servicePaymentSettings,
     };
 
     // Add hotel settings if provided
@@ -268,6 +297,9 @@ export async function loadAvailabilitySettingsAction() {
           latestBookingUnit,
         },
         cancellationRules,
+        servicePaymentSettings: {
+          serviceBookingHoldMinutes: resolveServiceBookingHoldMinutes(config),
+        },
       },
     };
   } catch (error) {

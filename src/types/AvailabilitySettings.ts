@@ -41,6 +41,10 @@ export type GuestRequirements = {
   collectAddressForPrimary: boolean;
 };
 
+export type ServicePaymentSettings = {
+  serviceBookingHoldMinutes: number;
+};
+
 export type HotelSettings = {
   checkInTime: string; // HH:mm format
   checkOutTime: string; // HH:mm format
@@ -63,6 +67,9 @@ export type AvailabilityConfig = {
   booking_rules: BookingRules;
   cancellation_rules: CancellationRules;
   rescheduling_policy: ReschedulingPolicy;
+
+  // Service payment settings (optional — applies to payment-required service bookings)
+  service_payment_settings?: ServicePaymentSettings;
 
   // Hotel-specific fields (optional, only for hotels)
   hotel_settings?: HotelSettings;

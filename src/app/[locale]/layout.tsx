@@ -1,5 +1,3 @@
-import '@/styles/global.css';
-
 import type { Metadata } from 'next';
 import { NextIntlClientProvider } from 'next-intl';
 import { getMessages, unstable_setRequestLocale } from 'next-intl/server';
@@ -37,7 +35,7 @@ export function generateStaticParams() {
   return AllLocales.map(locale => ({ locale }));
 }
 
-export default async function RootLayout(props: {
+export default async function LocaleLayout(props: {
   children: React.ReactNode;
   params: Promise<{ locale: string }>;
 }) {
@@ -47,22 +45,14 @@ export default async function RootLayout(props: {
 
   const messages = await getMessages({ locale });
 
-  // The `suppressHydrationWarning` in <html> is used to prevent hydration errors caused by `next-themes`.
-  // Solution provided by the package itself: https://github.com/pacocoursey/next-themes?tab=readme-ov-file#with-app
-
-  // The `suppressHydrationWarning` attribute in <body> is used to prevent hydration errors caused by Sentry Overlay,
-  // which dynamically adds a `style` attribute to the body tag.
+  // Root layout already provides <html>/<body>. Nesting another document
+  // tree here causes "html cannot be a child of body" hydration errors.
   return (
-    <html lang={locale} suppressHydrationWarning>
-      <body className="bg-background text-foreground antialiased" suppressHydrationWarning>
-        <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
-          <NextIntlClientProvider locale={locale} messages={messages}>
-            {props.children}
-
-            <DemoBadge />
-          </NextIntlClientProvider>
-        </ThemeProvider>
-      </body>
-    </html>
+    <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+      <NextIntlClientProvider locale={locale} messages={messages}>
+        {props.children}
+        <DemoBadge />
+      </NextIntlClientProvider>
+    </ThemeProvider>
   );
 }

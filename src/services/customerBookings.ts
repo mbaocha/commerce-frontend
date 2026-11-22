@@ -10,6 +10,9 @@ import {
   staffSchema,
 } from '@/models/Schema';
 import { getCustomerByContact } from './customers';
+import { resolveServiceRecipient } from './serviceRecipient';
+import type { PublicBookedForProjection } from '@/types/bookedFor';
+import { projectPublicBookedFor, parseStoredBookedFor } from '@/libs/validation/bookedFor';
 
 export type CustomerBookingResult = {
   id: number;
@@ -32,6 +35,8 @@ export type CustomerBookingResult = {
     phone: string | null;
     email: string | null;
   };
+  booked_for?: PublicBookedForProjection | null;
+  service_recipient_name?: string;
 };
 
 export async function getCustomerBookings(
@@ -101,6 +106,8 @@ export async function getCustomerBookings(
       totalAmount: bookingsSchema.totalAmount,
       paidAmount: bookingsSchema.paidAmount,
       balanceDue: bookingsSchema.balanceDue,
+      meta: bookingsSchema.meta,
+      bookedFor: bookingsSchema.bookingSubject,
       customerId: customersSchema.id,
       customerName: customersSchema.name,
       customerPhone: customersSchema.phone,
@@ -146,6 +153,15 @@ export async function getCustomerBookings(
     const payment = paymentsByBookingId.get(booking.id);
     const totalPaid = payment?.totalPaid ?? booking.paidAmount ?? '0';
     const currency = payment?.currency ?? null;
+    const isService = booking.bookingType === 'service';
+    const serviceRecipient = isService
+      ? resolveServiceRecipient({
+          bookingType: booking.bookingType,
+          bookedFor: booking.bookedFor,
+          meta: (booking.meta ?? {}) as Record<string, unknown>,
+          contactName: booking.customerName,
+        })
+      : null;
 
     return {
       id: booking.id,
@@ -154,7 +170,7 @@ export async function getCustomerBookings(
       status: booking.status,
       starts_at: booking.startsAt,
       ends_at: booking.endsAt,
-      service_name: booking.itemType === 'service' ? booking.itemName : null,
+      service_name: isService ? booking.itemName : null,
       room_name: booking.itemType === 'reservation' ? booking.itemName : null,
       room_type_name: booking.itemType === 'reservation' ? booking.itemName : null,
       staff_name: booking.staffName,
@@ -168,6 +184,12 @@ export async function getCustomerBookings(
         phone: booking.customerPhone,
         email: booking.customerEmail,
       },
+      ...(isService
+        ? {
+            booked_for: projectPublicBookedFor(parseStoredBookedFor(booking.bookedFor)),
+            service_recipient_name: serviceRecipient?.name ?? booking.customerName,
+          }
+        : {}),
     };
   });
 

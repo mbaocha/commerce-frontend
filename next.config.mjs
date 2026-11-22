@@ -32,7 +32,7 @@ export default withSentryConfig(
       reactStrictMode: process.env.NODE_ENV === 'production',
       // Fix workspace root detection warning by explicitly setting the root
       outputFileTracingRoot: projectRoot,
-      serverExternalPackages: ['@electric-sql/pglite', '@xenova/transformers'],
+      serverExternalPackages: ['@electric-sql/pglite', '@xenova/transformers', 'mammoth'],
       experimental: {
         // Optimize compilation
         optimizePackageImports: ['lucide-react', '@radix-ui/react-icons'],

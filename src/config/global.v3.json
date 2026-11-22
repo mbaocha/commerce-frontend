@@ -657,6 +657,62 @@
           ]
         }
       }
+    },
+    "car_service": {
+      "display_name": "Car Service",
+      "business_type": "services",
+      "families": {
+        "oil_change": {
+          "token": "servicefamilytoken",
+          "display_name": "Oil Change",
+          "description": "Engine oil and filter replacement",
+          "synonym": [
+            "oil change",
+            "oil service",
+            "lube"
+          ]
+        },
+        "full_service": {
+          "token": "servicefamilytoken",
+          "display_name": "Full Service",
+          "description": "Scheduled multi-point vehicle service",
+          "synonym": [
+            "full service",
+            "major service",
+            "annual service"
+          ]
+        },
+        "brake_service": {
+          "token": "servicefamilytoken",
+          "display_name": "Brake Service",
+          "description": "Brake inspection, pads, and related work",
+          "synonym": [
+            "brakes",
+            "brake inspection",
+            "brake pads"
+          ]
+        },
+        "tyre_service": {
+          "token": "servicefamilytoken",
+          "display_name": "Tyre Service",
+          "description": "Tyre fitting, rotation, and repair",
+          "synonym": [
+            "tyres",
+            "tires",
+            "puncture repair"
+          ]
+        },
+        "diagnostics": {
+          "token": "servicefamilytoken",
+          "display_name": "Diagnostics",
+          "description": "Vehicle fault finding and ECU diagnostics",
+          "synonym": [
+            "diagnostics",
+            "fault codes",
+            "engine light"
+          ]
+        }
+      }
     }
   }
 }

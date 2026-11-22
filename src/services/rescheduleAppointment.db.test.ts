@@ -1,0 +1,774 @@
+import { randomUUID } from 'node:crypto';
+
+import { and, eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { db } from '@/libs/DB';
+import {
+  availabilitySettingsSchema,
+  bookingsSchema,
+  cancellationsSchema,
+  catalogItemsSchema,
+  customersSchema,
+  organizationsSchema,
+  staffSchema,
+  staffServicesSchema,
+} from '@/models/Schema';
+import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
+import { createBooking } from '@/services/bookings';
+import { searchBookings } from '@/services/bookingSearch';
+import { rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
+import { RESCHEDULE_CORE_SAFE } from '@/services/rescheduleBooking.phase-c.md';
+
+const dbConfigured = Boolean(process.env.DB_HOST || process.env.DATABASE_URL);
+
+type Fixture = {
+  organizationId: number;
+  customerId: number;
+  customerId2: number;
+  staffId: number;
+  serviceId: number;
+};
+
+async function seedFixture(): Promise<Fixture> {
+  const suffix = randomUUID().slice(0, 8);
+  const [org] = await db
+    .insert(organizationsSchema)
+    .values({
+      userId: `user_resched_${suffix}`,
+      businessName: `Reschedule Test ${suffix}`,
+      country: 'GB',
+      bookingCodePrefix: `R${suffix.slice(0, 3).toUpperCase()}`,
+      nextBookingNumber: 1,
+      businessCategoryId: 'salon',
+    })
+    .returning();
+
+  const [customer] = await db
+    .insert(customersSchema)
+    .values({
+      organizationId: org!.id,
+      name: 'Reschedule Customer',
+      email: `resched-${suffix}@example.test`,
+      phone: `+1555${String(Date.now()).slice(-7)}`,
+    })
+    .returning();
+
+  const [customer2] = await db
+    .insert(customersSchema)
+    .values({
+      organizationId: org!.id,
+      name: 'Other Customer',
+      email: `other-${suffix}@example.test`,
+      phone: `+1666${String(Date.now()).slice(-7)}`,
+    })
+    .returning();
+
+  const [staff] = await db
+    .insert(staffSchema)
+    .values({
+      organizationId: org!.id,
+      name: 'Staff One',
+      role: 'stylist',
+      workStartTime: '00:00',
+      workEndTime: '23:59',
+      isAvailable: true,
+    })
+    .returning();
+
+  const [service] = await db
+    .insert(catalogItemsSchema)
+    .values({
+      organizationId: org!.id,
+      type: 'service',
+      name: `Cut ${suffix}`,
+      config: {
+        durationMinutes: 60,
+        price: 40,
+        currency: 'GBP',
+      },
+      isActive: true,
+    })
+    .returning();
+
+  await db.insert(staffServicesSchema).values({
+    staffId: staff!.id,
+    serviceId: service!.id,
+  });
+
+  await db.insert(availabilitySettingsSchema).values({
+    id: randomUUID(),
+    organizationId: org!.id,
+    config: {
+      business_hours: [0, 1, 2, 3, 4, 5, 6].map(dayOfWeek => ({
+        dayOfWeek,
+        isOpen: true,
+        startTime: '00:00',
+        endTime: '23:59',
+      })),
+      booking_rules: {
+        earliestBookingHours: 0,
+        latestBookingHours: 24 * 365,
+      },
+      cancellation_rules: {
+        refundType: 'none',
+        cancelBeforeHours: 0,
+        refundPercent: 0,
+      },
+      rescheduling_policy: {
+        type: 'always',
+      },
+    },
+  });
+
+  return {
+    organizationId: org!.id,
+    customerId: customer!.id,
+    customerId2: customer2!.id,
+    staffId: staff!.id,
+    serviceId: service!.id,
+  };
+}
+
+async function cleanupOrg(organizationId: number) {
+  await db.delete(organizationsSchema).where(eq(organizationsSchema.id, organizationId));
+}
+
+async function insertAppointment(params: {
+  organizationId: number;
+  customerId: number;
+  serviceId: number;
+  staffId: number;
+  startsAt: Date;
+  endsAt: Date;
+  bookingCode: string;
+  status?: string;
+}) {
+  const [row] = await db
+    .insert(bookingsSchema)
+    .values({
+      organizationId: params.organizationId,
+      customerId: params.customerId,
+      catalogItemId: params.serviceId,
+      bookingType: 'service',
+      status: params.status ?? 'pending',
+      startsAt: params.startsAt,
+      endsAt: params.endsAt,
+      totalAmount: '40.00',
+      paidAmount: '0.00',
+      balanceDue: '40.00',
+      staffId: params.staffId,
+      bookingCode: params.bookingCode,
+      meta: { booking_code: params.bookingCode },
+    })
+    .returning();
+  return row!;
+}
+
+function futureSlot(hoursFromNow: number, durationMinutes = 60) {
+  const startsAt = new Date(Date.now() + hoursFromNow * 60 * 60 * 1000);
+  // Align to minute boundary for cleaner assertions
+  startsAt.setUTCSeconds(0, 0);
+  const endsAt = new Date(startsAt.getTime() + durationMinutes * 60 * 1000);
+  return { startsAt, endsAt };
+}
+
+describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
+  let fixture: Fixture;
+
+  beforeAll(async () => {
+    fixture = await seedFixture();
+  }, 60_000);
+
+  afterAll(async () => {
+    if (fixture?.organizationId) {
+      await cleanupOrg(fixture.organizationId);
+    }
+  });
+
+  it('successfully reschedules date/time only and preserves identity fields', async () => {
+    const original = futureSlot(48);
+    const booking = await insertAppointment({
+      ...fixture,
+      ...original,
+      bookingCode: `RS-${randomUUID().slice(0, 6)}`,
+    });
+
+    const target = futureSlot(72);
+    const result = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: target.startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: `ok-${randomUUID()}`,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.data.appointment.appointment_id).toBe(booking.id);
+    expect(result.data.appointment.booking_code).toBe(booking.bookingCode);
+    expect(result.data.appointment.item.id).toBe(fixture.serviceId);
+    expect(result.data.appointment.starts_at).toBe(target.startsAt.toISOString());
+    expect(result.data.appointment.ends_at).toBe(target.endsAt.toISOString());
+    expect(result.data.previous.starts_at).toBe(original.startsAt.toISOString());
+    expect(result.data.side_effects.refund_executed).toBe(false);
+    expect(result.data.replayed).toBe(false);
+
+    const [row] = await db
+      .select()
+      .from(bookingsSchema)
+      .where(eq(bookingsSchema.id, booking.id))
+      .limit(1);
+    expect(row!.staffId).toBe(fixture.staffId);
+    expect(row!.catalogItemId).toBe(fixture.serviceId);
+    expect(row!.endsAt.getTime() - row!.startsAt.getTime()).toBe(60 * 60 * 1000);
+
+    const fetched = await getCanonicalAppointment({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+    });
+    expect(fetched?.starts_at).toBe(target.startsAt.toISOString());
+
+    const search = await searchBookings({
+      organization_id: fixture.organizationId,
+      customer_id: fixture.customerId,
+      status_in: 'pending,confirmed,upcoming',
+      sort_by: 'starts_at',
+      sort_order: 'asc',
+      limit: 50,
+      offset: 0,
+    });
+    const found = search.appointments.find(a => a.appointment_id === booking.id);
+    expect(found?.starts_at).toBe(target.startsAt.toISOString());
+
+    const cancellationCount = await db
+      .select({ id: cancellationsSchema.id })
+      .from(cancellationsSchema)
+      .where(
+        and(
+          eq(cancellationsSchema.organizationId, fixture.organizationId),
+          eq(cancellationsSchema.bookingId, booking.id),
+        ),
+      );
+    expect(cancellationCount).toHaveLength(0);
+
+    const bookingCount = await db.execute(sql`
+      SELECT COUNT(*)::int AS c FROM bookings
+      WHERE organization_id = ${fixture.organizationId}
+        AND booking_code = ${booking.bookingCode}
+    `);
+    expect(Number((bookingCount.rows?.[0] as { c: number })?.c ?? 0)).toBe(1);
+  });
+
+  it('rejects foreign customer without mutating', async () => {
+    const slot = futureSlot(50);
+    const booking = await insertAppointment({
+      ...fixture,
+      ...slot,
+      bookingCode: `FX-${randomUUID().slice(0, 6)}`,
+    });
+
+    const target = futureSlot(80);
+    const result = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId2,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: target.startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: `fx-${randomUUID()}`,
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(result.code).toBe('not_found');
+
+    const [row] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
+    expect(row!.startsAt.toISOString()).toBe(slot.startsAt.toISOString());
+  });
+
+  it('rejects stale revision', async () => {
+    const slot = futureSlot(52);
+    const booking = await insertAppointment({
+      ...fixture,
+      ...slot,
+      bookingCode: `ST-${randomUUID().slice(0, 6)}`,
+    });
+
+    const result = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: futureSlot(90).startsAt,
+      expectedRevision: '2000-01-01T00:00:00.000Z',
+      idempotencyKey: `stale-${randomUUID()}`,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('stale_revision');
+    }
+  });
+
+  it('rejects cancelled appointments', async () => {
+    const slot = futureSlot(54);
+    const booking = await insertAppointment({
+      ...fixture,
+      ...slot,
+      bookingCode: `CN-${randomUUID().slice(0, 6)}`,
+      status: 'cancelled',
+    });
+
+    const result = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: futureSlot(92).startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: `cn-${randomUUID()}`,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('not_reschedulable_status');
+    }
+  });
+
+  it('rejects completed appointments', async () => {
+    const slot = futureSlot(55);
+    const booking = await insertAppointment({
+      ...fixture,
+      ...slot,
+      bookingCode: `CP-${randomUUID().slice(0, 6)}`,
+      status: 'completed',
+    });
+
+    const result = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: futureSlot(93).startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: `cp-${randomUUID()}`,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('not_reschedulable_status');
+    }
+  });
+
+  it('allows self-overlap (move within own window) and blocks other booking overlap', async () => {
+    const a = futureSlot(100);
+    const bookingA = await insertAppointment({
+      ...fixture,
+      ...a,
+      bookingCode: `A-${randomUUID().slice(0, 6)}`,
+    });
+
+    // Move 15 minutes later — overlaps original window; must succeed via self-exclusion
+    const selfMoveStart = new Date(a.startsAt.getTime() + 15 * 60 * 1000);
+    const selfResult = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: bookingA.bookingCode!,
+      newStartsAt: selfMoveStart,
+      expectedRevision: toProviderRevision(bookingA.updatedAt),
+      idempotencyKey: `self-${randomUUID()}`,
+    });
+    expect(selfResult.ok).toBe(true);
+
+    const bStart = new Date(selfMoveStart.getTime() + 3 * 60 * 60 * 1000);
+    const bookingB = await insertAppointment({
+      ...fixture,
+      customerId: fixture.customerId2,
+      startsAt: bStart,
+      endsAt: new Date(bStart.getTime() + 60 * 60 * 1000),
+      bookingCode: `B-${randomUUID().slice(0, 6)}`,
+    });
+
+    const [freshA] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, bookingA.id));
+    const overlapResult = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: bookingA.bookingCode!,
+      newStartsAt: bookingB.startsAt,
+      expectedRevision: toProviderRevision(freshA!.updatedAt),
+      idempotencyKey: `ov-${randomUUID()}`,
+    });
+    expect(overlapResult.ok).toBe(false);
+    if (!overlapResult.ok) {
+      expect(overlapResult.code).toBe('replacement_unavailable');
+    }
+  });
+
+  it('replays identical idempotent success and conflicts on fingerprint change', async () => {
+    const slot = futureSlot(110);
+    const booking = await insertAppointment({
+      ...fixture,
+      ...slot,
+      bookingCode: `ID-${randomUUID().slice(0, 6)}`,
+    });
+    const target = futureSlot(130);
+    const key = `idem-${randomUUID()}`;
+
+    const first = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: target.startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: key,
+      reason: 'first',
+    });
+    expect(first.ok).toBe(true);
+
+    const replay = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: target.startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: key,
+      reason: 'first',
+    });
+    expect(replay.ok).toBe(true);
+    if (replay.ok) {
+      expect(replay.data.replayed).toBe(true);
+      expect(replay.data.appointment.starts_at).toBe(target.startsAt.toISOString());
+    }
+
+    const conflict = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: futureSlot(140).startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: key,
+      reason: 'different',
+    });
+    expect(conflict.ok).toBe(false);
+    if (!conflict.ok) {
+      expect(conflict.code).toBe('idempotency_conflict');
+    }
+  });
+
+  it('timeout-after-commit style retry returns stored success (replay)', async () => {
+    const slot = futureSlot(150);
+    const booking = await insertAppointment({
+      ...fixture,
+      ...slot,
+      bookingCode: `TO-${randomUUID().slice(0, 6)}`,
+    });
+    const target = futureSlot(160);
+    const key = `timeout-${randomUUID()}`;
+
+    const committed = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: target.startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: key,
+    });
+    expect(committed.ok).toBe(true);
+
+    // Simulate client timeout: retry with same key/payload after commit
+    const retried = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: target.startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: key,
+    });
+    expect(retried.ok).toBe(true);
+    if (retried.ok) {
+      expect(retried.data.replayed).toBe(true);
+    }
+  });
+
+  it('rejects insufficient notice when policy is allowed_until', async () => {
+    await db
+      .update(availabilitySettingsSchema)
+      .set({
+        config: {
+          business_hours: [0, 1, 2, 3, 4, 5, 6].map(dayOfWeek => ({
+            dayOfWeek,
+            isOpen: true,
+            startTime: '00:00',
+            endTime: '23:59',
+          })),
+          booking_rules: { earliestBookingHours: 0, latestBookingHours: 24 * 365 },
+          cancellation_rules: { refundType: 'none', cancelBeforeHours: 0, refundPercent: 0 },
+          rescheduling_policy: { type: 'allowed_until', rescheduleBeforeHours: 48 },
+        },
+      })
+      .where(eq(availabilitySettingsSchema.organizationId, fixture.organizationId));
+
+    const slot = futureSlot(200);
+    const booking = await insertAppointment({
+      ...fixture,
+      ...slot,
+      bookingCode: `MN-${randomUUID().slice(0, 6)}`,
+    });
+
+    const tooSoon = futureSlot(2);
+    const result = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: tooSoon.startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: `mn-${randomUUID()}`,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('min_reschedule_notice');
+    }
+
+    // restore permissive policy for remaining tests
+    await db
+      .update(availabilitySettingsSchema)
+      .set({
+        config: {
+          business_hours: [0, 1, 2, 3, 4, 5, 6].map(dayOfWeek => ({
+            dayOfWeek,
+            isOpen: true,
+            startTime: '00:00',
+            endTime: '23:59',
+          })),
+          booking_rules: { earliestBookingHours: 0, latestBookingHours: 24 * 365 },
+          cancellation_rules: { refundType: 'none', cancelBeforeHours: 0, refundPercent: 0 },
+          rescheduling_policy: { type: 'always' },
+        },
+      })
+      .where(eq(availabilitySettingsSchema.organizationId, fixture.organizationId));
+  });
+
+  it('rejects business-hours violation', async () => {
+    await db
+      .update(availabilitySettingsSchema)
+      .set({
+        config: {
+          business_hours: [0, 1, 2, 3, 4, 5, 6].map(dayOfWeek => ({
+            dayOfWeek,
+            isOpen: true,
+            startTime: '09:00',
+            endTime: '10:00',
+          })),
+          booking_rules: { earliestBookingHours: 0, latestBookingHours: 24 * 365 },
+          cancellation_rules: { refundType: 'none', cancelBeforeHours: 0, refundPercent: 0 },
+          rescheduling_policy: { type: 'always' },
+        },
+      })
+      .where(eq(availabilitySettingsSchema.organizationId, fixture.organizationId));
+
+    // Place booking inside open hours in UTC morning — then try move far outside
+    const start = new Date();
+    start.setUTCDate(start.getUTCDate() + 10);
+    start.setUTCHours(9, 0, 0, 0);
+    const booking = await insertAppointment({
+      ...fixture,
+      startsAt: start,
+      endsAt: new Date(start.getTime() + 60 * 60 * 1000),
+      bookingCode: `BH-${randomUUID().slice(0, 6)}`,
+    });
+
+    const bad = new Date(start);
+    bad.setUTCHours(15, 0, 0, 0);
+    const result = await rescheduleAppointmentByCode({
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: bad,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: `bh-${randomUUID()}`,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('replacement_unavailable');
+    }
+
+    await db
+      .update(availabilitySettingsSchema)
+      .set({
+        config: {
+          business_hours: [0, 1, 2, 3, 4, 5, 6].map(dayOfWeek => ({
+            dayOfWeek,
+            isOpen: true,
+            startTime: '00:00',
+            endTime: '23:59',
+          })),
+          booking_rules: { earliestBookingHours: 0, latestBookingHours: 24 * 365 },
+          cancellation_rules: { refundType: 'none', cancelBeforeHours: 0, refundPercent: 0 },
+          rescheduling_policy: { type: 'always' },
+        },
+      })
+      .where(eq(availabilitySettingsSchema.organizationId, fixture.organizationId));
+  });
+
+  it('two concurrent reschedules into the same empty window: exactly one wins', async () => {
+    const a = futureSlot(180);
+    const b = futureSlot(185);
+    const bookingA = await insertAppointment({
+      ...fixture,
+      ...a,
+      bookingCode: `C1-${randomUUID().slice(0, 6)}`,
+    });
+    const bookingB = await insertAppointment({
+      ...fixture,
+      customerId: fixture.customerId2,
+      ...b,
+      bookingCode: `C2-${randomUUID().slice(0, 6)}`,
+    });
+
+    const empty = futureSlot(190);
+
+    const [r1, r2] = await Promise.all([
+      rescheduleAppointmentByCode({
+        organizationId: fixture.organizationId,
+        customerId: fixture.customerId,
+        bookingCode: bookingA.bookingCode!,
+        newStartsAt: empty.startsAt,
+        expectedRevision: toProviderRevision(bookingA.updatedAt),
+        idempotencyKey: `race-a-${randomUUID()}`,
+      }),
+      rescheduleAppointmentByCode({
+        organizationId: fixture.organizationId,
+        customerId: fixture.customerId2,
+        bookingCode: bookingB.bookingCode!,
+        newStartsAt: empty.startsAt,
+        expectedRevision: toProviderRevision(bookingB.updatedAt),
+        idempotencyKey: `race-b-${randomUUID()}`,
+      }),
+    ]);
+
+    const successes = [r1, r2].filter(r => r.ok);
+    const failures = [r1, r2].filter(r => !r.ok);
+    expect(successes).toHaveLength(1);
+    expect(failures).toHaveLength(1);
+    if (!failures[0]!.ok) {
+      expect(['replacement_unavailable', 'lock_timeout']).toContain(failures[0]!.code);
+    }
+
+    const occupants = await db
+      .select()
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, fixture.organizationId),
+          eq(bookingsSchema.staffId, fixture.staffId),
+          eq(bookingsSchema.startsAt, empty.startsAt),
+        ),
+      );
+    expect(occupants).toHaveLength(1);
+  });
+
+  it('create vs reschedule racing for empty window: exactly one wins', async () => {
+    const existing = futureSlot(210);
+    const booking = await insertAppointment({
+      ...fixture,
+      ...existing,
+      bookingCode: `CR-${randomUUID().slice(0, 6)}`,
+    });
+    const empty = futureSlot(220);
+
+    const [created, rescheduled] = await Promise.all([
+      createBooking(
+        {
+          type: 'service',
+          organizationId: fixture.organizationId,
+          customerId: fixture.customerId2,
+          itemId: fixture.serviceId,
+          staffId: fixture.staffId,
+          startTime: empty.startsAt,
+          windowEndTime: empty.startsAt,
+          addons: [],
+          bookedFor: null,
+        },
+        { holdMinutes: 15 },
+      ).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+      ),
+      rescheduleAppointmentByCode({
+        organizationId: fixture.organizationId,
+        customerId: fixture.customerId,
+        bookingCode: booking.bookingCode!,
+        newStartsAt: empty.startsAt,
+        expectedRevision: toProviderRevision(booking.updatedAt),
+        idempotencyKey: `cr-${randomUUID()}`,
+      }),
+    ]);
+
+    const createWon = created.ok;
+    const rescheduleWon = rescheduled.ok;
+    expect(Number(createWon) + Number(rescheduleWon)).toBe(1);
+
+    const occupants = await db.execute(sql`
+      SELECT COUNT(*)::int AS c FROM bookings
+      WHERE organization_id = ${fixture.organizationId}
+        AND staff_id = ${fixture.staffId}
+        AND booking_type = 'service'
+        AND status IN ('pending', 'confirmed', 'upcoming')
+        AND starts_at < ${empty.endsAt}
+        AND ends_at > ${empty.startsAt}
+    `);
+    expect(Number((occupants.rows?.[0] as { c: number })?.c ?? 0)).toBe(1);
+  });
+
+  it('two concurrent reschedules of same appointment to different windows: exactly one wins', async () => {
+    const slot = futureSlot(500);
+    const booking = await insertAppointment({
+      ...fixture,
+      ...slot,
+      bookingCode: `SM-${randomUUID().slice(0, 6)}`,
+    });
+    const t1 = futureSlot(510);
+    const t2 = futureSlot(520);
+
+    const [r1, r2] = await Promise.all([
+      rescheduleAppointmentByCode({
+        organizationId: fixture.organizationId,
+        customerId: fixture.customerId,
+        bookingCode: booking.bookingCode!,
+        newStartsAt: t1.startsAt,
+        expectedRevision: toProviderRevision(booking.updatedAt),
+        idempotencyKey: `sm1-${randomUUID()}`,
+      }),
+      rescheduleAppointmentByCode({
+        organizationId: fixture.organizationId,
+        customerId: fixture.customerId,
+        bookingCode: booking.bookingCode!,
+        newStartsAt: t2.startsAt,
+        expectedRevision: toProviderRevision(booking.updatedAt),
+        idempotencyKey: `sm2-${randomUUID()}`,
+      }),
+    ]);
+
+    const successes = [r1, r2].filter(r => r.ok);
+    expect(successes).toHaveLength(1);
+    const failures = [r1, r2].filter(r => !r.ok);
+    expect(failures).toHaveLength(1);
+    if (!failures[0]!.ok) {
+      expect(['stale_revision', 'concurrent_modification', 'lock_timeout', 'idempotency_in_progress']).toContain(
+        failures[0]!.code,
+      );
+    }
+
+    const [row] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
+    const startIso = row!.startsAt.toISOString();
+    expect([t1.startsAt.toISOString(), t2.startsAt.toISOString()]).toContain(startIso);
+  });
+
+  it('marks Core POST reschedule as safe after concurrency coverage', () => {
+    expect(RESCHEDULE_CORE_SAFE).toBe(true);
+  });
+});

@@ -22,8 +22,9 @@ export async function POST(request: Request) {
       );
     }
 
-    const holdMinutesHeader = request.headers.get('x-booking-hold-minutes');
-    const holdMinutes = normalizeHoldMinutes(holdMinutesHeader);
+    const holdMinutes = parsed.data.type === 'service'
+      ? undefined
+      : normalizeHoldMinutes(request.headers.get('x-booking-hold-minutes'));
 
     const result = await createBooking(parsed.data, { holdMinutes });
 

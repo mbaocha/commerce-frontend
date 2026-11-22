@@ -394,7 +394,7 @@ export function BusinessDashboard() {
 
       setLoading(true);
       try {
-        const result = await getDashboardData();
+        const [result, paymentResult] = await Promise.all([getDashboardData(), getPaymentStatistics()]);
         if (result.success && result.data) {
           const completedRaw = (result.data.completedAppointments || []) as any[];
           const upcomingRaw = (result.data.upcomingAppointments || []) as any[];
@@ -408,12 +408,9 @@ export function BusinessDashboard() {
           setCancelledAppointments(cancelled);
           setDashboardStats(result.data.stats);
 
-          // Load payment statistics
-          const paymentResult = await getPaymentStatistics();
           if (paymentResult.success && paymentResult.data) {
             setPaymentStats(paymentResult.data);
 
-            // Cache the data for faster remount
             if (typeof window !== 'undefined') {
               try {
                 sessionStorage.setItem(CACHE_KEY, JSON.stringify({
@@ -802,6 +799,9 @@ export function BusinessDashboard() {
 
   // Load reports data when period or custom date range changes (with debouncing for date changes)
   useEffect(() => {
+    if (activeSection !== 'reports') {
+      return;
+    }
     // Only load if we have both dates for custom period, or if not custom period
     if (reportsPeriod === 'custom' && (!customDateRange.startDate || !customDateRange.endDate)) {
       return; // Don't load until both dates are set
@@ -833,7 +833,7 @@ export function BusinessDashboard() {
     }, reportsPeriod === 'custom' ? 500 : 0); // 500ms debounce for custom date changes
 
     return () => clearTimeout(timeoutId);
-  }, [reportsPeriod, customDateRange.startDate, customDateRange.endDate]);
+  }, [activeSection, reportsPeriod, customDateRange.startDate, customDateRange.endDate]);
 
   const handleCustomSearch = () => {
     // Trigger reload by updating state (the useEffect will handle it)

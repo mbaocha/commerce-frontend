@@ -58,6 +58,7 @@ import { Label } from '@/components/ui/label';
 import { getDefaultPaymentMethods } from '@/config/defaults';
 import type { RefundMethod } from '@/types/policy';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
+import { parseStoredBookedFor, resolveServiceRecipient } from '@/services/serviceRecipient';
 
 import type {
   ManualBookingAvailability,
@@ -138,6 +139,10 @@ type SchedulerBooking = {
   status: SchedulerBookingStatus;
   bookingType: ManualBookingType;
   customerName: string;
+  /** Contact/account holder name (service bookings) */
+  contactName?: string;
+  /** Full sanitized admin booking subject snapshot (service bookings; flat) */
+  bookedFor?: import('@/types/bookedFor').BookingSubjectSnapshot | null;
   serviceName: string;
   staffName: string | null;
   paidAmount: number;
@@ -689,6 +694,7 @@ const createInitialManualBookingForm = (type: ManualBookingType): ManualBookingF
     customerEmail: '',
     customerPhone: '',
     customerId: undefined,
+    bookedForName: '',
     bookingType: type,
     serviceName: '',
     staffName: '',
@@ -2265,14 +2271,21 @@ function DashboardRightPanel({
         ].join('-'),
         status: resolvedStatus,
         bookingType,
-        // Priority order for customer name:
-        // 1. primaryGuestName from check-in meta (if checked in)
-        // 2. customerName from booking meta (if stored during creation)
-        // 3. customer record name (fallback)
-        customerName: (metaCheckIn?.primaryGuestName as string)?.trim()
-          || (meta?.customerName as string)?.trim()
-          || booking.customer?.name?.trim()
-          || 'Unknown',
+        contactName: booking.customer?.name?.trim() || 'Unknown',
+        bookedFor: bookingType === 'service'
+          ? parseStoredBookedFor(booking.bookedFor)
+          : null,
+        customerName: bookingType === 'room'
+          ? ((metaCheckIn?.primaryGuestName as string)?.trim()
+            || (meta?.customerName as string)?.trim()
+            || booking.customer?.name?.trim()
+            || 'Unknown')
+          : resolveServiceRecipient({
+              bookingType: 'service',
+              bookedFor: booking.bookedFor ?? null,
+              meta,
+              contactName: booking.customer?.name?.trim() || 'Unknown',
+            }).name,
         serviceName: booking.service?.name ?? 'Unknown',
         staffName: booking.staff?.name ?? null,
         paidAmount,
@@ -4597,6 +4610,7 @@ export default function BusinessDashboard2() {
 
   // Use ref to access latest guestRequirements without causing callback recreation
   const guestRequirementsRef = useRef(guestRequirements);
+  const dashboardLoadedRef = useRef(false);
   useEffect(() => {
     guestRequirementsRef.current = guestRequirements;
   }, [guestRequirements]);
@@ -5296,6 +5310,7 @@ export default function BusinessDashboard2() {
     customerName?: string;
     customerEmail?: string | null;
     customerPhone?: string | null;
+    bookedFor?: import('@/types/bookedFor').BookingSubjectSnapshot | null;
     serviceName?: string;
     staffName?: string;
     time?: string;
@@ -5836,6 +5851,7 @@ export default function BusinessDashboard2() {
               serviceName: manualBookingForm.serviceName.trim(),
               staffName: manualBookingForm.staffName.trim(),
               time: manualBookingForm.time,
+              bookedForName: manualBookingForm.bookedForName?.trim() || null,
             }
           : {
               roomType: manualBookingForm.roomType.trim(),
@@ -6010,7 +6026,21 @@ export default function BusinessDashboard2() {
             ].join('-'),
             status: resolvedStatus,
             bookingType,
-            customerName: createdBooking.customer?.name ?? 'Unknown',
+            contactName: createdBooking.customer?.name?.trim() || 'Unknown',
+            bookedFor: bookingType === 'service'
+              ? parseStoredBookedFor(createdBooking.bookedFor)
+              : null,
+            customerName: bookingType === 'room'
+              ? ((metaCheckIn?.primaryGuestName as string)?.trim()
+                || (meta?.customerName as string)?.trim()
+                || createdBooking.customer?.name?.trim()
+                || 'Unknown')
+              : resolveServiceRecipient({
+                  bookingType: 'service',
+                  bookedFor: createdBooking.bookedFor ?? null,
+                  meta,
+                  contactName: createdBooking.customer?.name?.trim() || 'Unknown',
+                }).name,
             serviceName: createdBooking.service?.name ?? 'Unknown',
             staffName: createdBooking.staff?.name ?? null,
             paidAmount,
@@ -6166,6 +6196,17 @@ export default function BusinessDashboard2() {
 
   useEffect(() => {
     let isMounted = true;
+    const initialSection = searchParams.get('section') ?? 'overview';
+
+    // Settings tab loads its own data via SettingsPanel — skip the 9 heavy calls
+    if (initialSection === 'settings') {
+      setLoading(false);
+      setUtilizationLoading(false);
+      setForecastLoading(false);
+      return () => { isMounted = false; };
+    }
+
+    dashboardLoadedRef.current = true;
 
     const loadDashboard = async () => {
       setLoading(true);
@@ -6318,8 +6359,49 @@ export default function BusinessDashboard2() {
     };
   }, []);
 
-  // Fetch filter options on mount
+  // Lazy-load dashboard data when navigating from settings to another section
   useEffect(() => {
+    // Use searchParams directly — activeSection state lags behind URL on first render
+    const currentSection = searchParams.get('section') ?? 'overview';
+    if (currentSection === 'settings' || dashboardLoadedRef.current) return;
+    dashboardLoadedRef.current = true;
+    let isMounted = true;
+
+    (async () => {
+      setLoading(true);
+      try {
+        const [dashboardResult, paymentResult, latestPaymentsResult, paymentCountsResult, utilizationResult, forecastResult] = await Promise.all([
+          getDashboardData(),
+          getPaymentStatistics(),
+          getPaymentsWithFilters(PAYMENTS_PREVIEW_LIMIT, 0, 'all'),
+          getPaymentCounts(),
+          get7DayUtilization(),
+          get7DayForecast(),
+        ]);
+        if (!isMounted) return;
+        if (dashboardResult.success && dashboardResult.data) setDashboardData(dashboardResult.data);
+        if (paymentResult.success && paymentResult.data) setPaymentStats(paymentResult.data);
+        if (latestPaymentsResult.success && Array.isArray(latestPaymentsResult.data)) {
+          setLatestPayments(latestPaymentsResult.data.map((p: any) => ({
+            id: p.id, customer: p.customer, method: p.method, amount: p.amount, paymentDate: p.paymentDate,
+          })));
+        }
+        if (paymentCountsResult.success && paymentCountsResult.data) setPaymentCounts(paymentCountsResult.data);
+        if (utilizationResult.success && utilizationResult.data) { setUtilizationData(utilizationResult.data); setUtilizationLoading(false); } else { setUtilizationLoading(false); }
+        if (forecastResult.success && forecastResult.data) { setForecastData(forecastResult.data); setForecastLoading(false); } else { setForecastLoading(false); }
+      } catch (err) {
+        console.error('[BusinessDashboard2] Lazy dashboard load failed', err);
+      } finally {
+        if (isMounted) setLoading(false);
+      }
+    })();
+
+    return () => { isMounted = false; };
+  }, [activeSection]);
+
+  // Fetch filter options only when Reports section is first visited
+  useEffect(() => {
+    if (activeSection !== 'reports') return;
     const fetchFilterOptions = async () => {
       try {
         const result = await getReportsFilterOptions();
@@ -6332,11 +6414,15 @@ export default function BusinessDashboard2() {
       }
     };
     fetchFilterOptions();
-  }, []);
+  }, [activeSection]);
 
   // Fetch reports data with pagination and filters
   useEffect(() => {
     let isCancelled = false;
+
+    if (activeSection !== 'reports') {
+      return () => { isCancelled = true; };
+    }
 
     if (reportsPeriod === 'custom' && (!customDateRange.startDate || !customDateRange.endDate)) {
       setReportsLoading(false);
@@ -6383,7 +6469,7 @@ export default function BusinessDashboard2() {
       isCancelled = true;
       window.clearTimeout(timeoutId);
     };
-  }, [reportsPeriod, customDateRange.startDate, customDateRange.endDate, reportsPage, reportsPageSize, reportsFilters]);
+  }, [activeSection, reportsPeriod, customDateRange.startDate, customDateRange.endDate, reportsPage, reportsPageSize, reportsFilters]);
 
   // Reset to page 1 when filters change
   useEffect(() => {

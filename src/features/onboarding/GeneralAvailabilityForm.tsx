@@ -49,12 +49,17 @@ export type CancellationRules = {
   reschedulingTimeLimit: number;
 };
 
+export type ServicePaymentSettingsForm = {
+  serviceBookingHoldMinutes: number;
+};
+
 export type GeneralAvailabilityData = {
   businessHours: BusinessHourRow[];
   bookingRules: BookingRules;
   holidays: HolidayRow[];
   staff: StaffMember[];
   cancellationRules: CancellationRules;
+  servicePaymentSettings: ServicePaymentSettingsForm;
 };
 
 type GeneralAvailabilityFormProps = {
@@ -88,6 +93,9 @@ const defaultData: GeneralAvailabilityData = {
     refundPercentage: 50,
     reschedulingPolicy: 'allowed',
     reschedulingTimeLimit: 4,
+  },
+  servicePaymentSettings: {
+    serviceBookingHoldMinutes: 15,
   },
 };
 
@@ -179,6 +187,14 @@ const validateAvailabilityData = (data: GeneralAvailabilityData): string | null 
     return 'Rescheduling time limit must be at least 1 hour';
   }
 
+  const holdMinutes = data.servicePaymentSettings.serviceBookingHoldMinutes;
+  if (!Number.isInteger(holdMinutes) || holdMinutes <= 0) {
+    return 'Unpaid booking hold duration must be a whole number of minutes greater than zero';
+  }
+  if (holdMinutes < 5 || holdMinutes > 120) {
+    return 'Unpaid booking hold duration must be between 5 and 120 minutes';
+  }
+
   return null;
 };
 
@@ -208,6 +224,10 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
     holidays: initial?.holidays || defaultData.holidays,
     staff: initial?.staff || defaultData.staff,
     cancellationRules: { ...defaultData.cancellationRules, ...(initial?.cancellationRules || {}) },
+    servicePaymentSettings: {
+      ...defaultData.servicePaymentSettings,
+      ...(initial?.servicePaymentSettings || {}),
+    },
   }));
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -264,6 +284,13 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
           ? (availabilityData.cancellationRules as CancellationRules)
           : defaultData.cancellationRules;
 
+        const servicePaymentSettings = availabilityData?.servicePaymentSettings
+          ? {
+              serviceBookingHoldMinutes:
+                availabilityData.servicePaymentSettings.serviceBookingHoldMinutes ?? 15,
+            }
+          : defaultData.servicePaymentSettings;
+
         setData(prev => ({
           ...prev,
           businessHours,
@@ -271,6 +298,7 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
           holidays,
           staff,
           cancellationRules,
+          servicePaymentSettings,
         }));
       } catch (e: any) {
         if (!cancelled) {
@@ -300,6 +328,10 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
         holidays: initial.holidays ?? prev.holidays,
         staff: initial.staff ?? prev.staff,
         cancellationRules: { ...prev.cancellationRules, ...(initial.cancellationRules || {}) },
+        servicePaymentSettings: {
+          ...prev.servicePaymentSettings,
+          ...(initial.servicePaymentSettings || {}),
+        },
       }));
     }
   }, [initial]);
@@ -372,6 +404,13 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
       errors.reschedulingTimeLimit = 'Rescheduling time limit must be at least 1 hour';
     }
 
+    const holdMinutes = data.servicePaymentSettings.serviceBookingHoldMinutes;
+    if (!Number.isInteger(holdMinutes) || holdMinutes <= 0) {
+      errors.serviceBookingHoldMinutes = 'Must be a whole number of minutes greater than zero';
+    } else if (holdMinutes < 5 || holdMinutes > 120) {
+      errors.serviceBookingHoldMinutes = 'Must be between 5 and 120 minutes';
+    }
+
     setFieldErrors(errors);
     return validationError;
   };
@@ -402,6 +441,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
         businessHours: data.businessHours,
         bookingRules: data.bookingRules,
         cancellationRules: data.cancellationRules,
+        servicePaymentSettings: data.servicePaymentSettings,
       });
 
       if (!result.success) {
@@ -1266,6 +1306,50 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
           )}
         </div>
         <p className="mt-2 text-xs text-muted-foreground">Set how close to the appointment customers can change their booking time.</p>
+      </section>
+
+      {/* Service payment hold */}
+      <section className="mb-6 border-t pt-4">
+        <h4 className="mb-3 text-sm font-medium text-card-foreground">💳 Service Payment Hold</h4>
+        <div>
+          <label className="mb-1 block text-sm font-medium">Unpaid booking hold duration</label>
+          {fieldErrors.serviceBookingHoldMinutes && (
+            <p className="mb-1 text-xs text-red-600" role="alert">{fieldErrors.serviceBookingHoldMinutes}</p>
+          )}
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={5}
+              max={120}
+              step={1}
+              value={data.servicePaymentSettings.serviceBookingHoldMinutes}
+              onChange={(e) => {
+                const parsed = Number.parseInt(e.target.value, 10);
+                setData(prev => ({
+                  ...prev,
+                  servicePaymentSettings: {
+                    serviceBookingHoldMinutes: Number.isNaN(parsed) ? 0 : parsed,
+                  },
+                }));
+                if (fieldErrors.serviceBookingHoldMinutes) {
+                  setFieldErrors((prev) => {
+                    const next = { ...prev };
+                    delete next.serviceBookingHoldMinutes;
+                    return next;
+                  });
+                }
+              }}
+              className="w-32 rounded-md border border-input bg-background px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
+              aria-label="Unpaid booking hold duration in minutes"
+              aria-invalid={!!fieldErrors.serviceBookingHoldMinutes}
+            />
+            <span className="text-sm text-muted-foreground">minutes</span>
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            How long an unpaid booking remains reserved before the time becomes available again.
+            Applies only to services requiring payment before confirmation.
+          </p>
+        </div>
       </section>
 
       {/* 7. Summary */}

@@ -370,6 +370,52 @@ export async function getCustomerByContact(
   return customer ?? null;
 }
 
+export type UpdateCustomerNameInput = {
+  organizationId: number;
+  customerId: number;
+  name: string;
+};
+
+/**
+ * Update an existing customer's name, scoped to organization.
+ * Never matches or writes by customer ID alone. Never inserts.
+ */
+export async function updateCustomerName(
+  input: UpdateCustomerNameInput,
+): Promise<CustomerRecord | null> {
+  const name = toNamecase(input.name);
+  const scopedWhere = and(
+    eq(customersSchema.id, input.customerId),
+    eq(customersSchema.organizationId, input.organizationId),
+  );
+
+  const [existing] = await db
+    .select()
+    .from(customersSchema)
+    .where(scopedWhere)
+    .limit(1);
+
+  if (!existing) {
+    return null;
+  }
+
+  if (existing.name === name) {
+    return existing;
+  }
+
+  const timestamp = new Date();
+  const [updated] = await db
+    .update(customersSchema)
+    .set({
+      name,
+      updatedAt: timestamp,
+    })
+    .where(scopedWhere)
+    .returning();
+
+  return updated ?? null;
+}
+
 export type SearchCustomersInput = {
   organizationId: number;
   query: string;

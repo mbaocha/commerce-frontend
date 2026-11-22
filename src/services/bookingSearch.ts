@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import type { BookingSearchInput } from '@/libs/validation/booking-search';
@@ -9,7 +9,13 @@ import {
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
+import { ACTIVE_CANCELLABLE_STATUSES, type CanonicalAppointment } from '@/types/appointment';
+import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
+import { projectPublicBookedFor, parseStoredBookedFor } from '@/libs/validation/bookedFor';
+import type { PublicBookedForProjection } from '@/types/bookedFor';
+import { toProviderRevision } from './appointments';
 import { getCustomerByContact } from './customers';
+import { resolveServiceRecipient } from './serviceRecipient';
 
 export type BookingSearchResult = {
   id: number;
@@ -41,12 +47,16 @@ export type BookingSearchResult = {
     phone: string | null;
     email: string | null;
   };
+  booked_for?: PublicBookedForProjection | null;
+  service_recipient_name?: string;
   created_at: Date;
+  /** Canonical Core-facing projection (same field names as GET appointment). */
+  appointment: CanonicalAppointment;
 };
 
 export async function searchBookings(
   input: BookingSearchInput,
-): Promise<{ bookings: BookingSearchResult[]; total: number; has_more: boolean }> {
+): Promise<{ bookings: BookingSearchResult[]; appointments: CanonicalAppointment[]; total: number; has_more: boolean }> {
   // Build base conditions
   const conditions = [eq(bookingsSchema.organizationId, input.organization_id)];
 
@@ -66,7 +76,7 @@ export async function searchBookings(
       conditions.push(eq(bookingsSchema.customerId, customerId));
     } else {
       // Customer not found - return empty results
-      return { bookings: [], total: 0, has_more: false };
+      return { bookings: [], appointments: [], total: 0, has_more: false };
     }
   }
 
@@ -103,9 +113,11 @@ export async function searchBookings(
     }
   }
 
-  // Status filters
+  // Status / upcoming filters
+  // upcoming_only: temporal future + active cancellable statuses (not status='upcoming' alone)
   if (input.upcoming_only) {
-    conditions.push(eq(bookingsSchema.status, 'upcoming'));
+    conditions.push(gte(bookingsSchema.startsAt, new Date()));
+    conditions.push(inArray(bookingsSchema.status, [...ACTIVE_CANCELLABLE_STATUSES]));
   } else if (input.status) {
     conditions.push(eq(bookingsSchema.status, input.status));
   } else if (input.status_in) {
@@ -128,24 +140,24 @@ export async function searchBookings(
     conditions.push(sql`(${bookingsSchema.balanceDue})::numeric > 0`);
   }
 
-  // Canonical/domain alignment: extras are not bookings
+  // Domain alignment: booking_type + catalog_items.type (not canonical_key subtype)
   const domainConditions = (() => {
     if (input.booking_type === 'service') {
       return [
         eq(bookingsSchema.bookingType, 'service'),
-        eq(catalogItemsSchema.canonicalKey, 'service'),
+        eq(catalogItemsSchema.type, 'service'),
       ];
     }
     if (input.booking_type === 'reservation') {
       return [
         eq(bookingsSchema.bookingType, 'reservation'),
-        eq(catalogItemsSchema.canonicalKey, 'room'),
+        eq(catalogItemsSchema.type, 'reservation'),
       ];
     }
-    // No booking_type filter: allow service + reservation only
+    // No booking_type filter: allow service + reservation domains only
     return [
       inArray(bookingsSchema.bookingType, ['service', 'reservation']),
-      inArray(catalogItemsSchema.canonicalKey, ['service', 'room']),
+      inArray(catalogItemsSchema.type, ['service', 'reservation']),
     ];
   })();
 
@@ -189,12 +201,17 @@ export async function searchBookings(
       paidAmount: bookingsSchema.paidAmount,
       balanceDue: bookingsSchema.balanceDue,
       createdAt: bookingsSchema.createdAt,
+      updatedAt: bookingsSchema.updatedAt,
+      organizationId: bookingsSchema.organizationId,
+      meta: bookingsSchema.meta,
+      bookedFor: bookingsSchema.bookingSubject,
       customerId: customersSchema.id,
       customerName: customersSchema.name,
       customerPhone: customersSchema.phone,
       customerEmail: customersSchema.email,
       itemId: catalogItemsSchema.id,
       itemName: catalogItemsSchema.name,
+      itemType: catalogItemsSchema.type,
       itemCanonicalKey: catalogItemsSchema.canonicalKey,
       itemConfig: catalogItemsSchema.config,
       staffName: staffSchema.name,
@@ -235,14 +252,20 @@ export async function searchBookings(
     paymentTotals.map(p => [p.bookingId, { totalPaid: p.totalPaid, currency: p.currency }]),
   );
 
+  const timezone = await getOrganizationTimezone(input.organization_id);
+
   // Format results
   const results: BookingSearchResult[] = actualBookings.map(booking => {
-    // Guardrails: enforce domain/canonical alignment
-    if (booking.bookingType === 'service' && booking.itemCanonicalKey !== 'service') {
-      throw new Error(`Service booking ${booking.bookingCode ?? booking.id} has non-service canonical: ${booking.itemCanonicalKey ?? 'null'}`);
+    // Guardrails: booking domain must match catalog item type (canonical_key is a subtype)
+    if (booking.bookingType === 'service' && booking.itemType !== 'service') {
+      throw new Error(
+        `Service booking ${booking.bookingCode ?? booking.id} has non-service catalog type: ${booking.itemType ?? 'null'}`,
+      );
     }
-    if (booking.bookingType === 'reservation' && booking.itemCanonicalKey !== 'room') {
-      throw new Error(`Reservation booking ${booking.bookingCode ?? booking.id} missing room canonical`);
+    if (booking.bookingType === 'reservation' && booking.itemType !== 'reservation') {
+      throw new Error(
+        `Reservation booking ${booking.bookingCode ?? booking.id} has non-reservation catalog type: ${booking.itemType ?? 'null'}`,
+      );
     }
 
     const payment = paymentsByBookingId.get(booking.id);
@@ -259,6 +282,34 @@ export async function searchBookings(
       domain: booking.bookingType as 'service' | 'reservation',
     };
 
+    const isService = booking.bookingType === 'service';
+    const serviceRecipient = isService
+      ? resolveServiceRecipient({
+          bookingType: booking.bookingType,
+          bookedFor: booking.bookedFor,
+          meta: (booking.meta ?? {}) as Record<string, unknown>,
+          contactName: booking.customerName,
+        })
+      : null;
+
+    const appointment: CanonicalAppointment = {
+      appointment_id: booking.id,
+      booking_code: booking.bookingCode ?? '',
+      organization_id: booking.organizationId,
+      customer_id: booking.customerId,
+      booking_type: booking.bookingType,
+      status: booking.status,
+      starts_at: booking.startsAt.toISOString(),
+      ends_at: booking.endsAt.toISOString(),
+      timezone,
+      item: {
+        id: booking.itemId,
+        name: booking.itemName,
+        canonical_key: booking.itemCanonicalKey,
+      },
+      provider_revision: toProviderRevision(booking.updatedAt),
+    };
+
     return {
       id: booking.id,
       booking_code: booking.bookingCode ?? '',
@@ -266,7 +317,7 @@ export async function searchBookings(
       status: booking.status,
       starts_at: booking.startsAt,
       ends_at: booking.endsAt,
-      service_name: booking.bookingType === 'service' ? booking.itemName : null,
+      service_name: isService ? booking.itemName : null,
       room_name: booking.bookingType === 'reservation' ? booking.itemName : null,
       room_type_name: booking.bookingType === 'reservation' ? booking.itemName : null,
       staff_name: booking.staffName,
@@ -281,10 +332,21 @@ export async function searchBookings(
         phone: booking.customerPhone,
         email: booking.customerEmail,
       },
+      ...(isService
+        ? {
+            booked_for: projectPublicBookedFor(parseStoredBookedFor(booking.bookedFor)),
+            service_recipient_name: serviceRecipient?.name ?? booking.customerName,
+          }
+        : {}),
       created_at: booking.createdAt,
+      appointment,
     };
   });
 
-  return { bookings: results, total, has_more: hasMore };
+  return {
+    bookings: results,
+    appointments: results.map(r => r.appointment),
+    total,
+    has_more: hasMore,
+  };
 }
-

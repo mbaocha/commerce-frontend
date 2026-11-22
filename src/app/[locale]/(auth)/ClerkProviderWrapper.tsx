@@ -1,7 +1,7 @@
 'use client';
 
 import type { enUS } from '@clerk/localizations';
-import dynamic from 'next/dynamic';
+import { ClerkProvider } from '@clerk/nextjs';
 
 type ClerkProviderWrapperProps = {
   localization: typeof enUS;
@@ -13,19 +13,6 @@ type ClerkProviderWrapperProps = {
   children: React.ReactNode;
 };
 
-// Dynamically import ClerkProvider with SSR disabled to avoid "document is not defined" error
-// This will return null during SSR and load the component only on the client
-const ClerkProvider = dynamic(
-  async () => {
-    const mod = await import('@clerk/nextjs');
-    return { default: mod.ClerkProvider };
-  },
-  {
-    ssr: false,
-    loading: () => null,
-  },
-);
-
 export function ClerkProviderWrapper({
   localization,
   signInUrl,
@@ -35,8 +22,6 @@ export function ClerkProviderWrapper({
   afterSignOutUrl,
   children,
 }: ClerkProviderWrapperProps) {
-  // Always render ClerkProvider - it will be null during SSR (due to ssr: false)
-  // but will load immediately on client hydration, providing context to children
   return (
     <ClerkProvider
       localization={localization}

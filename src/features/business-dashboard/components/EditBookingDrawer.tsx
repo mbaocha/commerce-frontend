@@ -21,6 +21,8 @@ import { Label } from '@/components/ui/label';
 import { PHONE_COUNTRIES, PhoneInput, usePhoneInput } from '@/components/ui/PhoneInput';
 import { normalizeToE164 } from '@/utils/phone';
 import { formatUserName } from '@/utils/user';
+import type { BookingSubjectSnapshot } from '@/types/bookedFor';
+import { buildDashboardBookedForNameUpdate, parseStoredBookedFor } from '@/services/serviceRecipient';
 
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { ReversePaymentModal } from './ReversePaymentModal';
@@ -40,6 +42,10 @@ export type SchedulerBooking = {
   status: SchedulerBookingStatus;
   bookingType: ManualBookingType;
   customerName: string;
+  /** Contact/account holder name (service bookings) */
+  contactName?: string;
+  /** Full sanitized admin booking subject snapshot (service; flat) */
+  bookedFor?: BookingSubjectSnapshot | null;
   serviceName: string;
   staffName: string | null;
   paidAmount: number;
@@ -94,6 +100,8 @@ type EditBookingDrawerProps = {
     customerName?: string;
     customerEmail?: string | null;
     customerPhone?: string | null;
+    /** Service only: omit to preserve; null to clear; full snapshot to replace */
+    bookedFor?: BookingSubjectSnapshot | null;
     serviceName?: string;
     staffName?: string;
     time?: string;
@@ -337,6 +345,9 @@ export function EditBookingDrawer({
 
   // Form state
   const [customerName, setCustomerName] = useState('');
+  const [bookedForName, setBookedForName] = useState('');
+  const [initialBookedForName, setInitialBookedForName] = useState('');
+  const [existingBookedFor, setExistingBookedFor] = useState<BookingSubjectSnapshot | null>(null);
   const [customerEmail, setCustomerEmail] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [serviceName, setServiceName] = useState('');
@@ -399,8 +410,22 @@ export function EditBookingDrawer({
       const bookingWithMeta = booking as any;
       const meta = (bookingWithMeta.meta ?? {}) as Record<string, unknown>;
 
-      // Extract customer data
-      setCustomerName(booking.customerName || '');
+      // Extract customer data — service: contact vs recipient; room: unchanged primary-guest display
+      if (booking.bookingType === 'service') {
+        setCustomerName(booking.contactName || booking.bookedBy?.name || '');
+        const sanitized = parseStoredBookedFor(booking.bookedFor ?? null);
+        setExistingBookedFor(sanitized);
+        const initialRecipient = typeof sanitized?.name === 'string'
+          ? sanitized.name.trim()
+          : '';
+        setBookedForName(initialRecipient);
+        setInitialBookedForName(initialRecipient);
+      } else {
+        setCustomerName(booking.customerName || '');
+        setBookedForName('');
+        setInitialBookedForName('');
+        setExistingBookedFor(null);
+      }
       setCustomerEmail(booking.customerEmail || '');
       const bookingPhone = booking.customerPhone || '';
       setCustomerPhone(bookingPhone);
@@ -588,6 +613,17 @@ export function EditBookingDrawer({
         payload.serviceName = serviceName.trim();
         payload.staffName = staffName.trim();
         payload.time = time;
+
+        // Only send bookedFor when the recipient name input genuinely changed.
+        // Name-only edits re-submit the complete existing sanitized snapshot so fields are preserved.
+        const bookedForUpdate = buildDashboardBookedForNameUpdate({
+          existing: existingBookedFor,
+          nextName: bookedForName,
+          initialName: initialBookedForName,
+        });
+        if (bookedForUpdate !== undefined) {
+          payload.bookedFor = bookedForUpdate;
+        }
       }
     } else {
       if (isEditable) {
@@ -827,11 +863,15 @@ export function EditBookingDrawer({
             <div className={(booking.status === 'cancelled' || booking.status === 'no-show') ? 'pointer-events-none opacity-50' : ''}>
               {/* Customer Section */}
               <div className="rounded-lg border border-border bg-muted/20 p-4">
-                <h4 className="mb-3 text-sm font-semibold text-foreground">Customer</h4>
+                <h4 className="mb-3 text-sm font-semibold text-foreground">
+                  {booking.bookingType === 'service' ? 'Contact' : 'Customer'}
+                </h4>
                 <div className="space-y-3">
                   {/* Customer Details - Editable fields for existing customer */}
                   <div>
-                    <Label className="mb-1 block text-sm font-medium text-foreground">Name</Label>
+                    <Label className="mb-1 block text-sm font-medium text-foreground">
+                      {booking.bookingType === 'service' ? 'Contact name' : 'Name'}
+                    </Label>
                     <Input
                       type="text"
                       value={customerName}
@@ -840,6 +880,24 @@ export function EditBookingDrawer({
                       className="w-full"
                     />
                   </div>
+                  {booking.bookingType === 'service' ? (
+                    <div>
+                      <Label className="mb-1 block text-sm font-medium text-foreground">
+                        Booking for
+                        <span className="ml-1 text-xs font-normal text-muted-foreground">
+                          (optional — blank if same as contact)
+                        </span>
+                      </Label>
+                      <Input
+                        type="text"
+                        value={bookedForName}
+                        onChange={e => setBookedForName(e.target.value)}
+                        disabled={!isEditable}
+                        placeholder="Person receiving the service"
+                        className="w-full"
+                      />
+                    </div>
+                  ) : null}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <Label className="mb-1 block text-sm font-medium text-foreground">Email</Label>

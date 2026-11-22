@@ -132,7 +132,7 @@ export async function rescheduleBooking(
       if ('violation' in availability) {
         return {
           success: false,
-          error: { type: 'conflict', message: availability.violation },
+          error: { type: 'conflict', message: availability.violation.message },
         };
       }
 

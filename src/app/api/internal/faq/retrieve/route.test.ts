@@ -1,0 +1,114 @@
+// @vitest-environment node
+import { PGlite } from '@electric-sql/pglite';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { POST } from './route';
+
+const mocks = vi.hoisted(() => ({ execute: vi.fn(), details: vi.fn(), embed: vi.fn() }));
+vi.mock('@/libs/DB', () => ({ db: { execute: mocks.execute } }));
+vi.mock('@/services/organizationDetails', () => ({ getOrganizationDetails: mocks.details }));
+vi.mock('@/utils/embeddings', () => ({ embed: mocks.embed }));
+
+const database = new PGlite();
+const dialect = new PgDialect();
+
+async function retrieve(booking_domains?: unknown, organization_id = 1) {
+  const response = await POST(new Request('http://localhost/api/internal/faq/retrieve', {
+    method: 'POST',
+    body: JSON.stringify({ organization_id, query: 'what services do you offer?', ...(booking_domains === undefined ? {} : { booking_domains }) }),
+  }));
+  return { status: response.status, ...await response.json() };
+}
+
+describe('FAQ booking domain retrieval', () => {
+  beforeAll(async () => {
+    await database.exec(`
+      CREATE TABLE catalog_items (id int, organization_id int, type text, canonical_key text, is_active boolean);
+      INSERT INTO catalog_items VALUES (1,1,'service',null,true),(2,1,'reservation','room',true),
+        (3,1,'reservation','extra',true),(4,1,'service',null,false),(5,2,'service',null,true);
+      CREATE TABLE knowledge_chunks (id int, org_id int, source_type text, source_id int, content text, distance float);
+      INSERT INTO knowledge_chunks VALUES
+        (1,1,'service',1,'Salon',0.1),(2,1,'room',2,'Room',0.01),
+        (3,1,'qa',10,'Opening hours',0.15),(4,1,'document',11,'Policies',0.16),
+        (5,2,'service',5,'Other organization',0.001),(6,1,'service',4,'Inactive service',0.001),
+        (7,1,'service',5,'Wrong organization catalog reference',0.001);
+      INSERT INTO knowledge_chunks SELECT 100+n,1,'room',2,'Room duplicate',0.02 FROM generate_series(1,6) n;
+    `);
+  });
+  afterAll(async () => { await database.close(); });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.embed.mockResolvedValue([1, 0]);
+    mocks.details.mockImplementation(async (organizationId: number) => {
+      if (organizationId !== 1) return null;
+      // Same active, organization-scoped input contract as getOrganizationDetails.
+      const { rows } = await database.query<any>('SELECT * FROM catalog_items WHERE organization_id = $1 AND is_active = true', [organizationId]);
+      return {
+        organization: { id: organizationId, businessName: 'Mixed business' },
+        availability: { config: { business_hours: '9-5', cancellation_rules: 'Cancellation policy' } },
+        catalog: {
+          services: rows.filter(r => r.type === 'service'),
+          room_types: rows.filter(r => r.canonical_key === 'room'),
+          extras: rows.filter(r => r.canonical_key === 'extra'),
+        },
+      };
+    });
+    mocks.execute.mockImplementation(async (statement) => {
+      const { sql, params } = dialect.sqlToQuery(statement);
+      // Execute the actual predicates/order/limit in Postgres, substituting only
+      // pgvector distance with fixture distances (PGlite has no vector extension).
+      return database.query(sql.replaceAll(/\(embedding <=> '\[1,0\]'::vector\)/g, 'distance')
+        .replaceAll(/embedding <=> '\[1,0\]'::vector/g, 'distance'), params);
+    });
+  });
+
+  it('service scope excludes rooms/extras and preserves shared facts and top-k evidence', async () => {
+    const result = await retrieve(['service']);
+    expect(result.status).toBe(200);
+    expect(result.data.structured_context.services).toHaveLength(1);
+    expect(result.data.structured_context.reservations).toEqual([]);
+    expect(result.data.structured_context.extras).toEqual([]);
+    expect(result.data.structured_context.hours).toBe('9-5');
+    expect(result.data.structured_context.cancellation_policy).toBe('Cancellation policy');
+    expect(result.data.chunks.map((c: any) => c.content)).toEqual(['Salon', 'Opening hours', 'Policies']);
+  });
+
+  it('reservation scope excludes salon services and includes rooms and extras', async () => {
+    const { data } = await retrieve(['reservation']);
+    expect(data.structured_context.services).toEqual([]);
+    expect(data.structured_context.reservations).toHaveLength(1);
+    expect(data.structured_context.extras).toHaveLength(1);
+    expect(data.chunks.every((c: any) => c.source_type === 'room')).toBe(true);
+  });
+
+  it.each([['service', 'reservation'], ['reservation', 'service']])('includes both domains for %s and %s', async (first, second) => {
+    const { data } = await retrieve([first, second]);
+    expect(data.structured_context.services).toHaveLength(1);
+    expect(data.structured_context.reservations).toHaveLength(1);
+    expect(data.structured_context.extras).toHaveLength(1);
+  });
+
+  it('preserves the legacy unscoped projection and searches both domains', async () => {
+    const { data } = await retrieve();
+    expect(data.structured_context.services).toHaveLength(1);
+    expect(data.structured_context.reservations).toHaveLength(1);
+    expect(data.structured_context).not.toHaveProperty('extras');
+    expect(data.chunks).toHaveLength(5);
+    expect(data.chunks[0].source_type).toBe('room');
+  });
+
+  it('excludes inactive and foreign catalog chunks and keeps organization isolation', async () => {
+    const { data } = await retrieve(['service']);
+    expect(data.structured_context.services.map((s: any) => s.type)).toEqual(['service']);
+    expect(data.chunks.map((c: any) => c.id)).toEqual([1, 3, 4]);
+    expect(mocks.details).toHaveBeenCalledWith(1);
+    expect((await retrieve(['service'], 99)).status).toBe(404);
+  });
+
+  it.each([[], ['hotel'], ['service', 'invalid'], 'service', null])('rejects invalid booking_domains %j', async (domains) => {
+    expect((await retrieve(domains)).status).toBe(422);
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(mocks.embed).not.toHaveBeenCalled();
+  });
+});

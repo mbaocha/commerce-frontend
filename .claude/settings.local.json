@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dir /s /b \"C:\\\\Users\\\\user\\\\Documents\\\\projects\\\\my-project\\\\commerce-frontend\\\\src\\\\app\\\\api\")",
+      "Bash(findstr /i \"onboard\")",
+      "Bash(psql -U postgres -d dcart -f migrations/0035_create_knowledge_documents.sql)",
+      "Bash(psql -U postgres -d dcart -f migrations/0036_create_knowledge_chunks.sql)",
+      "PowerShell(psql *)",
+      "PowerShell(Get-Command *)",
+      "Bash(psql *)"
+    ]
+  }
+}

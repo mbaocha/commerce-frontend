@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+import { resolveBookingSubjectInput } from '@/libs/validation/bookedFor';
+import type { BookingSubjectSnapshot } from '@/types/bookedFor';
+
 const positiveInt = z.coerce
   .number()
   .int('must be an integer')
@@ -40,6 +43,8 @@ const roomBookingSchema = z
       .datetime({ offset: true, message: 'check_out must be an ISO-8601 timestamp with timezone' }),
     guests: z.coerce.number().int().min(1).optional(),
     extras: extrasSchema,
+    booked_for: z.unknown().optional(),
+    booking_subject: z.unknown().optional(),
   })
   .superRefine((data, ctx) => {
     const checkIn = new Date(data.check_in);
@@ -49,6 +54,20 @@ const roomBookingSchema = z
         code: z.ZodIssueCode.custom,
         message: 'check_in must be before check_out',
         path: ['check_in'],
+      });
+    }
+    if (data.booked_for !== undefined && data.booked_for !== null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'booked_for is not supported for room or reservation bookings',
+        path: ['booked_for'],
+      });
+    }
+    if (data.booking_subject !== undefined && data.booking_subject !== null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'booking_subject is not supported for room or reservation bookings',
+        path: ['booking_subject'],
       });
     }
   })
@@ -62,6 +81,7 @@ const roomBookingSchema = z
     checkOut: new Date(data.check_out),
     guests: data.guests ?? 1,
     extras: data.extras,
+    bookedFor: null as null,
   }));
 
 const serviceBookingSchema = z
@@ -79,6 +99,8 @@ const serviceBookingSchema = z
       .datetime({ offset: true, message: 'end_time must be an ISO-8601 timestamp with timezone' })
       .optional(),
     addons: addonsSchema,
+    booked_for: z.unknown().optional(),
+    booking_subject: z.unknown().optional(),
   })
   .superRefine((data, ctx) => {
     if (data.end_time) {
@@ -92,17 +114,38 @@ const serviceBookingSchema = z
         });
       }
     }
+
+    const resolved = resolveBookingSubjectInput({
+      bookingSubject: data.booking_subject,
+      bookedFor: data.booked_for,
+    });
+    if (!resolved.ok) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: resolved.error,
+        path: data.booking_subject !== undefined ? ['booking_subject'] : ['booked_for'],
+      });
+    }
   })
-  .transform(data => ({
-    type: 'service' as const,
-    organizationId: data.organization_id,
-    customerId: data.customer_id,
-    itemId: data.item_id,
-    staffId: data.staff_id ?? null,
-    startTime: new Date(data.start_time),
-    windowEndTime: data.end_time ? new Date(data.end_time) : null,
-    addons: data.addons,
-  }));
+  .transform(data => {
+    const resolved = resolveBookingSubjectInput({
+      bookingSubject: data.booking_subject,
+      bookedFor: data.booked_for,
+    });
+    const bookedFor: BookingSubjectSnapshot | null = resolved.ok ? resolved.value : null;
+
+    return {
+      type: 'service' as const,
+      organizationId: data.organization_id,
+      customerId: data.customer_id,
+      itemId: data.item_id,
+      staffId: data.staff_id ?? null,
+      startTime: new Date(data.start_time),
+      windowEndTime: data.end_time ? new Date(data.end_time) : null,
+      addons: data.addons,
+      bookedFor,
+    };
+  });
 
 const bookingSchema = z.union([roomBookingSchema, serviceBookingSchema]);
 

@@ -75,18 +75,17 @@ const serviceAvailabilitySchema = z
       .int('service_id must be an integer')
       .positive('service_id must be positive'),
     date: z
-      .string({
-        required_error: 'date is required',
-      })
+      .string()
       .refine(value => /^\d{4}-\d{2}-\d{2}$/.test(value), {
         message: 'date must be an ISO date string (YYYY-MM-DD)',
-      }),
+      })
+      .optional(),
   })
   .transform(data => ({
     organizationId: data.organization_id,
     serviceId: data.service_id,
-    date: new Date(`${data.date}T00:00:00.000Z`),
-    dateString: data.date,
+    date: data.date ? new Date(`${data.date}T00:00:00.000Z`) : undefined,
+    dateString: data.date ?? null,
   }));
 
 export type ServiceAvailabilityInput = z.infer<typeof serviceAvailabilitySchema>;

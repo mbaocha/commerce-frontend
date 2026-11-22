@@ -20,7 +20,8 @@ export async function GET(request: Request) {
     const result = await findAvailableServiceSlots(parsed.data);
 
     if ('violation' in result) {
-      return fail(result.violation, 422);
+      const data = result.violation.code ? { code: result.violation.code } : null;
+      return fail(result.violation.message, 422, data);
     }
 
     const responseData: typeof result.data & { formatted?: string; formatted_slots?: any[]; tenant_context?: any } = { ...result.data };

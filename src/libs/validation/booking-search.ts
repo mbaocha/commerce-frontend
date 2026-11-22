@@ -1,8 +1,10 @@
 import { z } from 'zod';
 
+import { ACTIVE_CANCELLABLE_STATUSES } from '@/types/appointment';
+
 export const bookingSearchSchema = z.object({
   organization_id: z.coerce.number().int().positive(),
-  // Customer search - at least one optional
+  // Customer search - Core requires customer_id; still optional for other internal callers
   customer_id: z.coerce.number().int().positive().optional(),
   customer_phone: z.string().min(1).max(50).optional(),
   customer_email: z.string().email().max(255).optional(),
@@ -20,11 +22,26 @@ export const bookingSearchSchema = z.object({
   offset: z.coerce.number().int().min(0).default(0),
   // Sorting
   sort_by: z.enum(['starts_at', 'created_at', 'booking_code']).default('starts_at'),
-  sort_order: z.enum(['asc', 'desc']).default('desc'),
-  // Special filters
+  sort_order: z.enum(['asc', 'desc']).default('asc'),
+  /**
+   * When true: starts_at >= now AND status IN pending|confirmed|upcoming.
+   * Prefer explicit date_from + status_in for Core.
+   */
   upcoming_only: z.coerce.boolean().optional(),
-  has_balance_due: z.coerce.boolean().optional(), // Only bookings with balance_due > 0
+  has_balance_due: z.coerce.boolean().optional(),
+  /** When true (Core), customer_id is required. */
+  require_customer_id: z.coerce.boolean().optional(),
+}).superRefine((data, ctx) => {
+  if (data.require_customer_id && !data.customer_id) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'customer_id is required.',
+      path: ['customer_id'],
+    });
+  }
 });
-// Note: All filters are optional - can search all bookings for organization if no filters provided
 
 export type BookingSearchInput = z.infer<typeof bookingSearchSchema>;
+
+/** Documented Core defaults for active future appointments. */
+export const CORE_ACTIVE_STATUS_IN = ACTIVE_CANCELLABLE_STATUSES.join(',');

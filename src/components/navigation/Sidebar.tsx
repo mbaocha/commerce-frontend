@@ -27,7 +27,7 @@ const navItems: NavItem[] = [
   {
     key: 'payments',
     href: '/business-dashboard/v2',
-    label: 'Payments',
+    label: 'Financials',
     query: { section: 'payments' },
   },
   {

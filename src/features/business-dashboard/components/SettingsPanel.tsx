@@ -8,6 +8,7 @@ import GuestRequirementsForm from '@/features/onboarding/GuestRequirementsForm';
 import HotelAvailabilityForm from '@/features/onboarding/HotelAvailabilityForm';
 import PaymentMethodsForm from '@/features/onboarding/PaymentMethodsForm';
 import PaymentOptionsForm from '@/features/onboarding/PaymentOptionsForm';
+import PayoutsForm from '@/features/onboarding/PayoutsForm';
 import ProfileForm from '@/features/onboarding/ProfileForm';
 import RoomExtrasForm from '@/features/onboarding/RoomExtrasForm';
 import RoomTypeForm from '@/features/onboarding/RoomTypeForm';
@@ -45,34 +46,32 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
           import('@/app/actions/services'),
         ]);
 
-        // Load business category
-        const orgResult = await loadOrganization();
-        if (isMounted && orgResult.success && orgResult.data) {
-          if (orgResult.data.businessCategoryId) {
-            setBusinessCategoryId(orgResult.data.businessCategoryId);
-          }
+        const [orgResult, hotelSettingsResult, servicesResult] = await Promise.all([
+          loadOrganization(),
+          hasHotelSettings(),
+          loadServices(),
+        ]);
+
+        if (isMounted && orgResult.success && orgResult.data?.businessCategoryId) {
+          setBusinessCategoryId(orgResult.data.businessCategoryId);
         }
 
-        // Check if hotel_settings exists
-        const hotelSettingsResult = await hasHotelSettings();
         if (isMounted && hotelSettingsResult.success) {
           setAvailabilitySettings(hotelSettingsResult.hasHotelSettings ? { config: { hotel_settings: {} } } : null);
         }
 
-        // Detect services missing canonicals (only for service businesses)
         const derivedType = getBusinessTypeForOrg({
           businessCategoryId: orgResult?.data?.businessCategoryId ?? null,
         });
-        if (derivedType === 'services') {
-          const servicesResult = await loadServices();
-          if (isMounted && servicesResult.success && Array.isArray(servicesResult.data)) {
+        if (isMounted) {
+          if (derivedType === 'services' && servicesResult.success && Array.isArray(servicesResult.data)) {
             const missing = servicesResult.data.some(
               (svc: any) => !svc.canonicalKey || String(svc.canonicalKey).trim() === '',
             );
             setHasMissingCanonicals(missing);
+          } else {
+            setHasMissingCanonicals(false);
           }
-        } else {
-          setHasMissingCanonicals(false);
         }
       } catch (error) {
         console.error('[SettingsPanel] Error loading data:', error);
@@ -143,6 +142,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
             ...(hasHotelSettings ? ['guest-requirements'] : []),
             'billing-subscription',
             'payment-options',
+            'stripe-connect',
             'faqs',
           ] as SettingsTab[]).map(tab => (
             <button
@@ -156,14 +156,16 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
               }`}
             >
               {tab === 'faqs'
-                ? 'FAQ Setup'
+                ? 'Knowledge Base'
                 : tab === 'guest-requirements'
                   ? 'Guest Requirements'
                   : tab === 'billing-subscription'
                     ? 'Billing & Subscription'
                     : tab === 'payment-options'
                       ? 'Payment Options'
-                      : tab.replace(/-/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase())}
+                      : tab === 'stripe-connect'
+                        ? 'Payouts'
+                        : tab.replace(/-/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase())}
             </button>
           ))}
         </nav>
@@ -183,38 +185,23 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
             )
           : (
               <>
-                <div className={activeTab === 'profile' ? '' : 'hidden'}>
-                  <ProfileForm mode="settings" />
-                </div>
-                <div className={activeTab === 'services' ? '' : 'hidden'}>
-                  {isHospitality
+                {activeTab === 'profile' && <ProfileForm mode="settings" />}
+                {activeTab === 'services' && (
+                  isHospitality
                     ? (
                         <div className="space-y-8">
                           <RoomTypeForm mode="settings" />
                           <RoomExtrasForm mode="settings" />
                         </div>
                       )
-                    : (
-                        <ServicesForm mode="settings" />
-                      )}
-                </div>
-                <div className={activeTab === 'availability' ? '' : 'hidden'}>
-                  {availabilityContent}
-                </div>
-                {hasHotelSettings && (
-                  <div className={activeTab === 'guest-requirements' ? '' : 'hidden'}>
-                    {guestRequirementsContent}
-                  </div>
+                    : <ServicesForm mode="settings" />
                 )}
-                <div className={activeTab === 'billing-subscription' ? '' : 'hidden'}>
-                  <PaymentMethodsForm mode="settings" />
-                </div>
-                <div className={activeTab === 'payment-options' ? '' : 'hidden'}>
-                  <PaymentOptionsForm />
-                </div>
-                <div className={activeTab === 'faqs' ? '' : 'hidden'}>
-                  <FAQsForm mode="settings" />
-                </div>
+                {activeTab === 'availability' && availabilityContent}
+                {activeTab === 'guest-requirements' && hasHotelSettings && guestRequirementsContent}
+                {activeTab === 'billing-subscription' && <PaymentMethodsForm mode="settings" />}
+                {activeTab === 'payment-options' && <PaymentOptionsForm />}
+                {activeTab === 'stripe-connect' && <PayoutsForm />}
+                {activeTab === 'faqs' && <FAQsForm mode="settings" businessCategoryId={businessCategoryId} />}
               </>
             )}
       </div>

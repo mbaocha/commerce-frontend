@@ -38,14 +38,67 @@ const isProtectedRoute = createRouteMatcher([
   '/:locale/api/test-data(.*)',
   '/api/internal(.*)', // Include internal API routes
   '/:locale/api/internal(.*)',
+  '/api/knowledge(.*)',
+  '/:locale/api/knowledge(.*)',
 ]);
+
+function isServerActionRequest(request: NextRequest) {
+  return (
+    request.method === 'POST'
+    && (request.headers.has('next-action') || request.headers.has('Next-Action'))
+  );
+}
+
+function hasUnresolvedDynamicSegment(pathname: string) {
+  // Next.js server-action forwarding bug can re-dispatch to literal
+  // "/[locale]/..." paths; those must not be rewritten or they hang ~11m.
+  return pathname.includes('[') || pathname.includes('%5B');
+}
+
+function pathnameHasLocale(pathname: string) {
+  return AllLocales.some(
+    locale => pathname === `/${locale}` || pathname.startsWith(`/${locale}/`),
+  );
+}
+
+function runIntlWithoutActionRewrite(request: NextRequest) {
+  // Already-forwarded Server Actions must not be rewritten again — that causes
+  // Next's infinite action-forward loop (literal "/[locale]/..." POSTs).
+  // See: https://github.com/vercel/next.js/issues/77568
+  if (request.headers.get('x-action-forwarded') === '1') {
+    return NextResponse.next();
+  }
+
+  // Server Actions POST to the browser URL (e.g. /business-dashboard). With
+  // localePrefix "as-needed" that path is not a real page — pages live under
+  // /[locale]/.... Rewrite once to the default locale so the action resolves.
+  if (isServerActionRequest(request)) {
+    const { pathname } = request.nextUrl;
+    if (!pathnameHasLocale(pathname)) {
+      const url = request.nextUrl.clone();
+      url.pathname = `/${AppConfig.defaultLocale}${pathname === '/' ? '' : pathname}`;
+      return NextResponse.rewrite(url);
+    }
+    return NextResponse.next();
+  }
+
+  return intlMiddleware(request);
+}
 
 export default function middleware(
   request: NextRequest,
   event: NextFetchEvent,
 ) {
   const { pathname, search } = request.nextUrl;
-  if (pathname.includes('/dashboard')
+
+  if (hasUnresolvedDynamicSegment(pathname)) {
+    return new NextResponse(null, { status: 404 });
+  }
+
+  // Don't redirect Server Actions — a 308/307 HTML response breaks fetchServerAction.
+  if (
+    !isServerActionRequest(request)
+    && pathname.includes('/dashboard')
     && !pathname.includes('/dashboard-demo')
     && !pathname.includes('/business-dashboard')
     && !pathname.includes('/dashboard/organization-profile')
@@ -74,15 +127,22 @@ export default function middleware(
 
   if (shouldRunClerkMiddleware) {
     return clerkMiddleware(async (auth, req) => {
+      const isServerAction = isServerActionRequest(req);
       // Only call auth.protect() for protected routes that are NOT internal API routes
       // Internal API routes should handle their own authentication logic without redirecting
       // Sign-in/sign-up routes should NOT be protected
+      // Server Actions must NOT be redirected — redirect bodies break fetchServerAction.
       const isInternalApiRoute = req.nextUrl.pathname.startsWith('/api/internal');
       const isAuthRoute = req.nextUrl.pathname.includes('/sign-in')
         || req.nextUrl.pathname.includes('/sign-up')
         || req.nextUrl.pathname.startsWith('/api/auth');
-      
-      if (isProtectedRoute(req) && !isInternalApiRoute && !isAuthRoute) {
+
+      if (
+        !isServerAction
+        && isProtectedRoute(req)
+        && !isInternalApiRoute
+        && !isAuthRoute
+      ) {
         const locale
           = req.nextUrl.pathname.match(/(\/.*)\/dashboard/)?.at(1) ?? '';
 
@@ -96,7 +156,8 @@ export default function middleware(
       const authObj = await auth();
 
       if (
-        authObj.userId
+        !isServerAction
+        && authObj.userId
         && !authObj.orgId
         && req.nextUrl.pathname.includes('/dashboard')
         && !req.nextUrl.pathname.includes('/business-dashboard')
@@ -125,7 +186,7 @@ export default function middleware(
         return NextResponse.next();
       }
 
-      return intlMiddleware(req);
+      return runIntlWithoutActionRewrite(req);
     })(request, event);
   }
 
@@ -136,7 +197,7 @@ export default function middleware(
     );
   }
 
-  return intlMiddleware(request);
+  return runIntlWithoutActionRewrite(request);
 }
 
 export const config = {
@@ -156,7 +217,11 @@ export const config = {
     '/:locale/api/stripe/cancel-subscription',
     '/api/stripe/embedded-onboarding',
     '/:locale/api/stripe/embedded-onboarding',
+    '/api/stripe/provision-account',
+    '/:locale/api/stripe/provision-account',
     '/api/test-data/seed',
     '/:locale/api/test-data/seed',
+    '/api/knowledge(.*)',
+    '/:locale/api/knowledge(.*)',
   ],
 };

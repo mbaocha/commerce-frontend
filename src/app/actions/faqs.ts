@@ -4,8 +4,8 @@ import { and, eq, or } from 'drizzle-orm';
 
 import { defaultConfig } from '@/config/defaults';
 import { db } from '@/libs/DB';
-import { faqAnswersSchema, faqTemplatesSchema } from '@/models/Schema';
-import { generateQuestionEmbedding } from '@/utils/faq-embeddings';
+import { faqAnswersSchema, faqTemplatesSchema, knowledgeChunksSchema } from '@/models/Schema';
+import { embed } from '@/utils/embeddings';
 import { getOrganization } from '@/utils/organization';
 
 // Initialize FAQ templates in database (run this once during setup)
@@ -131,38 +131,74 @@ export async function saveFAQAnswers(answers: any[]) {
       .delete(faqAnswersSchema)
       .where(eq(faqAnswersSchema.organizationId, organization.id));
 
-    // Insert new answers (only if answer is not empty)
-    // Generate embeddings for all FAQs (non-blocking - FAQ saves even if embedding fails)
-    const answersToInsert = await Promise.all(
-      answers
-        .filter(answer => answer.answer && answer.answer.trim() !== '')
-        .map(async (answer) => {
-          // Generate embedding asynchronously (non-blocking)
-          // Embed just the question for better search matching (users search by question, not answer)
-          let embedding: number[] | null = null;
-          try {
-            embedding = await generateQuestionEmbedding(answer.question);
-          } catch (error) {
-            console.error('Failed to generate embedding for FAQ:', error);
-            // Continue without embedding - don't block FAQ save
-          }
+    const filtered = answers.filter(a => a.answer && a.answer.trim() !== '');
 
+    if (filtered.length === 0) {
+      // Also clear any stale knowledge chunks for this org's Q&As
+      await db
+        .delete(knowledgeChunksSchema)
+        .where(
+          and(
+            eq(knowledgeChunksSchema.orgId, organization.id),
+            eq(knowledgeChunksSchema.sourceType, 'qa'),
+          ),
+        );
+      return { success: true, message: 'FAQ answers saved successfully' };
+    }
+
+    // Insert Q&A rows and get back their IDs
+    const inserted = await db
+      .insert(faqAnswersSchema)
+      .values(
+        filtered.map(answer => ({
+          organizationId: organization.id,
+          faqTemplateId: answer.faqTemplateId || null,
+          question: answer.question,
+          answer: answer.answer,
+          category: answer.category || null,
+          displayOrder: answer.displayOrder || 0,
+          isVisible: answer.isVisible !== undefined ? answer.isVisible : true,
+          embedding: null,
+          answerVariants: [],
+        })),
+      )
+      .returning({ id: faqAnswersSchema.id });
+
+    // Replace knowledge_chunks for this org's Q&As
+    await db
+      .delete(knowledgeChunksSchema)
+      .where(
+        and(
+          eq(knowledgeChunksSchema.orgId, organization.id),
+          eq(knowledgeChunksSchema.sourceType, 'qa'),
+        ),
+      );
+
+    // Embed each question and insert chunks (non-blocking — Q&A save succeeds even if embedding fails)
+    const chunks = await Promise.all(
+      filtered.map(async (answer, i) => {
+        const faqId = inserted[i]?.id;
+        if (!faqId || !answer.question.trim()) return null;
+        try {
+          const embedText = `Q: ${answer.question.trim()}\nA: ${answer.answer.trim()}`;
+          const embedding = await embed(embedText);
           return {
-            organizationId: organization.id,
-            faqTemplateId: answer.faqTemplateId || null,
-            question: answer.question, // Always store question for vector search compatibility
-            answer: answer.answer,
-            category: answer.category || null,
-            displayOrder: answer.displayOrder || 0,
-            isVisible: answer.isVisible !== undefined ? answer.isVisible : true,
-            embedding: embedding, // Vector type handles conversion to pgvector format
-            answerVariants: [], // Default empty array for WhatsApp variants
+            orgId: organization.id,
+            sourceType: 'qa' as const,
+            sourceId: faqId,
+            content: answer.answer.trim(),
+            embedding,
           };
-        })
+        } catch (err) {
+          console.error('[saveFAQAnswers] Embedding failed for Q&A', faqId, err);
+          return null;
+        }
+      }),
     );
 
-    if (answersToInsert.length > 0) {
-      await db.insert(faqAnswersSchema).values(answersToInsert);
+    const validChunks = chunks.filter((c): c is NonNullable<typeof c> => c !== null);
+    if (validChunks.length > 0) {
+      await db.insert(knowledgeChunksSchema).values(validChunks);
     }
 
     return {
@@ -195,6 +231,17 @@ export async function deleteFAQAnswer(answerId: number) {
         and(
           eq(faqAnswersSchema.id, answerId),
           eq(faqAnswersSchema.organizationId, organization.id),
+        ),
+      );
+
+    // Remove corresponding knowledge chunk
+    await db
+      .delete(knowledgeChunksSchema)
+      .where(
+        and(
+          eq(knowledgeChunksSchema.orgId, organization.id),
+          eq(knowledgeChunksSchema.sourceType, 'qa'),
+          eq(knowledgeChunksSchema.sourceId, answerId),
         ),
       );
 

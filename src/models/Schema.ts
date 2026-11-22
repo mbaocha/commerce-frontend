@@ -52,6 +52,16 @@ const vector = customType<{ data: number[] | null; driverData: string | null }>(
   },
 });
 
+// 512-dimensional vector for Voyage-3-lite embeddings (knowledge_chunks)
+const vector512 = customType<{ data: number[]; driverData: string }>({
+  dataType: () => 'vector(512)',
+  toDriver: (value: number[]) => `[${value.join(',')}]`,
+  fromDriver: (value: string) => {
+    const cleaned = value.replace(/[[\]]/g, '');
+    return cleaned.split(',').map(Number.parseFloat);
+  },
+});
+
 // ============================================================================
 // DEPRECATED: organization table (singular) - NOT USED IN CODE
 // All code uses organizationsSchema (plural) instead
@@ -438,6 +448,8 @@ export const bookingsSchema = pgTable('bookings', {
   balanceDue: numeric('balance_due', { precision: 12, scale: 2 }).default('0.00').notNull(),
   notes: text('notes'),
   meta: jsonb('meta').$type<Record<string, unknown>>().default(sql`'{}'::jsonb`).notNull(),
+  /** Physical column `booking_subject`; stores flat BookingSubjectSnapshot JSON. */
+  bookingSubject: jsonb('booking_subject').$type<import('@/types/bookedFor').BookingSubjectSnapshot | null>(),
   staffId: integer('staff_id')
     .references(() => staffSchema.id, { onDelete: 'set null' }),
   roomId: integer('room_id'),
@@ -617,6 +629,38 @@ export const paymentOptionsSettingsSchema = pgTable('payment_options_settings', 
   };
 });
 
+// Knowledge Documents - Tracks uploaded files for RAG pipeline
+export const knowledgeDocumentsSchema = pgTable('knowledge_documents', {
+  id: serial('id').primaryKey(),
+  orgId: integer('org_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  name: varchar('name', { length: 255 }).notNull(),
+  fileUrl: text('file_url').notNull(),
+  fileType: varchar('file_type', { length: 20 }).notNull(),
+  fileSizeBytes: integer('file_size_bytes').notNull(),
+  status: varchar('status', { length: 20 }).notNull().default('pending'),
+  error: text('error'),
+  chunkCount: integer('chunk_count'),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
+}, table => ({
+  orgIdx: index('knowledge_documents_org_idx').on(table.orgId),
+  orgStatusIdx: index('knowledge_documents_org_status_idx').on(table.orgId, table.status),
+}));
+
+// Knowledge Chunks - Unified vector store for Q&A, documents, and service descriptions
+export const knowledgeChunksSchema = pgTable('knowledge_chunks', {
+  id: serial('id').primaryKey(),
+  orgId: integer('org_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  sourceType: varchar('source_type', { length: 20 }).notNull(), // 'qa' | 'document' | 'service' | 'room'
+  sourceId: integer('source_id').notNull(),
+  content: text('content').notNull(),
+  embedding: vector512('embedding').notNull(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+}, table => ({
+  orgIdx: index('knowledge_chunks_org_idx').on(table.orgId),
+  sourceIdx: index('knowledge_chunks_source_idx').on(table.orgId, table.sourceType, table.sourceId),
+}));
+
 // Audit Logs - Track all cancellation and refund actions
 export const auditLogsSchema = pgTable('audit_logs', {
   id: serial('id').primaryKey(),
@@ -635,3 +679,27 @@ export const auditLogsSchema = pgTable('audit_logs', {
     createdAtIdx: index('audit_logs_created_at_idx').on(table.createdAt),
   };
 });
+
+/** Idempotent Core mutation replay store (Phase C: booking.cancel, booking.reschedule). */
+export const idempotencyRecordsSchema = pgTable('idempotency_records', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
+  operation: varchar('operation', { length: 64 }).notNull(),
+  idempotencyKey: varchar('idempotency_key', { length: 255 }).notNull(),
+  requestFingerprint: varchar('request_fingerprint', { length: 64 }).notNull(),
+  status: varchar('status', { length: 20 }).$type<'processing' | 'completed' | 'failed'>().notNull().default('processing'),
+  response: jsonb('response').$type<Record<string, unknown> | null>(),
+  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
+}, table => ({
+  scopeUnique: uniqueIndex('idempotency_records_scope_unique').on(
+    table.organizationId,
+    table.operation,
+    table.idempotencyKey,
+  ),
+  orgOpIdx: index('idempotency_records_org_op_idx').on(table.organizationId, table.operation),
+  statusCheck: check(
+    'idempotency_records_status_check',
+    sql`${table.status} IN ('processing', 'completed', 'failed')`,
+  ),
+}));

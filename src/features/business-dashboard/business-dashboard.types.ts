@@ -6,7 +6,7 @@ export type ReportsFilter = 'all' | 'payments' | 'refunds' | 'cancellations' | '
 export type PaymentMethod = 'dialogcart' | 'cash' | 'transfer/pos';
 export type TransactionStatus = 'Completed' | 'Pending' | 'Failed';
 export type TransactionType = 'payment' | 'refund';
-export type SettingsTab = 'profile' | 'services' | 'availability' | 'guest-requirements' | 'billing-subscription' | 'payment-options' | 'faqs';
+export type SettingsTab = 'profile' | 'services' | 'availability' | 'guest-requirements' | 'billing-subscription' | 'payment-options' | 'faqs' | 'stripe-connect';
 
 export type Appointment = {
   id: number;
@@ -42,6 +42,8 @@ export type ManualBookingForm = {
   customerEmail?: string;
   customerPhone?: string;
   customerId?: number; // ID of selected customer (if any)
+  /** Service bookings: person receiving the service (empty = same as contact). Name-only UI; other subject props preserved on edit. */
+  bookedForName?: string;
   bookingType: ManualBookingType;
   serviceName: string;
   staffName: string;

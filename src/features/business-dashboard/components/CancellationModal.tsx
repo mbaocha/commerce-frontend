@@ -101,8 +101,8 @@ export function CancellationModal({
         return;
       }
 
-      // Use the bookingId route for quotes
-      const response = await fetch(`/api/internal/bookings/${bookingId}/cancel/quote`, {
+      // Use the explicit numeric-ID dashboard route (not booking-code Core routes)
+      const response = await fetch(`/api/internal/bookings/id/${bookingId}/cancel/quote`, {
         credentials: 'include', // Include cookies for authentication
       });
       
@@ -173,7 +173,7 @@ export function CancellationModal({
         booking: { id: booking.id, bookingId: booking.bookingId },
       });
 
-      const response = await fetch(`/api/internal/bookings/${bookingId}/cancel`, {
+      const response = await fetch(`/api/internal/bookings/id/${bookingId}/cancel`, {
         method: 'POST',
         credentials: 'include', // Include cookies for authentication
         headers: {
@@ -256,7 +256,12 @@ export function CancellationModal({
             <div className="space-y-1 text-sm">
               {customerName && (
                 <div>
-                  <span className="font-medium">Customer:</span> {customerName}
+                  <span className="font-medium">
+                    {booking.bookingType === 'service' ? 'Service for' : 'Customer'}
+                    :
+                  </span>
+                  {' '}
+                  {customerName}
                 </div>
               )}
               <div>

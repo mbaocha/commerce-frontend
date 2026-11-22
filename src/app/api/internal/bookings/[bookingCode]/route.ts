@@ -1,8 +1,9 @@
 import type { ZodError } from 'zod';
 
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { validateBookingReschedule } from '@/libs/validation/booking-reschedule';
-import { getBookingByCode } from '@/services/bookings';
+import { getCanonicalAppointment } from '@/services/appointments';
 import { rescheduleBooking } from '@/services/rescheduleBooking';
 import {
   formatBookingSummaryFull,
@@ -16,8 +17,18 @@ type RouteContext = {
   }>;
 };
 
+/**
+ * GET /api/internal/bookings/{bookingCode}
+ * Core-facing lookup. bookingCode is always the public code (including digit-only codes).
+ * Requires: x-internal-service-key, organization_id, customer_id.
+ */
 export async function GET(request: Request, context: RouteContext) {
   try {
+    const authError = assertInternalServiceAuth(request);
+    if (authError) {
+      return authError;
+    }
+
     const params = await context.params;
     const bookingCode = params.bookingCode;
     if (!bookingCode) {
@@ -26,46 +37,60 @@ export async function GET(request: Request, context: RouteContext) {
 
     const url = new URL(request.url);
     const organizationIdRaw = url.searchParams.get('organization_id');
+    const customerIdRaw = url.searchParams.get('customer_id');
     const formatWhatsApp = url.searchParams.get('format') === 'whatsapp';
 
     if (!organizationIdRaw) {
       return fail('organization_id is required.', 422);
     }
+    if (!customerIdRaw) {
+      return fail('customer_id is required.', 422);
+    }
 
     const organizationId = Number(organizationIdRaw);
+    const customerId = Number(customerIdRaw);
     if (!Number.isInteger(organizationId) || organizationId <= 0) {
       return fail('organization_id must be a positive integer.', 422);
     }
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      return fail('customer_id must be a positive integer.', 422);
+    }
 
-    const booking = await getBookingByCode(organizationId, bookingCode);
+    const appointment = await getCanonicalAppointment({
+      organizationId,
+      customerId,
+      bookingCode,
+    });
 
-    if (!booking) {
+    if (!appointment) {
       return fail('Booking not found.', 404);
     }
 
-    const responseData: { booking: typeof booking; formatted?: string; formatted_short?: string } = {
-      booking,
-    };
+    const responseData: {
+      appointment: typeof appointment;
+      formatted?: string;
+      formatted_short?: string;
+    } = { appointment };
 
-    // Add WhatsApp formatting if requested
     if (formatWhatsApp) {
-      const timezone = await getOrganizationTimezone(organizationId);
+      const timezone = appointment.timezone || (await getOrganizationTimezone(organizationId));
       const bookingData = {
-        booking_code: booking.booking_code,
-        booking_type: booking.booking_type,
-        status: booking.status,
-        start: booking.start,
-        end: booking.end,
-        item_name: booking.item_name,
-        staff_name: booking.staff_name,
-        total: booking.total,
-        paid: booking.paid,
-        balance_due: booking.balance_due,
-        currency: booking.currency,
-        customer: booking.customer,
-        cancellation: booking.cancellation,
+        booking_code: appointment.booking_code,
+        booking_type: (appointment.booking_type === 'reservation' ? 'room' : appointment.booking_type) as
+          | 'service'
+          | 'room',
+        status: appointment.status,
+        start: appointment.starts_at,
+        end: appointment.ends_at,
+        item_name: appointment.item.name,
+        staff_name: null as string | null,
+        total: 0,
+        paid: 0,
+        balance_due: 0,
+        currency: 'USD',
+        customer: '',
+        cancellation: null as null,
       };
-
       responseData.formatted = formatBookingSummaryFull(bookingData, timezone);
       responseData.formatted_short = formatBookingSummaryShort(bookingData, timezone);
     }
@@ -74,16 +99,26 @@ export async function GET(request: Request, context: RouteContext) {
   } catch (err) {
     console.error('[GET /api/internal/bookings/[bookingCode]] Error:', err);
     if (err instanceof Error) {
-      console.error('Error message:', err.message);
-      console.error('Error stack:', err.stack);
       return fail(err.message, 422);
     }
     return errorResponse(err);
   }
 }
 
+/**
+ * NOT SAFE FOR CORE PRODUCTION USE (Phase C containment):
+ * lacks transaction/locking, revision checks, idempotency, and concurrency-safe
+ * slot allocation. Customer + org ownership and internal auth are enforced so the
+ * route is not anonymously writable; DialogCart Core must not call this.
+ * Use POST /api/internal/bookings/{bookingCode}/reschedule instead.
+ */
 export async function PATCH(request: Request, context: RouteContext) {
   try {
+    const authError = assertInternalServiceAuth(request);
+    if (authError) {
+      return authError;
+    }
+
     const params = await context.params;
     const bookingCode = params.bookingCode;
 
@@ -93,14 +128,32 @@ export async function PATCH(request: Request, context: RouteContext) {
 
     const url = new URL(request.url);
     const organizationIdRaw = url.searchParams.get('organization_id');
+    const customerIdRaw = url.searchParams.get('customer_id');
 
     if (!organizationIdRaw) {
       return fail('organization_id is required.', 422);
     }
+    if (!customerIdRaw) {
+      return fail('customer_id is required.', 422);
+    }
 
     const organizationId = Number(organizationIdRaw);
+    const customerId = Number(customerIdRaw);
     if (!Number.isInteger(organizationId) || organizationId <= 0) {
       return fail('organization_id must be a positive integer.', 422);
+    }
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      return fail('customer_id must be a positive integer.', 422);
+    }
+
+    // Ownership gate before reschedule (still not concurrency-safe).
+    const owned = await getCanonicalAppointment({
+      organizationId,
+      customerId,
+      bookingCode,
+    });
+    if (!owned) {
+      return fail('Booking not found.', 404);
     }
 
     const payload = await request.json();

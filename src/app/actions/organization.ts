@@ -291,14 +291,55 @@ export async function loadOrganization() {
   }
 }
 
+// Provision a Stripe Connect account if the org has completed onboarding but has none yet
+export async function ensureStripeConnectAccount() {
+  'use server';
+  try {
+    const { getOrganization } = await import('@/utils/organization');
+    const org = await getOrganization();
+    if (!org) return { success: false };
+
+    if (org.stripeConnectAccountId) {
+      return { success: true, accountId: org.stripeConnectAccountId };
+    }
+
+    const completedSteps = new Set(['success', 'onboard']);
+    if (!completedSteps.has(org.currentOnboardingStep as string)) {
+      return { success: true, accountId: null };
+    }
+
+    const Stripe = (await import('stripe')).default;
+    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+
+    const account = await stripe.accounts.create({
+      type: 'express',
+      country: org.country || 'GB',
+      capabilities: {
+        card_payments: { requested: true },
+        transfers: { requested: true },
+      },
+    });
+
+    await db
+      .update(organizationsSchema)
+      .set({ stripeConnectAccountId: account.id, stripeConnectAccountStatus: 'pending', updatedAt: new Date() })
+      .where(eq(organizationsSchema.id, org.id));
+
+    console.log(`[ensureStripeConnectAccount] provisioned ${account.id} for org ${org.id}`);
+    return { success: true, accountId: account.id };
+  } catch (error) {
+    console.error('[ensureStripeConnectAccount] failed:', error);
+    return { success: false };
+  }
+}
+
 // Save Stripe Connect account ID and status after onboarding completion
 export async function saveStripeConnectAccount(accountId: string, status: string = 'pending') {
   'use server';
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      throw new Error('Unauthorized');
-    }
+    const { getOrganization } = await import('@/utils/organization');
+    const org = await getOrganization();
+    if (!org) throw new Error('Organization not found');
 
     await db
       .update(organizationsSchema)
@@ -307,46 +348,60 @@ export async function saveStripeConnectAccount(accountId: string, status: string
         stripeConnectAccountStatus: status,
         updatedAt: new Date(),
       })
-      .where(eq(organizationsSchema.userId, userId));
+      .where(eq(organizationsSchema.id, org.id));
 
-    console.log(`[saveStripeConnectAccount] Saved account ID: ${accountId} with status: ${status}`);
+    console.log(`[saveStripeConnectAccount] Saved account ID: ${accountId} with status: ${status} for org ${org.id}`);
 
-    return {
-      success: true,
-      message: 'Stripe Connect account saved successfully',
-    };
+    return { success: true };
   } catch (error) {
     console.error('Error saving Stripe Connect account:', error);
-    return {
-      success: false,
-      error: 'Failed to save Stripe Connect account',
-    };
+    return { success: false, error: 'Failed to save Stripe Connect account' };
   }
 }
 
-// Save current onboarding step; if success, also stamp completion time
+// Save current onboarding step; if success, also stamp completion time and provision Stripe account
 export async function saveOnboardingStep(step: string) {
   'use server';
   try {
-    const { userId } = await auth();
-    if (!userId) {
-      throw new Error('Unauthorized');
-    }
+    const { getOrganization } = await import('@/utils/organization');
+    const org = await getOrganization();
+    if (!org) throw new Error('Organization not found');
 
-    const update: Partial<typeof organizationsSchema.$inferInsert> = {
-      // cast to any to satisfy partial mapping without importing Infer
-      currentOnboardingStep: step as any,
-      updatedAt: new Date(),
-    } as any;
-
+    const update: any = { currentOnboardingStep: step, updatedAt: new Date() };
     if (step === 'success') {
-      (update as any).onboardingCompletedAt = new Date();
+      update.onboardingCompletedAt = new Date();
     }
 
     await db
       .update(organizationsSchema)
-      .set(update as any)
-      .where(eq(organizationsSchema.userId, userId));
+      .set(update)
+      .where(eq(organizationsSchema.id, org.id));
+
+    // When reaching success, auto-provision a Stripe Connect account if not already created
+    if (step === 'success' && !org.stripeConnectAccountId) {
+      try {
+        const Stripe = (await import('stripe')).default;
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+
+        const account = await stripe.accounts.create({
+          type: 'express',
+          country: org.country || 'GB',
+          capabilities: {
+            card_payments: { requested: true },
+            transfers: { requested: true },
+          },
+        });
+
+        await db
+          .update(organizationsSchema)
+          .set({ stripeConnectAccountId: account.id, stripeConnectAccountStatus: 'pending', updatedAt: new Date() })
+          .where(eq(organizationsSchema.id, org.id));
+
+        console.log(`[saveOnboardingStep] Stripe account provisioned: ${account.id} for org ${org.id}`);
+      } catch (stripeError) {
+        console.error('[saveOnboardingStep] Stripe provisioning failed:', stripeError);
+      }
+    }
 
     return { success: true };
   } catch (error) {

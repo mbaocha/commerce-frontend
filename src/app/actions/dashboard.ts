@@ -18,6 +18,13 @@ import {
 } from '@/models/Schema';
 import { generateSequentialBookingCode } from '@/services/bookings';
 import { type CustomerRecord, searchCustomers, type SearchCustomersResult, upsertCustomer } from '@/services/customers';
+import {
+  buildBookedForFromRecipientName,
+  parseStoredBookedFor,
+  resolveBookedForColumnUpdate,
+  resolveBookedForCreate,
+} from '@/services/serviceRecipient';
+import type { BookingSubjectSnapshot } from '@/types/bookedFor';
 import { toNamecase } from '@/utils/namecase';
 import { getOrganization } from '@/utils/organization';
 
@@ -52,6 +59,7 @@ type DashboardBooking = {
   damageDescription: string | null;
   finalNotes: string | null;
   meta: Record<string, unknown> | null;
+  bookedFor: BookingSubjectSnapshot | null;
   createdBy: string | null;
   updatedBy: string | null;
   createdAt: Date | null;
@@ -185,52 +193,96 @@ export async function getDashboardData() {
     const tomorrow = addDays(today, 1);
     const yesterday = addDays(today, -1);
 
-    // Fetch bookings that START today OR CHECK OUT today (for departures)
-    const todayBookingRows = await db
-      .select(bookingSelection())
-      .from(bookingsSchema)
-      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-      .leftJoin(staffSchema, eq(bookingsSchema.staffId, staffSchema.id))
-      .where(
+    const [
+      todayBookingRows,
+      futureBookingRows,
+      activeStaffCount,
+      revenueAmount,
+      yesterdayRevenueAmount,
+      cancellationsRows,
+    ] = await Promise.all([
+      // Bookings that START today OR CHECK OUT today (for departures)
+      db.select(bookingSelection())
+        .from(bookingsSchema)
+        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+        .leftJoin(staffSchema, eq(bookingsSchema.staffId, staffSchema.id))
+        .where(
+          and(
+            eq(bookingsSchema.organizationId, organization.id),
+            inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+            or(
+              and(gte(bookingsSchema.startsAt, today), lt(bookingsSchema.startsAt, tomorrow)),
+              and(gte(bookingsSchema.endsAt, today), lt(bookingsSchema.endsAt, tomorrow)),
+            )!,
+          ),
+        )
+        .orderBy(bookingsSchema.startsAt),
+
+      // Future upcoming bookings beyond today
+      db.select(bookingSelection())
+        .from(bookingsSchema)
+        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+        .leftJoin(staffSchema, eq(bookingsSchema.staffId, staffSchema.id))
+        .where(
+          and(
+            eq(bookingsSchema.organizationId, organization.id),
+            inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+            gte(bookingsSchema.startsAt, tomorrow),
+            inArray(bookingsSchema.status, UPCOMING_STATUSES),
+          ),
+        )
+        .orderBy(bookingsSchema.startsAt),
+
+      getActiveStaffCount(organization.id),
+
+      sumPaidAmount(
         and(
           eq(bookingsSchema.organizationId, organization.id),
           inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-          // Include bookings that start today OR checkout today
-          or(
-            and(
-              gte(bookingsSchema.startsAt, today),
-              lt(bookingsSchema.startsAt, tomorrow),
-            ),
-            and(
-              gte(bookingsSchema.endsAt, today),
-              lt(bookingsSchema.endsAt, tomorrow),
-            ),
-          )!,
+          eq(bookingsSchema.status, COMPLETED_STATUS),
+          gte(bookingsSchema.startsAt, today),
+          lt(bookingsSchema.startsAt, tomorrow),
         ),
-      )
-      .orderBy(bookingsSchema.startsAt);
+      ),
+
+      sumPaidAmount(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          eq(bookingsSchema.status, COMPLETED_STATUS),
+          gte(bookingsSchema.startsAt, yesterday),
+          lt(bookingsSchema.startsAt, today),
+        ),
+      ),
+
+      db.select({
+        id: cancellationsSchema.id,
+        bookingType: cancellationsSchema.bookingType,
+        cancellationType: cancellationsSchema.cancellationType,
+        reason: cancellationsSchema.reason,
+        cancelledAt: cancellationsSchema.cancelledAt,
+        notes: cancellationsSchema.notes,
+        booking: bookingSelection(),
+      })
+        .from(cancellationsSchema)
+        .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
+        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+        .leftJoin(staffSchema, eq(bookingsSchema.staffId, staffSchema.id))
+        .where(
+          and(
+            eq(cancellationsSchema.organizationId, organization.id),
+            inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+            gte(cancellationsSchema.cancelledAt, today),
+            lt(cancellationsSchema.cancelledAt, tomorrow),
+          ),
+        )
+        .orderBy(desc(cancellationsSchema.cancelledAt)),
+    ]);
 
     const todayAppointments = todayBookingRows.map(toDashboardBooking);
-
-    // Also fetch all future upcoming bookings (for the drawer/search)
-    // This includes bookings beyond today that are in pending/confirmed/checked_in status
-    const futureBookingRows = await db
-      .select(bookingSelection())
-      .from(bookingsSchema)
-      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-      .leftJoin(staffSchema, eq(bookingsSchema.staffId, staffSchema.id))
-      .where(
-        and(
-          eq(bookingsSchema.organizationId, organization.id),
-          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-          gte(bookingsSchema.startsAt, tomorrow),
-          inArray(bookingsSchema.status, UPCOMING_STATUSES),
-        ),
-      )
-      .orderBy(bookingsSchema.startsAt);
-
     const futureAppointments = futureBookingRows.map(toDashboardBooking);
 
     // Combine today's and future appointments, removing duplicates by booking ID
@@ -240,58 +292,11 @@ export async function getDashboardData() {
     });
     const allAppointments = Array.from(allAppointmentsMap.values());
 
-    const activeStaffCount = await getActiveStaffCount(organization.id);
-
-    const revenueAmount = await sumPaidAmount(
-      and(
-        eq(bookingsSchema.organizationId, organization.id),
-        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-        eq(bookingsSchema.status, COMPLETED_STATUS),
-        gte(bookingsSchema.startsAt, today),
-        lt(bookingsSchema.startsAt, tomorrow),
-      ),
-    );
-
-    const yesterdayRevenueAmount = await sumPaidAmount(
-      and(
-        eq(bookingsSchema.organizationId, organization.id),
-        inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-        eq(bookingsSchema.status, COMPLETED_STATUS),
-        gte(bookingsSchema.startsAt, yesterday),
-        lt(bookingsSchema.startsAt, today),
-      ),
-    );
-
     const revenueChange = yesterdayRevenueAmount > 0
       ? ((revenueAmount - yesterdayRevenueAmount) / yesterdayRevenueAmount) * 100
       : revenueAmount > 0 ? 100 : 0;
 
     const outstandingBalances = todayAppointments.filter(booking => parseNumeric(booking.balanceDue) > 0);
-
-    const cancellationsRows = await db
-      .select({
-        id: cancellationsSchema.id,
-        bookingType: cancellationsSchema.bookingType,
-        cancellationType: cancellationsSchema.cancellationType,
-        reason: cancellationsSchema.reason,
-        cancelledAt: cancellationsSchema.cancelledAt,
-        notes: cancellationsSchema.notes,
-        booking: bookingSelection(),
-      })
-      .from(cancellationsSchema)
-      .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
-      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-      .leftJoin(staffSchema, eq(bookingsSchema.staffId, staffSchema.id))
-      .where(
-        and(
-          eq(cancellationsSchema.organizationId, organization.id),
-          inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-          gte(cancellationsSchema.cancelledAt, today),
-          lt(cancellationsSchema.cancelledAt, tomorrow),
-        ),
-      )
-      .orderBy(desc(cancellationsSchema.cancelledAt));
 
     // Deduplicate cancellations - keep only the most recent cancellation per booking
     // This prevents duplicate entries when multiple cancellation attempts occurred
@@ -2948,6 +2953,7 @@ function bookingSelection() {
     status: bookingsSchema.status,
     notes: bookingsSchema.notes,
     meta: bookingsSchema.meta,
+    bookedFor: bookingsSchema.bookingSubject,
     bookingCode: bookingsSchema.bookingCode, // Include booking code in selection
     createdBy: bookingsSchema.createdBy,
     updatedBy: bookingsSchema.updatedBy,
@@ -3027,6 +3033,7 @@ function toDashboardBooking(row: any): DashboardBooking {
     damageDescription: resolveString(checkOutMeta?.damageDescription),
     finalNotes: resolveString(checkOutMeta?.finalNotes),
     meta: row.meta ?? null,
+    bookedFor: parseStoredBookedFor(row.bookedFor),
     createdBy: resolveString(row.createdBy) ?? null,
     updatedBy: resolveString(row.updatedBy) ?? null,
     createdAt: row.createdAt instanceof Date ? row.createdAt : (row.createdAt ? new Date(row.createdAt) : null),
@@ -3193,6 +3200,7 @@ function fallbackDashboardBooking(): DashboardBooking {
     damageDescription: null,
     finalNotes: null,
     meta: null,
+    bookedFor: null,
     createdBy: null,
     updatedBy: null,
     createdAt: null,
@@ -3220,6 +3228,13 @@ type ManualBookingPayload = {
   customerEmail?: string | null;
   customerPhone?: string | null;
   customerId?: number; // If provided, use this customer directly instead of lookup
+  /**
+   * Service bookings only. Create-time subject (flat snapshot).
+   * Prefer `bookedFor: { name, ... }`. `bookedForName` is a UI convenience
+   * mapped to `{ name }` then validated when `bookedFor` is omitted.
+   */
+  bookedFor?: BookingSubjectSnapshot | null;
+  bookedForName?: string | null;
   // Service booking fields
   serviceName?: string;
   staffName?: string;
@@ -3245,10 +3260,21 @@ type ManualBookingPayload = {
   }>;
 };
 
+/**
+ * Update booking payload.
+ *
+ * Service subject (`bookedFor`) — full snapshot replacement when supplied:
+ * - omitted (`undefined`) — preserve complete stored snapshot
+ * - `null` — clear (no explicit subject)
+ * - object — replace completely (dashboard name edits re-submit full flat subject)
+ *
+ * Do not send `bookedFor` on ordinary edits (time/staff/price/notes).
+ */
 export type UpdateBookingPayload = {
   customerName?: string;
   customerEmail?: string | null;
   customerPhone?: string | null;
+  bookedFor?: BookingSubjectSnapshot | null;
   // Service booking fields
   serviceName?: string;
   staffName?: string;
@@ -3298,6 +3324,7 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
         startsAt: bookingsSchema.startsAt,
         endsAt: bookingsSchema.endsAt,
         meta: bookingsSchema.meta,
+        bookedFor: bookingsSchema.bookingSubject,
         notes: bookingsSchema.notes,
       })
       .from(bookingsSchema)
@@ -3371,6 +3398,44 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
           );
       }
       // Note: We do NOT update booking.customerId - it remains fixed
+    }
+
+    // Service bookings: update booked_for only when explicitly supplied.
+    // omitted → preserve; null → clear; object → full replace (flat subject).
+    if (booking.bookingType === 'service' && payload.bookedFor !== undefined) {
+      const resolved = resolveBookedForColumnUpdate(payload.bookedFor);
+      if (!resolved.ok) {
+        return { success: false, error: resolved.error };
+      }
+
+      if (resolved.value) {
+        const [contactRow] = await db
+          .select({ name: customersSchema.name })
+          .from(customersSchema)
+          .where(
+            and(
+              eq(customersSchema.id, booking.customerId),
+              eq(customersSchema.organizationId, organization.id),
+            ),
+          )
+          .limit(1);
+
+        const contactName = contactRow?.name ?? '';
+        const subjectName = typeof resolved.value.name === 'string' ? resolved.value.name : '';
+        const nameOnly = buildBookedForFromRecipientName(subjectName, contactName);
+        if (!nameOnly || typeof nameOnly.name !== 'string') {
+          // Name matches contact or missing → clear (person self-booking / no subject)
+          updates.bookingSubject = null;
+        } else {
+          const next: BookingSubjectSnapshot = {
+            ...resolved.value,
+            name: nameOnly.name,
+          };
+          updates.bookingSubject = next;
+        }
+      } else {
+        updates.bookingSubject = null;
+      }
     }
 
     // Update catalog item (service/room) if provided
@@ -3768,7 +3833,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
     const meta: Record<string, unknown> = {
       createdFrom: 'dashboard_manual',
       hold_expires_at: now.toISOString(),
-      // Store booker information (person who made the booking)
+      // Store booker/contact information (person managing the booking)
       booked_by: {
         name: payload.customerName.trim(),
         ...(payload.customerEmail?.trim() && { email: payload.customerEmail.trim() }),
@@ -3994,13 +4059,50 @@ export async function createManualBooking(payload: ManualBookingPayload) {
     const paidAmount = Number(payload.amountPaid.toFixed(2));
     const balanceDue = Math.max(0, totalAmount - paidAmount);
 
-    // Store booking-specific customer name in meta to preserve per-booking names
-    // This prevents name overwrites when the same customer has multiple bookings
+    const serviceBookedForResult = (() => {
+      if (payload.bookingType !== 'service') {
+        return { ok: true as const, value: null as BookingSubjectSnapshot | null };
+      }
+
+      if (payload.bookedFor !== undefined) {
+        return resolveBookedForCreate(payload.bookedFor);
+      }
+
+      const fromName = buildBookedForFromRecipientName(
+        payload.bookedForName,
+        customer.name,
+      );
+      return { ok: true as const, value: fromName };
+    })();
+
+    if (!serviceBookedForResult.ok) {
+      return { success: false, error: serviceBookedForResult.error };
+    }
+
+    // Collapse self-booking (person name equals contact) to null; otherwise keep flat snapshot.
+    const serviceBookedFor: BookingSubjectSnapshot | null = (() => {
+      if (!serviceBookedForResult.value) {
+        return null;
+      }
+      const subjectName = typeof serviceBookedForResult.value.name === 'string'
+        ? serviceBookedForResult.value.name
+        : '';
+      const nameOnly = buildBookedForFromRecipientName(subjectName, customer.name);
+      if (!nameOnly || typeof nameOnly.name !== 'string') {
+        return null;
+      }
+      return {
+        ...serviceBookedForResult.value,
+        name: nameOnly.name,
+      };
+    })();
+
     const bookingMeta: Record<string, unknown> = {
       ...meta,
-      // Store the customer name used when creating this booking
-      // This will be used for display instead of the customer record name
-      customerName: payload.customerName.trim(),
+      // Room bookings retain legacy per-booking display name in meta
+      ...(payload.bookingType === 'room'
+        ? { customerName: payload.customerName.trim() }
+        : {}),
     };
 
     const [booking] = await db
@@ -4018,6 +4120,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         balanceDue: balanceDue.toFixed(2),
         notes: payload.adminNotes?.trim() || 'Manual booking created from dashboard.',
         meta: bookingMeta,
+        bookingSubject: serviceBookedFor,
         staffId,
         roomId: payload.bookingType === 'room' ? selectedRoomId : null,
         bookingCode, // Store the generated booking code in the top-level column

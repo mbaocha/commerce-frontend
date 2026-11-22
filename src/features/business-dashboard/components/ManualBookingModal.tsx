@@ -387,20 +387,41 @@ export function ManualBookingModal({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="md:col-span-2">
                 <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
-                  Customer name <span className="text-rose-500">*</span>
+                  {form.bookingType === 'service' ? 'Contact name' : 'Customer name'}
+                  {' '}
+                  <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
                   ref={firstFieldRef}
                   value={form.customerName}
                   onChange={event => onChange('customerName', event.target.value)}
-                  placeholder="Walk-in guest or caller name"
+                  placeholder={form.bookingType === 'service' ? 'Account holder / person to notify' : 'Walk-in guest or caller name'}
                   className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
                 />
                 {errors?.customerName ? (
                   <p className="mt-1 text-xs text-rose-500">{errors.customerName}</p>
                 ) : null}
               </div>
+              {form.bookingType === 'service' ? (
+                <div className="md:col-span-2">
+                  <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                    Booking for
+                    {' '}
+                    <span className="text-xs text-gray-500">(optional — leave blank if same as contact)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={form.bookedForName || ''}
+                    onChange={event => onChange('bookedForName', event.target.value)}
+                    placeholder="Person receiving the service"
+                    className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
+                  />
+                  {errors?.bookedForName ? (
+                    <p className="mt-1 text-xs text-rose-500">{errors.bookedForName}</p>
+                  ) : null}
+                </div>
+              ) : null}
               <div>
                 <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                   Email <span className="text-xs text-gray-500">(optional)</span>

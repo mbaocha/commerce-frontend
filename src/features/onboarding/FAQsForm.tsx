@@ -1,378 +1,376 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-
-import { loadOrganization } from '@/app/actions/organization';
+import React, { useEffect, useRef, useState } from 'react';
 
 type Mode = 'onboarding' | 'settings';
 
 type FAQsFormProps = {
   mode?: Mode;
+  businessCategoryId?: string | null;
 };
 
-export default function FAQsForm(props: FAQsFormProps) {
-  const { mode = 'settings' } = props;
+type CustomQA = {
+  question: string;
+  answer: string;
+};
 
-  const [faqTemplates, setFaqTemplates] = useState<any[]>([]);
-  const [faqAnswers, setFaqAnswers] = useState<{ [key: number]: string }>({});
-  const [customFAQs, setCustomFAQs] = useState<Array<{ question: string; answer: string; category: string }>>([]);
-  const [expandedFAQs, setExpandedFAQs] = useState<{ [key: string]: boolean }>({});
-  const [isLoading, setIsLoading] = useState(false);
+type DocStatus = 'processing' | 'indexed' | 'failed';
+
+type KnowledgeDoc = {
+  id: number;
+  name: string;
+  fileSizeBytes: number;
+  status: DocStatus;
+  chunkCount: number | null;
+  error: string | null;
+};
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function FileIcon() {
+  return (
+    <svg className="size-5 shrink-0 text-muted-foreground" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+    </svg>
+  );
+}
+
+function StatusBadge({ status }: { status: DocStatus }) {
+  if (status === 'indexed') {
+    return <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Indexed</span>;
+  }
+  if (status === 'processing') {
+    return <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-600">Processing…</span>;
+  }
+  return <span className="rounded-full bg-red-50 px-2 py-0.5 text-xs font-medium text-red-600">Failed</span>;
+}
+
+export default function FAQsForm({ mode = 'settings' }: FAQsFormProps) {
+  const [documents, setDocuments] = useState<KnowledgeDoc[]>([]);
+  const [customQAs, setCustomQAs] = useState<CustomQA[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    async function loadData() {
-      setIsLoadingData(true);
+    async function load() {
       try {
-        // Load organization to get business category
-        const orgResult = await loadOrganization();
-        const businessCategory = (orgResult.success && orgResult.data?.businessCategory)
-          ? orgResult.data.businessCategory
-          : 'general';
-
-        // Load FAQ templates and answers
-        const [faqTemplatesResult, faqAnswersResult] = await Promise.all([
-          (async () => {
-            const { loadFAQTemplates } = await import('@/app/actions/faqs');
-            return loadFAQTemplates(businessCategory);
-          })(),
-          (async () => {
-            const { loadFAQAnswers } = await import('@/app/actions/faqs');
-            return loadFAQAnswers();
-          })(),
+        const [{ loadFAQAnswers }, { loadDocuments }] = await Promise.all([
+          import('@/app/actions/faqs'),
+          import('@/app/actions/knowledge'),
         ]);
+        const [faqResult, docResult] = await Promise.all([loadFAQAnswers(), loadDocuments()]);
 
-        if (faqTemplatesResult.success) {
-          setFaqTemplates(faqTemplatesResult.data || []);
+        if (faqResult.success && faqResult.data) {
+          const qas = faqResult.data
+            .filter((a: any) => !a.faqTemplateId)
+            .map((a: any) => ({ question: a.question ?? '', answer: a.answer ?? '' }));
+          if (qas.length > 0) setCustomQAs(qas);
         }
 
-        if (faqAnswersResult.success && faqAnswersResult.data) {
-          const answersMap: { [key: number]: string } = {};
-          const customFAQsList: Array<{ question: string; answer: string; category: string }> = [];
-
-          faqAnswersResult.data.forEach((answer: any) => {
-            if (answer.faqTemplateId) {
-              answersMap[answer.faqTemplateId] = answer.answer;
-            } else {
-              customFAQsList.push({
-                question: answer.question,
-                answer: answer.answer,
-                category: answer.category || 'general',
-              });
-            }
-          });
-
-          setFaqAnswers(answersMap);
-          if (customFAQsList.length > 0) {
-            setCustomFAQs(customFAQsList);
-          }
+        if (docResult.success && docResult.data) {
+          setDocuments(
+            docResult.data.map((d: any) => ({
+              id: d.id,
+              name: d.name,
+              fileSizeBytes: d.fileSizeBytes,
+              status: d.status as DocStatus,
+              chunkCount: d.chunkCount ?? null,
+              error: d.error ?? null,
+            })),
+          );
         }
-      } catch (error) {
-        console.error('Error loading FAQs:', error);
+      } catch (e) {
+        console.error('[FAQsForm] Failed to load', e);
       } finally {
         setIsLoadingData(false);
       }
     }
-
-    loadData();
+    load();
   }, []);
 
-  const toggleFAQ = (category: string) => {
-    setExpandedFAQs(prev => ({
-      ...prev,
-      [category]: !prev[category],
-    }));
-  };
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (files.length === 0) return;
 
-  const addFAQ = () => {
-    const newFAQ = {
-      question: '',
-      answer: '',
-      category: 'general',
-    };
-    setCustomFAQs(prev => [...prev, newFAQ]);
-  };
+    setUploadError(null);
+    setUploading(true);
 
-  const deleteFAQ = (index: number) => {
-    setCustomFAQs(prev => prev.filter((_, i) => i !== index));
-  };
+    for (const file of files) {
+      const formData = new FormData();
+      formData.append('file', file);
 
-  const saveFAQs = async () => {
-    if (isLoading || saveStatus === 'saving') {
-      return;
+      try {
+        const res = await fetch('/api/knowledge/upload', {
+          method: 'POST',
+          body: formData,
+        });
+        const json = await res.json();
+        if (json.success && json.data?.document) {
+          const d = json.data.document;
+          setDocuments(prev => [
+            ...prev.filter(x => x.name !== d.name),
+            {
+              id: d.id,
+              name: d.name,
+              fileSizeBytes: d.fileSizeBytes,
+              status: d.status as DocStatus,
+              chunkCount: d.chunkCount ?? null,
+              error: d.error ?? null,
+            },
+          ]);
+        } else {
+          setUploadError(json.message ?? 'Upload failed');
+        }
+      } catch {
+        setUploadError('Upload failed — please try again');
+      }
     }
 
+    setUploading(false);
+  };
+
+  const removeDocument = async (doc: KnowledgeDoc) => {
+    setDocuments(prev => prev.filter(d => d.id !== doc.id));
     try {
-      setIsLoading(true);
-      setSaveStatus('saving');
+      const { deleteDocument } = await import('@/app/actions/knowledge');
+      await deleteDocument(doc.id);
+    } catch {
+      // Restore on failure
+      setDocuments(prev => [...prev, doc]);
+    }
+  };
 
-      const answers: any[] = [];
+  const addQA = () => setCustomQAs(prev => [...prev, { question: '', answer: '' }]);
+  const updateQA = (index: number, field: keyof CustomQA, value: string) =>
+    setCustomQAs(prev => prev.map((qa, i) => i === index ? { ...qa, [field]: value } : qa));
+  const removeQA = (index: number) => setCustomQAs(prev => prev.filter((_, i) => i !== index));
 
-      // Add template-based answers
-      faqTemplates.forEach((template: any) => {
-        const answer = faqAnswers[template.id];
-        if (answer && answer.trim() !== '') {
-          answers.push({
-            faqTemplateId: template.id,
-            question: template.question,
-            answer,
-            category: template.category,
-            displayOrder: template.displayOrder,
-          });
-        }
-      });
-
-      // Add custom FAQs
-      customFAQs.forEach((faq, index) => {
-        if (faq.question.trim() !== '' && faq.answer.trim() !== '') {
-          answers.push({
-            faqTemplateId: null,
-            question: faq.question.trim(),
-            answer: faq.answer.trim(),
-            category: faq.category || 'general',
-            displayOrder: faqTemplates.length + index,
-          });
-        }
-      });
-
+  const saveQAs = async () => {
+    if (saveStatus === 'saving') return;
+    setSaveStatus('saving');
+    try {
       const { saveFAQAnswers } = await import('@/app/actions/faqs');
+      const answers = customQAs
+        .filter(qa => qa.question.trim() && qa.answer.trim())
+        .map((qa, i) => ({
+          faqTemplateId: null,
+          question: qa.question.trim(),
+          answer: qa.answer.trim(),
+          category: 'general',
+          displayOrder: i,
+        }));
       const result = await saveFAQAnswers(answers);
-
       if (result.success) {
         setSaveStatus('saved');
-        setTimeout(() => {
-          setSaveStatus('idle');
-        }, 2000);
+        setTimeout(() => setSaveStatus('idle'), 2500);
       } else {
-        throw new Error(result.error);
+        setSaveStatus('error');
+        setTimeout(() => setSaveStatus('idle'), 3000);
       }
-    } catch (error: any) {
-      console.error('Error saving FAQs:', error);
+    } catch {
       setSaveStatus('error');
-      setTimeout(() => {
-        setSaveStatus('idle');
-      }, 3000);
-    } finally {
-      setIsLoading(false);
+      setTimeout(() => setSaveStatus('idle'), 3000);
     }
   };
 
-  const title = mode === 'onboarding' ? 'FAQ Setup' : 'FAQs';
-
   if (isLoadingData) {
-    return (
-      <div>
-        <h3 className="mb-4 text-lg font-semibold text-foreground">{title}</h3>
-        <div className="rounded-lg border border-border bg-card p-8 text-center">
-          <p className="text-muted-foreground">Loading FAQ templates...</p>
-        </div>
-      </div>
-    );
+    return <div className="py-10 text-center text-sm text-muted-foreground">Loading knowledge base...</div>;
   }
 
   return (
-    <div>
-      <h3 className="mb-4 text-lg font-semibold text-foreground">{title}</h3>
+    <div className="space-y-6">
+      <div>
+        <h3 className="text-lg font-semibold text-foreground">Knowledge Base</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Everything here is used by your WhatsApp AI agent to answer customer questions.
+        </p>
+      </div>
 
-      {/* Relevance explanation card - shown in both onboarding and settings */}
-      <div className="mb-6 rounded-lg border border-blue-200 bg-blue-50 p-4 md:p-5">
-        <div className="flex items-start space-x-3">
-          <div className="shrink-0">
-            <div className="flex size-10 items-center justify-center rounded-full bg-blue-100">
-              <svg className="size-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
-              </svg>
-            </div>
-          </div>
-          <div className="flex-1">
-            <h4 className="mb-2 text-base font-semibold text-blue-900">Why These FAQs Matter</h4>
-            <p className="mb-3 text-sm leading-relaxed text-blue-800">
-              Your
-              {' '}
-              <strong>WhatsApp AI agent</strong>
-              {' '}
-              uses all answers you provide here to automatically respond to customer questions 24/7.
-              When customers message your WhatsApp number, the AI assistant instantly references these FAQs to provide accurate, consistent answers—even when you're not available!
+      {/* Documents */}
+      <div className="rounded-xl border border-border bg-card p-5">
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <div>
+            <h4 className="font-semibold text-foreground">Documents</h4>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Upload price lists, policies, menus — anything customers ask about.
             </p>
-            <div className="rounded-md border border-blue-200 bg-white/70 p-3">
-              <p className="text-xs text-blue-900">
-                <strong>💡 Pro Tip:</strong>
-                {' '}
-                Complete and detailed answers help your AI agent better serve customers about payment methods, service details, business policies, and general information.
-              </p>
-            </div>
           </div>
-        </div>
-      </div>
-
-      {mode === 'onboarding' && (
-        <p className="mb-4 text-muted-foreground">Answer common customer questions below. We've grouped them into categories. You can also add your own at the bottom.</p>
-      )}
-
-      <div className="mb-6 rounded-lg border border-border bg-card p-2 md:p-4">
-        {/* Dynamically render FAQ categories */}
-        {['general', 'payments', 'services', 'policies'].map((category) => {
-          const categoryTemplates = faqTemplates.filter((t: any) => t.category === category);
-          if (categoryTemplates.length === 0) {
-            return null;
-          }
-
-          return (
-            <div key={category} className="accordion mb-3 overflow-hidden rounded-xl ring-1 ring-border last:mb-0">
-              <button
-                type="button"
-                className="accordion-trigger flex w-full items-center justify-between bg-muted px-4 py-3 text-left font-semibold capitalize hover:bg-accent hover:text-accent-foreground"
-                aria-expanded={expandedFAQs[category] || false}
-                onClick={() => toggleFAQ(category)}
-              >
-                {category}
-                {' '}
-                <span className="ml-3 select-none">{expandedFAQs[category] ? '−' : '+'}</span>
-              </button>
-              <div className={`accordion-panel border-t border-border ${expandedFAQs[category] ? 'block' : 'hidden'}`}>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <tbody className="divide-y divide-border">
-                      {categoryTemplates.map((template: any) => (
-                        <tr key={template.id}>
-                          <td className="w-[45%] px-3 py-2">
-                            <p className="font-medium text-foreground">{template.question}</p>
-                          </td>
-                          <td className="px-3 py-2">
-                            <textarea
-                              rows={3}
-                              placeholder={template.placeholderHint || 'Enter your answer...'}
-                              value={faqAnswers[template.id] || ''}
-                              onChange={(e) => {
-                                setFaqAnswers(prev => ({
-                                  ...prev,
-                                  [template.id]: e.target.value,
-                                }));
-                              }}
-                              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                            >
-                            </textarea>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Custom FAQs */}
-      <div className="rounded-lg border border-border bg-card p-6 md:p-8">
-        <div className="mb-4 flex items-center justify-between">
-          <h4 className="text-base font-semibold text-card-foreground">Your Own FAQs</h4>
-          <div className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">
-            {(() => {
-              const answeredCount = Object.values(faqAnswers).filter(a => a && a.trim() !== '').length;
-              const totalCount = faqTemplates.length;
-              return `${answeredCount}/${totalCount} answered`;
-            })()}
-          </div>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-muted text-muted-foreground">
-              <tr className="border-b border-border">
-                <th className="px-3 py-2 text-left font-medium">Question</th>
-                <th className="px-3 py-2 text-left font-medium">Answer</th>
-                <th className="px-3 py-2 text-left font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {customFAQs.map((faq, index) => (
-                <tr key={index}>
-                  <td className="px-3 py-2">
-                    <input
-                      type="text"
-                      placeholder="Enter your question..."
-                      value={faq.question}
-                      onChange={(e) => {
-                        const updated = [...customFAQs];
-                        if (updated[index]) {
-                          updated[index].question = e.target.value;
-                          setCustomFAQs(updated);
-                        }
-                      }}
-                      className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                    />
-                  </td>
-                  <td className="px-3 py-2">
-                    <textarea
-                      rows={2}
-                      placeholder="Enter your answer..."
-                      value={faq.answer}
-                      onChange={(e) => {
-                        const updated = [...customFAQs];
-                        if (updated[index]) {
-                          updated[index].answer = e.target.value;
-                          setCustomFAQs(updated);
-                        }
-                      }}
-                      className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                    >
-                    </textarea>
-                  </td>
-                  <td className="px-3 py-2">
-                    <button
-                      onClick={() => deleteFAQ(index)}
-                      className="rounded-md bg-destructive px-2 py-1 text-xs text-destructive-foreground hover:bg-destructive/90"
-                    >
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className="mt-4">
           <button
-            onClick={addFAQ}
-            className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploading}
+            className="shrink-0 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
           >
-            + Add Question
+            {uploading ? 'Uploading…' : '+ Upload'}
           </button>
         </div>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,.docx,.txt"
+          multiple
+          className="hidden"
+          onChange={handleFileSelect}
+        />
+
+        {uploadError && (
+          <p className="mb-3 text-sm text-destructive">{uploadError}</p>
+        )}
+
+        {documents.length === 0
+          ? (
+              <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center">
+                <p className="text-sm text-muted-foreground">No documents uploaded yet.</p>
+                <p className="mt-1 text-xs text-muted-foreground">Supported formats: PDF, DOCX, TXT · Max 10MB</p>
+              </div>
+            )
+          : (
+              <ul className="divide-y divide-border rounded-lg border border-border">
+                {documents.map(doc => (
+                  <li key={doc.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <FileIcon />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-foreground">{doc.name}</p>
+                        <div className="mt-0.5 flex items-center gap-2">
+                          <p className="text-xs text-muted-foreground">{formatBytes(doc.fileSizeBytes)}</p>
+                          {doc.status === 'indexed' && doc.chunkCount !== null && (
+                            <p className="text-xs text-muted-foreground">· {doc.chunkCount} chunks</p>
+                          )}
+                          <StatusBadge status={doc.status} />
+                        </div>
+                        {doc.status === 'failed' && doc.error && (
+                          <p className="mt-0.5 text-xs text-destructive">{doc.error}</p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeDocument(doc)}
+                      className="shrink-0 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
       </div>
 
-      {/* Save button and status - outside the table card */}
-      <div className="mt-6">
-        <button
-          onClick={saveFAQs}
-          disabled={isLoading}
-          className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground ring-offset-background transition-colors hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
-        >
-          {isLoading
-            ? (
-                <>
-                  <div className="mr-2 size-4 animate-spin rounded-full border-2 border-secondary-foreground border-t-transparent"></div>
-                  <span>Saving...</span>
-                </>
-              )
-            : (
-                <>
-                  <span>💾</span>
-                  <span className="ml-2">Save FAQs & Activate AI Agent</span>
-                </>
-              )}
-        </button>
-        {saveStatus === 'saved' && (
-          <div className="mt-3 rounded-md border border-green-200 bg-green-50 p-3">
-            <p className="text-sm font-medium text-green-700">
-              ✅ FAQs saved successfully! Your WhatsApp AI agent can now use this information to answer customer questions.
+      {/* Quick Answers */}
+      <div className="rounded-xl border border-border bg-card p-5">
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <div>
+            <h4 className="font-semibold text-foreground">Quick Answers</h4>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              For questions that need a precise, guaranteed response — cancellation terms, payment options, etc.
             </p>
           </div>
-        )}
-        {saveStatus === 'error' && (
-          <div className="mt-2 text-sm text-red-600">❌ Error saving FAQs</div>
+          <button
+            type="button"
+            onClick={addQA}
+            className="shrink-0 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted"
+          >
+            + Add
+          </button>
+        </div>
+
+        {customQAs.length === 0
+          ? (
+              <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center">
+                <p className="text-sm text-muted-foreground">No quick answers yet.</p>
+                <button
+                  type="button"
+                  onClick={addQA}
+                  className="mt-2 text-sm font-medium text-primary hover:underline"
+                >
+                  Add your first one
+                </button>
+              </div>
+            )
+          : (
+              <div className="overflow-hidden rounded-lg border border-border">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-border bg-muted/50">
+                      <th className="w-[38%] px-4 py-2.5 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground">Question</th>
+                      <th className="px-4 py-2.5 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground">Answer</th>
+                      <th className="w-8" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {customQAs.map((qa, i) => (
+                      <tr key={i} className="group align-top">
+                        <td className="px-3 py-2">
+                          <input
+                            type="text"
+                            placeholder="e.g. Do you offer refunds?"
+                            value={qa.question}
+                            onChange={e => updateQA(i, 'question', e.target.value)}
+                            className="w-full rounded-md border border-transparent bg-transparent px-2 py-1.5 text-sm font-medium text-foreground placeholder:text-muted-foreground/50 hover:border-border focus:border-input focus:outline-none focus:ring-2 focus:ring-ring"
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          <textarea
+                            rows={2}
+                            placeholder="e.g. Yes, full refund within 24 hours of booking."
+                            value={qa.answer}
+                            onChange={e => updateQA(i, 'answer', e.target.value)}
+                            className="w-full resize-none rounded-md border border-transparent bg-transparent px-2 py-1.5 text-sm text-foreground placeholder:text-muted-foreground/50 hover:border-border focus:border-input focus:outline-none focus:ring-2 focus:ring-ring"
+                          />
+                        </td>
+                        <td className="pr-3 pt-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => removeQA(i)}
+                            className="rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover:opacity-100"
+                            aria-label="Remove row"
+                          >
+                            <svg className="size-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    <tr>
+                      <td colSpan={3} className="px-3 py-2">
+                        <button
+                          type="button"
+                          onClick={addQA}
+                          className="text-sm text-muted-foreground hover:text-foreground"
+                        >
+                          + Add row
+                        </button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+        {customQAs.length > 0 && (
+          <div className="mt-4 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={saveQAs}
+              disabled={saveStatus === 'saving'}
+              className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+            >
+              {saveStatus === 'saving' ? 'Saving...' : 'Save Answers'}
+            </button>
+            {saveStatus === 'saved' && <span className="text-sm text-emerald-600">Saved</span>}
+            {saveStatus === 'error' && <span className="text-sm text-destructive">Failed to save</span>}
+          </div>
         )}
       </div>
     </div>

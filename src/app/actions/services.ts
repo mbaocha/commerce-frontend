@@ -4,7 +4,8 @@ import { and, eq, inArray } from 'drizzle-orm';
 
 import { listFamiliesForBusinessCategory } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
-import { bookingsSchema, catalogItemsSchema } from '@/models/Schema';
+import { bookingsSchema, catalogItemsSchema, knowledgeChunksSchema } from '@/models/Schema';
+import { embedBatch } from '@/utils/embeddings';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
 import { getOrganization } from '@/utils/organization';
 
@@ -219,6 +220,11 @@ export async function saveServices(services: any[]) {
         .where(inArray(catalogItemsSchema.id, idsToDelete));
     }
 
+    // Re-index service descriptions into knowledge_chunks (non-blocking)
+    indexServiceChunks(organization.id).catch(err =>
+      console.error('[saveServices] Embedding failed (non-blocking):', err),
+    );
+
     return {
       success: true,
       message: 'Services saved successfully',
@@ -229,6 +235,59 @@ export async function saveServices(services: any[]) {
       success: false,
       error: 'Failed to save services',
     };
+  }
+}
+
+async function indexServiceChunks(orgId: number) {
+  const activeServices = await db
+    .select()
+    .from(catalogItemsSchema)
+    .where(
+      and(
+        eq(catalogItemsSchema.organizationId, orgId),
+        eq(catalogItemsSchema.isActive, true),
+        eq(catalogItemsSchema.type, 'service'),
+      ),
+    );
+
+  const withDetails = activeServices.filter((s) => {
+    const details = ((s.config ?? {}) as Record<string, any>).details;
+    return typeof details === 'string' && details.trim().length > 0;
+  });
+
+  // Clear existing service chunks for this org
+  await db
+    .delete(knowledgeChunksSchema)
+    .where(
+      and(
+        eq(knowledgeChunksSchema.orgId, orgId),
+        eq(knowledgeChunksSchema.sourceType, 'service'),
+      ),
+    );
+
+  if (withDetails.length === 0) return;
+
+  const rows = withDetails.map((service) => {
+    const cfg = (service.config ?? {}) as Record<string, any>;
+    const details = (cfg.details as string).trim();
+    const parts: string[] = [`Service: ${service.name}`];
+    if (cfg.category) parts.push(`Category: ${cfg.category}`);
+    if (cfg.price) parts.push(`Price: ${cfg.price}`);
+    return { service, details, embedText: `[${parts.join(' | ')}]\n${details}` };
+  });
+
+  try {
+    const embeddings = await embedBatch(rows.map(r => r.embedText));
+    const valid = rows.map((r, i) => ({
+      orgId,
+      sourceType: 'service' as const,
+      sourceId: r.service.id,
+      content: r.details,
+      embedding: embeddings[i]!,
+    }));
+    if (valid.length > 0) await db.insert(knowledgeChunksSchema).values(valid);
+  } catch (err) {
+    console.error('[indexServiceChunks] Batch embedding failed:', err);
   }
 }
 

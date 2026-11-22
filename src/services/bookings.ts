@@ -12,7 +12,9 @@ import {
   sql,
 } from 'drizzle-orm';
 
+import { clock, computeHoldExpiry } from '@/libs/clock';
 import { db } from '@/libs/DB';
+import { resolveBookedForCreate, parseStoredBookedFor, projectPublicBookedFor } from '@/libs/validation/bookedFor';
 import { BookingError } from '@/libs/errors/bookingErrors';
 import type { BookingPayload } from '@/libs/validation/booking';
 import type { CancelBookingInput } from '@/libs/validation/cancellation';
@@ -26,13 +28,28 @@ import {
   staffServicesSchema,
   staffSchema,
 } from '@/models/Schema';
+import { resolveServiceBookingHoldMinutes } from '@/libs/validation/servicePaymentSettings';
+import { getAvailabilitySettings } from '@/services/availabilitySettings';
+import { acquireServiceStaffSchedulingLocks } from '@/services/schedulingLock';
+import { resolveServiceRecipient } from '@/services/serviceRecipient';
+import {
+  buildCreateServiceBookingResponse,
+  extractCatalogCurrency,
+  extractServiceReservationFee,
+  isServicePaymentRequiredBeforeConfirmation,
+  parseServiceHoldExpiresAt,
+  serviceBookingBlocksAvailability,
+  type CreateServiceBookingResponseBooking,
+} from '@/services/serviceBookingLifecycle';
+import type { BookingSubjectSnapshot, PublicBookedForProjection } from '@/types/bookedFor';
 
 type DBClient = typeof db;
 
 type BookingType = 'service' | 'room' | 'reservation';
 
 type BookingOptions = {
-  holdMinutes: number;
+  /** Room/reservation hold override from request header; ignored for service bookings. */
+  holdMinutes?: number;
 };
 
 type OptionMeta = {
@@ -44,13 +61,15 @@ type OptionMeta = {
 
 type BookingMeta = {
   booking_code: string;
-  hold_expires_at: string;
+  hold_expires_at?: string;
   staff_id?: number | null;
   room_id?: number | null;
   addons?: OptionMeta[];
   extras?: OptionMeta[];
   guests?: number;
   notes?: string | null;
+  payment_required_before_confirmation?: boolean;
+  confirmation_reservation_fee?: number;
 };
 
 type BookingRow = {
@@ -67,6 +86,7 @@ type BookingRow = {
   balanceDue: string;
   notes: string | null;
   meta: Record<string, unknown>;
+  bookedFor: BookingSubjectSnapshot | null;
   bookingCode: string | null; // Top-level booking_code column
   createdAt: Date;
   updatedAt: Date;
@@ -113,6 +133,8 @@ export type SerializedBooking = {
     email: string | null;
     phone: string | null;
   };
+  booked_for: PublicBookedForProjection | null;
+  service_recipient_name?: string;
   item_id: number;
   item_name: string;
   staff_name: string | null;
@@ -123,7 +145,7 @@ export type SerializedBooking = {
 };
 
 export type CreateBookingResult = {
-  booking: {
+  booking: CreateServiceBookingResponseBooking | {
     id: number;
     booking_code: string;
     status: string;
@@ -150,11 +172,11 @@ export async function createBooking(
   );
 }
 
-const ACTIVE_SERVICE_BOOKING_STATUSES: string[] = ['pending', 'confirmed'];
+const ACTIVE_SERVICE_BOOKING_STATUSES: string[] = ['pending', 'confirmed', 'upcoming'];
 
 async function createServiceBooking(
   payload: Extract<BookingPayload, { type: 'service' }>,
-  options: BookingOptions,
+  _options: BookingOptions,
 ): Promise<CreateBookingResult> {
   const windowStart = payload.startTime;
   const windowEnd = payload.windowEndTime && payload.windowEndTime > windowStart ? payload.windowEndTime : null;
@@ -231,69 +253,11 @@ async function createServiceBooking(
 
   const workTimes = new Map<number, { start: string | null; end: string | null }>();
   staffMembers.forEach((staff) => {
-    workTimes.set(staff.id, { start: staff.workStartTime, end: staff.workEndTime });
-  });
-
-  const { chosenSlot, resolvedStaffId } = await db.transaction(async (trx) => {
-    const staffIdArray = sql.join(staffIds.map(id => sql`${id}`), sql.raw(', '));
-    // Lock potentially conflicting bookings for involved staff within the window to prevent race conditions
-    await trx.execute(
-      sql`SELECT id FROM bookings WHERE organization_id = ${payload.organizationId} AND booking_type = 'service' AND staff_id = ANY(ARRAY[${staffIdArray}]::int4[]) AND starts_at < ${conflictWindowEnd} AND ends_at > ${windowStart} FOR UPDATE`,
-    );
-
-    const bookingConflicts = await trx
-      .select({
-        staffId: bookingsSchema.staffId,
-        startTime: bookingsSchema.startsAt,
-        endTime: bookingsSchema.endsAt,
-      })
-      .from(bookingsSchema)
-      .where(
-        and(
-          eq(bookingsSchema.organizationId, payload.organizationId),
-          eq(bookingsSchema.bookingType, 'service'),
-          isNotNull(bookingsSchema.staffId),
-          inArray(bookingsSchema.staffId, staffIds),
-          inArray(bookingsSchema.status, ACTIVE_SERVICE_BOOKING_STATUSES),
-          lt(bookingsSchema.startsAt, conflictWindowEnd),
-          gt(bookingsSchema.endsAt, windowStart),
-        ),
-      );
-
-    const conflictMap = new Map<number, Array<{ start: Date; end: Date }>>();
-    for (const booking of bookingConflicts) {
-      if (!booking.staffId || !booking.startTime || !booking.endTime) {
-        continue;
-      }
-      const list = conflictMap.get(booking.staffId) ?? [];
-      list.push({ start: booking.startTime, end: booking.endTime });
-      conflictMap.set(booking.staffId, list);
-    }
-
-    const slot = findEarliestSlotForAnyStaff({
-      staffIds,
-      conflictMap,
-      windowStart,
-      windowEnd,
-      durationMs,
-      exactStart: isExactStart,
-      workTimes,
+    workTimes.set(staff.id, {
+      start: (staff.workStartTime as string | null) ?? null,
+      end: (staff.workEndTime as string | null) ?? null,
     });
-
-    if (!slot) {
-      throw new BookingError('BOOKING_CONFLICT', {
-        window_start: windowStart.toISOString(),
-        ...(windowEnd ? { window_end: windowEnd.toISOString() } : {}),
-        service_id: payload.itemId,
-        duration_minutes: durationMinutes,
-      });
-    }
-
-    return { chosenSlot: slot, resolvedStaffId: slot.staffId };
   });
-
-  const chosenStartTime = chosenSlot.start;
-  const chosenEndTime = chosenSlot.end;
 
   const addonsRecords = payload.addons.length
     ? await db
@@ -331,68 +295,156 @@ async function createServiceBooking(
     const price = addon.price ?? 0;
     return sum + price * addon.quantity;
   }, 0);
-  const reservationFee = extractNumber(
-    serviceConfig.reservationFee
-      ?? serviceConfig.reservation_fee
-      ?? serviceConfig.deposit
-      ?? 0,
-  ) ?? 0;
+  const reservationFee = extractServiceReservationFee(serviceConfig);
+  const paymentRequiredBeforeConfirmation = isServicePaymentRequiredBeforeConfirmation(reservationFee);
+  const currency = extractCatalogCurrency(serviceConfig);
+  const initialStatus = paymentRequiredBeforeConfirmation ? 'pending' : 'confirmed';
 
   const totalAmount = roundCurrency(basePrice + addonsTotal);
-  const holdExpiresAt = computeHoldExpiry(options.holdMinutes);
 
-  // Generate sequential booking code (same as manual booking)
-  const bookingCode = await generateSequentialBookingCode(payload.organizationId);
+  const availabilitySettings = await getAvailabilitySettings(payload.organizationId);
+  const serviceHoldMinutes = resolveServiceBookingHoldMinutes(availabilitySettings?.config);
 
-  const meta: BookingMeta = {
-    booking_code: bookingCode,
-    hold_expires_at: holdExpiresAt.toISOString(),
-    staff_id: resolvedStaffId,
-    addons: addonsMeta,
-  };
-
-  const insertValues: typeof bookingsSchema.$inferInsert = {
-    organizationId: payload.organizationId,
-    customerId: payload.customerId,
-    catalogItemId: payload.itemId,
-    bookingType: 'service',
-    status: 'pending',
-    startsAt: chosenStartTime,
-    endsAt: chosenEndTime,
-    totalAmount: totalAmount.toFixed(2),
-    paidAmount: '0.00',
-    balanceDue: totalAmount.toFixed(2),
-    notes: null,
-    meta: meta as Record<string, unknown>,
-    staffId: resolvedStaffId,
-    roomId: null,
-    bookingCode, // Set top-level booking_code column
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  };
-
-  const [booking] = await db
-    .insert(bookingsSchema)
-    .values(insertValues)
-    .returning();
-
-  if (!booking) {
-    throw new BookingError('BOOKING_CREATION_FAILED');
+  const bookedForResolved = resolveBookedForCreate(payload.bookedFor ?? null);
+  if (!bookedForResolved.ok) {
+    throw new BookingError('VALIDATION_ERROR', { message: bookedForResolved.error }, bookedForResolved.error);
   }
 
-  return {
-    booking: {
-      id: booking.id,
-      booking_code: bookingCode,
-      status: booking.status,
-      total_amount: totalAmount,
-      hold_expires_at: holdExpiresAt.toISOString(),
-      starts_at: chosenStartTime.toISOString(),
-      ends_at: chosenEndTime.toISOString(),
-      reservation_fee: reservationFee,
-      type: 'service',
-    },
-  };
+  // Advisory lock + conflict check + code allocation + insert must share one transaction.
+  // Overlap-row FOR UPDATE alone cannot serialize empty-slot races.
+  const { booking, bookingCode, chosenStartTime, chosenEndTime, holdExpiresAt, createdAt } = await db.transaction(async (trx) => {
+    await acquireServiceStaffSchedulingLocks(trx, payload.organizationId, staffIds);
+
+    const bookingConflicts = await trx
+      .select({
+        staffId: bookingsSchema.staffId,
+        startTime: bookingsSchema.startsAt,
+        endTime: bookingsSchema.endsAt,
+        status: bookingsSchema.status,
+        meta: bookingsSchema.meta,
+        createdAt: bookingsSchema.createdAt,
+      })
+      .from(bookingsSchema)
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, payload.organizationId),
+          eq(bookingsSchema.bookingType, 'service'),
+          isNotNull(bookingsSchema.staffId),
+          inArray(bookingsSchema.staffId, staffIds),
+          inArray(bookingsSchema.status, ACTIVE_SERVICE_BOOKING_STATUSES),
+          lt(bookingsSchema.startsAt, conflictWindowEnd),
+          gt(bookingsSchema.endsAt, windowStart),
+        ),
+      );
+
+    const conflictMap = new Map<number, Array<{ start: Date; end: Date }>>();
+    for (const bookingConflict of bookingConflicts) {
+      if (!bookingConflict.staffId || !bookingConflict.startTime || !bookingConflict.endTime) {
+        continue;
+      }
+      const conflictMeta = (bookingConflict.meta ?? {}) as Record<string, unknown>;
+      const conflictHold = parseServiceHoldExpiresAt(conflictMeta);
+      if (
+        !serviceBookingBlocksAvailability(
+          bookingConflict.status,
+          conflictHold,
+          bookingConflict.createdAt,
+        )
+      ) {
+        continue;
+      }
+      const list = conflictMap.get(bookingConflict.staffId) ?? [];
+      list.push({ start: bookingConflict.startTime, end: bookingConflict.endTime });
+      conflictMap.set(bookingConflict.staffId, list);
+    }
+
+    const slot = findEarliestSlotForAnyStaff({
+      staffIds,
+      conflictMap,
+      windowStart,
+      windowEnd,
+      durationMs,
+      exactStart: isExactStart,
+      workTimes,
+    });
+
+    if (!slot) {
+      throw new BookingError('BOOKING_CONFLICT', {
+        window_start: windowStart.toISOString(),
+        ...(windowEnd ? { window_end: windowEnd.toISOString() } : {}),
+        service_id: payload.itemId,
+        duration_minutes: durationMinutes,
+      });
+    }
+
+    const code = await generateSequentialBookingCodeInTx(trx, payload.organizationId);
+    const createdAt = clock.now();
+    const holdExpiresAt = paymentRequiredBeforeConfirmation
+      ? computeHoldExpiry(serviceHoldMinutes, createdAt)
+      : null;
+
+    const meta: BookingMeta = {
+      booking_code: code,
+      ...(holdExpiresAt ? { hold_expires_at: holdExpiresAt.toISOString() } : {}),
+      staff_id: slot.staffId,
+      addons: addonsMeta,
+      payment_required_before_confirmation: paymentRequiredBeforeConfirmation,
+      confirmation_reservation_fee: reservationFee,
+    };
+
+    const insertValues: typeof bookingsSchema.$inferInsert = {
+      organizationId: payload.organizationId,
+      customerId: payload.customerId,
+      catalogItemId: payload.itemId,
+      bookingType: 'service',
+      status: initialStatus,
+      startsAt: slot.start,
+      endsAt: slot.end,
+      totalAmount: totalAmount.toFixed(2),
+      paidAmount: '0.00',
+      balanceDue: totalAmount.toFixed(2),
+      notes: null,
+      meta: meta as Record<string, unknown>,
+      bookingSubject: bookedForResolved.value,
+      staffId: slot.staffId,
+      roomId: null,
+      bookingCode: code,
+      createdAt,
+      updatedAt: createdAt,
+    };
+
+    const [created] = await trx
+      .insert(bookingsSchema)
+      .values(insertValues)
+      .returning();
+
+    if (!created) {
+      throw new BookingError('BOOKING_CREATION_FAILED');
+    }
+
+    return {
+      booking: created,
+      bookingCode: code,
+      chosenStartTime: slot.start,
+      chosenEndTime: slot.end,
+      holdExpiresAt,
+      createdAt,
+    };
+  });
+
+  return buildCreateServiceBookingResponse({
+    id: booking.id,
+    bookingCode,
+    status: booking.status,
+    totalAmount,
+    holdExpiresAt,
+    startsAt: chosenStartTime.toISOString(),
+    endsAt: chosenEndTime.toISOString(),
+    reservationFee,
+    paymentRequiredBeforeConfirmation,
+    currency,
+    createdAt,
+  });
 }
 
 function findEarliestSlotForAnyStaff({
@@ -630,7 +682,7 @@ async function createRoomBooking(
     return sum + price * extra.quantity;
   }, 0);
   const totalAmount = roundCurrency(baseTotal + extrasTotal);
-  const holdExpiresAt = computeHoldExpiry(options.holdMinutes);
+  const holdExpiresAt = computeHoldExpiry(options.holdMinutes ?? 15);
 
   // Generate sequential booking code (same as manual booking)
   const bookingCode = await generateSequentialBookingCode(payload.organizationId);
@@ -809,45 +861,45 @@ export async function getCancellationQuote(organizationId: number, bookingCode: 
  * @returns The generated booking code
  */
 export async function generateSequentialBookingCode(organizationId: number): Promise<string> {
-  // Use a transaction to ensure atomicity
   return await db.transaction(async (tx) => {
-    // Lock the organization row for update to prevent concurrent access
-    const orgResult = await tx.execute(
-      sql`SELECT booking_code_prefix, next_booking_number 
-          FROM organizations 
-          WHERE id = ${organizationId} 
-          FOR UPDATE`,
-    );
-
-    // Drizzle execute returns rows array
-    const rows = orgResult.rows || (Array.isArray(orgResult) ? orgResult : []);
-    const org = rows[0] as { booking_code_prefix: string | null; next_booking_number: number } | undefined;
-
-    if (!org) {
-      throw new Error(`Organization ${organizationId} not found`);
-    }
-
-    // Determine prefix: use booking_code_prefix or fallback to ORG{id}
-    const prefix = org.booking_code_prefix || `ORG${organizationId}`;
-
-    // Get current sequence number
-    const sequence = org.next_booking_number || 1;
-
-    // Generate code: PREFIX-000001 format (6 digits padded)
-    const paddedSequence = String(sequence).padStart(6, '0');
-    const bookingCode = `${prefix}-${paddedSequence}`;
-
-    // Increment the counter for next booking
-    await tx
-      .update(organizationsSchema)
-      .set({
-        nextBookingNumber: sequence + 1,
-        updatedAt: new Date(),
-      })
-      .where(eq(organizationsSchema.id, organizationId));
-
-    return bookingCode;
+    return generateSequentialBookingCodeInTx(tx, organizationId);
   });
+}
+
+type BookingTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+export async function generateSequentialBookingCodeInTx(
+  tx: BookingTx,
+  organizationId: number,
+): Promise<string> {
+  const orgResult = await tx.execute(
+    sql`SELECT booking_code_prefix, next_booking_number
+        FROM organizations
+        WHERE id = ${organizationId}
+        FOR UPDATE`,
+  );
+
+  const rows = orgResult.rows || (Array.isArray(orgResult) ? orgResult : []);
+  const org = rows[0] as { booking_code_prefix: string | null; next_booking_number: number } | undefined;
+
+  if (!org) {
+    throw new Error(`Organization ${organizationId} not found`);
+  }
+
+  const prefix = org.booking_code_prefix || `ORG${organizationId}`;
+  const sequence = org.next_booking_number || 1;
+  const paddedSequence = String(sequence).padStart(6, '0');
+  const bookingCode = `${prefix}-${paddedSequence}`;
+
+  await tx
+    .update(organizationsSchema)
+    .set({
+      nextBookingNumber: sequence + 1,
+      updatedAt: new Date(),
+    })
+    .where(eq(organizationsSchema.id, organizationId));
+
+  return bookingCode;
 }
 
 /**
@@ -860,11 +912,6 @@ export async function generateSequentialBookingCode(organizationId: number): Pro
 function generateBookingCode(prefix: string) {
   const uuid = randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();
   return `${prefix}-${uuid}`;
-}
-
-function computeHoldExpiry(holdMinutes: number) {
-  const minutes = Number.isFinite(holdMinutes) && holdMinutes > 0 ? holdMinutes : 15;
-  return new Date(Date.now() + minutes * 60 * 1000);
 }
 
 function extractNumber(value: unknown): number | null {
@@ -921,6 +968,7 @@ async function fetchBookingWithRelations(
       balanceDue: bookingsSchema.balanceDue,
       notes: bookingsSchema.notes,
       meta: bookingsSchema.meta,
+      bookedFor: bookingsSchema.bookingSubject,
       bookingCode: bookingsSchema.bookingCode, // Include top-level booking_code column
       createdAt: bookingsSchema.createdAt,
       updatedAt: bookingsSchema.updatedAt,
@@ -969,6 +1017,7 @@ async function fetchBookingWithRelations(
     balanceDue: result.balanceDue,
     notes: result.notes ?? null,
     meta: (result.meta ?? {}) as Record<string, unknown>,
+    bookedFor: parseStoredBookedFor(result.bookedFor),
     bookingCode: result.bookingCode ?? null, // Map top-level booking_code column
     createdAt: result.createdAt,
     updatedAt: result.updatedAt,
@@ -1046,6 +1095,15 @@ function serializeBooking(
   const balance = Number(row.balanceDue ?? '0');
   const currency = determineCurrency(row.itemConfig, payments) ?? 'GBP';
 
+  const serviceRecipient = row.bookingType === 'service'
+    ? resolveServiceRecipient({
+      bookingType: row.bookingType,
+      bookedFor: row.bookedFor,
+      meta: row.meta,
+      contactName: row.customerName,
+    })
+    : null;
+
   return {
     id: row.id,
     booking_code: row.bookingCode || meta.booking_code || generateBookingCode('B'), // Prioritize top-level column, fallback to meta, then generate
@@ -1065,6 +1123,12 @@ function serializeBooking(
       email: row.customerEmail,
       phone: row.customerPhone,
     },
+    booked_for: row.bookingType === 'service'
+      ? projectPublicBookedFor(row.bookedFor)
+      : null,
+    ...(serviceRecipient
+      ? { service_recipient_name: serviceRecipient.name }
+      : {}),
     item_id: row.catalogItemId,
     item_name: row.itemName,
     staff_name: row.staffName,

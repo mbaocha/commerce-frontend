@@ -32,6 +32,18 @@ export async function GET() {
     const orgId = (orgResult?.data as any)?.id;
     const availabilityData = availabilityResult?.success && availabilityResult?.data ? availabilityResult.data : null;
     console.log('[batch-load] orgId=', orgId, 'services.len=', Array.isArray(servicesResult?.data) ? servicesResult?.data.length : 'NA');
+
+    // Provision Stripe Connect account for any completed org that doesn't have one yet
+    const orgData = orgResult?.data as any;
+    const completedSteps = new Set(['success', 'onboard']);
+    if (completedSteps.has(orgData?.currentOnboardingStep) && !orgData?.stripeConnectAccountId) {
+      const { ensureStripeConnectAccount } = await import('@/app/actions/organization');
+      const result = await ensureStripeConnectAccount();
+      if (result.accountId) {
+        orgData.stripeConnectAccountId = result.accountId;
+      }
+    }
+
     return NextResponse.json({
       success: true,
       data: {

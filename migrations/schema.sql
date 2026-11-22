@@ -280,6 +280,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   balance_due NUMERIC(12,2) DEFAULT 0.00 NOT NULL,
   notes TEXT,
   meta JSONB DEFAULT '{}'::jsonb NOT NULL,
+  booking_subject JSONB,
   staff_id INT,
   room_id INT,
   booking_code VARCHAR(50),

@@ -4,7 +4,6 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { saveOnboardingStep } from '@/app/actions/organization';
-import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
 import { defaultConfig } from '@/config/defaults';
 import { listBusinessCategories } from '@/config/globalConfig';
 import { formatPrice, getCurrencyFromCountry, getCurrencySymbol, getPlanPriceConfig } from '@/utils/currency';
@@ -91,9 +90,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       const urlParams = new URLSearchParams(window.location.search);
       const sessionId = urlParams.get('session_id');
       const step = urlParams.get('step');
-      // If returning from payment with onboard step, go directly to onboard
-      if (sessionId && step === 'onboard') {
-        return 'onboard';
+      // If returning from payment, go directly to success
+      if (sessionId && (step === 'onboard' || step === 'success')) {
+        return 'success';
       }
     }
     return initialStepProp || 'profile';
@@ -179,8 +178,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const [triggerGeneralAvailabilitySave, setTriggerGeneralAvailabilitySave] = useState<null | (() => void)>(null);
   const registerGeneralAvailabilitySave = useCallback((fn: () => void) => setTriggerGeneralAvailabilitySave(() => fn), []);
   const [hotelAvailability, setHotelAvailability] = useState<any | null>(null);
-  // Prevents rendering Stripe iframe until we pre-check completion
-  const [stripePrechecked, setStripePrechecked] = useState(false);
+  const [orgStripeAccountId, setOrgStripeAccountId] = useState<string | null>(null);
   // const _FAQsForm = require('@/features/onboarding/FAQsForm').default;
   const PaymentMethodsForm = require('@/features/onboarding/PaymentMethodsForm').default;
   // Track hospitality room types in onboarding
@@ -397,11 +395,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     { id: 'services', label: '2. Services' },
     { id: 'availability', label: '3. Availability' },
     { id: 'payments', label: '4. Billing' },
-    { id: 'onboard', label: '5. Onboard' },
-    { id: 'success', label: '6. Success' },
+    { id: 'success', label: '5. Success' },
   ];
 
-  const onboardIndex = steps.findIndex(s => s.id === 'onboard');
   const successIndex = steps.findIndex(s => s.id === 'success');
 
   const [minAllowedIndex, setMinAllowedIndex] = useState<number>(() => {
@@ -426,7 +422,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       const step = urlParams.get('step');
       const selectedPlan = urlParams.get('plan');
 
-      if (sessionId && step === 'onboard') {
+      if (sessionId && (step === 'onboard' || step === 'success')) {
         handledPaymentReturnRef.current = true;
         console.log('[onboarding] payment return detected', { sessionId, step, selectedPlan });
         // Persist selected plan if provided
@@ -457,21 +453,20 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         const newUrl = window.location.pathname;
         window.history.replaceState({}, '', newUrl);
 
-        // Persist and set the current step to onboard (not success)
+        // Advance directly to success after billing
         try {
-          await saveOnboardingStep('onboard');
+          await saveOnboardingStep('success');
           if (typeof window !== 'undefined') {
-            window.localStorage.setItem('currentOnboardingStep', 'onboard');
+            window.localStorage.setItem('currentOnboardingStep', 'success');
           }
         } catch (e) {
-          console.error('[onboarding] failed to persist onboard step after payment return', e);
+          console.error('[onboarding] failed to persist success step after payment return', e);
         }
-        if (currentStep !== 'onboard') {
-          setCurrentStep('onboard');
+        if (currentStep !== 'success') {
+          setCurrentStep('success');
         }
-        setServerOnboardingStep('onboard');
-        // Lock back navigation at least to onboard once payment completed
-        setMinAllowedIndex(prev => Math.max(prev, onboardIndex));
+        setServerOnboardingStep('success');
+        setMinAllowedIndex(prev => Math.max(prev, successIndex));
       }
     };
 
@@ -552,6 +547,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   businessAbout: d.organization.businessAbout || '',
                   country: d.organization.country || 'GB',
                 });
+                setOrgStripeAccountId(d.organization.stripeConnectAccountId || null);
                 // If no explicit step is in the URL, adopt server-sourced onboarding step
                 // But don't override if payment success handler already set it
                 try {
@@ -565,12 +561,12 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   } else if (d.organization.currentOnboardingStep) {
                     setServerOnboardingStep(d.organization.currentOnboardingStep);
                   }
-                  // Auto-reset back-lock if onboarding not completed and user hasn't reached onboard
+                  // Auto-reset back-lock if onboarding not completed and user hasn't reached success
                   const orgStep = (d.organization.currentOnboardingStep as string) || '';
                   const completedAt = d.organization.onboardingCompletedAt as Date | null | undefined;
                   const hasCompleted = !!completedAt;
-                  const beforeOnboard = orgStep !== 'onboard' && orgStep !== 'success';
-                  if (!hasCompleted && beforeOnboard) {
+                  const beforeSuccess = orgStep !== 'success';
+                  if (!hasCompleted && beforeSuccess) {
                     setMinAllowedIndex(0);
                     if (typeof window !== 'undefined') {
                       window.localStorage.removeItem('onboardingMinAllowedIndex');
@@ -657,13 +653,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           };
           console.log('New form data:', newFormData);
           setFormData(newFormData);
+          setOrgStripeAccountId(orgResult.data.stripeConnectAccountId || null);
           console.log('Form data set, triggering re-render');
 
-          // Load saved Stripe Connect account ID if available
-          if (orgResult.data.stripeConnectAccountId) {
-            console.log('Found saved Stripe Connect account ID:', orgResult.data.stripeConnectAccountId);
-            setStripeAccountId(orgResult.data.stripeConnectAccountId);
-          }
         } else {
           console.log('No organization data found or failed to load');
         }
@@ -977,208 +969,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     }
   };
 
-  const [showEmbeddedOnboarding, setShowEmbeddedOnboarding] = useState(false);
-  const [stripeAccountId, setStripeAccountId] = useState<string | null>(null);
-  const [stripeClientSecret, setStripeClientSecret] = useState<string>('');
-
-  const handleStripeConnect = async () => {
-    try {
-      setIsLoading(true);
-
-      // Call the Stripe Embedded Onboarding API
-      const response = await fetch('/api/stripe/embedded-onboarding', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          country: 'GB', // UK country code - change this based on your needs
-        }),
-      });
-
-      if (!response.ok) {
-        let errorData;
-        try {
-          errorData = await response.json();
-        } catch (jsonError) {
-          throw new Error(`Server error: ${response.status} ${response.statusText}`);
-        }
-
-        if (errorData.connectNotEnabled) {
-          alert('Stripe Connect is not enabled on your account. Please enable Connect in your Stripe Dashboard at https://dashboard.stripe.com/connect');
-          return;
-        }
-
-        throw new Error(errorData.error || 'Failed to start embedded onboarding');
-      }
-
-      let data;
-      try {
-        data = await response.json();
-      } catch (jsonError) {
-        throw new Error('Invalid JSON response from server');
-      }
-
-      if (data.accountId) {
-        if (data.clientSecret) {
-          // Show embedded onboarding component
-          setStripeAccountId(data.accountId);
-          setStripeClientSecret(data.clientSecret);
-          setShowEmbeddedOnboarding(true);
-        } else if (data.onboardingUrl) {
-          // Redirect to Stripe onboarding
-          window.location.href = data.onboardingUrl;
-        } else {
-          // Fallback: Redirect to API to create onboarding link
-          console.log('No embedded onboarding available, creating onboarding link...');
-          const response = await fetch('/api/stripe/connect', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              accountId: data.accountId,
-            }),
-          });
-
-          if (response.ok) {
-            const linkData = await response.json();
-            if (linkData.onboardingUrl) {
-              window.location.href = linkData.onboardingUrl;
-            } else {
-              throw new Error('No onboarding URL available');
-            }
-          } else {
-            throw new Error('Failed to create onboarding link');
-          }
-        }
-      } else {
-        throw new Error('No account ID received');
-      }
-    } catch (error) {
-      console.error('Stripe Embedded Onboarding error:', error);
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-      alert(`Failed to start account setup: ${errorMessage}. Please check your Stripe configuration.`);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleOnboardingComplete = async () => {
-    console.log('Onboarding completed! Redirecting to success step...');
-
-    // Save Stripe Connect account ID before clearing state
-    const accountIdToSave = stripeAccountId;
-    if (accountIdToSave) {
-      // Save account ID in background (non-blocking, doesn't delay redirect)
-      import('@/app/actions/organization').then(({ saveStripeConnectAccount }) => {
-        saveStripeConnectAccount(accountIdToSave, 'active').catch((e) => {
-          console.error('[onboarding] failed to save Stripe Connect account ID', e);
-        });
-      }).catch((e) => {
-        console.error('[onboarding] failed to import saveStripeConnectAccount', e);
-      });
-    }
-
-    // IMMEDIATELY hide the embedded onboarding and navigate to success (synchronous, no delays)
-    setShowEmbeddedOnboarding(false);
-    setStripeAccountId(null);
-    setStripeClientSecret('');
-    setCurrentStep('success');
-    setServerOnboardingStep('success');
-    setMinAllowedIndex(prev => Math.max(prev, successIndex));
-
-    // Persist step in background (non-blocking, doesn't delay redirect)
-    saveOnboardingStep('success').then(() => {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem('currentOnboardingStep', 'success');
-      }
-    }).catch((e) => {
-      console.error('[onboarding] failed to persist success step', e);
-    });
-  };
-
-  // Check if onboarding was already completed
-  useEffect(() => {
-    if (stripeAccountId && stripeClientSecret) {
-      // Check if the account is already fully set up
-      const checkAccountStatus = async () => {
-        try {
-          const params = new URLSearchParams({
-            accountId: stripeAccountId,
-            country: 'GB',
-            _: Date.now().toString(),
-          });
-          const response = await fetch(`/api/stripe/embedded-onboarding?${params.toString()}`, {
-            method: 'GET',
-            headers: { 'Cache-Control': 'no-store' },
-          });
-
-          if (response.ok) {
-            const data = await response.json();
-            if (data.accountStatus?.details_submitted && data.accountStatus?.charges_enabled) {
-              console.log('Account already fully set up, redirecting to success');
-              // Ensure account ID is saved before redirecting
-              if (stripeAccountId) {
-                import('@/app/actions/organization').then(({ saveStripeConnectAccount }) => {
-                  saveStripeConnectAccount(stripeAccountId, 'active').catch((e) => {
-                    console.error('[onboarding] failed to save Stripe Connect account ID during status check', e);
-                  });
-                });
-              }
-              handleOnboardingComplete();
-            }
-          }
-        } catch (error) {
-          console.error('Error checking account status:', error);
-        }
-      };
-
-      checkAccountStatus();
-    }
-  }, [stripeAccountId, stripeClientSecret]);
-
-  // Pre-check Stripe status when entering onboard step; skip iframe if already complete
-  useEffect(() => {
-    (async () => {
-      if (currentStep !== 'onboard') {
-        return;
-      }
-      if (!stripeAccountId) {
-        setStripePrechecked(true); return;
-      }
-      try {
-        const params = new URLSearchParams({
-          accountId: stripeAccountId,
-          country: 'GB',
-          _: Date.now().toString(),
-        });
-        const res = await fetch(`/api/stripe/embedded-onboarding?${params.toString()}`, {
-          method: 'GET',
-          headers: { 'Cache-Control': 'no-store' },
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const done = !!data?.accountStatus?.details_submitted || !!data?.accountStatus?.charges_enabled;
-          if (done) {
-            await handleOnboardingComplete();
-            setStripePrechecked(false);
-            return;
-          }
-        }
-      } catch (e) {
-        console.error('[onboard precheck] failed to check Stripe status', e);
-      }
-      setStripePrechecked(true);
-    })();
-  }, [currentStep, stripeAccountId]);
-
-  const handleOnboardingError = (error: string) => {
-    console.error('Onboarding error:', error);
-    alert(`Onboarding failed: ${error}`);
-    setShowEmbeddedOnboarding(false);
-    setStripeAccountId(null);
-  };
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -1198,29 +988,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     setCurrentStep(stepId);
   };
 
-  // Check for Stripe onboarding completion
-  useEffect(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('onboarded') === 'true') {
-      // User completed Stripe onboarding, redirect to success step
-      (async () => {
-        try {
-          await saveOnboardingStep('success');
-          if (typeof window !== 'undefined') {
-            window.localStorage.setItem('currentOnboardingStep', 'success');
-          }
-        } catch (e) {
-          console.error('[onboarding] failed to persist success step from URL param', e);
-        }
-        setCurrentStep('success');
-        setServerOnboardingStep('success');
-        setMinAllowedIndex(prev => Math.max(prev, successIndex));
-      })();
-      // Clean up the URL parameter
-      const newUrl = window.location.pathname;
-      window.history.replaceState({}, '', newUrl);
-    }
-  }, [successIndex]);
 
   // Navigation helper function
   const goToNextStep = async () => {
@@ -1250,8 +1017,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     if (!prev) {
       return;
     }
-    // Only enforce minAllowedIndex when we're at/after onboard or success lock
-    const lockIndex = (currentStep === 'onboard' || currentStep === 'success') ? minAllowedIndex : 0;
+    // Only enforce minAllowedIndex when we're at/after success lock
+    const lockIndex = currentStep === 'success' ? minAllowedIndex : 0;
     if (currentIndex - 1 < lockIndex) {
       return;
     }
@@ -1994,7 +1761,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             <div className="mt-6 flex items-center gap-3">
               <button
                 onClick={goToPrevStep}
-                disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
+                disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'success'}
                 className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Previous
@@ -2087,7 +1854,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <div className="mt-6 flex items-center gap-3">
                 <button
                   onClick={goToPrevStep}
-                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
+                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'success'}
                   className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Previous
@@ -2197,7 +1964,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <div className="mt-6 flex items-center gap-3">
                 <button
                   onClick={goToPrevStep}
-                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
+                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'success'}
                   className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Previous
@@ -2511,7 +2278,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <div className="mt-6 flex items-center gap-3">
                 <button
                   onClick={goToPrevStep}
-                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
+                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'success'}
                   className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Previous
@@ -2557,6 +2324,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       businessHours: payload.businessHours,
                       bookingRules: payload.bookingRules,
                       cancellationRules: payload.cancellationRules,
+                      servicePaymentSettings: payload.servicePaymentSettings,
                     });
 
                     if (!availabilityResult.success) {
@@ -2594,7 +2362,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               <div className="mt-6 flex items-center gap-3">
                 <button
                   onClick={goToPrevStep}
-                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'onboard' || currentStep === 'success'}
+                  disabled={(steps.findIndex(s => s.id === currentStep) - 1) < 0 || currentStep === 'success'}
                   className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Previous
@@ -3394,80 +3162,11 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           </div>
         </section>
 
-        {/* Onboard Section */}
-        {currentStep === 'onboard' && (
-          <section className="content max-w-4xl">
-            <header className="mb-6">
-              <h1 className="text-xl font-semibold text-foreground">Step 5: Complete Account Setup</h1>
-              <p className="mt-1 text-muted-foreground">Finish setting up your payment processing to start accepting payments from customers.</p>
-            </header>
-
-            {showEmbeddedOnboarding && stripeAccountId && stripePrechecked
-              ? (
-                  <div className="rounded-lg border border-border bg-card p-6 md:p-8">
-                    <div className="mb-4">
-                      <h2 className="mb-2 text-xl font-semibold text-foreground">Complete Your Account Setup</h2>
-                      <p className="text-muted-foreground">Please fill in your business details to start accepting payments.</p>
-                    </div>
-
-                    <StripeEmbeddedOnboarding
-                      clientSecret={stripeClientSecret}
-                      accountId={stripeAccountId}
-                      onComplete={handleOnboardingComplete}
-                      onError={handleOnboardingError}
-                    />
-                  </div>
-                )
-              : (
-                  <div className="rounded-lg border border-border bg-card p-6 md:p-8">
-                    <div className="text-center">
-                      <div className="mb-6">
-                        <div className="mb-4 inline-flex size-16 items-center justify-center rounded-full bg-green-100">
-                          <svg className="size-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                          </svg>
-                        </div>
-                        <h2 className="mb-2 text-2xl font-bold text-foreground">Payment Successful 🎉</h2>
-                        <p className="text-muted-foreground">Your subscription has been activated. Now let's complete your account setup to start accepting payments.</p>
-                      </div>
-
-                      <div className="mb-6 rounded-lg bg-muted/50 p-4">
-                        <h3 className="mb-2 font-semibold text-foreground">Next Steps:</h3>
-                        <ul className="space-y-1 text-sm text-muted-foreground">
-                          <li>• Complete Stripe Connect onboarding</li>
-                          <li>• Verify your business information</li>
-                          <li>• Set up your payout schedule</li>
-                          <li>• Start accepting payments from customers</li>
-                        </ul>
-                      </div>
-
-                      <button
-                        onClick={handleStripeConnect}
-                        disabled={isLoading}
-                        className="w-full rounded-md bg-primary px-6 py-3 text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 md:w-auto"
-                      >
-                        {isLoading
-                          ? (
-                              <div className="flex items-center justify-center space-x-2">
-                                <div className="size-4 animate-spin rounded-full border-2 border-primary-foreground border-t-transparent"></div>
-                                <span>Starting Setup...</span>
-                              </div>
-                            )
-                          : (
-                              'Finish Account Setup'
-                            )}
-                      </button>
-                    </div>
-                  </div>
-                )}
-          </section>
-        )}
-
         {/* Success Section */}
         {currentStep === 'success' && (
           <section className="content max-w-4xl">
             <header className="mb-6">
-              <h1 className="text-xl font-semibold text-foreground">Step 6: Account Setup Complete! 🎉</h1>
+              <h1 className="text-xl font-semibold text-foreground">Step 5: Account Setup Complete! 🎉</h1>
               <p className="mt-1 text-muted-foreground">Congratulations! Your account is fully set up and ready to start accepting payments.</p>
             </header>
 
@@ -3502,19 +3201,19 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   <div className="grid grid-cols-1 gap-3 text-sm text-muted-foreground md:grid-cols-2">
                     <div className="flex items-center space-x-2 rounded p-2 transition-colors hover:bg-background/50">
                       <div className="size-2 animate-pulse rounded-full bg-green-500"></div>
-                      <span>Payment processing enabled</span>
+                      <span>Subscription active</span>
                     </div>
                     <div className="flex items-center space-x-2 rounded p-2 transition-colors hover:bg-background/50">
                       <div className="size-2 animate-pulse rounded-full bg-green-500"></div>
-                      <span>Stripe Connect activated</span>
+                      <span>Ready to accept bookings</span>
+                    </div>
+                    <div className="flex items-center space-x-2 rounded p-2 transition-colors hover:bg-background/50">
+                      <div className="size-2 animate-pulse rounded-full bg-blue-400"></div>
+                      <span>Set up payouts in Settings → Payouts</span>
                     </div>
                     <div className="flex items-center space-x-2 rounded p-2 transition-colors hover:bg-background/50">
                       <div className="size-2 animate-pulse rounded-full bg-green-500"></div>
-                      <span>Bank account verified</span>
-                    </div>
-                    <div className="flex items-center space-x-2 rounded p-2 transition-colors hover:bg-background/50">
-                      <div className="size-2 animate-pulse rounded-full bg-green-500"></div>
-                      <span>Ready to accept payments</span>
+                      <span>Dashboard ready</span>
                     </div>
                   </div>
                 </div>
