@@ -1,0 +1,98 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { EditBookingDrawer, type SchedulerBooking } from './EditBookingDrawer';
+
+vi.mock('@/app/actions/dashboard', () => ({
+  getBookingPayments: async () => ({ success: true, data: [] }),
+  getBookingRefundRecords: async () => ({ success: true, data: [] }),
+  getBookingRefundTotals: async () => ({ success: true, data: null }),
+  reversePayment: vi.fn(),
+}));
+vi.mock('@/app/actions/users', () => ({ getUsersInfo: vi.fn() }));
+
+const booking: SchedulerBooking = {
+  id: 'upcoming-42',
+  bookingId: 42,
+  bookingType: 'service',
+  start: new Date('2031-01-07T10:00:00Z'),
+  updatedAt: new Date('2031-01-01T09:00:00Z'),
+  dateKey: '2031-01-07',
+  dateLabel: 'Tue, Jan 7',
+  timeLabel: '10:00 AM',
+  groupKey: '2031-01-07T10:00Z',
+  status: 'upcoming',
+  customerName: 'Maya',
+  contactName: 'Maya',
+  customerPhone: '+447700900001',
+  serviceName: 'Consultation',
+  staffName: 'Jo',
+  paidAmount: 0,
+  totalAmount: 60,
+  balanceDue: 60,
+  notes: 'Original note',
+};
+
+afterEach(() => vi.restoreAllMocks());
+
+it('blocks stale drafts through refreshes until the explicitly reloaded snapshot is displayed', async () => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const refreshed: SchedulerBooking = {
+    ...booking,
+    start: new Date('2031-01-07T11:00:00Z'),
+    updatedAt: new Date('2031-01-02T09:00:00Z'),
+    notes: 'Current note',
+  };
+  const later = {
+    ...refreshed,
+    updatedAt: new Date('2031-01-03T09:00:00Z'),
+    notes: 'Later note',
+  };
+  const onSubmit = vi.fn().mockResolvedValueOnce({ stale: true }).mockResolvedValue({ stale: false });
+  const onReload = vi.fn()
+    .mockResolvedValueOnce({ booking: refreshed, timezone: 'UTC' })
+    .mockResolvedValueOnce({ booking: later, timezone: 'UTC' });
+  const props = {
+    isOpen: true, organizationId: 1, onClose: vi.fn(), onSubmit, onReload, isSaving: false,
+    serviceOptions: ['Consultation'], staffOptions: ['Jo'], roomOptions: [], roomPricing: {},
+    roomExtras: [], isHospitality: false,
+  };
+  const save = () => screen.getByRole('button', { name: 'Save Changes' });
+  const reload = () => screen.getByRole('button', { name: 'Reload booking for review' });
+  const notes = () => screen.getByPlaceholderText('Internal notes about this booking');
+  const { rerender } = render(<EditBookingDrawer {...props} booking={booking} />);
+
+  fireEvent.change(notes(), { target: { value: 'Stale draft' } });
+  fireEvent.click(save());
+  await waitFor(() => expect(save()).toBeDisabled());
+  expect(onSubmit).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    expectedRevision: booking.updatedAt!.toISOString(), adminNotes: 'Stale draft',
+  }));
+  expect(onSubmit.mock.calls[0]![0]).not.toHaveProperty('time');
+
+  await act(async () => { fireEvent.click(reload()); });
+  expect(save()).toBeDisabled();
+  expect(notes()).toHaveValue('Stale draft');
+
+  rerender(<EditBookingDrawer {...props} booking={refreshed} />);
+  expect(save()).toBeEnabled();
+  expect(notes()).toHaveValue('Current note');
+  expect(screen.getByDisplayValue('11:00')).toBeInTheDocument();
+
+  rerender(<EditBookingDrawer {...props} booking={refreshed} timezone="America/New_York" />);
+  expect(screen.getByDisplayValue('06:00')).toBeInTheDocument();
+  expect(save()).toBeDisabled();
+
+  rerender(<EditBookingDrawer {...props} booking={later} />);
+  expect(save()).toBeDisabled();
+  await act(async () => { fireEvent.click(reload()); });
+  expect(save()).toBeEnabled();
+  expect(notes()).toHaveValue('Later note');
+
+  fireEvent.change(notes(), { target: { value: 'Reviewed note' } });
+  await act(async () => { fireEvent.click(save()); });
+  expect(onSubmit).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    expectedRevision: later.updatedAt.toISOString(), adminNotes: 'Reviewed note',
+  }));
+  expect(onSubmit).toHaveBeenCalledTimes(2);
+});

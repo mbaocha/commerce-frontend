@@ -3,7 +3,7 @@
 import { formatInTimeZone } from 'date-fns-tz';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { getBookingPayments, getBookingRefundRecords, getBookingRefundTotals, reversePayment } from '@/app/actions/dashboard';
+import { type UpdateBookingPayload, getBookingPayments, getBookingRefundRecords, getBookingRefundTotals, reversePayment } from '@/app/actions/dashboard';
 import { getUsersInfo } from '@/app/actions/users';
 import { Button } from '@/components/ui/button';
 import { DateInput } from '@/components/ui/date-input';
@@ -20,7 +20,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PHONE_COUNTRIES, PhoneInput, usePhoneInput } from '@/components/ui/PhoneInput';
-import { normalizeToE164 } from '@/utils/phone';
+import { normalizeToE164, parseE164 } from '@/utils/phone';
 import { formatUserName } from '@/utils/user';
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
 import { buildDashboardBookedForNameUpdate, parseStoredBookedFor } from '@/services/serviceRecipient';
@@ -86,11 +86,15 @@ export type SchedulerBooking = {
   } | null;
   endsAt?: Date | null;
   createdAt?: Date | null;
+  updatedAt?: Date | null;
+  notes?: string | null;
   refundTotals?: {
     totalRefunded: number;
     currency: string;
   } | null;
 };
+
+type BookingFormSnapshot = { booking: SchedulerBooking; timezone: string };
 
 type EditBookingDrawerProps = {
   timezone?: string;
@@ -98,31 +102,8 @@ type EditBookingDrawerProps = {
   booking: SchedulerBooking | null;
   organizationId: number; // Required - organization must be resolved at request boundary
   onClose: () => void;
-  onSubmit: (payload: {
-    customerName?: string;
-    customerEmail?: string | null;
-    customerPhone?: string | null;
-    /** Service only: omit to preserve; null to clear; full snapshot to replace */
-    bookedFor?: BookingSubjectSnapshot | null;
-    serviceName?: string;
-    staffName?: string;
-    time?: string;
-    roomType?: string;
-    checkIn?: string;
-    checkOut?: string;
-    adults?: number;
-    children?: number;
-    totalPrice?: number;
-    amountPaid?: number;
-    adminNotes?: string | null;
-    extras?: Array<{
-      extraId: number | string;
-      name: string;
-      price: number;
-      chargeType: 'per_night' | 'per_person' | 'one_time';
-      quantity: number;
-    }>;
-  }) => void;
+  onSubmit: (payload: UpdateBookingPayload) => void | Promise<void | { stale: boolean }>;
+  onReload?: (rejectedRevision: string) => Promise<BookingFormSnapshot | null>;
   isSaving: boolean;
   serviceOptions: string[];
   staffOptions: string[];
@@ -131,6 +112,8 @@ type EditBookingDrawerProps = {
   roomExtras: Array<{ id: number | string; name: string; price: number; chargeType: 'per_night' | 'per_person' | 'one_time' }>;
   isHospitality: boolean;
   defaultCountryCode?: string; // ISO country code from organization (e.g., 'NG', 'GB')
+  onCancelBooking?: (booking: SchedulerBooking) => void;
+  onIssueRefund?: (booking: SchedulerBooking) => void;
   onPaymentRecorded?: () => Promise<void>;
   onRecordPayment?: (payload: {
     amount: number;
@@ -146,6 +129,7 @@ export function EditBookingDrawer({
   organizationId,
   onClose,
   onSubmit,
+  onReload,
   isSaving,
   serviceOptions,
   staffOptions,
@@ -346,7 +330,11 @@ export function EditBookingDrawer({
   const [phoneInputInitialized, setPhoneInputInitialized] = useState(false);
   const phoneInput = usePhoneInput(defaultCountryCode || 'GB', null);
 
-  // Form state
+  // The revision and clock must belong to the snapshot that initialized the inputs.
+  const [formSnapshot, setFormSnapshot] = useState<BookingFormSnapshot | null>(null);
+  const [review, setReview] = useState<{ rejectedRevision: string; reloadedSnapshot?: BookingFormSnapshot } | null>(null);
+  const [isReloading, setIsReloading] = useState(false);
+  const [reloadFailed, setReloadFailed] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [bookedForName, setBookedForName] = useState('');
   const [initialBookedForName, setInitialBookedForName] = useState('');
@@ -408,6 +396,7 @@ export function EditBookingDrawer({
     });
 
     if (isOpen && booking) {
+      setFormSnapshot({ booking, timezone });
       // Get booking meta for additional data
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const bookingWithMeta = booking as any;
@@ -435,8 +424,7 @@ export function EditBookingDrawer({
 
       // Initialize phone input from E.164 value
       if (bookingPhone) {
-        const parseE164Module = require('@/utils/phone');
-        const parsed = parseE164Module.parseE164(bookingPhone);
+        const parsed = parseE164(bookingPhone);
         if (parsed) {
           // Find country by phone code
           const country = PHONE_COUNTRIES.find(c => c.phoneCode === parsed.phoneCode);
@@ -497,9 +485,7 @@ export function EditBookingDrawer({
       setHasPriceOverride(false);
 
       // Extract notes
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const notes = (booking as any).notes || '';
-      setAdminNotes(notes);
+      setAdminNotes(booking.notes || '');
 
       // Extract extras
       const extras = booking.extras || [];
@@ -515,6 +501,9 @@ export function EditBookingDrawer({
         setSelectedExtras([]);
       }
     } else if (!isOpen) {
+      setFormSnapshot(null);
+      setReview(null);
+      setReloadFailed(false);
       // Reset form
       setCustomerName('');
       setCustomerEmail('');
@@ -582,8 +571,33 @@ export function EditBookingDrawer({
     }));
   };
 
-  const handleSubmit = () => {
-    if (!booking || !customerName.trim()) {
+  const serviceRevision = formSnapshot?.booking.updatedAt?.toISOString();
+  const serviceNeedsReload = booking?.bookingType === 'service' && review !== null
+    && (!review.reloadedSnapshot || review.reloadedSnapshot.booking !== formSnapshot?.booking
+      || review.reloadedSnapshot.timezone !== formSnapshot?.timezone);
+  const serviceFormReady = booking?.bookingType !== 'service'
+    || (formSnapshot?.booking === booking && formSnapshot.timezone === timezone && Boolean(serviceRevision));
+
+  const handleReload = async () => {
+    if (!onReload || !review || isReloading) return;
+    setIsReloading(true);
+    setReloadFailed(false);
+    try {
+      const reloadedSnapshot = await onReload(review.rejectedRevision);
+      if (reloadedSnapshot) {
+        setReview({ ...review, reloadedSnapshot });
+      } else {
+        setReloadFailed(true);
+      }
+    } catch {
+      setReloadFailed(true);
+    } finally {
+      setIsReloading(false);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!booking || !customerName.trim() || !serviceFormReady || serviceNeedsReload || isSaving || isReloading) {
       return;
     }
 
@@ -610,10 +624,13 @@ export function EditBookingDrawer({
     };
 
     if (booking.bookingType === 'service') {
+      payload.expectedRevision = serviceRevision;
       if (isEditable) {
         payload.serviceName = serviceName.trim();
         payload.staffName = staffName.trim();
-        payload.time = time;
+        if (time !== formatInTimeZone(booking.start, timezone, 'HH:mm')) {
+          payload.time = time;
+        }
 
         // Only send bookedFor when the recipient name input genuinely changed.
         // Name-only edits re-submit the complete existing sanitized snapshot so fields are preserved.
@@ -641,14 +658,19 @@ export function EditBookingDrawer({
         payload.totalPrice = totalPrice;
       }
       // Note: amountPaid is NOT included in payload - payments must be recorded via Payments section
-      if (selectedExtras.length > 0) {
+      if (booking.bookingType === 'room' && selectedExtras.length > 0) {
         payload.extras = selectedExtras;
       }
     }
 
     payload.adminNotes = adminNotes.trim() || null;
 
-    onSubmit(payload);
+    const result = await onSubmit(payload);
+    if (result && result.stale && serviceRevision) {
+      setReview({ rejectedRevision: serviceRevision });
+    } else if (result && !result.stale) {
+      setReview(null);
+    }
   };
 
   const formatCurrency = (amount: number) => {
@@ -1537,8 +1559,22 @@ export function EditBookingDrawer({
         </DrawerBody>
 
         <DrawerFooter className="flex flex-wrap items-center justify-end gap-3 border-t border-border bg-white/60 px-6 py-4 dark:bg-zinc-900/70">
+          {serviceNeedsReload && (
+            <>
+              <p role="status">
+                {reloadFailed
+                  ? 'Could not reload this booking. Try again or close the drawer.'
+                  : 'This booking changed. Reload it and review the current details before saving.'}
+              </p>
+              {onReload && (
+                <Button onClick={handleReload} disabled={isReloading}>
+                  {isReloading ? 'Reloading…' : 'Reload booking for review'}
+                </Button>
+              )}
+            </>
+          )}
           <DrawerClose asChild>
-            <Button variant="outline" disabled={isSaving}>
+            <Button variant="outline" disabled={isSaving || isReloading}>
               Cancel
             </Button>
           </DrawerClose>
@@ -1554,7 +1590,7 @@ export function EditBookingDrawer({
             : (
                 <Button
                   onClick={handleSubmit}
-                  disabled={isSaving || !customerName.trim() || isCompleted || (isCheckedIn && !isEditable)}
+                  disabled={isSaving || isReloading || serviceNeedsReload || !serviceFormReady || !customerName.trim() || isCompleted || (isCheckedIn && !isEditable)}
                 >
                   {isSaving ? 'Saving…' : 'Save Changes'}
                 </Button>

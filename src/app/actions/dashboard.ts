@@ -17,10 +17,12 @@ import {
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
+import { toProviderRevision } from '@/services/appointments';
+import { lockBookingRowForUpdate } from '@/services/idempotency';
 import { generateSequentialBookingCode } from '@/services/bookings';
 import { bindReservationDates } from '@/services/reservationAvailability';
 import { nextScheduleDate, scheduleDate, scheduleDayStart, scheduleInstants } from '@/services/scheduleTime';
-import { acquireServiceStaffSchedulingLocks } from '@/services/schedulingLock';
+import { acquireServiceStaffSchedulingLocks, type SchedulingTx } from '@/services/schedulingLock';
 import { type CustomerRecord, searchCustomers, type SearchCustomersResult, upsertCustomer } from '@/services/customers';
 import {
   buildBookedForFromRecipientName,
@@ -3282,6 +3284,7 @@ type ManualBookingPayload = {
  * Do not send `bookedFor` on ordinary edits (time/staff/price/notes).
  */
 export type UpdateBookingPayload = {
+  expectedRevision?: string;
   customerName?: string;
   customerEmail?: string | null;
   customerPhone?: string | null;
@@ -3321,377 +3324,397 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
       return { success: false, error: 'Organization not found' };
     }
 
-    // Get existing booking
-    const [booking] = await db
-      .select({
-        id: bookingsSchema.id,
-        bookingType: bookingsSchema.bookingType,
-        staffId: bookingsSchema.staffId,
-        customerId: bookingsSchema.customerId,
-        catalogItemId: bookingsSchema.catalogItemId,
-        totalAmount: bookingsSchema.totalAmount,
-        paidAmount: bookingsSchema.paidAmount,
-        balanceDue: bookingsSchema.balanceDue,
-        status: bookingsSchema.status,
-        startsAt: bookingsSchema.startsAt,
-        endsAt: bookingsSchema.endsAt,
-        meta: bookingsSchema.meta,
-        bookedFor: bookingsSchema.bookingSubject,
-        notes: bookingsSchema.notes,
-      })
-      .from(bookingsSchema)
-      .where(
-        and(
-          eq(bookingsSchema.id, bookingId),
-          eq(bookingsSchema.organizationId, organization.id),
-          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-        ),
-      )
-      .limit(1);
-
+    const predicate = and(
+      eq(bookingsSchema.id, bookingId),
+      eq(bookingsSchema.organizationId, organization.id),
+      inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+    );
+    const [booking] = await db.select().from(bookingsSchema).where(predicate).limit(1);
     if (!booking) {
       return { success: false, error: 'Booking not found' };
     }
 
-    // Only allow editing upcoming bookings (status = 'pending' or 'upcoming')
-    const normalizedStatus = booking.status.toLowerCase();
-    if (normalizedStatus !== 'pending' && normalizedStatus !== 'upcoming') {
-      return { success: false, error: 'Only upcoming bookings can be edited' };
+    if (booking.bookingType !== 'service') {
+      return await applyBookingEdit(booking, organization, userId, payload);
     }
 
-    const now = new Date();
-    const updates: Record<string, unknown> = {
-      updatedBy: userId,
-      updatedAt: now,
-    };
-
-    if (booking.bookingType === 'service' && payload.time) {
-      const originalStart = new Date(booking.startsAt);
-      const originalEnd = new Date(booking.endsAt);
-      const timezone = resolveOrganizationTimezone(organization);
-      if (payload.time !== formatInTimeZone(originalStart, timezone, 'HH:mm')) {
-        const options = scheduleInstants(scheduleDate(originalStart, timezone), payload.time, timezone);
-        const start = options.length === 1 ? options[0] : undefined;
-        if (!start) return { success: false, error: 'Choose an unambiguous local booking time.' };
-        updates.startsAt = start;
-        updates.endsAt = new Date(start.getTime() + originalEnd.getTime() - originalStart.getTime());
+    return await db.transaction(async (tx) => {
+      await lockBookingRowForUpdate(tx, bookingId, organization.id);
+      const [locked] = await tx.select().from(bookingsSchema).where(and(
+        predicate,
+        eq(bookingsSchema.bookingType, 'service'),
+      )).limit(1);
+      if (!locked) {
+        return { success: false, error: 'Booking not found' };
       }
-    }
-
-    if (booking.bookingType === 'room' && (payload.checkIn || payload.checkOut)) {
-      const timezone = resolveOrganizationTimezone(organization);
-      const originalStart = new Date(booking.startsAt);
-      const originalEnd = new Date(booking.endsAt);
-      const checkIn = payload.checkIn === scheduleDate(originalStart, timezone) ? undefined : payload.checkIn;
-      const checkOut = payload.checkOut === scheduleDate(originalEnd, timezone) ? undefined : payload.checkOut;
-      const dates = await bindReservationDates({
-        organization_id: organization.id, check_in: checkIn, check_out: checkOut,
-      });
-      const startsAt = checkIn ? new Date(dates.check_in!) : originalStart;
-      const endsAt = checkOut ? new Date(dates.check_out!) : originalEnd;
-      if ((checkIn && dates.check_in?.length === 10)
-        || (checkOut && dates.check_out?.length === 10)
-        || !(startsAt < endsAt)) {
-        return { success: false, error: 'Choose valid local check-in and check-out times.' };
+      if (payload.expectedRevision !== toProviderRevision(locked.updatedAt)) {
+        return { success: false, stale: true, error: 'Booking has changed. Reload and review it before saving.' };
       }
-      if (startsAt.getTime() !== originalStart.getTime()) updates.startsAt = startsAt;
-      if (endsAt.getTime() !== originalEnd.getTime()) updates.endsAt = endsAt;
-    }
+      return applyBookingEdit(locked, organization, userId, payload, tx);
+    });
+  } catch (error) {
+    console.error('Error updating booking:', error);
+    return { success: false, error: 'Failed to update booking' };
+  }
+}
 
-    // Update existing customer record if provided (do not create new customer or change customer_id)
-    if (payload.customerName || payload.customerEmail !== undefined || payload.customerPhone !== undefined) {
-      // Get the existing customer to preserve values not being updated
-      const [existingCustomer] = await db
-        .select()
-        .from(customersSchema)
+async function applyBookingEdit(
+  booking: typeof bookingsSchema.$inferSelect,
+  organization: NonNullable<Awaited<ReturnType<typeof getOrganization>>>,
+  userId: string,
+  payload: UpdateBookingPayload,
+  tx?: SchedulingTx,
+) {
+  const executor = tx ?? db;
+  const bookingId = booking.id;
+  // Only allow editing upcoming bookings (status = 'pending' or 'upcoming')
+  const normalizedStatus = booking.status.toLowerCase();
+  if (normalizedStatus !== 'pending' && normalizedStatus !== 'upcoming') {
+    return { success: false, error: 'Only upcoming bookings can be edited' };
+  }
+
+  const now = booking.bookingType === 'service'
+    ? new Date(Math.max(Date.now(), booking.updatedAt.getTime() + 1))
+    : new Date();
+  const updates: Record<string, unknown> = {
+    updatedBy: userId,
+    updatedAt: now,
+  };
+
+  if (booking.bookingType === 'service' && payload.time) {
+    const originalStart = new Date(booking.startsAt);
+    const originalEnd = new Date(booking.endsAt);
+    const timezone = resolveOrganizationTimezone(organization);
+    if (payload.time !== formatInTimeZone(originalStart, timezone, 'HH:mm')) {
+      const options = scheduleInstants(scheduleDate(originalStart, timezone), payload.time, timezone);
+      const start = options.length === 1 ? options[0] : undefined;
+      if (!start) return { success: false, error: 'Choose an unambiguous local booking time.' };
+      updates.startsAt = start;
+      updates.endsAt = new Date(start.getTime() + originalEnd.getTime() - originalStart.getTime());
+    }
+  }
+
+  if (booking.bookingType === 'room' && (payload.checkIn || payload.checkOut)) {
+    const timezone = resolveOrganizationTimezone(organization);
+    const originalStart = new Date(booking.startsAt);
+    const originalEnd = new Date(booking.endsAt);
+    const checkIn = payload.checkIn === scheduleDate(originalStart, timezone) ? undefined : payload.checkIn;
+    const checkOut = payload.checkOut === scheduleDate(originalEnd, timezone) ? undefined : payload.checkOut;
+    const dates = await bindReservationDates({
+      organization_id: organization.id, check_in: checkIn, check_out: checkOut,
+    });
+    const startsAt = checkIn ? new Date(dates.check_in!) : originalStart;
+    const endsAt = checkOut ? new Date(dates.check_out!) : originalEnd;
+    if ((checkIn && dates.check_in?.length === 10)
+      || (checkOut && dates.check_out?.length === 10)
+      || !(startsAt < endsAt)) {
+      return { success: false, error: 'Choose valid local check-in and check-out times.' };
+    }
+    if (startsAt.getTime() !== originalStart.getTime()) updates.startsAt = startsAt;
+    if (endsAt.getTime() !== originalEnd.getTime()) updates.endsAt = endsAt;
+  }
+
+  const bookedFor = booking.bookingType === 'service' && payload.bookedFor !== undefined
+    ? resolveBookedForColumnUpdate(payload.bookedFor)
+    : undefined;
+  if (bookedFor && !bookedFor.ok) {
+    return { success: false, error: bookedFor.error };
+  }
+
+  // Update existing customer record if provided (do not create new customer or change customer_id)
+  if (payload.customerName || payload.customerEmail !== undefined || payload.customerPhone !== undefined) {
+    // Get the existing customer to preserve values not being updated
+    const [existingCustomer] = await executor
+      .select()
+      .from(customersSchema)
+      .where(
+        and(
+          eq(customersSchema.id, booking.customerId),
+          eq(customersSchema.organizationId, organization.id),
+        ),
+      )
+      .limit(1);
+
+    if (existingCustomer) {
+      // Normalize phone to E.164 if provided
+      let normalizedPhone = existingCustomer.phone;
+      if (payload.customerPhone !== undefined) {
+        const trimmed = payload.customerPhone?.trim() || null;
+        // If already in E.164 format, use as-is; otherwise keep existing
+        if (trimmed && trimmed.startsWith('+')) {
+          normalizedPhone = trimmed;
+        } else if (trimmed === null || trimmed === '') {
+          normalizedPhone = null;
+        }
+        // If trimmed but not E.164, keep existing phone (frontend should send E.164)
+      }
+
+      // Update the existing customer record linked to this booking
+      await executor
+        .update(customersSchema)
+        .set({
+          name: payload.customerName ? toNamecase(payload.customerName) : existingCustomer.name,
+          email: payload.customerEmail !== undefined ? (payload.customerEmail?.trim() || null) : existingCustomer.email,
+          phone: normalizedPhone,
+          updatedAt: now,
+        })
         .where(
           and(
             eq(customersSchema.id, booking.customerId),
             eq(customersSchema.organizationId, organization.id),
           ),
-        )
-        .limit(1);
+        );
+    }
+    // Note: We do NOT update booking.customerId - it remains fixed
+  }
 
-      if (existingCustomer) {
-        // Normalize phone to E.164 if provided
-        let normalizedPhone = existingCustomer.phone;
-        if (payload.customerPhone !== undefined) {
-          const trimmed = payload.customerPhone?.trim() || null;
-          // If already in E.164 format, use as-is; otherwise keep existing
-          if (trimmed && trimmed.startsWith('+')) {
-            normalizedPhone = trimmed;
-          } else if (trimmed === null || trimmed === '') {
-            normalizedPhone = null;
-          }
-          // If trimmed but not E.164, keep existing phone (frontend should send E.164)
-        }
-
-        // Update the existing customer record linked to this booking
-        await db
-          .update(customersSchema)
-          .set({
-            name: payload.customerName ? toNamecase(payload.customerName) : existingCustomer.name,
-            email: payload.customerEmail !== undefined ? (payload.customerEmail?.trim() || null) : existingCustomer.email,
-            phone: normalizedPhone,
-            updatedAt: now,
-          })
+  // Service bookings: update booked_for only when explicitly supplied.
+  // omitted → preserve; null → clear; object → full replace (flat subject).
+  if (bookedFor) {
+    if (bookedFor.value) {
+      const { name, ...subject } = bookedFor.value;
+      if (typeof name === 'string') {
+        const [contactRow] = await executor
+          .select({ name: customersSchema.name })
+          .from(customersSchema)
           .where(
             and(
               eq(customersSchema.id, booking.customerId),
               eq(customersSchema.organizationId, organization.id),
             ),
-          );
-      }
-      // Note: We do NOT update booking.customerId - it remains fixed
-    }
-
-    // Service bookings: update booked_for only when explicitly supplied.
-    // omitted → preserve; null → clear; object → full replace (flat subject).
-    if (booking.bookingType === 'service' && payload.bookedFor !== undefined) {
-      const resolved = resolveBookedForColumnUpdate(payload.bookedFor);
-      if (!resolved.ok) {
-        return { success: false, error: resolved.error };
-      }
-
-      if (resolved.value) {
-        const { name, ...subject } = resolved.value;
-        if (typeof name === 'string') {
-          const [contactRow] = await db
-            .select({ name: customersSchema.name })
-            .from(customersSchema)
-            .where(
-              and(
-                eq(customersSchema.id, booking.customerId),
-                eq(customersSchema.organizationId, organization.id),
-              ),
-            )
-            .limit(1);
-
-          const normalized = buildBookedForFromRecipientName(name, contactRow?.name ?? '');
-          if (typeof normalized?.name === 'string') {
-            subject.name = normalized.name;
-          }
-        }
-        updates.bookingSubject = Object.keys(subject).length > 0 ? subject : null;
-      } else {
-        updates.bookingSubject = null;
-      }
-    }
-
-    // Update catalog item (service/room) if provided
-    if (payload.serviceName || payload.roomType) {
-      const itemName = booking.bookingType === 'service'
-        ? (payload.serviceName?.trim() || 'Manual service')
-        : (payload.roomType?.trim() || 'Manual room');
-      const itemType = booking.bookingType === 'service' ? 'service' : 'reservation';
-      const itemCanonical = booking.bookingType === 'service' ? null : 'room';
-
-      const [existingItem] = await db
-        .select()
-        .from(catalogItemsSchema)
-        .where(
-          and(
-            eq(catalogItemsSchema.organizationId, organization.id),
-            eq(catalogItemsSchema.type, itemType),
-            eq(catalogItemsSchema.name, itemName),
-            itemCanonical ? eq(catalogItemsSchema.canonicalKey, itemCanonical) : undefined,
-          ),
-        )
-        .limit(1);
-
-      if (existingItem) {
-        updates.catalogItemId = existingItem.id;
-        if (booking.bookingType === 'room') {
-          updates.roomId = existingItem.id;
-        }
-      } else {
-        // Create new catalog item if needed
-        const [newItem] = await db
-          .insert(catalogItemsSchema)
-          .values({
-            organizationId: organization.id,
-            type: itemType,
-            ...(itemCanonical ? { canonicalKey: itemCanonical } : {}),
-            name: itemName,
-            config: booking.bookingType === 'room'
-              ? { pricePerNight: payload.totalPrice || parseNumeric(booking.totalAmount) }
-              : { price: payload.totalPrice || parseNumeric(booking.totalAmount) },
-            isActive: true,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .returning();
-        if (newItem) {
-          updates.catalogItemId = newItem.id;
-          if (booking.bookingType === 'room') {
-            updates.roomId = newItem.id;
-          }
-        }
-      }
-    }
-
-    // Update staff if service booking
-    if (booking.bookingType === 'service' && payload.staffName) {
-      const [staff] = await db
-        .select()
-        .from(staffSchema)
-        .where(
-          and(
-            eq(staffSchema.organizationId, organization.id),
-            eq(staffSchema.name, payload.staffName.trim()),
-          ),
-        )
-        .limit(1);
-      if (staff) {
-        updates.staffId = staff.id;
-      }
-    }
-
-    // Update totals
-    let totalAmount = parseNumeric(booking.totalAmount);
-    let paidAmount = parseNumeric(booking.paidAmount);
-
-    if (payload.totalPrice !== undefined) {
-      totalAmount = Number(payload.totalPrice.toFixed(2));
-    }
-    if (payload.amountPaid !== undefined) {
-      paidAmount = Number(payload.amountPaid.toFixed(2));
-    }
-
-    const balanceDue = Math.max(0, totalAmount - paidAmount);
-    updates.totalAmount = totalAmount.toFixed(2);
-    updates.paidAmount = paidAmount.toFixed(2);
-    updates.balanceDue = balanceDue.toFixed(2);
-
-    // Update meta
-    const meta = (booking.meta ?? {}) as Record<string, unknown>;
-    const nextMeta = { ...meta };
-
-    if (payload.extras && payload.extras.length > 0) {
-      if (booking.bookingType === 'service') {
-        nextMeta.addons = payload.extras.map(extra => ({
-          id: typeof extra.extraId === 'number' ? extra.extraId : null,
-          name: extra.name,
-          price: extra.price,
-          quantity: extra.quantity,
-        }));
-      } else {
-        nextMeta.extras = payload.extras.map(extra => ({
-          id: typeof extra.extraId === 'number' ? extra.extraId : null,
-          name: extra.name,
-          price: extra.price,
-          quantity: extra.quantity,
-        }));
-      }
-    }
-
-    if (payload.adults !== undefined || payload.children !== undefined) {
-      const adults = payload.adults ?? 0;
-      const children = payload.children ?? 0;
-      nextMeta.guests = adults + children;
-    }
-
-    updates.meta = nextMeta;
-
-    // Update notes
-    if (payload.adminNotes !== undefined) {
-      updates.notes = payload.adminNotes?.trim() || 'Manual booking updated from dashboard.';
-    }
-
-    // Check for room booking conflicts before updating (exclude current booking)
-    if (booking.bookingType === 'room' && (updates.roomId !== undefined || updates.startsAt !== undefined || updates.endsAt !== undefined)) {
-      const currentRoomId = typeof booking.catalogItemId === 'number' ? booking.catalogItemId : null;
-      const finalRoomId = updates.roomId !== undefined ? (typeof updates.roomId === 'number' ? updates.roomId : currentRoomId) : currentRoomId;
-
-      const currentStartsAt = booking.startsAt instanceof Date ? booking.startsAt : new Date(booking.startsAt);
-      const currentEndsAt = booking.endsAt instanceof Date ? booking.endsAt : new Date(booking.endsAt);
-      const finalStartsAt = updates.startsAt !== undefined
-        ? (updates.startsAt instanceof Date ? updates.startsAt : (typeof updates.startsAt === 'string' || typeof updates.startsAt === 'number' ? new Date(updates.startsAt) : currentStartsAt))
-        : currentStartsAt;
-      const finalEndsAt = updates.endsAt !== undefined
-        ? (updates.endsAt instanceof Date ? updates.endsAt : (typeof updates.endsAt === 'string' || typeof updates.endsAt === 'number' ? new Date(updates.endsAt) : currentEndsAt))
-        : currentEndsAt;
-
-      // Only check for conflicts if values are actually changing
-      const roomChanged = updates.roomId !== undefined && updates.roomId !== currentRoomId;
-      const datesChanged = (updates.startsAt !== undefined && finalStartsAt.getTime() !== currentStartsAt.getTime())
-        || (updates.endsAt !== undefined && finalEndsAt.getTime() !== currentEndsAt.getTime());
-
-      if (finalRoomId && Number.isFinite(finalRoomId) && (roomChanged || datesChanged)) {
-        // Check for overlapping bookings with the same room, excluding the current booking
-        const conflictingBookings = await db
-          .select({ id: bookingsSchema.id })
-          .from(bookingsSchema)
-          .where(
-            and(
-              eq(bookingsSchema.organizationId, organization.id),
-              eq(bookingsSchema.bookingType, 'room'),
-              eq(bookingsSchema.roomId, finalRoomId),
-              ne(bookingsSchema.id, bookingId), // Exclude current booking
-              sql`tstzrange(${bookingsSchema.startsAt}, ${bookingsSchema.endsAt}, '[)') && tstzrange(${sql.raw(`'${finalStartsAt.toISOString()}'::timestamptz`)}, ${sql.raw(`'${finalEndsAt.toISOString()}'::timestamptz`)}, '[)')`, // Overlapping time ranges
-            ),
           )
           .limit(1);
 
-        if (conflictingBookings.length > 0) {
-          return { success: false, error: 'This room is already booked for the selected dates. Please choose different dates or a different room.' };
+        const normalized = buildBookedForFromRecipientName(name, contactRow?.name ?? '');
+        if (typeof normalized?.name === 'string') {
+          subject.name = normalized.name;
+        }
+      }
+      updates.bookingSubject = Object.keys(subject).length > 0 ? subject : null;
+    } else {
+      updates.bookingSubject = null;
+    }
+  }
+
+  // Update catalog item (service/room) if provided
+  if (payload.serviceName || payload.roomType) {
+    const itemName = booking.bookingType === 'service'
+      ? (payload.serviceName?.trim() || 'Manual service')
+      : (payload.roomType?.trim() || 'Manual room');
+    const itemType = booking.bookingType === 'service' ? 'service' : 'reservation';
+    const itemCanonical = booking.bookingType === 'service' ? null : 'room';
+
+    const [existingItem] = await executor
+      .select()
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, itemType),
+          eq(catalogItemsSchema.name, itemName),
+          itemCanonical ? eq(catalogItemsSchema.canonicalKey, itemCanonical) : undefined,
+        ),
+      )
+      .limit(1);
+
+    if (existingItem) {
+      updates.catalogItemId = existingItem.id;
+      if (booking.bookingType === 'room') {
+        updates.roomId = existingItem.id;
+      }
+    } else {
+      // Create new catalog item if needed
+      const [newItem] = await executor
+        .insert(catalogItemsSchema)
+        .values({
+          organizationId: organization.id,
+          type: itemType,
+          ...(itemCanonical ? { canonicalKey: itemCanonical } : {}),
+          name: itemName,
+          config: booking.bookingType === 'room'
+            ? { pricePerNight: payload.totalPrice || parseNumeric(booking.totalAmount) }
+            : { price: payload.totalPrice || parseNumeric(booking.totalAmount) },
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      if (newItem) {
+        updates.catalogItemId = newItem.id;
+        if (booking.bookingType === 'room') {
+          updates.roomId = newItem.id;
         }
       }
     }
+  }
 
-    const serviceIntervalChanged = booking.bookingType === 'service'
-      && (updates.startsAt !== undefined || updates.staffId !== undefined);
-    const finalStaffId = typeof updates.staffId === 'number' ? updates.staffId : booking.staffId;
-    const predicate = and(eq(bookingsSchema.id, bookingId), eq(bookingsSchema.organizationId, organization.id));
-    if (serviceIntervalChanged && finalStaffId) {
-      await db.transaction(async (tx) => {
-        const staffIds = booking.staffId ? [booking.staffId, finalStaffId] : [finalStaffId];
-        await acquireServiceStaffSchedulingLocks(tx, organization.id, staffIds);
-        await tx.update(bookingsSchema).set(updates).where(predicate);
-      });
-    } else {
-      await db.update(bookingsSchema).set(updates).where(predicate);
+  // Update staff if service booking
+  if (booking.bookingType === 'service' && payload.staffName) {
+    const [staff] = await executor
+      .select()
+      .from(staffSchema)
+      .where(
+        and(
+          eq(staffSchema.organizationId, organization.id),
+          eq(staffSchema.name, payload.staffName.trim()),
+        ),
+      )
+      .limit(1);
+    if (staff) {
+      updates.staffId = staff.id;
     }
+  }
 
-    // Update payment record if amount paid changed
-    if (payload.amountPaid !== undefined && paidAmount !== parseNumeric(booking.paidAmount)) {
-      const paymentDiff = paidAmount - parseNumeric(booking.paidAmount);
-      if (paymentDiff > 0) {
-        // Add new payment record for the difference
-        await db.insert(paymentsSchema).values({
-          organizationId: organization.id,
-          bookingType: booking.bookingType,
-          bookingId,
-          amount: paymentDiff.toFixed(2),
-          amountMinor: Math.round(paymentDiff * 100),
-          currency: 'USD',
-          paymentMethod: 'cash',
-          paymentDate: now,
-          reference: `EDIT-${bookingId}-${Date.now()}`,
-          status: 'succeeded',
-          raw: { source: 'booking_edit' },
-          notes: 'Payment updated during booking edit',
-          createdBy: userId,
-          updatedBy: userId,
-          createdAt: now,
-          updatedAt: now,
-        });
+  // Update totals
+  let totalAmount = parseNumeric(booking.totalAmount);
+  let paidAmount = parseNumeric(booking.paidAmount);
+
+  if (payload.totalPrice !== undefined) {
+    totalAmount = Number(payload.totalPrice.toFixed(2));
+  }
+  if (payload.amountPaid !== undefined) {
+    paidAmount = Number(payload.amountPaid.toFixed(2));
+  }
+
+  const amountsEdited = payload.totalPrice !== undefined || payload.amountPaid !== undefined;
+  const balanceDue = booking.bookingType === 'service' && !amountsEdited
+    ? parseNumeric(booking.balanceDue)
+    : Math.max(0, totalAmount - paidAmount);
+  if (booking.bookingType === 'room' || payload.totalPrice !== undefined) {
+    updates.totalAmount = totalAmount.toFixed(2);
+  }
+  if (booking.bookingType === 'room' || payload.amountPaid !== undefined) {
+    updates.paidAmount = paidAmount.toFixed(2);
+  }
+  if (booking.bookingType === 'room' || amountsEdited) {
+    updates.balanceDue = balanceDue.toFixed(2);
+  }
+
+  // Update meta
+  const meta = (booking.meta ?? {}) as Record<string, unknown>;
+  const nextMeta = { ...meta };
+
+  if (payload.extras && payload.extras.length > 0) {
+    if (booking.bookingType === 'service') {
+      nextMeta.addons = payload.extras.map(extra => ({
+        id: typeof extra.extraId === 'number' ? extra.extraId : null,
+        name: extra.name,
+        price: extra.price,
+        quantity: extra.quantity,
+      }));
+    } else {
+      nextMeta.extras = payload.extras.map(extra => ({
+        id: typeof extra.extraId === 'number' ? extra.extraId : null,
+        name: extra.name,
+        price: extra.price,
+        quantity: extra.quantity,
+      }));
+    }
+  }
+
+  if (payload.adults !== undefined || payload.children !== undefined) {
+    const adults = payload.adults ?? 0;
+    const children = payload.children ?? 0;
+    nextMeta.guests = adults + children;
+  }
+
+  if (booking.bookingType === 'room' || payload.extras?.length
+    || payload.adults !== undefined || payload.children !== undefined) {
+    updates.meta = nextMeta;
+  }
+
+  // Update notes
+  if (payload.adminNotes !== undefined) {
+    updates.notes = payload.adminNotes?.trim() || 'Manual booking updated from dashboard.';
+  }
+
+  // Check for room booking conflicts before updating (exclude current booking)
+  if (booking.bookingType === 'room' && (updates.roomId !== undefined || updates.startsAt !== undefined || updates.endsAt !== undefined)) {
+    const currentRoomId = typeof booking.catalogItemId === 'number' ? booking.catalogItemId : null;
+    const finalRoomId = updates.roomId !== undefined ? (typeof updates.roomId === 'number' ? updates.roomId : currentRoomId) : currentRoomId;
+
+    const currentStartsAt = booking.startsAt instanceof Date ? booking.startsAt : new Date(booking.startsAt);
+    const currentEndsAt = booking.endsAt instanceof Date ? booking.endsAt : new Date(booking.endsAt);
+    const finalStartsAt = updates.startsAt !== undefined
+      ? (updates.startsAt instanceof Date ? updates.startsAt : (typeof updates.startsAt === 'string' || typeof updates.startsAt === 'number' ? new Date(updates.startsAt) : currentStartsAt))
+      : currentStartsAt;
+    const finalEndsAt = updates.endsAt !== undefined
+      ? (updates.endsAt instanceof Date ? updates.endsAt : (typeof updates.endsAt === 'string' || typeof updates.endsAt === 'number' ? new Date(updates.endsAt) : currentEndsAt))
+      : currentEndsAt;
+
+    // Only check for conflicts if values are actually changing
+    const roomChanged = updates.roomId !== undefined && updates.roomId !== currentRoomId;
+    const datesChanged = (updates.startsAt !== undefined && finalStartsAt.getTime() !== currentStartsAt.getTime())
+      || (updates.endsAt !== undefined && finalEndsAt.getTime() !== currentEndsAt.getTime());
+
+    if (finalRoomId && Number.isFinite(finalRoomId) && (roomChanged || datesChanged)) {
+      // Check for overlapping bookings with the same room, excluding the current booking
+      const conflictingBookings = await executor
+        .select({ id: bookingsSchema.id })
+        .from(bookingsSchema)
+        .where(
+          and(
+            eq(bookingsSchema.organizationId, organization.id),
+            eq(bookingsSchema.bookingType, 'room'),
+            eq(bookingsSchema.roomId, finalRoomId),
+            ne(bookingsSchema.id, bookingId), // Exclude current booking
+            sql`tstzrange(${bookingsSchema.startsAt}, ${bookingsSchema.endsAt}, '[)') && tstzrange(${sql.raw(`'${finalStartsAt.toISOString()}'::timestamptz`)}, ${sql.raw(`'${finalEndsAt.toISOString()}'::timestamptz`)}, '[)')`, // Overlapping time ranges
+          ),
+        )
+        .limit(1);
+
+      if (conflictingBookings.length > 0) {
+        return { success: false, error: 'This room is already booked for the selected dates. Please choose different dates or a different room.' };
       }
     }
-
-    return {
-      success: true,
-      data: {
-        bookingId,
-        totalAmount,
-        paidAmount,
-        balanceDue,
-      },
-    };
-  } catch (error) {
-    console.error('Error updating booking:', error);
-    return { success: false, error: 'Failed to update booking' };
   }
+
+  const serviceIntervalChanged = booking.bookingType === 'service'
+    && (updates.startsAt !== undefined || (updates.staffId !== undefined && updates.staffId !== booking.staffId));
+  const finalStaffId = typeof updates.staffId === 'number' ? updates.staffId : booking.staffId;
+  if (tx && serviceIntervalChanged && finalStaffId) {
+    const staffIds = booking.staffId ? [booking.staffId, finalStaffId] : [finalStaffId];
+    await acquireServiceStaffSchedulingLocks(tx, organization.id, staffIds);
+  }
+  await executor.update(bookingsSchema).set(updates).where(
+    and(eq(bookingsSchema.id, bookingId), eq(bookingsSchema.organizationId, organization.id)),
+  );
+
+  // Update payment record if amount paid changed
+  if (payload.amountPaid !== undefined && paidAmount !== parseNumeric(booking.paidAmount)) {
+    const paymentDiff = paidAmount - parseNumeric(booking.paidAmount);
+    if (paymentDiff > 0) {
+      // Add new payment record for the difference
+      await executor.insert(paymentsSchema).values({
+        organizationId: organization.id,
+        bookingType: booking.bookingType,
+        bookingId,
+        amount: paymentDiff.toFixed(2),
+        amountMinor: Math.round(paymentDiff * 100),
+        currency: 'USD',
+        paymentMethod: 'cash',
+        paymentDate: now,
+        reference: `EDIT-${bookingId}-${Date.now()}`,
+        status: 'succeeded',
+        raw: { source: 'booking_edit' },
+        notes: 'Payment updated during booking edit',
+        createdBy: userId,
+        updatedBy: userId,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+
+  return {
+    success: true,
+    data: {
+      bookingId,
+      totalAmount,
+      paidAmount,
+      balanceDue,
+    },
+  };
 }
 
 export async function createManualBooking(payload: ManualBookingPayload) {

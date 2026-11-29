@@ -31,6 +31,7 @@ import {
   type SearchCustomersResult,
   undoCheckInBooking,
   updateBooking,
+  type UpdateBookingPayload,
   type UtilizationPoint,
 } from '@/app/actions/dashboard';
 import { getBookingPayments } from '@/app/actions/dashboard';
@@ -185,6 +186,7 @@ type SchedulerBooking = {
   endsAt?: Date | null;
   createdAt?: Date | null;
   updatedAt?: Date | null;
+  notes?: string | null;
   refundTotals?: {
     totalRefunded: number;
     currency: string;
@@ -2010,6 +2012,208 @@ function ActivityFeedWidget({ loading }: { loading: boolean }) {
   );
 }
 
+function mapSchedulerBooking(
+  booking: DashboardBooking | null | undefined,
+  fallbackStatus: SchedulerBookingStatus,
+  timezone: string,
+): SchedulerBooking | null {
+  if (!booking) {
+    return null;
+  }
+
+  const start = ensureDate(booking.appointmentDatetime ?? booking.appointmentDate ?? null);
+  const safeStart = Number.isNaN(start.getTime()) ? new Date() : start;
+  const timeLabel = formatInTimeZone(safeStart, timezone, 'h:mm a');
+  const dateKey = formatInTimeZone(safeStart, timezone, 'yyyy-MM-dd');
+  const dateLabel = formatInTimeZone(safeStart, timezone, 'EEE, MMM d');
+  const totalAmount = parseNumber(booking.totalAmount);
+  const paidAmount = parseNumber(booking.paidAmount);
+  const balanceSource = booking.balanceDue ?? totalAmount - paidAmount;
+  const balanceDue = Math.max(0, parseNumber(balanceSource));
+
+  const manualDetails = (booking as any)?.manualDetails as {
+    roomType?: string;
+    checkIn?: string | Date;
+    checkOut?: string | Date;
+    checkInAt?: string | Date;
+    checkOutAt?: string | Date;
+    adults?: number;
+    children?: number;
+    guestNotes?: string;
+    idVerified?: boolean;
+    extras?: Array<{
+      extraId?: string | number;
+      name?: string;
+      quantity?: number;
+      chargeType?: 'per_night' | 'per_person' | 'one_time';
+      price?: number;
+    }>;
+    source?: string;
+  } | undefined;
+
+  const bookingType = (booking.bookingType ?? manualDetails?.source ?? 'service') as ManualBookingType;
+  const meta = (booking.meta ?? {}) as Record<string, any>;
+  const metaCheckIn = typeof meta.checkIn === 'object' && meta.checkIn !== null ? meta.checkIn as Record<string, any> : null;
+  const metaCheckOut = typeof meta.checkOut === 'object' && meta.checkOut !== null ? meta.checkOut as Record<string, any> : null;
+
+  // Extract booked_by information from meta
+  const bookedByMeta = typeof meta.booked_by === 'object' && meta.booked_by !== null ? meta.booked_by as Record<string, any> : null;
+  const bookedBy = bookedByMeta
+    ? {
+        name: typeof bookedByMeta.name === 'string' ? bookedByMeta.name : '',
+        email: typeof bookedByMeta.email === 'string' ? bookedByMeta.email : null,
+        phone: typeof bookedByMeta.phone === 'string' ? bookedByMeta.phone : null,
+      }
+    : null;
+
+  const resolveRoomLabel = () => {
+    const manualRoom = manualDetails?.roomType?.trim();
+    if (manualRoom) {
+      return manualRoom;
+    }
+    if (bookingType === 'room') {
+      const serviceRoom = booking?.service?.name?.trim();
+      if (serviceRoom) {
+        return serviceRoom;
+      }
+    }
+    return booking?.service?.name ?? null;
+  };
+  const tryParseDate = (input: string | Date | null | undefined) => {
+    if (!input) {
+      return null;
+    }
+    const date = input instanceof Date ? input : new Date(input);
+    return Number.isNaN(date.getTime()) ? null : date;
+  };
+  const roomLabel = resolveRoomLabel();
+  // Prioritize booking.checkOutDate (from database endsAt) over manualDetails or meta
+  // This ensures saved checkout dates are displayed correctly
+  const scheduledCheckIn = booking.checkInDate ?? manualDetails?.checkIn ?? meta.reservedCheckIn ?? null;
+  const scheduledCheckOut = booking.checkOutDate ?? manualDetails?.checkOut ?? meta.reservedCheckOut ?? (booking as any)?.endsAt ?? null;
+  const checkInDate = tryParseDate(scheduledCheckIn);
+  const checkOutDate = tryParseDate(scheduledCheckOut);
+  const actualCheckIn = booking.checkInAt ?? manualDetails?.checkInAt ?? metaCheckIn?.timestamp ?? null;
+  const actualCheckOut = booking.checkOutAt ?? manualDetails?.checkOutAt ?? metaCheckOut?.timestamp ?? null;
+  // Prioritize top-level booking_code column, then fallback to meta.booking_code for legacy data
+  const bookingReference = (booking as any)?.bookingCode
+    ?? (typeof (booking as any)?.meta === 'object' && (booking as any)?.meta?.booking_code
+      ? String((booking as any)?.meta.booking_code)
+      : null);
+
+  const normalizedStatus = typeof booking.status === 'string'
+    ? booking.status.toLowerCase().replace(/-+/g, '_')
+    : '';
+  let resolvedStatus: SchedulerBookingStatus = fallbackStatus;
+  if (normalizedStatus === 'checked_in') {
+    resolvedStatus = 'checked_in';
+  } else if (normalizedStatus === 'completed') {
+    resolvedStatus = 'completed';
+  } else if (normalizedStatus === 'cancelled' || normalizedStatus === 'canceled') {
+    resolvedStatus = 'cancelled';
+  } else if (normalizedStatus === 'no_show') {
+    resolvedStatus = 'no-show';
+  } else if (normalizedStatus === 'pending' || normalizedStatus === 'confirmed') {
+    resolvedStatus = 'upcoming';
+  }
+
+  const adults = typeof booking.adults === 'number'
+    ? booking.adults
+    : typeof manualDetails?.adults === 'number'
+      ? manualDetails.adults
+      : typeof metaCheckIn?.adults === 'number'
+        ? metaCheckIn.adults as number
+        : null;
+  const children = typeof booking.children === 'number'
+    ? booking.children
+    : typeof manualDetails?.children === 'number'
+      ? manualDetails.children
+      : typeof metaCheckIn?.children === 'number'
+        ? metaCheckIn.children as number
+        : null;
+  const guestNotes = (metaCheckIn?.guestNotes as string) ?? manualDetails?.guestNotes ?? booking.guestNotes ?? null;
+  const idVerified = typeof booking.idVerified === 'boolean'
+    ? booking.idVerified
+    : typeof manualDetails?.idVerified === 'boolean'
+      ? manualDetails.idVerified
+      : typeof metaCheckIn?.idVerified === 'boolean'
+        ? metaCheckIn.idVerified as boolean
+        : null;
+
+  const manualExtras = Array.isArray(manualDetails?.extras) ? manualDetails.extras : [];
+  const metaExtras = Array.isArray(meta.extras) ? meta.extras : [];
+  const extrasSource = manualExtras.length > 0 ? manualExtras : metaExtras;
+  const extras = extrasSource.map(extra => ({
+    id: extra?.extraId ?? extra?.id ?? null,
+    name: extra?.name ?? 'Extra',
+    quantity: Number.isFinite(extra?.quantity) ? Math.max(1, Number(extra.quantity)) : 1,
+    chargeType: (extra?.chargeType ?? 'one_time') as 'per_night' | 'per_person' | 'one_time',
+    price: Number.isFinite(extra?.price) ? Number(extra.price) : 0,
+  }));
+
+  const damageFees = parseNumber(booking.damageFees);
+  const damageDescription = booking.damageDescription ?? (metaCheckOut?.damageDescription as string ?? null);
+  const finalNotes = booking.finalNotes ?? (metaCheckOut?.finalNotes as string ?? null);
+  const _source = (manualDetails?.source ?? (booking as any)?.source ?? (typeof meta.source === 'string' ? meta.source : null)) as string | null;
+
+  const result: SchedulerBooking = {
+    id: `${resolvedStatus}-${booking.id}`,
+    bookingId: booking.id,
+    start: safeStart,
+    dateKey,
+    dateLabel,
+    timeLabel,
+    groupKey: formatInTimeZone(safeStart, timezone, "yyyy-MM-dd'T'HH:mmxxx"),
+    status: resolvedStatus,
+    bookingType,
+    contactName: booking.customer?.name?.trim() || 'Unknown',
+    bookedFor: bookingType === 'service'
+      ? parseStoredBookedFor(booking.bookedFor)
+      : null,
+    customerName: bookingType === 'room'
+      ? ((metaCheckIn?.primaryGuestName as string)?.trim()
+        || (meta?.customerName as string)?.trim()
+        || booking.customer?.name?.trim()
+        || 'Unknown')
+      : resolveServiceRecipient({
+          bookingType: 'service',
+          bookedFor: booking.bookedFor ?? null,
+          meta,
+          contactName: booking.customer?.name?.trim() || 'Unknown',
+        }).name,
+    serviceName: booking.service?.name ?? 'Unknown',
+    staffName: booking.staff?.name ?? null,
+    paidAmount,
+    totalAmount,
+    balanceDue,
+    source: manualDetails?.source ?? (booking as any)?.source ?? null,
+    roomLabel,
+    checkInDate,
+    checkOutDate,
+    checkInAt: tryParseDate(actualCheckIn),
+    checkOutAt: tryParseDate(actualCheckOut),
+    adults,
+    children,
+    guestNotes,
+    idVerified,
+    damageFees: Number.isFinite(damageFees) && damageFees > 0 ? damageFees : null,
+    damageDescription,
+    finalNotes,
+    extras,
+    bookingCode: bookingReference,
+    bookingReference,
+    customerEmail: booking.customer?.email ?? null,
+    customerPhone: booking.customer?.phone ?? null,
+    bookedBy,
+    endsAt: checkOutDate, // Include endsAt for consistency and fallback in EditBookingDrawer
+    createdAt: tryParseDate((booking as any)?.createdAt ?? null),
+    updatedAt: tryParseDate(booking.updatedAt),
+    ...(bookingType === 'service' && { notes: booking.notes }),
+  };
+
+  return result;
+}
+
 function DashboardRightPanel({
   loading,
   error: _error,
@@ -2060,7 +2264,6 @@ function DashboardRightPanel({
     all: number;
   };
 }) {
-  const toDate = useCallback((value: Date | string | null | undefined): Date => ensureDate(value), []);
 
   const resolveDrawerStatus = (filter: SchedulerFilter): DrawerStatusFilter => {
     if (filter === 'upcoming' || filter === 'completed') {
@@ -2096,220 +2299,19 @@ function DashboardRightPanel({
     if (!dashboardData) {
       return [] as SchedulerBooking[];
     }
-
-    const mapBooking = (
-      booking: DashboardBooking | null | undefined,
-      fallbackStatus: SchedulerBookingStatus,
-    ): SchedulerBooking | null => {
-      if (!booking) {
-        return null;
-      }
-
-      const start = toDate(booking.appointmentDatetime ?? booking.appointmentDate ?? null);
-      const safeStart = Number.isNaN(start.getTime()) ? new Date() : start;
-      const timezone = dashboardData?.organization?.timezone ?? 'UTC';
-      const timeLabel = formatInTimeZone(safeStart, timezone, 'h:mm a');
-      const dateKey = formatInTimeZone(safeStart, timezone, 'yyyy-MM-dd');
-      const dateLabel = formatInTimeZone(safeStart, timezone, 'EEE, MMM d');
-      const totalAmount = parseNumber(booking.totalAmount);
-      const paidAmount = parseNumber(booking.paidAmount);
-      const balanceSource = booking.balanceDue ?? totalAmount - paidAmount;
-      const balanceDue = Math.max(0, parseNumber(balanceSource));
-
-      const manualDetails = (booking as any)?.manualDetails as {
-        roomType?: string;
-        checkIn?: string | Date;
-        checkOut?: string | Date;
-        checkInAt?: string | Date;
-        checkOutAt?: string | Date;
-        adults?: number;
-        children?: number;
-        guestNotes?: string;
-        idVerified?: boolean;
-        extras?: Array<{
-          extraId?: string | number;
-          name?: string;
-          quantity?: number;
-          chargeType?: 'per_night' | 'per_person' | 'one_time';
-          price?: number;
-        }>;
-        source?: string;
-      } | undefined;
-
-      const bookingType = (booking.bookingType ?? manualDetails?.source ?? 'service') as ManualBookingType;
-      const meta = (booking.meta ?? {}) as Record<string, any>;
-      const metaCheckIn = typeof meta.checkIn === 'object' && meta.checkIn !== null ? meta.checkIn as Record<string, any> : null;
-      const metaCheckOut = typeof meta.checkOut === 'object' && meta.checkOut !== null ? meta.checkOut as Record<string, any> : null;
-
-      // Extract booked_by information from meta
-      const bookedByMeta = typeof meta.booked_by === 'object' && meta.booked_by !== null ? meta.booked_by as Record<string, any> : null;
-      const bookedBy = bookedByMeta
-        ? {
-            name: typeof bookedByMeta.name === 'string' ? bookedByMeta.name : '',
-            email: typeof bookedByMeta.email === 'string' ? bookedByMeta.email : null,
-            phone: typeof bookedByMeta.phone === 'string' ? bookedByMeta.phone : null,
-          }
-        : null;
-
-      const resolveRoomLabel = () => {
-        const manualRoom = manualDetails?.roomType?.trim();
-        if (manualRoom) {
-          return manualRoom;
-        }
-        if (bookingType === 'room') {
-          const serviceRoom = booking?.service?.name?.trim();
-          if (serviceRoom) {
-            return serviceRoom;
-          }
-        }
-        return booking?.service?.name ?? null;
-      };
-      const tryParseDate = (input: string | Date | null | undefined) => {
-        if (!input) {
-          return null;
-        }
-        const date = input instanceof Date ? input : new Date(input);
-        return Number.isNaN(date.getTime()) ? null : date;
-      };
-      const roomLabel = resolveRoomLabel();
-      // Prioritize booking.checkOutDate (from database endsAt) over manualDetails or meta
-      // This ensures saved checkout dates are displayed correctly
-      const scheduledCheckIn = booking.checkInDate ?? manualDetails?.checkIn ?? meta.reservedCheckIn ?? null;
-      const scheduledCheckOut = booking.checkOutDate ?? manualDetails?.checkOut ?? meta.reservedCheckOut ?? (booking as any)?.endsAt ?? null;
-      const checkInDate = tryParseDate(scheduledCheckIn);
-      const checkOutDate = tryParseDate(scheduledCheckOut);
-      const actualCheckIn = booking.checkInAt ?? manualDetails?.checkInAt ?? metaCheckIn?.timestamp ?? null;
-      const actualCheckOut = booking.checkOutAt ?? manualDetails?.checkOutAt ?? metaCheckOut?.timestamp ?? null;
-      // Prioritize top-level booking_code column, then fallback to meta.booking_code for legacy data
-      const bookingReference = (booking as any)?.bookingCode
-        ?? (typeof (booking as any)?.meta === 'object' && (booking as any)?.meta?.booking_code
-          ? String((booking as any)?.meta.booking_code)
-          : null);
-
-      const normalizedStatus = typeof booking.status === 'string'
-        ? booking.status.toLowerCase().replace(/-+/g, '_')
-        : '';
-      let resolvedStatus: SchedulerBookingStatus = fallbackStatus;
-      if (normalizedStatus === 'checked_in') {
-        resolvedStatus = 'checked_in';
-      } else if (normalizedStatus === 'completed') {
-        resolvedStatus = 'completed';
-      } else if (normalizedStatus === 'cancelled' || normalizedStatus === 'canceled') {
-        resolvedStatus = 'cancelled';
-      } else if (normalizedStatus === 'no_show') {
-        resolvedStatus = 'no-show';
-      } else if (normalizedStatus === 'pending' || normalizedStatus === 'confirmed') {
-        resolvedStatus = 'upcoming';
-      }
-
-      const adults = typeof booking.adults === 'number'
-        ? booking.adults
-        : typeof manualDetails?.adults === 'number'
-          ? manualDetails.adults
-          : typeof metaCheckIn?.adults === 'number'
-            ? metaCheckIn.adults as number
-            : null;
-      const children = typeof booking.children === 'number'
-        ? booking.children
-        : typeof manualDetails?.children === 'number'
-          ? manualDetails.children
-          : typeof metaCheckIn?.children === 'number'
-            ? metaCheckIn.children as number
-            : null;
-      const guestNotes = (metaCheckIn?.guestNotes as string) ?? manualDetails?.guestNotes ?? booking.guestNotes ?? null;
-      const idVerified = typeof booking.idVerified === 'boolean'
-        ? booking.idVerified
-        : typeof manualDetails?.idVerified === 'boolean'
-          ? manualDetails.idVerified
-          : typeof metaCheckIn?.idVerified === 'boolean'
-            ? metaCheckIn.idVerified as boolean
-            : null;
-
-      const manualExtras = Array.isArray(manualDetails?.extras) ? manualDetails.extras : [];
-      const metaExtras = Array.isArray(meta.extras) ? meta.extras : [];
-      const extrasSource = manualExtras.length > 0 ? manualExtras : metaExtras;
-      const extras = extrasSource.map(extra => ({
-        id: extra?.extraId ?? extra?.id ?? null,
-        name: extra?.name ?? 'Extra',
-        quantity: Number.isFinite(extra?.quantity) ? Math.max(1, Number(extra.quantity)) : 1,
-        chargeType: (extra?.chargeType ?? 'one_time') as 'per_night' | 'per_person' | 'one_time',
-        price: Number.isFinite(extra?.price) ? Number(extra.price) : 0,
-      }));
-
-      const damageFees = parseNumber(booking.damageFees);
-      const damageDescription = booking.damageDescription ?? (metaCheckOut?.damageDescription as string ?? null);
-      const finalNotes = booking.finalNotes ?? (metaCheckOut?.finalNotes as string ?? null);
-      const _source = (manualDetails?.source ?? (booking as any)?.source ?? (typeof meta.source === 'string' ? meta.source : null)) as string | null;
-
-      const result: SchedulerBooking = {
-        id: `${resolvedStatus}-${booking.id}`,
-        bookingId: booking.id,
-        start: safeStart,
-        dateKey,
-        dateLabel,
-        timeLabel,
-        groupKey: formatInTimeZone(safeStart, timezone, "yyyy-MM-dd'T'HH:mmxxx"),
-        status: resolvedStatus,
-        bookingType,
-        contactName: booking.customer?.name?.trim() || 'Unknown',
-        bookedFor: bookingType === 'service'
-          ? parseStoredBookedFor(booking.bookedFor)
-          : null,
-        customerName: bookingType === 'room'
-          ? ((metaCheckIn?.primaryGuestName as string)?.trim()
-            || (meta?.customerName as string)?.trim()
-            || booking.customer?.name?.trim()
-            || 'Unknown')
-          : resolveServiceRecipient({
-              bookingType: 'service',
-              bookedFor: booking.bookedFor ?? null,
-              meta,
-              contactName: booking.customer?.name?.trim() || 'Unknown',
-            }).name,
-        serviceName: booking.service?.name ?? 'Unknown',
-        staffName: booking.staff?.name ?? null,
-        paidAmount,
-        totalAmount,
-        balanceDue,
-        source: manualDetails?.source ?? (booking as any)?.source ?? null,
-        roomLabel,
-        checkInDate,
-        checkOutDate,
-        checkInAt: tryParseDate(actualCheckIn),
-        checkOutAt: tryParseDate(actualCheckOut),
-        adults,
-        children,
-        guestNotes,
-        idVerified,
-        damageFees: Number.isFinite(damageFees) && damageFees > 0 ? damageFees : null,
-        damageDescription,
-        finalNotes,
-        extras,
-        bookingCode: bookingReference,
-        bookingReference,
-        customerEmail: booking.customer?.email ?? null,
-        customerPhone: booking.customer?.phone ?? null,
-        bookedBy,
-        endsAt: checkOutDate, // Include endsAt for consistency and fallback in EditBookingDrawer
-        createdAt: tryParseDate((booking as any)?.createdAt ?? null),
-        updatedAt: tryParseDate(booking.updatedAt),
-      };
-
-      return result;
-    };
-
+    const timezone = dashboardData.organization?.timezone ?? 'UTC';
     const upcoming = (dashboardData.upcomingAppointments ?? [])
-      .map(booking => mapBooking(booking, 'upcoming'))
+      .map(booking => mapSchedulerBooking(booking, 'upcoming', timezone))
       .filter(Boolean) as SchedulerBooking[];
 
     const completed = (dashboardData.completedAppointments ?? [])
-      .map(booking => mapBooking(booking, 'completed'))
+      .map(booking => mapSchedulerBooking(booking, 'completed', timezone))
       .filter(Boolean) as SchedulerBooking[];
 
     const cancelled = (dashboardData.cancellations ?? [])
       .map((cancellation) => {
         const status: SchedulerBookingStatus = cancellation.cancellationType === 'no_show' ? 'no-show' : 'cancelled';
-        const mapped = mapBooking(cancellation.appointment as DashboardBooking, status);
+        const mapped = mapSchedulerBooking(cancellation.appointment as DashboardBooking, status, timezone);
         if (!mapped) {
           return null;
         }
@@ -2338,7 +2340,7 @@ function DashboardRightPanel({
         return bCreatedAt - aCreatedAt;
       },
     );
-  }, [dashboardData, toDate]);
+  }, [dashboardData]);
 
   const _businessCategory = useMemo(() => {
     const raw
@@ -5252,30 +5254,24 @@ export default function BusinessDashboard2() {
     }
   }, [applyLocalCheckOut, checkOutState.booking, isProcessingCheckOut, PAYMENTS_PREVIEW_LIMIT]);
 
-  const handleSubmitEditBooking = useCallback(async (payload: {
-    customerName?: string;
-    customerEmail?: string | null;
-    customerPhone?: string | null;
-    bookedFor?: import('@/types/bookedFor').BookingSubjectSnapshot | null;
-    serviceName?: string;
-    staffName?: string;
-    time?: string;
-    roomType?: string;
-    checkIn?: string;
-    checkOut?: string;
-    adults?: number;
-    children?: number;
-    totalPrice?: number;
-    amountPaid?: number;
-    adminNotes?: string | null;
-    extras?: Array<{
-      extraId: number | string;
-      name: string;
-      price: number;
-      chargeType: 'per_night' | 'per_person' | 'one_time';
-      quantity: number;
-    }>;
-  }) => {
+  const reloadServiceEditBooking = useCallback(async (booking: SchedulerBooking, rejectedRevision?: string) => {
+    const fresh = await getDashboardData();
+    if (!fresh.success || !fresh.data) return null;
+    const { upcomingAppointments, completedAppointments, cancellations, organization } = fresh.data;
+    const current = [...upcomingAppointments, ...completedAppointments]
+      .find(row => row.id === booking.bookingId)
+      ?? cancellations.find(row => row.appointment?.id === booking.bookingId)?.appointment;
+    const timezone = organization?.timezone ?? 'UTC';
+    const mapped = mapSchedulerBooking(current, 'upcoming', timezone);
+    if (!mapped?.updatedAt || mapped.bookingType !== 'service'
+      || mapped.updatedAt.toISOString() === rejectedRevision) return null;
+
+    setDashboardData(fresh.data);
+    setEditBookingState(prev => prev.booking === booking ? { ...prev, booking: mapped } : prev);
+    return { booking: mapped, timezone };
+  }, [setDashboardData]);
+
+  const handleSubmitEditBooking = useCallback(async (payload: UpdateBookingPayload) => {
     if (!editBookingState.booking || isProcessingEditBooking) {
       return;
     }
@@ -5284,12 +5280,18 @@ export default function BusinessDashboard2() {
     setIsProcessingEditBooking(true);
     try {
       const response = await updateBooking(booking.bookingId, payload);
-      if (!response?.success) {
-        throw new Error(response?.error ?? 'Failed to update booking.');
+      if ('stale' in response && response.stale) return { stale: true };
+      if (!response.success) {
+        throw new Error(response.error ?? 'Failed to update booking.');
       }
 
       // Refetch all dashboard data to show updated booking and stats
       await refetchDashboardData();
+      if (booking.bookingType === 'service') {
+        await reloadServiceEditBooking(booking);
+        setToast({ message: 'Booking updated successfully.', tone: 'success' });
+        return { stale: false };
+      }
 
       // Get fresh dashboard data for finding the updated booking
       const freshData = await getDashboardData();
@@ -5348,7 +5350,7 @@ export default function BusinessDashboard2() {
     } finally {
       setIsProcessingEditBooking(false);
     }
-  }, [editBookingState.booking, isProcessingEditBooking, setDashboardData]);
+  }, [editBookingState.booking, editBookingState.open, isProcessingEditBooking, reloadServiceEditBooking]);
 
   const handleRecordPaymentForEdit = useCallback(async (payload: {
     amount: number;
@@ -5952,6 +5954,7 @@ export default function BusinessDashboard2() {
             id: `${resolvedStatus}-${createdBooking.id}`,
             bookingId: createdBooking.id,
             updatedAt: tryParseDate(createdBooking.updatedAt),
+            ...(bookingType === 'service' && { notes: createdBooking.notes }),
             start: safeStart,
             dateKey,
             dateLabel,
@@ -6751,6 +6754,10 @@ export default function BusinessDashboard2() {
       {/* PaymentsDrawer removed - "View All" redirects to Reports tab */}
 
       <EditBookingDrawer
+        key={editBookingState.booking?.bookingId}
+        onReload={async rejectedRevision => editBookingState.booking
+          ? reloadServiceEditBooking(editBookingState.booking, rejectedRevision)
+          : null}
         timezone={dashboardData?.organization?.timezone}
         isOpen={editBookingState.open}
         booking={editBookingState.booking}
@@ -6766,6 +6773,11 @@ export default function BusinessDashboard2() {
         isHospitality={isHospitality}
         defaultCountryCode={dashboardData?.organization?.country || undefined}
         onPaymentRecorded={async () => {
+          if (editBookingState.booking?.bookingType === 'service') {
+            await reloadServiceEditBooking(editBookingState.booking);
+            setToast({ message: 'Payment recorded successfully.', tone: 'success' });
+            return;
+          }
           const freshData = await getDashboardData();
           if (freshData.success && freshData.data) {
             setDashboardData(freshData.data);
