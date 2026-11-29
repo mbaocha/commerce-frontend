@@ -160,9 +160,13 @@ it('keeps the revision reviewed in a reversal confirmation and requires a fresh 
   const payment = {
     id: 7, amount: 10, amountMinor: 1000, currency: 'USD', paymentMethod: 'cash',
     paymentDate: booking.start, createdAt: booking.start, status: 'succeeded',
-    reference: null, source: null, reversedPaymentId: null, notes: null, createdBy: null, updatedBy: null,
+    reference: null, source: null, reversedPaymentId: null, reconciliationRequired: false, notes: null, createdBy: null, updatedBy: null,
   };
-  vi.mocked(getBookingPayments).mockResolvedValue({ success: true, data: [payment] });
+  const evidence = {
+    ...payment, id: 8, amount: 5, amountMinor: 500, paymentMethod: 'stripe',
+    source: 'stripe_webhook', reconciliationRequired: true,
+  };
+  vi.mocked(getBookingPayments).mockResolvedValue({ success: true, data: [payment, evidence] });
   vi.mocked(reversePayment)
     .mockResolvedValueOnce({ success: false, stale: true, error: 'Booking has changed.' })
     .mockResolvedValueOnce({ success: true, data: { paidAmount: 0, balanceDue: 60, payments: [] } });
@@ -176,6 +180,8 @@ it('keeps the revision reviewed in a reversal confirmation and requires a fresh 
   const confirm = () => screen.getByRole('button', { name: 'Reverse Payment', exact: true });
   const reverse = () => screen.findByRole('button', { name: 'Reverse', exact: true });
 
+  expect(await screen.findByText('stripe webhook')).toBeVisible();
+  expect(screen.getAllByRole('button', { name: 'Reverse', exact: true })).toHaveLength(1);
   fireEvent.click(await reverse());
   rerender(<EditBookingDrawer {...props} booking={refreshed} />);
   await act(async () => { fireEvent.click(confirm()); });

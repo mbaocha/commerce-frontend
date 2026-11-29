@@ -158,6 +158,7 @@ export function EditBookingDrawer({
     source: string | null;
     notes: string | null;
     reversedPaymentId: number | null;
+    reconciliationRequired: boolean;
     createdBy: string | null;
     updatedBy: string | null;
     createdAt: Date;
@@ -218,6 +219,7 @@ export function EditBookingDrawer({
           source: p.source,
           notes: p.notes,
           reversedPaymentId: p.reversedPaymentId,
+          reconciliationRequired: p.reconciliationRequired,
           createdBy: p.createdBy || null,
           updatedBy: p.updatedBy || null,
           createdAt: p.createdAt instanceof Date ? p.createdAt : new Date(p.createdAt),
@@ -1300,6 +1302,7 @@ export function EditBookingDrawer({
                     const canReverse = !isReversal
                       && payment.amount > 0
                       && !hasBeenReversed
+                      && !(booking.bookingType === 'service' && payment.reconciliationRequired)
                       && !isCancelledOrNoShow;
 
                     return (

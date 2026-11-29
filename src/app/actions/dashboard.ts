@@ -4319,6 +4319,7 @@ export async function getBookingPayments(bookingId: number) {
       status: payment.status || 'succeeded',
       source: (payment.raw as any)?.source || null,
       reversedPaymentId: (payment.raw as any)?.reversed_payment_id || null,
+      reconciliationRequired: payment.raw?.reconciliation_required === true,
       notes: payment.notes || null,
       createdAt: payment.createdAt,
       createdBy: payment.createdBy || null,
@@ -4427,6 +4428,10 @@ export async function reversePayment(bookingId: number, paymentId: number, expec
       }
 
       if (isService) {
+        if (paymentRaw.reconciliation_required === true) {
+          return { success: false, error: 'Cannot reverse a payment that requires reconciliation' };
+        }
+
         const [existingReversal] = await executor.select({ id: paymentsSchema.id })
           .from(paymentsSchema)
           .where(and(

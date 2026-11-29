@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, recordCheckInPayment, recordCheckOutPayment, reversePayment, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, getBookingPayments, recordCheckInPayment, recordCheckOutPayment, reversePayment, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
@@ -317,6 +317,46 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       revision: toProviderRevision(before.booking!.updatedAt),
     };
   }
+
+  it('keeps evidence-only payments visible and rejects reversal against unrelated service credit', async () => {
+    const { booking, payment, revision } = await bookingWithPayment();
+    const [evidence] = await db.insert(paymentsSchema).values({
+      organizationId: booking.organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      amount: '5.00',
+      amountMinor: 500,
+      currency: 'USD',
+      paymentDate: payment.paymentDate,
+      paymentMethod: 'stripe',
+      status: 'succeeded',
+      raw: { source: 'stripe_webhook', reconciliation_required: true },
+    }).returning();
+    const before = await records(booking);
+
+    await expect(reversePayment(booking.id, evidence!.id, revision)).resolves.toMatchObject({
+      success: false, error: 'Cannot reverse a payment that requires reconciliation',
+    });
+    expect(await records(booking)).toEqual(before);
+
+    await expect(getBookingPayments(booking.id)).resolves.toMatchObject({
+      success: true,
+      data: expect.arrayContaining([
+        expect.objectContaining({ id: evidence!.id, amount: 5, reconciliationRequired: true }),
+        expect.objectContaining({ id: payment.id, amount: 10, reconciliationRequired: false }),
+      ]),
+    });
+
+    await expect(reversePayment(booking.id, payment.id, revision)).resolves.toMatchObject({
+      success: true, data: { paidAmount: 0, balanceDue: 60 },
+    });
+    expect((await records(booking)).payments).toEqual([
+      ...before.payments,
+      expect.objectContaining({ amount: '-10.00', raw: {
+        source: 'payment_reversal', reversed_payment_id: payment.id,
+      } }),
+    ]);
+  });
 
   it('commits one reversal for duplicate confirmations and rejects the original even after a fresh review', async () => {
     const { booking, payment, revision } = await bookingWithPayment();
