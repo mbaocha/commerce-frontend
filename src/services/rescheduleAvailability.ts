@@ -13,7 +13,7 @@ import {
   staffSchema,
 } from '@/models/Schema';
 import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
-import type { CanonicalRescheduleAvailability } from '@/types/appointment';
+import type { CanonicalRescheduleAvailability, RescheduleStaffConstraint } from '@/types/appointment';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
@@ -21,18 +21,20 @@ import {
   findOwnedBookingByCode,
   fingerprintRescheduleAvailabilityResponse,
   fingerprintRescheduleAvailabilitySlot,
+  rescheduleStaffBinding,
   toCanonicalAppointment,
   toProviderRevision,
 } from './appointments';
 import { scheduleInstants, scheduleMinutes } from './scheduleTime';
-import { reschedulePolicyError, validateServiceStaffInterval } from './serviceIntervalValidation';
+import { findEligibleRescheduleStaff, reschedulePolicyError, validateServiceStaffInterval } from './serviceIntervalValidation';
 
 const RESCHEDULABLE = new Set<string>(RESCHEDULABLE_STATUSES);
 const QUOTE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_SLOT_STEP_MINUTES = 15;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-export type RescheduleAvailabilityInput = {
+export type RescheduleAvailabilityInput = RescheduleStaffConstraint & {
+  includeStaffOptions?: boolean;
   organizationId: number;
   customerId: number;
   bookingCode: string;
@@ -176,7 +178,7 @@ export async function getRescheduleAvailability(
     };
   }
 
-  if (!row.staffId) {
+  if (!row.staffId && input.staffAssignment !== 'flexible') {
     return {
       ok: false,
       status: 422,
@@ -253,117 +255,102 @@ export async function getRescheduleAvailability(
     };
   }
 
-  const [staff] = await db
-    .select({
-      id: staffSchema.id,
-      isAvailable: staffSchema.isAvailable,
-      workStartTime: staffSchema.workStartTime,
-      workEndTime: staffSchema.workEndTime,
-    })
-    .from(staffSchema)
-    .where(
-      and(
-        eq(staffSchema.id, row.staffId),
-        eq(staffSchema.organizationId, input.organizationId),
-      ),
-    )
-    .limit(1);
-
-  if (!staff || staff.isAvailable === false) {
+  const staff = input.staffAssignment
+    ? await findEligibleRescheduleStaff(db, input.organizationId, row.catalogItemId, input.preferredStaffId)
+    : await db.select({
+        id: staffSchema.id,
+        name: staffSchema.name,
+        workStartTime: staffSchema.workStartTime,
+        workEndTime: staffSchema.workEndTime,
+      }).from(staffSchema)
+        .where(and(
+          eq(staffSchema.id, row.staffId!),
+          eq(staffSchema.organizationId, input.organizationId),
+          eq(staffSchema.isAvailable, true),
+        ));
+  if (!staff.length) {
     return {
       ok: false,
       status: 422,
       code: 'availability_unavailable',
-      message: 'Assigned staff is not available.',
+      message: 'No eligible staff is available for this appointment.',
     };
   }
-
-  const dayCheck = await assertDaySearchable({
-    organizationId: input.organizationId,
-    staffId: row.staffId,
-    date: input.date,
-    config,
-  });
-  if (!dayCheck.ok) {
-    return {
-      ok: false,
-      status: 422,
-      code: dayCheck.code,
-      message: dayCheck.message,
-    };
-  }
-
-  const window = buildCandidateWindow(input.date, config, staff);
-  if (!window) {
-    return {
-      ok: false,
-      status: 422,
-      code: 'availability_unavailable',
-      message: 'No schedulable window on the selected date.',
-    };
-  }
-
+  staff.sort((left, right) => Number(right.id === row.staffId) - Number(left.id === row.staffId) || left.id - right.id);
   const slotStepMinutes = Math.min(DEFAULT_SLOT_STEP_MINUTES, Math.max(1, durationMins));
   const bookingCode
     = row.bookingCode
     || (typeof row.meta?.booking_code === 'string' ? row.meta.booking_code : input.bookingCode);
-
-  const availableSlots: CanonicalRescheduleAvailability['available_slots'] = [];
-  const candidates: Date[] = [];
-  if (!policyError) {
+  const slotsByStart = new Map<string, CanonicalRescheduleAvailability['available_slots'][number]>();
+  for (const member of staff) {
+    const dayCheck = await assertDaySearchable({
+      organizationId: input.organizationId, staffId: member.id, date: input.date, config,
+    });
+    const window = buildCandidateWindow(input.date, config, member);
+    if (!dayCheck.ok || !window) {
+      if (input.staffAssignment) continue;
+      return {
+        ok: false,
+        status: 422,
+        code: 'availability_unavailable',
+        message: dayCheck.ok ? 'No schedulable window on the selected date.' : dayCheck.message,
+      };
+    }
+    if (policyError) continue;
     for (let minute = window.open; minute < window.close; minute += slotStepMinutes) {
       const clock = new Date(Math.round(minute * 60000)).toISOString().slice(11, 19);
-      candidates.push(...scheduleInstants(input.date, clock, timezone));
-    }
-  }
-  candidates.sort((a, b) => a.getTime() - b.getTime());
-  for (const slotStart of candidates) {
-    const slotEnd = new Date(slotStart.getTime() + durationMs);
-    const validation = await validateServiceStaffInterval(db, {
-      organizationId: input.organizationId,
-      staffId: row.staffId,
-      startsAt: slotStart,
-      endsAt: slotEnd,
-      timezone,
-      excludeBookingId: row.id,
-      now,
-      reschedule: { serviceId: row.catalogItemId, originalStartsAt: row.startsAt },
-    });
-
-    if (validation.ok) {
-      const startsAtIso = slotStart.toISOString();
-      const endsAtIso = slotEnd.toISOString();
-      availableSlots.push({
-        starts_at: startsAtIso,
-        ends_at: endsAtIso,
-        timezone,
-        staff_id: row.staffId,
-        availability_fingerprint: fingerprintRescheduleAvailabilitySlot({
+      for (const slotStart of scheduleInstants(input.date, clock, timezone)) {
+        const startsAtIso = slotStart.toISOString();
+        const existing = slotsByStart.get(startsAtIso);
+        if (existing && !input.includeStaffOptions) continue;
+        const slotEnd = new Date(slotStart.getTime() + durationMs);
+        const validation = await validateServiceStaffInterval(db, {
           organizationId: input.organizationId,
-          customerId: input.customerId,
-          appointmentId: row.id,
-          bookingCode,
-          providerRevision: currentRevision,
-          serviceId: row.catalogItemId,
-          staffId: row.staffId,
-          durationMinutes: durationMins,
-          date: input.date,
-          startsAt: startsAtIso,
-          endsAt: endsAtIso,
-        }),
-      });
+          staffId: member.id,
+          startsAt: slotStart,
+          endsAt: slotEnd,
+          timezone,
+          excludeBookingId: row.id,
+          now,
+          reschedule: { serviceId: row.catalogItemId, originalStartsAt: row.startsAt },
+        });
+        if (!validation.ok) continue;
+        const option = { id: member.id, name: member.name };
+        if (existing) {
+          existing.staff_options?.push(option);
+          continue;
+        }
+        const endsAtIso = slotEnd.toISOString();
+        slotsByStart.set(startsAtIso, {
+          starts_at: startsAtIso,
+          ends_at: endsAtIso,
+          timezone,
+          staff_id: member.id,
+          ...(input.includeStaffOptions ? { staff_options: [option] } : {}),
+          availability_fingerprint: fingerprintRescheduleAvailabilitySlot({
+            ...input,
+            appointmentId: row.id,
+            bookingCode,
+            providerRevision: currentRevision,
+            serviceId: row.catalogItemId,
+            staffId: member.id,
+            durationMinutes: durationMins,
+            startsAt: startsAtIso,
+            endsAt: endsAtIso,
+          }),
+        });
+      }
     }
   }
-
+  const availableSlots = [...slotsByStart.values()].sort((a, b) => a.starts_at.localeCompare(b.starts_at));
   const slotFingerprints = availableSlots.map(s => s.availability_fingerprint);
   const providerFingerprint = fingerprintRescheduleAvailabilityResponse({
-    organizationId: input.organizationId,
-    customerId: input.customerId,
+    ...input,
     appointmentId: row.id,
     bookingCode,
     providerRevision: currentRevision,
     serviceId: row.catalogItemId,
-    staffId: row.staffId,
+    staffId: row.staffId ?? null,
     durationMinutes: durationMins,
     date: input.date,
     expectedRevision: input.expectedRevision,
@@ -379,6 +366,7 @@ export async function getRescheduleAvailability(
         timezone,
         expected_revision: input.expectedRevision,
         duration_minutes: durationMins,
+        ...rescheduleStaffBinding(input),
       },
       available_slots: availableSlots,
       provider_fingerprint: providerFingerprint,

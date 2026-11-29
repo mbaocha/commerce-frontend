@@ -207,6 +207,42 @@ describe.skipIf(!dbConfigured)('getRescheduleAvailability (live DB)', () => {
     expect(after[0]!.startsAt.toISOString()).toBe(before[0]!.startsAt.toISOString());
   });
 
+  it('prefers the original staff, offers an eligible fallback and scopes staff options', async () => {
+    const tenant = await seedFixture();
+    try {
+      const booking = await insertAppointment({ ...tenant, ...futureSlot(48), bookingCode: 'FLEX-AVAILABLE' });
+      const [alternate] = await db.insert(staffSchema).values({
+        organizationId: tenant.organizationId, name: 'Alternate', role: 'mechanic', isAvailable: true,
+      }).returning();
+      await db.insert(staffServicesSchema).values({ staffId: alternate!.id, serviceId: tenant.serviceId });
+      const start = futureSlot(72).startsAt;
+      start.setUTCMinutes(0, 0, 0);
+      const target = { startsAt: start, endsAt: new Date(start.getTime() + 3600000) };
+      await insertAppointment({ ...tenant, ...target, bookingCode: 'FLEX-BLOCKER' });
+      const query = {
+        ...tenant, bookingCode: booking.bookingCode!, date: localDateFor(target.startsAt),
+        expectedRevision: toProviderRevision(booking.updatedAt), staffAssignment: 'flexible' as const,
+      };
+      const result = await getRescheduleAvailability({ ...query, includeStaffOptions: true });
+      if (!result.ok) throw new Error(result.message);
+      const slots = result.data.available_slots;
+      expect(new Set(slots.map(slot => slot.starts_at)).size).toBe(slots.length);
+      expect(slots.find(slot => slot.starts_at === target.startsAt.toISOString())).toMatchObject({
+        staff_id: alternate!.id, staff_options: [{ id: alternate!.id, name: 'Alternate' }],
+      });
+      expect(slots.find(slot => slot.starts_at === target.endsAt.toISOString())).toMatchObject({
+        staff_id: tenant.staffId, staff_options: [expect.objectContaining({ id: tenant.staffId }), { id: alternate!.id, name: 'Alternate' }],
+      });
+      const preferred = await getRescheduleAvailability({ ...query, preferredStaffId: tenant.staffId });
+      if (!preferred.ok) throw new Error(preferred.message);
+      expect(preferred.data.query).toMatchObject({ staff_assignment: 'flexible', preferred_staff_id: tenant.staffId });
+      expect(preferred.data.available_slots.some(slot => slot.starts_at === target.startsAt.toISOString())).toBe(false);
+      expect(preferred.data.available_slots.every(slot => slot.staff_id === tenant.staffId && !slot.staff_options)).toBe(true);
+    } finally {
+      await cleanupOrg(tenant.organizationId);
+    }
+  });
+
   it.each([
     { originalHours: 24, eligible: false },
     { originalHours: 48, eligible: true },

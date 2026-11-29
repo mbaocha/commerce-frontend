@@ -319,6 +319,64 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     await db.delete(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
   });
 
+  it('freezes explicit preference and falls back only for staff-neutral flex moves', async () => {
+    const tenant = await seedFixture();
+    try {
+      const [alternate] = await db.insert(staffSchema).values({
+        organizationId: tenant.organizationId, name: 'Alternate', role: 'mechanic', isAvailable: true,
+      }).returning();
+      await db.insert(staffServicesSchema).values({ staffId: alternate!.id, serviceId: tenant.serviceId });
+      const booking = await insertAppointment({ ...tenant, ...futureSlot(48), bookingCode: 'FLEX-MOVE' });
+      const target = futureSlot(72);
+      await insertAppointment({ ...tenant, ...target, bookingCode: 'FLEX-BLOCKER' });
+      const request = {
+        organizationId: tenant.organizationId, customerId: tenant.customerId, bookingCode: booking.bookingCode!,
+        expectedRevision: toProviderRevision(booking.updatedAt), newStartsAt: target.startsAt,
+        newEndsAt: target.endsAt, staffAssignment: 'flexible' as const, idempotencyKey: randomUUID(),
+      };
+      await expect(rescheduleAppointmentByCode({ ...request, preferredStaffId: tenant.staffId }))
+        .resolves.toMatchObject({ ok: false, code: 'replacement_unavailable' });
+      expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id))).toEqual([booking]);
+      await expect(rescheduleAppointmentByCode(request)).resolves.toMatchObject({ ok: false, code: 'idempotency_conflict' });
+
+      const move = { ...request, idempotencyKey: randomUUID() };
+      const result = await rescheduleAppointmentByCode(move);
+      if (!result.ok) throw new Error(result.message);
+      expect(result.data.appointment.staff_id).toBe(alternate!.id);
+      expect(result.data.previous.staff_id).toBe(tenant.staffId);
+      await expect(lookupRescheduleOutcome(move)).resolves.toMatchObject({
+        status: 'completed', receipt: { appointment: { staff_id: alternate!.id } },
+      });
+      await expect(lookupRescheduleOutcome({ ...move, preferredStaffId: alternate!.id }))
+        .resolves.toEqual({ status: 'conflict' });
+      const receiptScope = and(
+        eq(idempotencyRecordsSchema.organizationId, tenant.organizationId),
+        eq(idempotencyRecordsSchema.idempotencyKey, move.idempotencyKey),
+      );
+      await db.update(idempotencyRecordsSchema).set({
+        response: { ...result.data, appointment: { ...result.data.appointment, staff_id: tenant.staffId } },
+      }).where(receiptScope);
+      await expect(rescheduleAppointmentByCode(move)).resolves.toMatchObject({ ok: false, code: 'idempotency_conflict' });
+      await expect(lookupRescheduleOutcome(move)).resolves.toEqual({ status: 'conflict' });
+      await db.update(idempotencyRecordsSchema).set({ response: result.data }).where(receiptScope);
+      const later = futureSlot(96);
+      await expect(rescheduleAppointmentByCode({
+        ...move, expectedRevision: result.data.provider_revision, idempotencyKey: randomUUID(),
+        preferredStaffId: tenant.staffId,
+        newStartsAt: later.startsAt, newEndsAt: later.endsAt,
+      })).resolves.toMatchObject({ ok: true, data: { appointment: { staff_id: tenant.staffId } } });
+      await expect(rescheduleAppointmentByCode(move)).resolves.toMatchObject({
+        ok: true, data: { replayed: true, appointment: { staff_id: alternate!.id } },
+      });
+      await expect(lookupRescheduleOutcome(move)).resolves.toMatchObject({
+        status: 'completed', receipt: { appointment: { starts_at: target.startsAt.toISOString() } },
+        current_appointment: { starts_at: later.startsAt.toISOString(), staff_id: tenant.staffId },
+      });
+    } finally {
+      await cleanupOrg(tenant.organizationId);
+    }
+  });
+
   it('rejects foreign customer without mutating', async () => {
     const slot = futureSlot(50);
     const booking = await insertAppointment({
@@ -802,6 +860,37 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
         ),
       );
     expect(occupants).toHaveLength(1);
+  });
+
+  it('serializes flexible moves that share a replacement and preserves the losing booking', async () => {
+    const tenant = await seedFixture();
+    try {
+      const [sourceB, shared] = await db.insert(staffSchema).values(['Second source', 'Shared replacement'].map(name => ({
+        organizationId: tenant.organizationId, name, role: 'mechanic', isAvailable: true,
+      }))).returning();
+      await db.insert(staffServicesSchema).values([sourceB!, shared!].map(member => ({
+        staffId: member.id, serviceId: tenant.serviceId,
+      })));
+      const target = futureSlot(72);
+      const original = futureSlot(48);
+      const bookings = await Promise.all([tenant.staffId, sourceB!.id].map(async (staffId, index) => {
+        await insertAppointment({ ...tenant, staffId, ...target, bookingCode: `FLEX-OCCUPIED-${index}` });
+        return insertAppointment({ ...tenant, staffId, ...original, bookingCode: `FLEX-RACE-${index}` });
+      }));
+      const results = await Promise.all(bookings.map(booking => rescheduleAppointmentByCode({
+        ...tenant, bookingCode: booking.bookingCode!, expectedRevision: toProviderRevision(booking.updatedAt),
+        staffAssignment: 'flexible', newStartsAt: target.startsAt, newEndsAt: target.endsAt, idempotencyKey: randomUUID(),
+      })));
+      expect(results.filter(result => result.ok)).toEqual([expect.objectContaining({
+        data: expect.objectContaining({ appointment: expect.objectContaining({ staff_id: shared!.id }) }),
+      })]);
+      const losingIndex = results.findIndex(result => !result.ok);
+      const losingBooking = bookings[losingIndex]!;
+      expect(results[losingIndex]).toMatchObject({ ok: false, code: 'replacement_unavailable' });
+      expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, losingBooking.id))).toEqual([losingBooking]);
+    } finally {
+      await cleanupOrg(tenant.organizationId);
+    }
   });
 
   it('create vs reschedule racing for empty window: exactly one wins', async () => {

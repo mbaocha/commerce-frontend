@@ -15,7 +15,7 @@ import {
   parseServiceHoldExpiresAt,
   readStoredConfirmationReservationFee,
 } from '@/services/serviceBookingLifecycle';
-import type { CanonicalAppointment } from '@/types/appointment';
+import type { CanonicalAppointment, RescheduleStaffConstraint } from '@/types/appointment';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 import { resolveServiceRecipient } from './serviceRecipient';
@@ -206,7 +206,14 @@ export function fingerprintCancelRequest(input: {
   return createHash('sha256').update(payload).digest('hex');
 }
 
-export function fingerprintRescheduleRequest(input: {
+export function rescheduleStaffBinding(input: RescheduleStaffConstraint) {
+  return input.staffAssignment ? {
+    staff_assignment: input.staffAssignment,
+    ...(input.preferredStaffId !== undefined ? { preferred_staff_id: input.preferredStaffId } : {}),
+  } : {};
+}
+
+export function fingerprintRescheduleRequest(input: RescheduleStaffConstraint & {
   organizationId: number;
   customerId: number;
   bookingCode: string;
@@ -218,6 +225,7 @@ export function fingerprintRescheduleRequest(input: {
 }): string {
   const payload = JSON.stringify({
     organization_id: input.organizationId,
+    ...rescheduleStaffBinding(input),
     customer_id: input.customerId,
     booking_code: input.bookingCode,
     new_starts_at: input.newStartsAt,
@@ -229,7 +237,7 @@ export function fingerprintRescheduleRequest(input: {
   return createHash('sha256').update(payload).digest('hex');
 }
 
-export function fingerprintRescheduleAvailabilitySlot(input: {
+export function fingerprintRescheduleAvailabilitySlot(input: RescheduleStaffConstraint & {
   organizationId: number;
   customerId: number;
   appointmentId: number;
@@ -244,6 +252,7 @@ export function fingerprintRescheduleAvailabilitySlot(input: {
 }): string {
   const payload = JSON.stringify({
     organization_id: input.organizationId,
+    ...rescheduleStaffBinding(input),
     customer_id: input.customerId,
     appointment_id: input.appointmentId,
     booking_code: input.bookingCode,
@@ -258,14 +267,14 @@ export function fingerprintRescheduleAvailabilitySlot(input: {
   return createHash('sha256').update(payload).digest('hex');
 }
 
-export function fingerprintRescheduleAvailabilityResponse(input: {
+export function fingerprintRescheduleAvailabilityResponse(input: RescheduleStaffConstraint & {
   organizationId: number;
   customerId: number;
   appointmentId: number;
   bookingCode: string;
   providerRevision: string;
   serviceId: number;
-  staffId: number;
+  staffId: number | null;
   durationMinutes: number;
   date: string;
   expectedRevision: string;
@@ -273,6 +282,7 @@ export function fingerprintRescheduleAvailabilityResponse(input: {
 }): string {
   const payload = JSON.stringify({
     organization_id: input.organizationId,
+    ...rescheduleStaffBinding(input),
     customer_id: input.customerId,
     appointment_id: input.appointmentId,
     booking_code: input.bookingCode,

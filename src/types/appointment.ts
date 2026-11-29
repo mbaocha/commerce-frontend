@@ -104,11 +104,17 @@ export const RESCHEDULABLE_STATUSES = [
   'upcoming',
 ] as const;
 
+export type RescheduleStaffConstraint = {
+  staffAssignment?: 'flexible';
+  preferredStaffId?: number;
+};
+
 export type RescheduleAvailabilitySlot = {
   starts_at: string;
   ends_at: string;
   timezone: string;
   staff_id: number;
+  staff_options?: { id: number; name: string }[];
   /** Advisory evidence binding org/customer/appointment/slot — not authoritative. */
   availability_fingerprint: string;
 };
@@ -120,6 +126,8 @@ export type CanonicalRescheduleAvailability = {
     timezone: string;
     expected_revision: string;
     duration_minutes: number;
+    staff_assignment?: 'flexible';
+    preferred_staff_id?: number;
   };
   available_slots: RescheduleAvailabilitySlot[];
   /** Deterministic fingerprint for the whole browse response (advisory). */

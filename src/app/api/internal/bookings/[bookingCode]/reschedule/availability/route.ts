@@ -55,12 +55,24 @@ export async function GET(request: Request, context: RouteContext) {
       return fail('customer_id must be a positive integer.', 422);
     }
 
+    const includeStaffOptions = url.searchParams.get('include_staff_options');
+    const assignment = url.searchParams.get('staff_assignment');
+    const rawStaff = url.searchParams.get('preferred_staff_id');
+    const preferredStaffId = rawStaff === null ? undefined : Number(rawStaff);
+    if ((includeStaffOptions !== null && (assignment !== 'flexible' || includeStaffOptions !== 'true'))
+      || (assignment !== null && assignment !== 'flexible')
+      || (preferredStaffId !== undefined && (assignment !== 'flexible'
+        || !Number.isSafeInteger(preferredStaffId) || preferredStaffId <= 0))) {
+      return fail('Invalid reschedule staff constraint.', 422);
+    }
+
     const result = await getRescheduleAvailability({
       organizationId,
       customerId,
       bookingCode,
       date,
       expectedRevision,
+      ...(assignment === 'flexible' ? { staffAssignment: assignment, preferredStaffId, ...(includeStaffOptions ? { includeStaffOptions: true } : {}) } : {}),
     });
 
     if (!result.ok) {

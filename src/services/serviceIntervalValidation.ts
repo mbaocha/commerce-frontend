@@ -64,6 +64,28 @@ export function reschedulePolicyError(
   return undefined;
 }
 
+export async function findEligibleRescheduleStaff(
+  client: ScheduleClient,
+  organizationId: number,
+  serviceId: number,
+  preferredStaffId?: number,
+) {
+  return client.select({
+    id: staffSchema.id,
+    name: staffSchema.name,
+    workStartTime: staffSchema.workStartTime,
+    workEndTime: staffSchema.workEndTime,
+  }).from(staffSchema)
+    .innerJoin(staffServicesSchema, eq(staffServicesSchema.staffId, staffSchema.id))
+    .where(and(
+      eq(staffSchema.organizationId, organizationId),
+      eq(staffServicesSchema.serviceId, serviceId),
+      eq(staffSchema.isAvailable, true),
+      preferredStaffId === undefined ? undefined : eq(staffSchema.id, preferredStaffId),
+    ))
+    .orderBy(staffSchema.id);
+}
+
 /**
  * Validate that [startsAt, endsAt) may be occupied by staffId for a service booking.
  * Caller must already hold the shared staff scheduling lock.

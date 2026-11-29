@@ -35,12 +35,13 @@ it('requires internal auth and both exact endpoints before looking up a receipt'
 
 it('passes authenticated scope and canonical instants into the read-only lookup', async () => {
   vi.mocked(lookupRescheduleOutcome).mockResolvedValue({ status: 'uncommitted' });
-  const res = await POST(request(body, 'internal-test'), context);
+  const res = await POST(request({ ...body, staff_assignment: 'flexible', preferred_staff_id: 5 }, 'internal-test'), context);
   expect(res.status).toBe(200);
   expect(await res.json()).toMatchObject({ data: { status: 'uncommitted' } });
   expect(lookupRescheduleOutcome).toHaveBeenCalledWith(expect.objectContaining({
     organizationId: 1, customerId: 2, bookingCode: 'ABC', idempotencyKey: 'reschedule-1',
     expectedRevision: 'revision-1', availabilityFingerprint: 'slot-1',
+    staffAssignment: 'flexible', preferredStaffId: 5,
     newStartsAt: new Date('2026-11-25T19:30:00Z'),
     newEndsAt: new Date('2026-11-25T20:00:00Z'),
   }));

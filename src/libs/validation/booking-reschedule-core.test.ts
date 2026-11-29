@@ -38,7 +38,8 @@ describe('Core reschedule validation & fingerprint', () => {
       expectedRevision: 'rev-1',
       reason: null as string | null,
     };
-    expect(fingerprintRescheduleRequest(base)).toBe(fingerprintRescheduleRequest(base));
+    expect(fingerprintRescheduleRequest(base)).toBe('e1fd3b49edfff7ebbbd0d1d08c7b3715d9b05f376ae4355a9572094eed93c08c');
+    expect(fingerprintRescheduleRequest({ ...base, staffAssignment: 'flexible' })).not.toBe(fingerprintRescheduleRequest(base));
     expect(fingerprintRescheduleRequest(base)).not.toBe(
       fingerprintRescheduleRequest({ ...base, reason: 'x' }),
     );

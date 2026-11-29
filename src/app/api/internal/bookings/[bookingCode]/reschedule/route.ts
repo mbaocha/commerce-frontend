@@ -14,7 +14,7 @@ type RouteContext = {
 /**
  * POST /api/internal/bookings/{bookingCode}/reschedule
  *
- * Canonical Core service appointment reschedule (date/time only).
+ * Canonical Core service appointment reschedule.
  * Requires x-internal-service-key + Idempotency-Key.
  * bookingCode is always the public code (never interpreted as DB id).
  */
@@ -53,6 +53,7 @@ export async function POST(request: Request, context: RouteContext) {
       expectedRevision: body.expectedRevision,
       reason: body.reason,
       availabilityFingerprint: body.availabilityFingerprint,
+      ...(body.staffAssignment ? { staffAssignment: body.staffAssignment, preferredStaffId: body.preferredStaffId } : {}),
       idempotencyKey,
     });
 

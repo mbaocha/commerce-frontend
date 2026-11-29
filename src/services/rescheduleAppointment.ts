@@ -1,13 +1,13 @@
 /**
- * Canonical Core-facing service appointment reschedule (date/time only).
+ * Canonical Core-facing service appointment reschedule.
  * Uses shared staff scheduling advisory locks + cancel-style idempotency/CAS.
  */
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { bookingsSchema } from '@/models/Schema';
-import type { CanonicalAppointment, CanonicalRescheduleResult } from '@/types/appointment';
+import type { CanonicalAppointment, CanonicalRescheduleResult, RescheduleStaffConstraint } from '@/types/appointment';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
@@ -25,14 +25,15 @@ import {
   lockBookingRowForUpdate,
   readIdempotencyReceipt,
 } from './idempotency';
-import { acquireServiceStaffSchedulingLock } from './schedulingLock';
-import { validateServiceStaffInterval } from './serviceIntervalValidation';
+import { getAvailabilitySettings } from './availabilitySettings';
+import { acquireServiceStaffSchedulingLocks } from './schedulingLock';
+import { findEligibleRescheduleStaff, type IntervalValidationFailure, reschedulePolicyError, validateServiceStaffInterval } from './serviceIntervalValidation';
 
 export const RESCHEDULE_OPERATION = 'booking.reschedule';
 
 const RESCHEDULABLE = new Set<string>(RESCHEDULABLE_STATUSES);
 
-export type RescheduleAppointmentInput = {
+export type RescheduleAppointmentInput = RescheduleStaffConstraint & {
   organizationId: number;
   customerId: number;
   bookingCode: string;
@@ -88,6 +89,18 @@ function appendRescheduleNote(existing: string | null, reason: string | null | u
   return existing ? `${existing}\n${line}` : line;
 }
 
+function validRescheduleAssignment(
+  receipt: CanonicalRescheduleResult,
+  input: RescheduleStaffConstraint,
+  current: Pick<CanonicalAppointment, 'staff_id' | 'provider_revision'>,
+): boolean {
+  if (input.staffAssignment !== 'flexible') return true;
+  const committed = receipt.appointment?.staff_id;
+  return typeof committed === 'number' && Number.isSafeInteger(committed) && committed > 0
+    && (input.preferredStaffId === undefined || committed === input.preferredStaffId)
+    && (current.provider_revision !== receipt.provider_revision || current.staff_id === committed);
+}
+
 export async function lookupRescheduleOutcome(
   input: RescheduleAppointmentInput & { newEndsAt: Date },
 ) {
@@ -121,7 +134,8 @@ export async function lookupRescheduleOutcome(
     && snapshot.booking_type === row.bookingType
     && snapshot.booking_code === currentAppointment.booking_code;
   if (record.status !== 'completed' || receipt?.operation_id !== input.idempotencyKey
-    || !ownsSnapshot(receipt.previous) || !ownsSnapshot(receipt.appointment)) {
+    || !ownsSnapshot(receipt.previous) || !ownsSnapshot(receipt.appointment)
+    || !validRescheduleAssignment(receipt, input, currentAppointment)) {
     return { status: 'conflict' as const };
   }
   return {
@@ -167,6 +181,8 @@ export async function rescheduleAppointmentByCode(
     expectedRevision: input.expectedRevision,
     reason: input.reason,
     availabilityFingerprint: input.availabilityFingerprint,
+    staffAssignment: input.staffAssignment,
+    preferredStaffId: input.preferredStaffId,
   });
 
   try {
@@ -192,6 +208,19 @@ export async function rescheduleAppointmentByCode(
 
       if (claim.kind === 'replay' && claim.record.response) {
         const stored = claim.record.response as unknown as CanonicalRescheduleResult;
+        const current = input.staffAssignment
+          ? await findOwnedBookingByCode({ ...input, client: tx as unknown as typeof db })
+          : preview;
+        if (!current || !validRescheduleAssignment(stored, input, {
+          provider_revision: toProviderRevision(current.updatedAt), staff_id: current.staffId,
+        })) {
+          return {
+            ok: false as const,
+            status: 409,
+            code: 'idempotency_conflict',
+            message: 'Stored reschedule assignment does not match the request.',
+          };
+        }
         return {
           ok: true as const,
           status: 200,
@@ -308,7 +337,7 @@ export async function rescheduleAppointmentByCode(
         return failure;
       }
 
-      if (!locked.staffId) {
+      if (!locked.staffId && input.staffAssignment !== 'flexible') {
         const failure = {
           ok: false as const,
           status: 422,
@@ -336,24 +365,48 @@ export async function rescheduleAppointmentByCode(
       const previousOwned = toOwnedFromLocked(locked, row);
       const previous: CanonicalAppointment = await toCanonicalAppointment(previousOwned);
 
-      await acquireServiceStaffSchedulingLock(tx, input.organizationId, locked.staffId);
+      const candidateIds = input.staffAssignment
+        ? (await findEligibleRescheduleStaff(tx, input.organizationId, locked.catalogItemId, input.preferredStaffId))
+            .map(member => member.id)
+        : [locked.staffId!];
+      await acquireServiceStaffSchedulingLocks(tx, input.organizationId, [
+        ...(locked.staffId ? [locked.staffId] : []), ...candidateIds,
+      ]);
+      candidateIds.sort((left, right) => Number(right === locked.staffId) - Number(left === locked.staffId) || left - right);
+      const now = new Date();
+      const settings = await getAvailabilitySettings(input.organizationId, tx);
+      const policy = settings ? reschedulePolicyError(settings.config.rescheduling_policy, locked.startsAt, now) : undefined;
+      let staffId: number | undefined;
+      let failureReason: IntervalValidationFailure = policy ?? {
+        code: 'replacement_unavailable',
+        message: 'No eligible staff is available for the requested interval.',
+      };
+      if (!policy) {
+        for (const candidate of candidateIds) {
+          const interval = await validateServiceStaffInterval(tx, {
+            organizationId: input.organizationId,
+            staffId: candidate,
+            startsAt: input.newStartsAt,
+            endsAt: authoritativeEnds,
+            timezone,
+            excludeBookingId: locked.id,
+            reschedule: { serviceId: locked.catalogItemId, originalStartsAt: locked.startsAt },
+            now,
+          });
+          if (interval.ok) {
+            staffId = candidate;
+            break;
+          }
+          failureReason = interval.error;
+          if (interval.error.code !== 'replacement_unavailable') break;
+        }
+      }
 
-      const interval = await validateServiceStaffInterval(tx, {
-        organizationId: input.organizationId,
-        staffId: locked.staffId,
-        startsAt: input.newStartsAt,
-        endsAt: authoritativeEnds,
-        timezone,
-        excludeBookingId: locked.id,
-        reschedule: { serviceId: locked.catalogItemId, originalStartsAt: locked.startsAt },
-      });
-
-      if (!interval.ok) {
+      if (staffId === undefined) {
         const failure = {
           ok: false as const,
-          status: interval.error.code === 'replacement_unavailable' ? 409 : 422,
-          code: interval.error.code,
-          message: interval.error.message,
+          status: failureReason.code === 'replacement_unavailable' ? 409 : 422,
+          ...failureReason,
         };
         await failIdempotencyKey(tx, recordId, failure);
         return failure;
@@ -368,6 +421,7 @@ export async function rescheduleAppointmentByCode(
           startsAt: input.newStartsAt,
           endsAt: authoritativeEnds,
           updatedAt: revisionTime,
+          ...(staffId !== locked.staffId ? { staffId } : {}),
           ...(noteUpdate !== undefined ? { notes: noteUpdate } : {}),
         })
         .where(
@@ -375,7 +429,7 @@ export async function rescheduleAppointmentByCode(
             eq(bookingsSchema.id, locked.id),
             eq(bookingsSchema.status, locked.status),
             eq(bookingsSchema.catalogItemId, locked.catalogItemId),
-            eq(bookingsSchema.staffId, locked.staffId),
+            locked.staffId === null ? isNull(bookingsSchema.staffId) : eq(bookingsSchema.staffId, locked.staffId),
           ),
         )
         .returning({
