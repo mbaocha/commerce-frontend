@@ -9,6 +9,7 @@ import {
   inArray,
   isNotNull,
   lt,
+  notInArray,
   sql,
 } from 'drizzle-orm';
 
@@ -33,7 +34,7 @@ import {
 import { resolveServiceBookingHoldMinutes } from '@/libs/validation/servicePaymentSettings';
 import { claimIdempotencyKey, completeIdempotencyKey, failIdempotencyKey, readIdempotencyReceipt } from '@/services/idempotency';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
-import { acquireServiceStaffSchedulingLocks } from '@/services/schedulingLock';
+import { acquireServiceStaffSchedulingLocks, NON_BLOCKING_SERVICE_SCHEDULE_STATUSES } from '@/services/schedulingLock';
 import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 import { bookingHours, nextScheduleDate, scheduleDate, scheduleInstants, scheduleMinutes } from '@/services/scheduleTime';
@@ -181,7 +182,6 @@ export async function createBooking(
   );
 }
 
-const ACTIVE_SERVICE_BOOKING_STATUSES: string[] = ['pending', 'confirmed', 'upcoming'];
 
 const EXACT_CREATE_OPERATION = 'booking.create_exact';
 type ServiceBookingPayload = Extract<BookingPayload, { type: 'service' }>;
@@ -533,7 +533,7 @@ async function placeServiceBooking(
           eq(bookingsSchema.bookingType, 'service'),
           isNotNull(bookingsSchema.staffId),
           inArray(bookingsSchema.staffId, staffIds),
-          inArray(bookingsSchema.status, ACTIVE_SERVICE_BOOKING_STATUSES),
+          notInArray(bookingsSchema.status, [...NON_BLOCKING_SERVICE_SCHEDULE_STATUSES]),
           lt(bookingsSchema.startsAt, isExactStart ? conflictWindowEnd : new Date(finalWindowStart + durationMs)),
           gt(bookingsSchema.endsAt, isExactStart ? windowStart : new Date(firstWindowStart)),
         ),

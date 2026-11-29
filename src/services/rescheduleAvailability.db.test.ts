@@ -271,18 +271,22 @@ describe.skipIf(!dbConfigured)('getRescheduleAvailability (live DB)', () => {
     }
   });
 
-  it('excludes overlapping slots from another booking but allows self window', async () => {
-    const targetDate = futureSlot(100);
+  it.each(['checked_in', 'completed'])('excludes overlapping slots from a %s booking', async (status) => {
+    const start = futureSlot(status === 'checked_in' ? 240 : 288).startsAt;
+    start.setUTCHours(10, 0, 0, 0);
+    const targetDate = { startsAt: start, endsAt: new Date(start.getTime() + 3600000) };
     const browseDate = localDateFor(targetDate.startsAt);
     const bookingA = await insertAppointment({
       ...fixture,
-      ...futureSlot(120),
+      startsAt: targetDate.endsAt,
+      endsAt: new Date(targetDate.endsAt.getTime() + 3600000),
       bookingCode: `SA-${randomUUID().slice(0, 6)}`,
     });
 
     await insertAppointment({
       ...fixture,
       customerId: fixture.customerId2,
+      status,
       startsAt: targetDate.startsAt,
       endsAt: targetDate.endsAt,
       bookingCode: `SB-${randomUUID().slice(0, 6)}`,
@@ -302,5 +306,6 @@ describe.skipIf(!dbConfigured)('getRescheduleAvailability (live DB)', () => {
     }
     const blocked = targetDate.startsAt.toISOString();
     expect(result.data.available_slots.some(s => s.starts_at === blocked)).toBe(false);
+    expect(result.data.available_slots.some(s => s.starts_at === targetDate.endsAt.toISOString())).toBe(true);
   });
 });

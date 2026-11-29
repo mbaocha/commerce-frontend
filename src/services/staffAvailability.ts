@@ -1,5 +1,5 @@
 import { formatInTimeZone } from 'date-fns-tz';
-import { and, eq, gt, gte, inArray, isNotNull, lt, lte } from 'drizzle-orm';
+import { and, eq, gt, gte, inArray, isNotNull, lt, lte, notInArray } from 'drizzle-orm';
 
 import { clock } from '@/libs/clock';
 import { db } from '@/libs/DB';
@@ -16,9 +16,10 @@ import {
 import { formatAvailabilitySlots, getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 import { getAvailabilitySettings } from './availabilitySettings';
+import { NON_BLOCKING_SERVICE_SCHEDULE_STATUSES } from './schedulingLock';
 import { bookingHours, nextScheduleDate, scheduleDayStart, scheduleInstants, scheduleIntervalFits, scheduleMinutes } from './scheduleTime';
 
-const ACTIVE_SERVICE_BOOKING_STATUSES = ['upcoming', 'confirmed', 'pending'];
+const BOOKED_SLOT_DETAIL_STATUSES = ['upcoming', 'confirmed', 'pending'];
 
 type TimeSlot = {
   start_time: string; // HH:MM format
@@ -178,6 +179,7 @@ export async function getStaffAvailability(
         staffId: bookingsSchema.staffId,
         startsAt: bookingsSchema.startsAt,
         endsAt: bookingsSchema.endsAt,
+        status: bookingsSchema.status,
         bookingCode: bookingsSchema.bookingCode,
         catalogItemId: bookingsSchema.catalogItemId,
       })
@@ -189,7 +191,7 @@ export async function getStaffAvailability(
           eq(bookingsSchema.bookingType, 'service'),
           isNotNull(bookingsSchema.staffId),
           inArray(bookingsSchema.staffId, staffIds),
-          inArray(bookingsSchema.status, ACTIVE_SERVICE_BOOKING_STATUSES),
+          notInArray(bookingsSchema.status, [...NON_BLOCKING_SERVICE_SCHEDULE_STATUSES]),
           lt(bookingsSchema.startsAt, dayEnd),
           gt(bookingsSchema.endsAt, dayStart),
         ),
@@ -232,13 +234,15 @@ export async function getStaffAvailability(
 
     // Calculate available slots
     const availableSlots: TimeSlot[] = [];
-    const bookedSlots: BookedSlot[] = staffBookings.map(booking => ({
-      start_time: formatInTimeZone(booking.startsAt, timezone, 'HH:mm'),
-      end_time: formatInTimeZone(booking.endsAt, timezone, 'HH:mm'),
-      duration_minutes: calculateDurationMinutes(booking.startsAt, booking.endsAt),
-      booking_code: booking.bookingCode ?? '',
-      service_name: serviceNamesByItemId.get(booking.catalogItemId) ?? null,
-    }));
+    const bookedSlots: BookedSlot[] = staffBookings
+      .filter(booking => BOOKED_SLOT_DETAIL_STATUSES.includes(booking.status))
+      .map(booking => ({
+        start_time: formatInTimeZone(booking.startsAt, timezone, 'HH:mm'),
+        end_time: formatInTimeZone(booking.endsAt, timezone, 'HH:mm'),
+        duration_minutes: calculateDurationMinutes(booking.startsAt, booking.endsAt),
+        booking_code: booking.bookingCode ?? '',
+        service_name: serviceNamesByItemId.get(booking.catalogItemId) ?? null,
+      }));
 
     const offers: Array<{ start_time: string; end_time: string; staff: { id: number; name: string } }> = [];
     const businessStart = scheduleMinutes(businessStartTime);

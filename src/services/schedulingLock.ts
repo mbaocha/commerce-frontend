@@ -19,11 +19,8 @@ export type SchedulingTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 /** Stable int4 namespace — keep unique among other advisory lock users in this DB. */
 export const SERVICE_STAFF_SCHEDULE_LOCK_NAMESPACE = 874_291;
 
-export const ACTIVE_SERVICE_SCHEDULE_STATUSES = [
-  'pending',
-  'confirmed',
-  'upcoming',
-] as const;
+// Matches the staff exclusion predicate in migration 0043.
+export const NON_BLOCKING_SERVICE_SCHEDULE_STATUSES = ['cancelled', 'expired'] as const;
 
 /**
  * Serialize mutations for one staff member within an organization.

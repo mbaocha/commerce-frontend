@@ -7,6 +7,7 @@ import {
   isNotNull,
   lt,
   lte,
+  notInArray,
 } from 'drizzle-orm';
 
 import { clock } from '@/libs/clock';
@@ -21,6 +22,7 @@ import {
   staffSchema,
   staffServicesSchema,
 } from '@/models/Schema';
+import { NON_BLOCKING_SERVICE_SCHEDULE_STATUSES } from '@/services/schedulingLock';
 import { expireServiceCheckoutHold } from '@/services/serviceCheckoutExpiry';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
@@ -74,7 +76,6 @@ export type ServiceAvailabilityResult =
     };
   };
 
-const ACTIVE_SERVICE_BOOKING_STATUSES = ['pending', 'confirmed', 'upcoming'] as const;
 const HOUR_IN_MS = 1000 * 60 * 60;
 const MAX_SCAN_DAYS = 60;
 const MAX_AVAILABLE_DATES = 3;
@@ -328,7 +329,7 @@ async function fetchConflicts(
         eq(bookingsSchema.bookingType, 'service'),
         isNotNull(bookingsSchema.staffId),
         inArray(bookingsSchema.staffId, staffIds),
-        inArray(bookingsSchema.status, [...ACTIVE_SERVICE_BOOKING_STATUSES]),
+        notInArray(bookingsSchema.status, [...NON_BLOCKING_SERVICE_SCHEDULE_STATUSES]),
         lt(bookingsSchema.startsAt, to),
         gt(bookingsSchema.endsAt, from),
       ),

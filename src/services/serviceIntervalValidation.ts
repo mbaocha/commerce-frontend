@@ -8,10 +8,10 @@ import {
   eq,
   gt,
   gte,
-  inArray,
   lt,
   lte,
   ne,
+  notInArray,
 } from 'drizzle-orm';
 
 import type { db } from '@/libs/DB';
@@ -22,7 +22,7 @@ import {
   staffLeaveSchema,
   staffSchema,
 } from '@/models/Schema';
-import { ACTIVE_SERVICE_SCHEDULE_STATUSES } from '@/services/schedulingLock';
+import { NON_BLOCKING_SERVICE_SCHEDULE_STATUSES } from '@/services/schedulingLock';
 import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
 
 import { bookingHours, scheduleDate, scheduleIntervalFits, scheduleMinutes } from './scheduleTime';
@@ -268,7 +268,7 @@ export async function validateServiceStaffInterval(
         eq(bookingsSchema.organizationId, organizationId),
         eq(bookingsSchema.bookingType, 'service'),
         eq(bookingsSchema.staffId, staffId),
-        inArray(bookingsSchema.status, [...ACTIVE_SERVICE_SCHEDULE_STATUSES]),
+        notInArray(bookingsSchema.status, [...NON_BLOCKING_SERVICE_SCHEDULE_STATUSES]),
         lt(bookingsSchema.startsAt, endsAt),
         gt(bookingsSchema.endsAt, startsAt),
         params.excludeBookingId != null

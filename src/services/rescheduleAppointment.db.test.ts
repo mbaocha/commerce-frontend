@@ -367,7 +367,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     }
   });
 
-  it('allows self-overlap (move within own window) and blocks other booking overlap', async () => {
+  it('allows self-overlap and blocks overlap with a completed booking', async () => {
     const a = futureSlot(100);
     const bookingA = await insertAppointment({
       ...fixture,
@@ -391,6 +391,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     const bookingB = await insertAppointment({
       ...fixture,
       customerId: fixture.customerId2,
+      status: 'completed',
       startsAt: bStart,
       endsAt: new Date(bStart.getTime() + 60 * 60 * 1000),
       bookingCode: `B-${randomUUID().slice(0, 6)}`,
@@ -407,7 +408,9 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     });
     expect(overlapResult.ok).toBe(false);
     if (!overlapResult.ok) {
-      expect(overlapResult.code).toBe('replacement_unavailable');
+      expect(overlapResult).toMatchObject({
+        status: 409, code: 'replacement_unavailable', message: 'Requested time slot is not available.',
+      });
     }
   });
 

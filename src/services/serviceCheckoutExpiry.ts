@@ -33,7 +33,7 @@ export async function expireServiceCheckoutHold(hold: {
     || !isServicePendingHoldExpired(status, parseServiceHoldExpiresAt(meta), createdAt)) return skip('hold_not_eligible');
 
   const reference = meta.payment_reference;
-  if (reference != null || meta.checkout_issuance_started === true) {
+  if (reference != null || Object.hasOwn(meta, 'checkout_issuance_started')) {
     if (!reference || typeof reference !== 'object'
       || !('checkout_session_id' in reference) || typeof reference.checkout_session_id !== 'string'
       || !('stripe_account' in reference)

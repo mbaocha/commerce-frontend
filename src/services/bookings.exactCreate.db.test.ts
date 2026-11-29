@@ -147,7 +147,10 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
       timeFrom: undefined, timeTo: undefined, role: undefined,
     }, true);
     expect(staffAvailability.staff.find(member => member.id === staff[0]!.id)?.availability.booked_slots[0])
-      .toMatchObject({ start_time: '08:00', end_time: '08:30' });
+      .toMatchObject({
+        start_time: '08:00', end_time: '08:30',
+        booking_code: exact.booking.booking_code, service_name: 'Exact create fixture service',
+      });
   });
 
   it('binds room calendar dates and preserves explicit offset-bearing values', async () => {
@@ -282,6 +285,20 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     })]);
   });
 
+  it('allows concurrent adjacent intervals for the same staff member', async () => {
+    const { payload, options, staff } = await fixture();
+    const strict = { ...payload, staffId: staff[0]!.id };
+    const nextEnd = new Date(strict.expectedEndTime.getTime() + 30 * 60000);
+    const [first, second] = await Promise.all([
+      createBooking(strict, options),
+      createBooking({ ...strict, startTime: strict.expectedEndTime, expectedEndTime: nextEnd }, {
+        idempotencyKey: randomUUID(),
+      }),
+    ]);
+    expect(first.booking.ends_at).toBe(second.booking.starts_at);
+    expect(await bookings(payload.organizationId)).toHaveLength(2);
+  });
+
   it('releases a proven unpaid expired hold to exactly one concurrent replacement', async () => {
     const { payload, staff, options } = await fixture(5);
     const strict = { ...payload, staffId: staff[0]!.id };
@@ -305,7 +322,10 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
       status: 'rejected', reason: expect.objectContaining({ code: 'BOOKING_CONFLICT' }),
     });
     expect(await bookings(payload.organizationId)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: first.booking.id, status: 'expired' }),
+      expect.objectContaining({
+        id: first.booking.id, status: 'expired', staffId: strict.staffId,
+        startsAt: original!.startsAt, endsAt: original!.endsAt, bookingCode: original!.bookingCode, meta,
+      }),
       expect.objectContaining({ status: 'pending', staffId: strict.staffId }),
     ]));
   });
@@ -346,13 +366,40 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     }
   });
 
-  it('returns and replays HTTP 409 when the staff exclusion rejects a historical overlap', async () => {
+  it.each(['checked_in', 'completed'])('hides %s intervals from offers and replays the HTTP 409 conflict', async (status) => {
     const { payload, options, staff } = await fixture(5);
     const strict = { ...payload, staffId: staff[0]!.id };
     const original = await createBooking(strict, options);
     await db.update(bookingsSchema)
-      .set({ status: 'completed' })
+      .set({ status })
       .where(eq(bookingsSchema.id, original.booking.id));
+
+    await db.update(staffSchema).set({ isAvailable: false }).where(eq(staffSchema.id, staff[1]!.id));
+    const date = strict.startTime.toISOString().slice(0, 10);
+    const offers = await findAvailableServiceSlots({
+      organizationId: strict.organizationId, serviceId: strict.itemId, dateString: date, date: undefined,
+    });
+    if (!('data' in offers)) throw new Error(offers.violation.message);
+    expect(offers.data.available_slots.some(slot =>
+      new Date(slot.start_time) < strict.expectedEndTime && strict.startTime < new Date(slot.end_time),
+    )).toBe(false);
+    expect(offers.data.available_slots).toContainEqual(
+      expect.objectContaining({ start_time: strict.expectedEndTime.toISOString() }),
+    );
+
+    const staffAvailability = await getStaffAvailability({
+      organizationId: strict.organizationId, serviceId: strict.itemId,
+      date: new Date(`${date}T00:00:00Z`), dateString: date, durationMinutes: 30,
+      timeFrom: undefined, timeTo: undefined, role: undefined,
+    });
+    expect(staffAvailability.staff).toHaveLength(1);
+    expect(staffAvailability.staff[0]!.availability.booked_slots).toEqual([]);
+    expect(staffAvailability.staff[0]!.availability.available_slots).not.toContainEqual(
+      expect.objectContaining({ start_time: '09:00' }),
+    );
+    expect(staffAvailability.staff[0]!.availability.available_slots).toContainEqual(
+      expect.objectContaining({ start_time: '09:30' }),
+    );
 
     const key = randomUUID();
     setInternalAuthSecretForTests('isolated-exact-create');
@@ -398,8 +445,10 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     await expect(createBooking(strict, { idempotencyKey: randomUUID() }))
       .rejects.toMatchObject({ code: 'BOOKING_CONFLICT' });
 
+    const [original] = await bookings(payload.organizationId);
+    const meta = { hold_expires_at: '2000-01-01T00:00:00Z' };
     await db.update(bookingsSchema)
-      .set({ meta: { hold_expires_at: '2000-01-01T00:00:00Z' } })
+      .set({ meta })
       .where(eq(bookingsSchema.id, first.booking.id));
     expect(await createBooking(strict, options)).toEqual(first);
     await db.update(bookingsSchema).set({ status: 'cancelled' })
@@ -409,7 +458,10 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     const replacement = await createBooking(strict, { idempotencyKey: randomUUID() });
     expect(replacement.booking.id).not.toBe(first.booking.id);
     expect(await bookings(payload.organizationId)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: first.booking.id, status: 'cancelled', staffId: strict.staffId }),
+      expect.objectContaining({
+        id: first.booking.id, status: 'cancelled', staffId: strict.staffId,
+        startsAt: original!.startsAt, endsAt: original!.endsAt, bookingCode: original!.bookingCode, meta,
+      }),
       expect.objectContaining({ id: replacement.booking.id, status: 'pending', staffId: strict.staffId }),
     ]));
     expect(await bookings(payload.organizationId)).toHaveLength(2);

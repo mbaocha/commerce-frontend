@@ -68,6 +68,37 @@ it('preserves legacy and unaccounted-for checkout attempts', async () => {
   expect(provider.update).not.toHaveBeenCalled();
 });
 
+it('leaves a live checkout hold alone', async () => {
+  const meta = { ...hold.meta, hold_expires_at: '2999-01-01T00:00:00Z' };
+  expect(await expireServiceCheckoutHold({ ...hold, meta })).toBe(false);
+  expect(provider.retrieve).not.toHaveBeenCalled();
+  expect(provider.update).not.toHaveBeenCalled();
+});
+
+it.each([false, null, 'true', 1, {}])('preserves an unlinked hold with issuance marker %j', async (marker) => {
+  const meta = { service_checkout: true, checkout_issuance_started: marker };
+  expect(await expireServiceCheckoutHold({ ...hold, meta })).toBe(false);
+  expect(provider.retrieve).not.toHaveBeenCalled();
+  expect(provider.update).not.toHaveBeenCalled();
+});
+
+it('preserves a hold with a malformed checkout reference', async () => {
+  const meta = { ...hold.meta, payment_reference: { checkout_session_id: 'cs_test' } };
+  expect(await expireServiceCheckoutHold({ ...hold, meta })).toBe(false);
+  expect(provider.retrieve).not.toHaveBeenCalled();
+  expect(provider.update).not.toHaveBeenCalled();
+});
+
+it('checks linked checkout evidence even when the issuance marker is malformed', async () => {
+  provider.retrieve.mockResolvedValue({ status: 'expired', payment_status: 'unpaid', payment_intent: 'pi_test' });
+  provider.intent.mockResolvedValue({ status: 'canceled' });
+  expect(await expireServiceCheckoutHold({
+    ...hold, meta: { ...hold.meta, checkout_issuance_started: null },
+  })).toBe(true);
+  expect(provider.retrieve).toHaveBeenCalledWith('cs_test', {}, { stripeAccount: 'acct_test' });
+  expect(provider.intent).toHaveBeenCalledWith('pi_test', {}, { stripeAccount: 'acct_test' });
+});
+
 it('does not release capacity if confirmation changed the row first', async () => {
   provider.retrieve.mockResolvedValue({ status: 'expired', payment_status: 'unpaid', payment_intent: null });
   provider.update.mockReturnValue({ set: () => ({ where: () => ({ returning: async () => [] }) }) });
