@@ -3,11 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, getBookingPayments, recordCheckInPayment, recordCheckOutPayment, reversePayment, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, getBookingPayments, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
   bookingsSchema,
+  cancellationsSchema,
   catalogItemsSchema,
   customersSchema,
   organizationMembersSchema,
@@ -136,6 +137,109 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       .resolves.toMatchObject({ success: false, error: 'Booking not found' });
     expect(await records(booking)).toEqual(targetBefore);
     expect(await records(otherBooking)).toEqual(activeBefore);
+  });
+
+  async function reviewedNoShow(cancellationType: 'no_show' | 'cancelled' = 'no_show') {
+    const { booking, expectedRevision } = await reviewedBooking();
+    await db.update(bookingsSchema).set({ status: 'no_show' }).where(eq(bookingsSchema.id, booking.id));
+    const [history] = await db.insert(cancellationsSchema).values({
+      organizationId: booking.organizationId,
+      bookingType: 'service',
+      bookingId: booking.id,
+      cancellationType,
+      cancelledAt: new Date(expectedRevision),
+    }).returning();
+    return { booking, expectedRevision, history: history! };
+  }
+
+  function noShowHistory(bookingId: number) {
+    return db.select().from(cancellationsSchema)
+      .where(eq(cancellationsSchema.bookingId, bookingId)).orderBy(cancellationsSchema.id);
+  }
+
+  it('rejects a stale no-show revert and requires current no-show status even with the latest revision', async () => {
+    const { booking, expectedRevision, history } = await reviewedNoShow();
+    const supersededRevision = new Date(booking.updatedAt.getTime() + 1);
+    await db.update(bookingsSchema).set({ updatedAt: supersededRevision }).where(eq(bookingsSchema.id, booking.id));
+    const stillNoShow = await records(booking);
+    await expect(revertNoShow(booking.id, expectedRevision))
+      .resolves.toMatchObject({ success: false, stale: true });
+    expect(await records(booking)).toEqual(stillNoShow);
+    expect(await noShowHistory(booking.id)).toEqual([history]);
+
+    const newerRevision = new Date(supersededRevision.getTime() + 1);
+    await db.update(bookingsSchema).set({ status: 'checked_in', updatedAt: newerRevision })
+      .where(eq(bookingsSchema.id, booking.id));
+    const winning = await records(booking);
+
+    await expect(revertNoShow(booking.id, expectedRevision))
+      .resolves.toMatchObject({ success: false, stale: true });
+    await expect(revertNoShow(booking.id, toProviderRevision(newerRevision)))
+      .resolves.toMatchObject({ success: false, stale: true });
+    expect(await records(booking)).toEqual(winning);
+    expect(await noShowHistory(booking.id)).toEqual([history]);
+  });
+
+  it('rejects a no-show revert from another active tenant', async () => {
+    const { booking, expectedRevision, history } = await reviewedNoShow();
+    const { booking: otherBooking, history: otherHistory } = await reviewedNoShow();
+    const targetBefore = await records(booking);
+    const activeBefore = await records(otherBooking);
+
+    await expect(revertNoShow(booking.id, expectedRevision)).resolves.toMatchObject({ success: false });
+    expect(await records(booking)).toEqual(targetBefore);
+    expect(await records(otherBooking)).toEqual(activeBefore);
+    expect(await noShowHistory(booking.id)).toEqual([history]);
+    expect(await noShowHistory(otherBooking.id)).toEqual([otherHistory]);
+  });
+
+  it('rejects a no-show revert when the only history is a customer cancellation', async () => {
+    const { booking, expectedRevision, history } = await reviewedNoShow('cancelled');
+    const before = await records(booking);
+
+    await expect(revertNoShow(booking.id, expectedRevision))
+      .resolves.toMatchObject({ success: false, error: 'No-show history not found' });
+    expect(await records(booking)).toEqual(before);
+    expect(await noShowHistory(booking.id)).toEqual([history]);
+  });
+
+  it('rolls back the booking update when PostgreSQL rejects the no-show history delete', async () => {
+    const { booking, expectedRevision, history } = await reviewedNoShow();
+    const before = await records(booking);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await db.execute(sql`
+      CREATE TABLE fixture_no_show_history_reference (
+        history_id integer CONSTRAINT fixture_no_show_history_fk REFERENCES cancellations(id)
+      )
+    `);
+    try {
+      await db.execute(sql`INSERT INTO fixture_no_show_history_reference VALUES (${history.id})`);
+      await expect(revertNoShow(booking.id, expectedRevision))
+        .resolves.toMatchObject({ success: false, error: 'Failed to revert no-show' });
+      const error = log.mock.calls[0]?.[1];
+      expect(error?.cause ?? error).toMatchObject({ code: '23503', constraint: 'fixture_no_show_history_fk' });
+      expect(await records(booking)).toEqual(before);
+      expect(await noShowHistory(booking.id)).toEqual([history]);
+    } finally {
+      await db.execute(sql`DROP TABLE fixture_no_show_history_reference`);
+    }
+  });
+
+  it('requires the reviewed revision and commits a valid no-show revert with its history delete', async () => {
+    const { booking, expectedRevision, history } = await reviewedNoShow();
+    const before = await records(booking);
+    await expect(revertNoShow(booking.id)).resolves.toMatchObject({ success: false, stale: true });
+    expect(await records(booking)).toEqual(before);
+    expect(await noShowHistory(booking.id)).toEqual([history]);
+
+    await expect(revertNoShow(booking.id, expectedRevision)).resolves.toMatchObject({ success: true });
+    const after = await records(booking);
+    expect(after.booking!.updatedAt.getTime()).toBeGreaterThan(booking.updatedAt.getTime());
+    expect(after).toEqual({
+      ...before,
+      booking: { ...before.booking, status: 'pending', updatedBy: actor, updatedAt: after.booking!.updatedAt },
+    });
+    expect(await noShowHistory(booking.id)).toEqual([]);
   });
 
   it('serializes dashboard payment with signed credit and keeps both payments', async () => {

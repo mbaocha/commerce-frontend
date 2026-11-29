@@ -65,6 +65,14 @@ export function BusinessDashboard() {
   const [completedAppointments, setCompletedAppointments] = useState<Appointment[]>([]);
   const [upcomingAppointments, setUpcomingAppointments] = useState<Appointment[]>([]);
   const [cancelledAppointments, setCancelledAppointments] = useState<Appointment[]>([]);
+  const [rejectedNoShowRevisions, setRejectedNoShowRevisions] = useState<Partial<Record<number, number>>>({});
+  const reviewedCancelledAppointments = cancelledAppointments.map((appointment) => {
+    const rejectedRevision = rejectedNoShowRevisions[appointment.id];
+    return appointment.noShowRevision && rejectedRevision !== undefined
+      && Date.parse(appointment.noShowRevision) <= rejectedRevision
+      ? { ...appointment, noShowRevision: null }
+      : appointment;
+  });
   const [dashboardStats, setDashboardStats] = useState({
     todayRevenue: 0,
     revenueChange: 0,
@@ -193,6 +201,11 @@ export function BusinessDashboard() {
     const base = mapAppointmentFromApi(canc.appointment);
     return {
       ...base,
+      noShowRevision: canc.appointment.bookingType === 'service'
+        ? (canc.appointment.status === 'no_show' && canc.appointment.updatedAt
+            ? new Date(canc.appointment.updatedAt).toISOString()
+            : null)
+        : undefined,
       issue: canc.cancellationType === 'no_show' ? 'No Show' : 'Cancelled',
       reason: canc.reason || 'N/A',
       status: canc.cancellationType === 'no_show' ? 'no-show' : 'cancelled',
@@ -327,7 +340,7 @@ export function BusinessDashboard() {
   const [reportsLoading, setReportsLoading] = useState(false);
 
   // Cache keys for dashboard data
-  const CACHE_KEY = 'business_dashboard_data';
+  const CACHE_KEY = 'business_dashboard_data_v2';
   const CACHE_TIMESTAMP_KEY = 'business_dashboard_timestamp';
   const CACHE_TTL = 30000; // 30 seconds cache
   const REFUNDS_CACHE_KEY = 'BUSINESS_DASHBOARD_REFUNDS_CACHE';
@@ -580,10 +593,21 @@ export function BusinessDashboard() {
     setShowWalkInModal(false);
   };
 
-  const handleRevertNoShow = async (appointmentId: number) => {
-    const result = await revertNoShow(appointmentId);
-    if (result.success) {
-      // Refresh data (same as above)
+  const handleRevertNoShow = async (appointmentId: number, expectedRevision?: string) => {
+    const result = await revertNoShow(appointmentId, expectedRevision);
+    if (!result.success) {
+      showToast(result.error, 'error');
+    }
+    const stale = !result.success && result.stale;
+    if (stale && expectedRevision) {
+      const rejectedRevision = Date.parse(expectedRevision);
+      setRejectedNoShowRevisions(previous => ({
+        ...previous,
+        [appointmentId]: Math.max(previous[appointmentId] ?? -Infinity, rejectedRevision),
+      }));
+    }
+    if (result.success || stale) {
+      sessionStorage.removeItem(CACHE_KEY);
       const dashboardResult = await getDashboardData();
       if (dashboardResult.success && dashboardResult.data) {
         const completedRaw = (dashboardResult.data.completedAppointments || []) as any[];
@@ -978,7 +1002,7 @@ export function BusinessDashboard() {
             onLoadMoreWebhooks={handleLoadMoreWebhooks}
             completedAppointments={completedAppointments}
             upcomingAppointments={upcomingAppointments}
-            cancelledAppointments={cancelledAppointments}
+            cancelledAppointments={reviewedCancelledAppointments}
             transactions={transactions}
             onRevertNoShow={handleRevertNoShow}
             dashboardStats={dashboardStats}

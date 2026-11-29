@@ -101,7 +101,7 @@ export function BusinessDashboardTabs(props: {
   upcomingAppointments: Appointment[];
   cancelledAppointments: Appointment[];
   transactions: Array<{ id: number; title: string; customer: string; amount: number; status: 'Completed' | 'Pending' | 'Failed'; method: string; type: 'payment' | 'refund'; reason?: string }>;
-  onRevertNoShow: (id: number) => void;
+  onRevertNoShow: (id: number, expectedRevision?: string) => void;
   dashboardStats: {
     todayRevenue: number;
     revenueChange: number;
@@ -761,9 +761,9 @@ export function BusinessDashboardTabs(props: {
                                   {appointment.reason && (
                                     <span className="text-xs text-gray-500 dark:text-gray-400">{appointment.reason}</span>
                                   )}
-                                  {appointment.status === 'no-show' && (
+                                  {appointment.status === 'no-show' && appointment.noShowRevision !== null && (
                                     <button
-                                      onClick={() => onRevertNoShow(appointment.id)}
+                                      onClick={() => onRevertNoShow(appointment.id, appointment.noShowRevision ?? undefined)}
                                       className="text-xs font-medium text-emerald-600 transition-colors duration-200 hover:text-emerald-500"
                                     >
                                       Revert

@@ -20,6 +20,7 @@ export type Appointment = {
   paymentStatus: PaymentStatus;
   status: AppointmentStatus;
   issue?: string;
+  noShowRevision?: string | null;
   reason?: string;
 };
 

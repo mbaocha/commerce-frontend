@@ -1308,7 +1308,11 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
   }
 }
 
-export async function revertNoShow(bookingId: number) {
+type RevertNoShowResult =
+  | { success: true }
+  | { success: false; error: string; stale?: true };
+
+export async function revertNoShow(bookingId: number, expectedRevision?: string): Promise<RevertNoShowResult> {
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -1320,33 +1324,56 @@ export async function revertNoShow(bookingId: number) {
       return { success: false, error: 'Organization not found' };
     }
 
-    const now = new Date();
+    const bookingScope = and(
+      eq(bookingsSchema.id, bookingId),
+      eq(bookingsSchema.organizationId, organization.id),
+    );
+    const historyScope = and(
+      eq(cancellationsSchema.bookingId, bookingId),
+      eq(cancellationsSchema.organizationId, organization.id),
+      eq(cancellationsSchema.cancellationType, 'no_show'),
+    );
 
-    await db
-      .update(bookingsSchema)
-      .set({
+    return await db.transaction<RevertNoShowResult>(async (tx) => {
+      await lockBookingRowForUpdate(tx, bookingId, organization.id);
+      const [booking] = await tx.select({
+        bookingType: bookingsSchema.bookingType,
+        status: bookingsSchema.status,
+        updatedAt: bookingsSchema.updatedAt,
+      }).from(bookingsSchema).where(bookingScope);
+      if (!booking) {
+        return { success: false, error: 'Booking not found' };
+      }
+
+      const isService = booking.bookingType === 'service';
+      const serviceHistoryScope = and(historyScope, eq(cancellationsSchema.bookingType, 'service'));
+      if (isService) {
+        if (expectedRevision !== toProviderRevision(booking.updatedAt) || booking.status !== 'no_show') {
+          return { success: false, stale: true, error: 'Booking has changed. Review the latest entry before reverting.' };
+        }
+
+        const [history] = await tx.select({ id: cancellationsSchema.id })
+          .from(cancellationsSchema).where(serviceHistoryScope).for('update');
+        if (!history) {
+          return { success: false, error: 'No-show history not found' };
+        }
+      }
+
+      await tx.update(bookingsSchema).set({
         status: 'pending',
         updatedBy: userId,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(bookingsSchema.id, bookingId),
-          eq(bookingsSchema.organizationId, organization.id),
-        ),
-      );
+        updatedAt: isService ? new Date(Math.max(Date.now(), booking.updatedAt.getTime() + 1)) : new Date(),
+      }).where(bookingScope);
 
-    await db
-      .delete(cancellationsSchema)
-      .where(
-        and(
-          eq(cancellationsSchema.bookingId, bookingId),
-          eq(cancellationsSchema.organizationId, organization.id),
-          eq(cancellationsSchema.cancellationType, 'no_show'),
-        ),
-      );
+      const deleted = await tx.delete(cancellationsSchema)
+        .where(isService ? serviceHistoryScope : historyScope)
+        .returning({ id: cancellationsSchema.id });
+      if (isService && deleted.length === 0) {
+        throw new Error('No-show history was not removed');
+      }
 
-    return { success: true };
+      return { success: true };
+    });
   } catch (error) {
     console.error('Error reverting no-show:', error);
     return { success: false, error: 'Failed to revert no-show' };
