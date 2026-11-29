@@ -7,12 +7,13 @@ async function main() {
     options: {
       limit: { type: 'string', default: '25' },
       'after-id': { type: 'string', default: '0' },
+      cancelled: { type: 'boolean' },
       help: { type: 'boolean' },
     },
   });
   loadEnvConfig(process.cwd(), process.env.NODE_ENV === 'development');
   if (values.help) {
-    console.log('Usage: npm run --silent bookings:reconcile-holds -- [--limit 1..50] [--after-id ID]');
+    console.log('Usage: npm run --silent bookings:reconcile-holds -- [--limit 1..50] [--after-id ID] [--cancelled]');
     return;
   }
   if (!process.env.STRIPE_SECRET_KEY) {
@@ -22,12 +23,13 @@ async function main() {
   }
   const { connection } = await import('../src/libs/DB');
   try {
-    const { reconcileServiceCheckoutHolds } = await import('../src/services/serviceCheckoutExpiry');
-    const result = await reconcileServiceCheckoutHolds({
+    const { reconcileServiceCheckoutHolds, reconcileCancelledCheckoutSessions } = await import('../src/services/serviceCheckoutExpiry');
+    const reconcile = values.cancelled ? reconcileCancelledCheckoutSessions : reconcileServiceCheckoutHolds;
+    const result = await reconcile({
       limit: Number(values.limit),
       afterId: Number(values['after-id']),
     });
-    console.log(JSON.stringify({ operation: 'reconcile_checkout_holds', ...result }));
+    console.log(JSON.stringify({ operation: values.cancelled ? 'reconcile_cancelled_checkout_sessions' : 'reconcile_checkout_holds', ...result }));
   } finally {
     await connection.end();
   }

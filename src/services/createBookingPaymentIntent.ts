@@ -343,7 +343,9 @@ async function persistPaymentReference(
     .update(bookingsSchema)
     .set({
       meta: updatedMeta as Record<string, unknown>,
-      updatedAt: new Date(),
+      updatedAt: 'sessionId' in resource
+        ? sql`greatest(${bookingsSchema.updatedAt} + interval '1 millisecond', ${new Date().toISOString()}::timestamptz)`
+        : new Date(),
     })
     .where(eq(bookingsSchema.id, bookingId));
 }

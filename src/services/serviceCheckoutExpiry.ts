@@ -2,7 +2,7 @@ import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
 import { db } from '@/libs/DB';
-import { bookingsSchema } from '@/models/Schema';
+import { bookingsSchema, paymentsSchema } from '@/models/Schema';
 
 import { DEFAULT_HOLD_MINUTES, isServicePendingHoldExpired, parseServiceHoldExpiresAt } from './serviceBookingLifecycle';
 
@@ -26,6 +26,7 @@ type Hold = {
 
 async function recoverCheckoutSuccess(
   stripe: Stripe, session: Stripe.Checkout.Session, account: string | null, options: Stripe.RequestOptions,
+  requireRecordedForCancelled = false,
 ) {
   if (session.status !== 'complete' || !session.id.startsWith('cs_')
     || (account !== null && !account.startsWith('acct_'))
@@ -47,7 +48,24 @@ async function recoverCheckoutSuccess(
         && (!success || event.created < success.created)) success = event;
     }
     if (!events.has_more) {
-      return success ? (await commitServicePaymentSuccess(stripe, success, { session, account })).credited : false;
+      if (!success) return false;
+      const outcome = await commitServicePaymentSuccess(stripe, success, { session, account });
+      if (!requireRecordedForCancelled) return outcome.credited;
+      const intent = success.data.object;
+      const chargeId = typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id;
+      if (!chargeId) return false;
+      const [recorded] = await db.select({ id: paymentsSchema.id }).from(paymentsSchema).where(and(
+        eq(paymentsSchema.bookingId, Number(session.metadata?.booking_id)),
+        eq(paymentsSchema.bookingType, 'service'),
+        eq(paymentsSchema.status, 'succeeded'),
+        eq(paymentsSchema.stripePaymentIntentId, intent.id),
+        eq(paymentsSchema.stripeChargeId, chargeId),
+        eq(paymentsSchema.amountMinor, intent.amount_received),
+        eq(paymentsSchema.currency, intent.currency.toUpperCase()),
+        sql`${paymentsSchema.raw}->>'stripe_event_id' = ${success.id}`,
+        sql`${paymentsSchema.raw}->'stripe_account' = ${JSON.stringify(account)}::jsonb`,
+      )).limit(1);
+      return !!recorded;
     }
     const next = events.data.at(-1)?.id;
     if (!next?.startsWith('evt_') || next === cursor) return false;
@@ -177,6 +195,67 @@ export async function reconcileServiceCheckoutHolds({ limit = 25, afterId = 0 } 
       }
     } catch {
       result.failed += 1;
+    }
+  }
+  return result;
+}
+
+/** Retry cancellation follow-up without changing booking status or capacity. */
+export async function reconcileCancelledCheckoutSessions({ limit = 25, afterId = 0 } = {}) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50
+    || !Number.isInteger(afterId) || afterId < 0 || afterId > 2147483647) {
+    throw new RangeError('Expected a limit from 1 to 50 and a nonnegative booking cursor.');
+  }
+
+  const pending = sql`${bookingsSchema.meta}->'cancellation_checkout_pending' = 'true'::jsonb`;
+  const cancelled = and(eq(bookingsSchema.bookingType, 'service'), eq(bookingsSchema.status, 'cancelled'), pending);
+  const rows = await db.select({ id: bookingsSchema.id, meta: bookingsSchema.meta })
+    .from(bookingsSchema).where(and(cancelled, gt(bookingsSchema.id, afterId)))
+    .orderBy(asc(bookingsSchema.id)).limit(limit + 1);
+  const batch = rows.slice(0, limit);
+  const result = {
+    processed: batch.length,
+    completed: 0,
+    pending: 0,
+    nextAfterId: rows.length > limit ? batch[batch.length - 1]!.id : null,
+  };
+  const key = process.env.STRIPE_SECRET_KEY;
+  if (!batch.length || !key) return { ...result, pending: batch.length };
+  const stripe = new Stripe(key, { timeout: 3000, maxNetworkRetries: 0 });
+  for (const row of batch) {
+    const ref = row.meta?.payment_reference;
+    if (!ref || typeof ref !== 'object' || !('checkout_session_id' in ref)
+      || typeof ref.checkout_session_id !== 'string' || !ref.checkout_session_id.startsWith('cs_')
+      || !('stripe_account' in ref)
+      || (ref.stripe_account !== null && (typeof ref.stripe_account !== 'string' || !ref.stripe_account.startsWith('acct_')))) {
+      result.pending++;
+      continue;
+    }
+    const id = ref.checkout_session_id;
+    const options = ref.stripe_account ? { stripeAccount: ref.stripe_account } : {};
+    const matches = (session: Stripe.Checkout.Session) =>
+      session.id === id && session.metadata?.booking_id === String(row.id)
+      && session.metadata?.booking_type === 'service';
+    try {
+      let session = await stripe.checkout.sessions.retrieve(id, {}, options);
+      if (matches(session) && session.status === 'open') {
+        session = await stripe.checkout.sessions.expire(id, {}, options);
+      }
+      if (!matches(session) || (session.status !== 'expired'
+        && !(session.status === 'complete' && session.payment_status === 'paid'
+          && await recoverCheckoutSuccess(stripe, session, ref.stripe_account, options, true)))) {
+        result.pending++;
+        continue;
+      }
+      const [cleared] = await db.update(bookingsSchema)
+        .set({ meta: sql`${bookingsSchema.meta} - 'cancellation_checkout_pending'` })
+        .where(and(eq(bookingsSchema.id, row.id), cancelled,
+          sql`${bookingsSchema.meta}->'payment_reference' = ${JSON.stringify(ref)}::jsonb`))
+        .returning({ id: bookingsSchema.id });
+      if (cleared) result.completed++;
+      else result.pending++;
+    } catch {
+      result.pending++;
     }
   }
   return result;

@@ -14,16 +14,16 @@ import { createBookingPaymentIntent } from './createBookingPaymentIntent';
 import { processRefund } from './refund/RefundService';
 import { findAvailableServiceSlots } from './serviceAvailability';
 import { createServiceBookingDbFixture } from './serviceBookingDbFixture';
-import { reconcileServiceCheckoutHolds } from './serviceCheckoutExpiry';
+import { reconcileCancelledCheckoutSessions, reconcileServiceCheckoutHolds } from './serviceCheckoutExpiry';
 
 const stripe = vi.hoisted(() => ({
   constructEvent: vi.fn(), create: vi.fn(), retrieve: vi.fn(), list: vi.fn(), charge: vi.fn(),
-  refund: vi.fn(),
+  refund: vi.fn(), expire: vi.fn(),
 }));
 vi.mock('stripe', () => ({
   default: vi.fn().mockImplementation(() => ({
     webhooks: { constructEvent: stripe.constructEvent },
-    checkout: { sessions: { create: stripe.create, retrieve: stripe.retrieve } },
+    checkout: { sessions: { create: stripe.create, retrieve: stripe.retrieve, expire: stripe.expire } },
     events: { list: stripe.list },
     charges: { retrieve: stripe.charge },
     refunds: { create: stripe.refund },
@@ -283,7 +283,7 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     },
   );
 
-  async function cancelFixture(f: Awaited<ReturnType<typeof fixture>>) {
+  async function cancelFixture(f: Pick<Awaited<ReturnType<typeof fixture>>, 'booking' | 'payload'>) {
     const scope = { organizationId: f.payload.organizationId, customerId: f.payload.customerId,
       bookingCode: f.booking.booking_code };
     const result = await getCanonicalCancellationQuote(scope);
@@ -294,6 +294,92 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
       expectedRevision: result.quote.provider_revision,
     });
   }
+
+  it('commits cancellation before Checkout expiration and retries the exact session after failure', async () => {
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_fixture');
+    const f = await fixture();
+    const open = { ...f.session, status: 'open', payment_status: 'unpaid', payment_intent: null };
+    stripe.retrieve.mockResolvedValue(open);
+    stripe.expire.mockRejectedValueOnce(new Error('provider unavailable'))
+      .mockResolvedValueOnce({ ...open, status: 'expired' });
+    expect(await cancelFixture(f)).toMatchObject({ ok: true, data: { side_effects: { refund_executed: false } } });
+    expect(stripe.expire).not.toHaveBeenCalled();
+    await f.assertState('cancelled', false, false);
+    await f.assertCapacity(true);
+
+    const condition = eq(bookingsSchema.id, f.booking.id);
+    const [cancelled] = await db.select().from(bookingsSchema).where(condition);
+    expect(cancelled?.meta?.cancellation_checkout_pending).toBe(true);
+    const retry = () => reconcileCancelledCheckoutSessions({ limit: 1, afterId: f.booking.id - 1 });
+    expect(await retry()).toMatchObject({ processed: 1, completed: 0, pending: 1 });
+    expect(await retry()).toMatchObject({ processed: 1, completed: 1, pending: 0 });
+    const [settled] = await db.select().from(bookingsSchema).where(condition);
+    expect(settled?.meta?.cancellation_checkout_pending).toBeUndefined();
+    expect(settled?.meta?.payment_reference).toEqual(cancelled?.meta?.payment_reference);
+    expect(await retry()).toMatchObject({ processed: 0, completed: 0, pending: 0 });
+    expect(stripe.expire).toHaveBeenCalledTimes(2);
+    expect(stripe.expire).toHaveBeenCalledWith(f.session.id, {}, { stripeAccount: 'acct_fixture' });
+    expect(stripe.refund).not.toHaveBeenCalled();
+    await f.assertState('cancelled', false, false);
+  });
+
+  it('records a paid cancellation follow-up before retiring it after a missed webhook', async () => {
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_fixture');
+    const f = await fixture();
+    expect(await cancelFixture(f)).toMatchObject({ ok: true });
+    await f.assertState('cancelled', false, false);
+    const retry = () => reconcileCancelledCheckoutSessions({ limit: 1, afterId: f.booking.id - 1 });
+    stripe.list.mockResolvedValueOnce({ data: [], has_more: false });
+    expect(await retry()).toMatchObject({ processed: 1, completed: 0, pending: 1 });
+    expect(await retry()).toMatchObject({ processed: 1, completed: 1, pending: 0 });
+    await f.assertState('cancelled', false, true);
+    expect((await (await f.webhook()).json()).data).toEqual({ received: true, duplicate: true });
+    expect(stripe.refund).not.toHaveBeenCalled();
+    await f.assertCapacity(true);
+  });
+
+  it('preserves the cancellation revision and marker while Checkout issuance completes late', async () => {
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_fixture');
+    const { payload, staff, options } = await createServiceBookingDbFixture(organizations, 5);
+    const { organizationId } = payload;
+    const { booking } = await createBooking({ ...payload, staffId: staff[0]!.id }, options);
+    const condition = eq(bookingsSchema.id, booking.id);
+    const session = {
+      id: `cs_${randomUUID()}`,
+      metadata: { booking_id: String(booking.id), booking_type: 'service' },
+      status: 'expired',
+    };
+    let entered!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>(resolve => { entered = resolve; });
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    stripe.create.mockImplementationOnce(async () => {
+      entered();
+      await resume;
+      return { id: session.id, url: 'https://checkout.fixture.invalid' };
+    });
+    const issuance = createBookingPaymentIntent({
+      organizationId, bookingId: booking.id, requestedAmount: 5, overrideCurrency: 'usd', method: 'stripe',
+    });
+    try {
+      await Promise.race([reached, issuance.then(() => { throw new Error('missing provider issuance'); })]);
+      expect(await cancelFixture({ booking, payload })).toMatchObject({ ok: true });
+    } finally {
+      release();
+    }
+    expect(await issuance).toMatchObject({ ok: false, code: 'booking_not_pending' });
+    const [late] = await db.select().from(bookingsSchema).where(condition);
+    const [cancelled] = await db.select().from(cancellationsSchema).where(eq(cancellationsSchema.bookingId, booking.id));
+    expect(late?.status).toBe('cancelled');
+    expect(late!.updatedAt.getTime()).toBeGreaterThan(cancelled!.cancelledAt.getTime());
+    expect(late?.meta).toMatchObject({
+      cancellation_checkout_pending: true, payment_reference: { checkout_session_id: session.id },
+    });
+    stripe.retrieve.mockResolvedValue(session);
+    expect(await reconcileCancelledCheckoutSessions({ limit: 1, afterId: booking.id - 1 }))
+      .toMatchObject({ completed: 1, pending: 0 });
+    expect(stripe.refund).not.toHaveBeenCalled();
+  });
 
   it('retains verified evidence when cancellation wins during provider discovery', async () => {
     const f = await fixture();

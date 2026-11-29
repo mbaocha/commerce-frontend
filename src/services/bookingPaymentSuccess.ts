@@ -99,6 +99,7 @@ async function applyBookingPayment(
       startsAt: bookingsSchema.startsAt,
       endsAt: bookingsSchema.endsAt,
       staffId: bookingsSchema.staffId,
+      updatedAt: bookingsSchema.updatedAt,
       meta: bookingsSchema.meta,
     })
     .from(bookingsSchema)
@@ -277,7 +278,8 @@ async function applyBookingPayment(
       paidAmount: newPaid.toFixed(2),
       balanceDue: newBalance.toFixed(2),
       meta: updatedMeta as Record<string, unknown>,
-      updatedAt: new Date(),
+      updatedAt: bookingType === 'service' && booking.updatedAt instanceof Date
+        ? new Date(Math.max(Date.now(), booking.updatedAt.getTime() + 1)) : new Date(),
     })
     .where(eq(bookingsSchema.id, bookingId));
 

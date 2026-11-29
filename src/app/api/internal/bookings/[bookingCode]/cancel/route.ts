@@ -29,7 +29,7 @@ export async function POST(request: Request, context: RouteContext) {
     }
 
     const idempotencyKey = request.headers.get('idempotency-key')?.trim();
-    if (!idempotencyKey) {
+    if (!idempotencyKey || idempotencyKey.length > 255) {
       return fail('Idempotency-Key header is required.', 422);
     }
 
@@ -62,10 +62,6 @@ export async function POST(request: Request, context: RouteContext) {
   } catch (err) {
     if (err instanceof SyntaxError) {
       return fail('Invalid JSON payload', 400);
-    }
-
-    if (err instanceof Error) {
-      return fail(err.message, 422);
     }
 
     return errorResponse(err);

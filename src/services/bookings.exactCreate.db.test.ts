@@ -217,6 +217,52 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     expect(saved!.updatedAt.getTime()).toBeGreaterThan(before!.updatedAt.getTime());
   });
 
+  it('serializes cancellation against a canonical move on the approved booking revision', async () => {
+    const { payload, staff, options } = await fixture();
+    const { organizationId, customerId } = payload;
+    await db.update(organizationsSchema).set({ timezone: 'UTC' }).where(eq(organizationsSchema.id, organizationId));
+    const { booking } = await createBooking({ ...payload, staffId: staff[0]!.id }, options);
+    const scope = { organizationId, customerId, bookingCode: booking.booking_code };
+    const approved = await getCanonicalCancellationQuote(scope);
+    if (!approved.ok) throw new Error(approved.message);
+    const expectedRevision = approved.quote.provider_revision;
+    const newStartsAt = new Date(payload.startTime.getTime() + 3600000);
+    let written!: (pid: number) => void;
+    let release!: () => void;
+    const reached = new Promise<number>(resolve => { written = resolve; });
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    const complete = idempotency.completeIdempotencyKey;
+    const delay = vi.spyOn(idempotency, 'completeIdempotencyKey').mockImplementationOnce(async (...args) => {
+      const { rows } = await args[0].execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      written(rows[0]!.pid);
+      await resume;
+      await complete(...args);
+    });
+    const move = rescheduleAppointmentByCode({ ...scope, newStartsAt, expectedRevision, idempotencyKey: randomUUID() });
+    let cancel: ReturnType<typeof cancelAppointmentByCode> | undefined;
+    try {
+      const pid = await Promise.race([reached, move.then(result => { throw new Error(JSON.stringify(result)); })]);
+      cancel = cancelAppointmentByCode({
+        ...scope, expectedRevision, approvedTerms: approved.quote.quote_id, quoteExpiresAt: approved.quote.expires_at,
+        cancellationType: 'cancelled', idempotencyKey: randomUUID(),
+      });
+      await vi.waitFor(async () => {
+        const { rows } = await db.execute<{ blocked: boolean }>(sql`
+          SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ${pid}::integer = ANY(pg_blocking_pids(pid))) AS blocked
+        `);
+        expect(rows[0]?.blocked).toBe(true);
+      });
+    } finally {
+      release();
+      delay.mockRestore();
+    }
+    expect(await move).toMatchObject({ ok: true });
+    expect(await cancel).toMatchObject({ ok: false, code: 'stale_revision' });
+    expect(await bookings(organizationId)).toMatchObject([{ status: 'confirmed', startsAt: newStartsAt }]);
+    expect(await db.select().from(cancellationsSchema).where(eq(cancellationsSchema.organizationId, organizationId)))
+      .toHaveLength(0);
+  });
+
   it('waits for a canonical move before applying the legacy revision guard', async () => {
     const { payload, staff, options } = await fixture();
     const { organizationId, customerId } = payload;

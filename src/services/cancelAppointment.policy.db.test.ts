@@ -16,7 +16,7 @@ import type { CancellationRules } from '@/types/AvailabilitySettings';
 import { fingerprintCancelRequest, getCanonicalAppointment } from './appointments';
 import * as idempotency from './idempotency';
 import { buildDefaultAvailabilityConfig } from './availabilitySettings';
-import { cancelAppointmentByCode, getCanonicalCancellationQuote } from './cancelAppointment';
+import { cancelAppointmentByCode, getCanonicalCancellationQuote, lookupCancellationOutcome } from './cancelAppointment';
 import { createServiceBookingDbFixture } from './serviceBookingDbFixture';
 
 const { auth, createRefund, createAuditLog, sendCancellationNotification } = vi.hoisted(() => ({
@@ -299,6 +299,56 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
       .toMatchObject({ ok: false, code: 'appointment_started' });
     expect(await db.select().from(cancellationsSchema).where(eq(cancellationsSchema.bookingId, booking!.id)))
       .toHaveLength(0);
+  });
+
+  it('rolls back after receipt failure and serializes matching and competing requests', async () => {
+    const { payload } = await seedTenant();
+    const { organizationId, customerId, itemId } = payload;
+    const bookingCode = randomUUID();
+    const now = new Date(startsAt.getTime() - 48 * HOUR);
+    vi.setSystemTime(now);
+    const [booking] = await db.insert(bookingsSchema).values({
+      organizationId, customerId, catalogItemId: itemId, bookingType: 'service',
+      status: 'confirmed', bookingCode, startsAt, endsAt, updatedAt: now,
+    }).returning();
+    const scope = { organizationId, customerId, bookingCode };
+    const approved = await getCanonicalCancellationQuote(scope);
+    if (!approved.ok) throw new Error(approved.message);
+    const input = {
+      ...scope, cancellationType: 'cancelled' as const, idempotencyKey: randomUUID(),
+      expectedRevision: approved.quote.provider_revision, approvedTerms: approved.quote.quote_id,
+      quoteExpiresAt: approved.quote.expires_at,
+    };
+    const complete = idempotency.completeIdempotencyKey;
+    const failAfterReceipt = vi.spyOn(idempotency, 'completeIdempotencyKey').mockImplementationOnce(async (...args) => {
+      await complete(...args);
+      throw new Error('rollback fixture');
+    });
+    await expect(cancelAppointmentByCode(input)).rejects.toThrow('rollback fixture');
+    failAfterReceipt.mockRestore();
+    const bookingCondition = eq(bookingsSchema.id, booking!.id);
+    const history = () => db.select().from(cancellationsSchema).where(eq(cancellationsSchema.bookingId, booking!.id));
+    expect(await history()).toHaveLength(0);
+    expect(await db.select().from(bookingsSchema).where(bookingCondition)).toEqual([booking]);
+    expect(await lookupCancellationOutcome(input)).toEqual({ status: 'unknown' });
+
+    const competing = { ...input, idempotencyKey: randomUUID() };
+    const [original, replay, loser] = await Promise.all([
+      cancelAppointmentByCode(input), cancelAppointmentByCode(input), cancelAppointmentByCode(competing),
+    ]);
+    const successes = [original, replay, loser].filter(result => result.ok);
+    const committed = successes.find(result => result.ok && !result.replayed);
+    expect(committed).toBeDefined();
+    expect(await history()).toHaveLength(1);
+    const winner = loser.ok ? competing : input;
+    const rejected = loser.ok ? input : competing;
+    expect(await lookupCancellationOutcome(winner)).toMatchObject({
+      status: 'completed', cancellation: { cancelled_at: now.toISOString(),
+        provider_revision: new Date(now.getTime() + 1).toISOString() },
+    });
+    expect(await lookupCancellationOutcome(rejected)).toEqual({ status: 'rejected', code: 'stale_revision' });
+    expect(await cancelAppointmentByCode(rejected)).toMatchObject({ ok: false, code: 'stale_revision' });
+    expect(await history()).toHaveLength(1);
   });
 
   it('caps refund eligibility by recorded obligations and holds inconsistent ledger evidence', async () => {

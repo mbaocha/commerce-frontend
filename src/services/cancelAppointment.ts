@@ -181,6 +181,15 @@ async function evaluateCancellation(tx: WebhookTx, row: OwnedBookingRow, request
   return quote;
 }
 
+const terminalCancellationFailure = z.object({
+  terminal: z.literal(true),
+  ok: z.literal(false),
+  status: z.number().int().min(400).max(499),
+  code: z.enum(['not_found', 'fresh_quote_required', 'stale_revision', 'changed_terms', 'already_cancelled',
+    'not_service', 'not_cancellable_status', 'appointment_started', 'concurrent_modification']),
+  message: z.string().min(1),
+});
+
 const cancellationReceiptSchema = z.object({
   appointment_id: z.number().int().positive(),
   booking_code: z.string().min(1),
@@ -190,7 +199,7 @@ const cancellationReceiptSchema = z.object({
   cancellation_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   cancellation_type: z.enum(['cancelled', 'no_show', 'rescheduled']),
   cancelled_at: z.string().datetime({ precision: 3 }),
-  provider_revision: z.string(),
+  provider_revision: z.string().datetime({ precision: 3 }),
   side_effects: z.object({
     refund_executed: z.literal(false),
     notification_dispatched: z.literal(false),
@@ -212,7 +221,12 @@ export async function lookupCancellationOutcome(input: CancelAppointmentInput) {
     || record.requestFingerprint !== fingerprintCancelRequest({ ...input, cancellationType })) {
     return { status: 'conflict' as const };
   }
-  if (record.status === 'failed') return { status: 'unknown' as const };
+  if (record.status === 'failed') {
+    const failure = terminalCancellationFailure.safeParse(record.response);
+    return failure.success
+      ? { status: 'rejected' as const, code: failure.data.code }
+      : { status: 'unknown' as const };
+  }
   if (record.status === 'processing' && record.response === null) return { status: 'processing' as const };
 
   const parsed = cancellationReceiptSchema.safeParse(record.response);
@@ -222,7 +236,10 @@ export async function lookupCancellationOutcome(input: CancelAppointmentInput) {
     || cancellation.customer_id !== row.customerId
     || cancellation.booking_code !== (row.bookingCode || input.bookingCode)
     || cancellation.cancellation_type !== cancellationType
-    || cancellation.provider_revision !== cancellation.cancelled_at) {
+    || (input.approvedTerms
+      ? Date.parse(cancellation.provider_revision) < Date.parse(cancellation.cancelled_at)
+        || !(Date.parse(cancellation.provider_revision) > Date.parse(input.expectedRevision ?? ''))
+      : cancellation.provider_revision !== cancellation.cancelled_at)) {
     return { status: 'conflict' as const };
   }
 
@@ -250,6 +267,7 @@ export async function cancelAppointmentByCode(
         operation: CANCEL_OPERATION,
         idempotencyKey: input.idempotencyKey,
         requestFingerprint: fingerprint,
+        reclaimFailed: false,
       });
 
       if (claim.kind === 'conflict') {
@@ -271,6 +289,10 @@ export async function cancelAppointmentByCode(
       }
 
       if (claim.kind === 'in_progress') {
+        if (claim.record.status === 'failed') {
+          const failure = terminalCancellationFailure.safeParse(claim.record.response);
+          if (failure.success) return failure.data;
+        }
         return {
           ok: false as const,
           status: 409,
@@ -289,7 +311,7 @@ export async function cancelAppointmentByCode(
           code: 'not_found',
           message: 'Booking not found.',
         };
-        await failIdempotencyKey(tx, recordId, failure);
+        await failIdempotencyKey(tx, recordId, { ...failure, terminal: true });
         return failure;
       }
 
@@ -304,7 +326,7 @@ export async function cancelAppointmentByCode(
           ok: false as const, status: 422, code: 'fresh_quote_required',
           message: 'Cancellation requires a fresh quote and approved terms.',
         };
-        await failIdempotencyKey(tx, recordId, failure);
+        await failIdempotencyKey(tx, recordId, { ...failure, terminal: true });
         return failure;
       }
 
@@ -318,15 +340,19 @@ export async function cancelAppointmentByCode(
           ok: false as const, status: conflict ? 409 : 422, code: rejection,
           message: 'Cancellation details changed or the appointment is no longer eligible.',
         };
-        await failIdempotencyKey(tx, recordId, failure);
+        await failIdempotencyKey(tx, recordId, { ...failure, terminal: true });
         return failure;
       }
 
+      const reference = locked.meta?.payment_reference;
+      const checkoutPending = locked.meta?.checkout_issuance_started === true
+        || (reference && typeof reference === 'object' && 'checkout_session_id' in reference);
       const updated = await tx
         .update(bookingsSchema)
         .set({
           status: 'cancelled',
-          updatedAt: now,
+          updatedAt: new Date(Math.max(now.getTime(), locked.updatedAt.getTime() + 1)),
+          ...(checkoutPending ? { meta: { ...locked.meta, cancellation_checkout_pending: true } } : {}),
         })
         .where(
           and(
@@ -347,7 +373,7 @@ export async function cancelAppointmentByCode(
           code: 'concurrent_modification',
           message: 'Booking changed during cancellation; retry with a fresh quote.',
         };
-        await failIdempotencyKey(tx, recordId, failure);
+        await failIdempotencyKey(tx, recordId, { ...failure, terminal: true });
         return failure;
       }
 
