@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { exportReportsData, getBookingRefundRecords, getBookingRefundTotals, getPaymentStatistics, getReportsData } from '@/app/actions/dashboard';
@@ -229,39 +229,21 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     }
   }, 15000);
 
-  it('keeps reservation audit and customer notification failures outside the refund outcome', async () => {
+  it('preserves reservation refund outcomes without audit or customer notification side effects', async () => {
     const f = await fixture();
     await db.update(bookingsSchema).set({ bookingType: 'reservation' }).where(eq(bookingsSchema.id, f.bookingId));
     await db.update(catalogItemsSchema).set({ type: 'reservation' }).where(eq(catalogItemsSchema.id, f.booking.catalogItemId));
     await db.update(cancellationsSchema).set({ bookingType: 'reservation' }).where(eq(cancellationsSchema.id, f.cancellationId));
     await db.update(paymentsSchema).set({ bookingType: 'reservation' }).where(eq(paymentsSchema.bookingId, f.bookingId));
     await db.update(customersSchema).set({ phone: '+15550100000' }).where(eq(customersSchema.id, f.booking.customerId));
-    const auditFailure = new Error('Audit unavailable');
-    const notificationFailure = new Error('Notification unavailable');
-    mocks.audit.mockRejectedValueOnce(auditFailure);
-    mocks.notify.mockRejectedValueOnce(notificationFailure);
-
     expect((await submit({ cancellationId: f.cancellationId }, 20)).status).toBe(200);
-    expect(mocks.audit).toHaveBeenCalledTimes(1);
-    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'refund_processed', organizationId: f.organizationId, entityType: 'refund', entityId: f.cancellationId,
-      metadata: expect.objectContaining({ refundAmount: 20, refundStatus: 'processed', policyResult: expect.any(Object) }),
-    }));
-    expect(mocks.notify).toHaveBeenCalledTimes(1);
-    expect(mocks.notify).toHaveBeenCalledWith(f.organizationId, expect.objectContaining({
-      booking: expect.objectContaining({ id: f.bookingId, bookingType: 'reservation' }),
-      customerPhone: '+15550100000', refundAmount: 20, refundStatus: 'processed',
-    }));
-    expect(console.error).toHaveBeenCalledWith('[RefundService] Failed to create audit log:', auditFailure);
-    expect(console.error).toHaveBeenCalledWith('[RefundService] Failed to send WhatsApp notification:', notificationFailure);
     const [record] = await db.select().from(cancellationsSchema).where(eq(cancellationsSchema.id, f.cancellationId));
     expect(record).toMatchObject({ refundStatus: 'processed', refundAmount: '20.00' });
 
-    mocks.audit.mockResolvedValueOnce(undefined);
     const failure = await submit({ cancellationId: f.cancellationId }, 10, { method: 'stripe_automatic' });
     expect(failure.status).toBe(422);
-    expect(mocks.audit).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'refund_failed' }));
-    expect(mocks.notify).toHaveBeenCalledTimes(1);
+    expect(mocks.audit).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
   });
 
   it('records 60 and 40 through the two routes exactly once and preserves booking fields', async () => {
@@ -412,6 +394,45 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
       .where(eq(operations.amountMinor, 4000));
     expect((await (await submit(target, 40, later)).json()).data.refund.status).toBe('pending');
     expect(mocks.refund).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a timed-out reservation pending after unmatched evidence on another payment', async () => {
+    const f = await fixture({ totalMinor: 19000, stripeMinor: 10000 });
+    const otherCharge = { ...f.charge, id: `${f.chargeId}_other`, payment_intent: `${f.intent}_other`, amount_captured: 9000 };
+    await db.update(paymentsSchema).set({
+      paymentMethod: 'stripe', stripePaymentIntentId: otherCharge.payment_intent, stripeChargeId: otherCharge.id,
+      raw: { source: 'stripe_webhook', stripe_account: 'acct_fixture', livemode: false },
+    }).where(and(eq(paymentsSchema.bookingId, f.bookingId), eq(paymentsSchema.amountMinor, 9000)));
+    mocks.charge.mockImplementation(async (id: string) => id === otherCharge.id ? otherCharge : f.charge);
+
+    const target = { bookingId: f.bookingId };
+    const options = { method: 'stripe_manual', key: randomUUID() };
+    mocks.refund.mockRejectedValueOnce(new Error('Timeout before Stripe received the request'));
+    const first = await submit(target, 70, options);
+    expect(first.status).toBe(200);
+    const before = await db.select().from(operations).where(eq(operations.bookingId, f.bookingId));
+    expect(before).toEqual([expect.objectContaining({
+      status: 'pending', amountMinor: 7000, stripeChargeId: f.chargeId, providerRef: null,
+    })]);
+    const pending = (await first.json()).data.refund;
+    expect(pending).toMatchObject({ operation_id: before[0]!.id, status: 'pending' });
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+
+    const external = {
+      id: `re_${randomUUID()}`, amount: 9000, status: 'succeeded', currency: 'usd',
+      charge: otherCharge.id, payment_intent: otherCharge.payment_intent,
+    };
+    expect((await sendEvidence('charge.refunded', {
+      ...otherCharge, amount_refunded: external.amount, refunds: { data: [external], has_more: false },
+    })).status).toBe(200);
+    const [payment] = await db.select().from(paymentsSchema).where(eq(paymentsSchema.stripeChargeId, otherCharge.id));
+    expect(payment?.raw.service_refund_observed).toEqual({ [external.id]: external.amount });
+
+    const retry = await submit(target, 70, options);
+    expect(retry.status).toBe(200);
+    expect((await retry.json()).data.refund).toEqual(pending);
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(operations).where(eq(operations.bookingId, f.bookingId))).toEqual(before);
   });
 
   it('atomically retries a rolled-back receipt and holds unmatched evidence', async () => {

@@ -9,12 +9,10 @@
 import { eq, and, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 import { db } from '@/libs/DB';
-import { paymentsSchema, cancellationsSchema, bookingsSchema, organizationsSchema, customersSchema, catalogItemsSchema } from '@/models/Schema';
+import { paymentsSchema, cancellationsSchema, bookingsSchema, organizationsSchema } from '@/models/Schema';
 import { policyEngine } from '@/services/policy/PolicyEngine';
 // Import plugins to ensure they're registered
 import '@/services/policy/plugins';
-import { createAuditLog } from '@/services/audit/AuditService';
-import { sendRefundNotification } from '@/services/notifications/WhatsAppNotificationService';
 import type { RefundMethod, RefundContext } from '@/types/policy';
 import { dispatchServiceRefund, quoteServiceRefund, reserveServiceRefund } from './ServiceRefund';
 export { ServiceRefundError } from './ServiceRefund';
@@ -58,8 +56,6 @@ export interface ProcessRefundResult {
  * - Supports full and partial refunds
  * - Handles multi-payment scenarios
  * - Supports Stripe automatic refunds and manual refunds
- * - Logs audit entries
- * - Sends WhatsApp confirmations
  * - Does not rely on hotel concepts
  */
 export async function processRefund(input: ProcessRefundInput): Promise<ProcessRefundResult> {
@@ -428,102 +424,12 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
         refundId: processorRef || undefined,
         refundStatus,
         error,
-        bookingId,
-        cancellationId: cancellation?.id,
-        booking,
-        policyResult,
       };
     });
 
     if (result.serviceError) throw result.serviceError;
     if (result.serviceOperation) return dispatchServiceRefund(serviceStripe, result.serviceOperation);
-    // Create audit log (non-blocking - outside transaction to avoid blocking)
-    const auditMetadata: Record<string, unknown> = {
-      refundAmount: input.refundAmount,
-      refundCurrency: input.refundCurrency,
-      refundMethod: input.refundMethod,
-      refundStatus: result.refundStatus,
-      processorRef: result.refundId,
-      policyResult: result.policyResult,
-    };
-
-    // Label refunds without cancellation explicitly
-    if (!result.cancellationId) {
-      auditMetadata.refundReason = 'manual_refund_without_cancellation';
-      auditMetadata.refundContext = 'booking_refund';
-      auditMetadata.bookingId = result.bookingId;
-    } else {
-      auditMetadata.cancellationId = result.cancellationId;
-    }
-
-    createAuditLog({
-      organizationId: input.organizationId,
-      action: result.refundStatus === 'processed' ? 'refund_processed' : result.refundStatus === 'failed' ? 'refund_failed' : 'booking_refunded',
-      entityType: result.cancellationId ? 'refund' : 'booking',
-      entityId: result.cancellationId || result.bookingId,
-      userId: input.userId,
-      metadata: auditMetadata,
-      description: result.cancellationId
-        ? `Refund ${result.refundStatus} for cancellation ${result.cancellationId}: ${input.refundAmount.toFixed(2)} ${input.refundCurrency}`
-        : `Manual refund ${result.refundStatus} for booking ${result.bookingId} (no cancellation record): ${input.refundAmount.toFixed(2)} ${input.refundCurrency}`,
-    }).catch(err => {
-      console.error('[RefundService] Failed to create audit log:', err);
-    });
-
-    // Send WhatsApp notification (non-blocking - outside transaction)
-    if (result.refundStatus !== 'failed' && result.booking) {
-      // Fetch customer and service details for notification (outside transaction)
-      const [customerRow] = await db
-        .select({
-          customer: customersSchema,
-          service: catalogItemsSchema,
-        })
-        .from(bookingsSchema)
-        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-        .where(eq(bookingsSchema.id, result.bookingId))
-        .limit(1);
-
-      if (customerRow) {
-        sendRefundNotification(input.organizationId, {
-          booking: {
-            id: result.booking.id,
-            bookingId: result.booking.id,
-            organizationId: result.booking.organizationId,
-            customerId: result.booking.customerId,
-            serviceId: result.booking.catalogItemId,
-            bookingType: result.booking.bookingType,
-            status: result.booking.status as any,
-            scheduledStart: result.booking.startsAt,
-            scheduledEnd: result.booking.endsAt,
-            totalAmount: parseFloat(result.booking.totalAmount || '0'),
-            paidAmount: parseFloat(result.booking.paidAmount || '0'),
-            balanceDue: parseFloat(result.booking.balanceDue || '0'),
-            currency: input.refundCurrency,
-            metadata: result.booking.meta as Record<string, unknown>,
-            bookingCode: result.booking.bookingCode || undefined,
-            createdAt: result.booking.createdAt,
-            updatedAt: result.booking.updatedAt,
-          },
-          customerName: customerRow.customer.name,
-          customerPhone: customerRow.customer.phone,
-          serviceName: customerRow.service.name,
-          refundAmount: input.refundAmount,
-          refundCurrency: input.refundCurrency,
-          refundMethod: input.refundMethod,
-          refundStatus: result.refundStatus,
-        }).catch(err => {
-          console.error('[RefundService] Failed to send WhatsApp notification:', err);
-        });
-      }
-    }
-
-    return {
-      success: result.success,
-      refundId: result.refundId,
-      refundStatus: result.refundStatus,
-      error: result.error,
-    };
+    return result;
   } catch (error: any) {
     console.error('[RefundService] Error in processRefund:', error);
     

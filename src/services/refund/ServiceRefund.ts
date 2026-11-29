@@ -126,6 +126,30 @@ export async function quoteServiceRefund(
   });
 }
 
+async function serviceRefundBalanceRecords(tx: WebhookTx, booking: Booking) {
+  const scope = (table: typeof paymentsSchema | typeof cancellationsSchema) => and(
+    eq(table.organizationId, booking.organizationId), eq(table.bookingType, 'service'), eq(table.bookingId, booking.id),
+  );
+  const payments = await tx.select().from(paymentsSchema).where(scope(paymentsSchema));
+  const cancellations = await tx.select().from(cancellationsSchema).where(scope(cancellationsSchema));
+  return { payments, cancellations };
+}
+
+function hasRecordedBalanceHold(booking: Booking, payments: Payment[], cancellations: Cancellation[]) {
+  return !booking.refundBalanceVerified
+    || payments.some(payment => payment.raw.reconciliation_required === true || payment.raw.service_refund_unattributed === true
+      || payment.raw.service_refund_retrieval
+      || Object.keys(payment.raw.service_refund_pending_events ?? {}).length > 0)
+    || cancellations.some(row => row.processorRef || row.processedAt || Number(row.refundAmount) !== 0
+      || row.refundAmountMinor !== 0 || row.refundStatus === 'processed' || row.refundStatus === 'failed');
+}
+
+function hasUnmatchedRefundObservation(payment: Payment, history: Operation[]) {
+  const resolved = history.filter(operation => operation.paymentId === payment.id && operation.status !== 'pending');
+  return Object.entries(payment.raw.service_refund_observed ?? {})
+    .some(([id, amount]) => !attributedRefund(resolved, id, amount));
+}
+
 async function serviceRefundBalance(
   tx: WebhookTx, stripe: Stripe, booking: Booking, organization: Organization, cancellation: Cancellation | null,
   requested: number, method: RefundMethod, currency?: string,
@@ -136,21 +160,10 @@ async function serviceRefundBalance(
     return rejected('Refund amount must be positive and use supported minor units.');
   }
 
-  const scope = (table: typeof paymentsSchema | typeof cancellationsSchema) => and(
-    eq(table.organizationId, booking.organizationId), eq(table.bookingType, 'service'), eq(table.bookingId, booking.id),
-  );
-  const payments = await tx.select().from(paymentsSchema).where(scope(paymentsSchema));
-  const cancellations = await tx.select().from(cancellationsSchema).where(scope(cancellationsSchema));
+  const { payments, cancellations } = await serviceRefundBalanceRecords(tx, booking);
   const cancellationRecord = cancellation ? cancellations.find(row => row.id === cancellation.id) : undefined;
   if (cancellation && !cancellationRecord) return rejected('Cancellation not found.');
-  if (!booking.refundBalanceVerified
-    || payments.some(payment => payment.raw.reconciliation_required === true || payment.raw.service_refund_unattributed === true
-      || payment.raw.service_refund_retrieval
-      || Object.keys(payment.raw.service_refund_pending_events ?? {}).length > 0)
-    || cancellations.some(row => row.processorRef || row.processedAt || Number(row.refundAmount) !== 0
-      || row.refundAmountMinor !== 0 || row.refundStatus === 'processed' || row.refundStatus === 'failed')) {
-    return rejected(holdReason);
-  }
+  if (hasRecordedBalanceHold(booking, payments, cancellations)) return rejected(holdReason);
 
   const settled = payments.filter(payment => payment.status === 'succeeded');
   const credits = settled.filter(payment => payment.amountMinor > 0);
@@ -197,9 +210,7 @@ async function serviceRefundBalance(
     const accounted = processed.reduce((sum, operation) => sum + operation.amountMinor, 0);
     // A definitive failure resolves its observed identity only. The current
     // charge must still agree with the processed total before releasing funds.
-    const resolved = history.filter(operation => operation.paymentId === payment.id && operation.status !== 'pending');
-    if (Object.entries(payment.raw.service_refund_observed ?? {})
-      .some(([id, amount]) => !attributedRefund(resolved, id, amount))) return rejected(holdReason);
+    if (hasUnmatchedRefundObservation(payment, history)) return rejected(holdReason);
 
     const completeRetrieval = async (snapshot: ChargeRefundSnapshot, cutoff: number) => {
       try {
@@ -356,38 +367,54 @@ export async function applyServiceRefundEvidence(tx: WebhookTx, operation: Opera
 }
 
 export async function dispatchServiceRefund(stripe: Stripe, reserved: Operation): Promise<ProcessRefundResult> {
-  let operation = reserved;
-  // Stripe retains keys for at least 24 hours. Reserve margin for transport.
-  const age = Date.now() - operation.createdAt.getTime();
-  if (operation.status === 'pending' && !operation.providerRef && operation.stripeChargeId
-    && age >= 0 && age < 23 * 60 * 60 * 1000) {
-    let refund: Stripe.Refund | undefined;
-    try {
-      refund = await stripe.refunds.create({
-        charge: operation.stripeChargeId,
-        amount: operation.amountMinor,
-        reason: 'requested_by_customer',
-        metadata: {
-          service_refund_operation: String(operation.id),
-          service_refund_reference: operation.providerKey,
-        },
-      }, {
-        idempotencyKey: providerKey(operation),
-        ...(operation.stripeAccount ? { stripeAccount: operation.stripeAccount } : {}),
-      });
-    } catch {
-      // A transport or request error alone cannot establish the provider outcome.
-    }
-    if (refund && matchesServiceRefund(operation, refund, operation.stripeAccount)) {
-      const evidence = refund;
-      operation = await db.transaction(async (tx) => {
-        await lockBookingRowForUpdate(tx, reserved.bookingId, reserved.organizationId);
-        const [current] = await tx.select().from(operations).where(eq(operations.id, reserved.id));
-        if (!current) throw new Error('Missing durable service refund operation.');
-        return matchesServiceRefund(current, evidence, current.stripeAccount)
-          ? applyServiceRefundEvidence(tx, current, evidence) : current;
-      });
-    }
+  const dispatch = await db.transaction(async (tx) => {
+    await lockBookingRowForUpdate(tx, reserved.bookingId, reserved.organizationId);
+    const scope = and(eq(operations.bookingId, reserved.bookingId), eq(operations.organizationId, reserved.organizationId));
+    const history = await tx.select().from(operations).where(scope);
+    const operation = history.find(row => row.id === reserved.id);
+    if (!operation) throw new Error('Missing durable service refund operation.');
+    const charge = operation.stripeChargeId;
+    if (operation.status !== 'pending' || operation.providerRef || !charge) return { operation };
+
+    const [booking] = await tx.select().from(bookingsSchema).where(and(
+      eq(bookingsSchema.id, reserved.bookingId), eq(bookingsSchema.organizationId, reserved.organizationId),
+      eq(bookingsSchema.bookingType, 'service'),
+    ));
+    if (!booking) throw new Error('Missing booking for durable service refund operation.');
+    const { payments, cancellations } = await serviceRefundBalanceRecords(tx, booking);
+    if (hasRecordedBalanceHold(booking, payments, cancellations)
+      || payments.some(payment => hasUnmatchedRefundObservation(payment, history))) return { operation };
+
+    // Stripe retains keys for at least 24 hours. Reserve margin for transport.
+    const age = Date.now() - operation.createdAt.getTime();
+    if (age < 0 || age >= 23 * 60 * 60 * 1000) return { operation };
+
+    // Start under the booking lock, then release it without awaiting Stripe.
+    // A transport or request error alone cannot establish the provider outcome.
+    const response = Promise.resolve().then(() => stripe.refunds.create({
+      charge,
+      amount: operation.amountMinor,
+      reason: 'requested_by_customer',
+      metadata: {
+        service_refund_operation: String(operation.id),
+        service_refund_reference: operation.providerKey,
+      },
+    }, {
+      idempotencyKey: providerKey(operation),
+      ...(operation.stripeAccount ? { stripeAccount: operation.stripeAccount } : {}),
+    })).catch(() => undefined);
+    return { operation, response };
+  });
+  let { operation } = dispatch;
+  const refund = await dispatch.response;
+  if (refund && matchesServiceRefund(operation, refund, operation.stripeAccount)) {
+    operation = await db.transaction(async (tx) => {
+      await lockBookingRowForUpdate(tx, reserved.bookingId, reserved.organizationId);
+      const [current] = await tx.select().from(operations).where(eq(operations.id, reserved.id));
+      if (!current) throw new Error('Missing durable service refund operation.');
+      return matchesServiceRefund(current, refund, current.stripeAccount)
+        ? applyServiceRefundEvidence(tx, current, refund) : current;
+    });
   }
   return {
     success: operation.status !== 'failed',
