@@ -6,9 +6,11 @@ import {
   staffSchema,
   staffServicesSchema,
 } from '@/models/Schema';
-import { getAvailabilitySettings } from './availabilitySettings';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
+import { toProviderRevision } from './appointments';
+import { getAvailabilitySettings } from './availabilitySettings';
+import { lockBookingRowForUpdate } from './idempotency';
 import { acquireServiceStaffSchedulingLocks } from './schedulingLock';
 import { validateServiceStaffInterval } from './serviceIntervalValidation';
 
@@ -44,6 +46,12 @@ export type RescheduleBookingError =
 export async function rescheduleBooking(
   organizationId: number,
   bookingCode: string,
+  authorized: {
+    bookingId: number;
+    customerId: number;
+    bookingType: string;
+    expectedRevision: string;
+  },
   updates: {
     startsAt?: Date;
     endsAt?: Date;
@@ -51,141 +59,157 @@ export async function rescheduleBooking(
     notes?: string;
   },
 ): Promise<{ success: true; data: RescheduleBookingResult } | { success: false; error: RescheduleBookingError }> {
-  // Get booking
-  const [booking] = await db.select().from(bookingsSchema).where(and(
-    eq(bookingsSchema.organizationId, organizationId),
-    eq(bookingsSchema.bookingCode, bookingCode),
-  )).limit(1);
+  const conflict = {
+    success: false,
+    error: { type: 'conflict', message: 'The booking changed or the requested time is no longer available.' },
+  } as const;
 
-  if (!booking) {
-    return { success: false, error: { type: 'booking_not_found' } };
-  }
+  const result = await db.transaction(async (tx) => {
+    const isService = authorized.bookingType === 'service';
+    if (isService) {
+      await lockBookingRowForUpdate(tx, authorized.bookingId, organizationId);
+    }
 
-  // Check if booking is modifiable
-  const normalizedStatus = booking.status.toLowerCase();
-  if (!MODIFIABLE_STATUSES.includes(normalizedStatus)) {
-    return {
-      success: false,
-      error: {
-        type: 'booking_not_modifiable',
-        message: `Booking cannot be modified. Current status: ${booking.status}`,
-      },
-    };
-  }
+    const [booking] = await tx.select().from(bookingsSchema).where(and(
+      eq(bookingsSchema.organizationId, organizationId),
+      eq(bookingsSchema.id, authorized.bookingId),
+      eq(bookingsSchema.customerId, authorized.customerId),
+      eq(bookingsSchema.bookingCode, bookingCode),
+    )).limit(1);
 
-  // Get availability settings for min reschedule notice
-  const settings = await getAvailabilitySettings(organizationId);
-  const reschedulePolicy = settings?.config?.rescheduling_policy;
-  const minRescheduleNoticeMinutes =
-    reschedulePolicy?.rescheduleBeforeHours
-      ? reschedulePolicy.rescheduleBeforeHours * 60
-      : DEFAULT_MIN_RESCHEDULE_NOTICE_MINUTES;
+    if (!booking || booking.bookingType !== authorized.bookingType) {
+      return { success: false, error: { type: 'booking_not_found' } } as const;
+    }
 
-  // Validate min reschedule notice if starts_at is being changed
-  if (updates.startsAt) {
-    const now = new Date();
-    const timeDiffMinutes = (updates.startsAt.getTime() - now.getTime()) / (1000 * 60);
+    if (isService && toProviderRevision(booking.updatedAt) !== authorized.expectedRevision) {
+      return conflict;
+    }
 
-    if (timeDiffMinutes < minRescheduleNoticeMinutes) {
+    // Check if booking is modifiable
+    const normalizedStatus = booking.status.toLowerCase();
+    if (!MODIFIABLE_STATUSES.includes(normalizedStatus)) {
       return {
         success: false,
         error: {
-          type: 'min_reschedule_notice',
-          message: `Rescheduling requires at least ${minRescheduleNoticeMinutes} minutes notice. New time is too soon.`,
-          requiredMinutes: minRescheduleNoticeMinutes,
+          type: 'booking_not_modifiable',
+          message: `Booking cannot be modified. Current status: ${booking.status}`,
         },
-      };
+      } as const;
     }
-  }
 
-  // Track changes
-  const changes: RescheduleBookingResult['changes'] = [];
-  const previousStartsAt = booking.startsAt;
-  const previousEndsAt = booking.endsAt;
-  const previousStaffId = booking.staffId;
+    // Get availability settings for min reschedule notice
+    const settings = await getAvailabilitySettings(organizationId, tx);
+    const reschedulePolicy = settings?.config?.rescheduling_policy;
+    const minRescheduleNoticeMinutes =
+      reschedulePolicy?.rescheduleBeforeHours
+        ? reschedulePolicy.rescheduleBeforeHours * 60
+        : DEFAULT_MIN_RESCHEDULE_NOTICE_MINUTES;
 
-  const startsAt = updates.startsAt ?? booking.startsAt;
-  const endsAt = updates.endsAt ?? booking.endsAt;
-  const staffId = updates.staffId ?? booking.staffId;
-  const serviceIntervalChanged = booking.bookingType === 'service' && (
-    startsAt.getTime() !== booking.startsAt.getTime()
-    || endsAt.getTime() !== booking.endsAt.getTime()
-    || staffId !== booking.staffId
-  );
-  if (serviceIntervalChanged && !staffId) {
-    return { success: false, error: { type: 'validation_error', message: 'Assigned staff is required.' } };
-  }
+    // Validate min reschedule notice if starts_at is being changed
+    if (updates.startsAt) {
+      const now = new Date();
+      const timeDiffMinutes = (updates.startsAt.getTime() - now.getTime()) / (1000 * 60);
 
-  // Build update object
-  const updateData: Partial<typeof bookingsSchema.$inferInsert> = {
-    updatedAt: new Date(),
-  };
+      if (timeDiffMinutes < minRescheduleNoticeMinutes) {
+        return {
+          success: false,
+          error: {
+            type: 'min_reschedule_notice',
+            message: `Rescheduling requires at least ${minRescheduleNoticeMinutes} minutes notice. New time is too soon.`,
+            requiredMinutes: minRescheduleNoticeMinutes,
+          },
+        } as const;
+      }
+    }
 
-  if (updates.startsAt) {
-    updateData.startsAt = updates.startsAt;
-    changes.push({
-      field: 'starts_at',
-      old_value: previousStartsAt.toISOString(),
-      new_value: updates.startsAt.toISOString(),
-    });
-  }
+    // Track changes
+    const changes: RescheduleBookingResult['changes'] = [];
+    const previousStartsAt = booking.startsAt;
+    const previousEndsAt = booking.endsAt;
+    const previousStaffId = booking.staffId;
 
-  if (updates.endsAt) {
-    updateData.endsAt = updates.endsAt;
-    changes.push({
-      field: 'ends_at',
-      old_value: previousEndsAt.toISOString(),
-      new_value: updates.endsAt.toISOString(),
-    });
-  }
+    const startsAt = updates.startsAt ?? booking.startsAt;
+    const endsAt = updates.endsAt ?? booking.endsAt;
+    const staffId = updates.staffId ?? booking.staffId;
+    const serviceIntervalChanged = isService && (
+      startsAt.getTime() !== booking.startsAt.getTime()
+      || endsAt.getTime() !== booking.endsAt.getTime()
+      || staffId !== booking.staffId
+    );
+    if (serviceIntervalChanged && !staffId) {
+      return { success: false, error: { type: 'validation_error', message: 'Assigned staff is required.' } } as const;
+    }
 
-  if (updates.staffId !== undefined && updates.staffId !== booking.staffId) {
-    updateData.staffId = updates.staffId;
-    changes.push({
-      field: 'staff_id',
-      old_value: previousStaffId,
-      new_value: updates.staffId,
-    });
-  }
+    // Build update object
+    const updateData: Partial<typeof bookingsSchema.$inferInsert> = {
+      updatedAt: isService ? new Date(Math.max(Date.now(), booking.updatedAt.getTime() + 1)) : new Date(),
+    };
 
-  if (updates.notes) {
-    const existingNotes = booking.notes ?? '';
-    const newNotes = existingNotes
-      ? `${existingNotes}\n[Rescheduled] ${updates.notes}`
-      : `[Rescheduled] ${updates.notes}`;
-    updateData.notes = newNotes;
-  }
+    if (updates.startsAt) {
+      updateData.startsAt = updates.startsAt;
+      changes.push({
+        field: 'starts_at',
+        old_value: previousStartsAt.toISOString(),
+        new_value: updates.startsAt.toISOString(),
+      });
+    }
 
-  const timezone = serviceIntervalChanged ? await getOrganizationTimezone(organizationId) : null;
-  const [updatedBooking] = await db.transaction(async (tx) => {
-    if (serviceIntervalChanged && staffId && timezone) {
+    if (updates.endsAt) {
+      updateData.endsAt = updates.endsAt;
+      changes.push({
+        field: 'ends_at',
+        old_value: previousEndsAt.toISOString(),
+        new_value: updates.endsAt.toISOString(),
+      });
+    }
+
+    if (updates.staffId !== undefined && updates.staffId !== booking.staffId) {
+      updateData.staffId = updates.staffId;
+      changes.push({
+        field: 'staff_id',
+        old_value: previousStaffId,
+        new_value: updates.staffId,
+      });
+    }
+
+    if (updates.notes) {
+      const existingNotes = booking.notes ?? '';
+      const newNotes = existingNotes
+        ? `${existingNotes}\n[Rescheduled] ${updates.notes}`
+        : `[Rescheduled] ${updates.notes}`;
+      updateData.notes = newNotes;
+    }
+
+    if (serviceIntervalChanged && staffId) {
+      const timezone = await getOrganizationTimezone(organizationId, tx);
       await acquireServiceStaffSchedulingLocks(tx, organizationId, [staffId, ...(booking.staffId ? [booking.staffId] : [])]);
-      if (endsAt.getTime() - startsAt.getTime() !== booking.endsAt.getTime() - booking.startsAt.getTime()) return [];
+      if (endsAt.getTime() - startsAt.getTime() !== booking.endsAt.getTime() - booking.startsAt.getTime()) return conflict;
       const [assignment] = await tx.select({ staffId: staffServicesSchema.staffId }).from(staffServicesSchema)
         .where(and(
           eq(staffServicesSchema.staffId, staffId),
           eq(staffServicesSchema.serviceId, booking.catalogItemId),
         )).limit(1);
-      if (!assignment) return [];
+      if (!assignment) return conflict;
       const validation = await validateServiceStaffInterval(tx, {
         organizationId, staffId, startsAt, endsAt, timezone,
         excludeBookingId: booking.id, enforceReschedulePolicy: true,
       });
-      if (!validation.ok) return [];
+      if (!validation.ok) return conflict;
     }
-    return tx.update(bookingsSchema).set(updateData).where(and(
+
+    const [updatedBooking] = await tx.update(bookingsSchema).set(updateData).where(and(
       eq(bookingsSchema.id, booking.id),
       eq(bookingsSchema.organizationId, organizationId),
-      eq(bookingsSchema.updatedAt, booking.updatedAt),
+      eq(bookingsSchema.customerId, authorized.customerId),
+      isService ? undefined : eq(bookingsSchema.updatedAt, booking.updatedAt),
     )).returning();
+
+    if (!updatedBooking) return conflict;
+    return { success: true, updatedBooking, changes, previousStartsAt, previousEndsAt, previousStaffId } as const;
   });
 
-  if (!updatedBooking) {
-    return {
-      success: false,
-      error: { type: 'conflict', message: 'The booking changed or the requested time is no longer available.' },
-    };
-  }
+  if (!result.success) return result;
+  const { updatedBooking, changes, previousStartsAt, previousEndsAt, previousStaffId } = result;
 
   // Get staff names
   let staffName: string | null = null;

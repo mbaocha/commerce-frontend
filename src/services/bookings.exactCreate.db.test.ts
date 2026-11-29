@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PATCH } from '@/app/api/internal/bookings/[bookingCode]/route';
 import { POST } from '@/app/api/internal/bookings/route';
 import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
 import { connection, db } from '@/libs/DB';
@@ -13,10 +14,12 @@ import {
   organizationsSchema,
   staffSchema,
 } from '@/models/Schema';
+import { toProviderRevision } from '@/services/appointments';
 import { createBooking, lookupExactServiceCreate, resolveExactServiceCreate } from '@/services/bookings';
 import { reconcileServiceCheckoutHolds } from '@/services/serviceCheckoutExpiry';
 import { getOrganizationDetails } from '@/services/organizationDetails';
 import { bindReservationDates } from '@/services/reservationAvailability';
+import { rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
 import { rescheduleBooking } from '@/services/rescheduleBooking';
 import { findAvailableServiceSlots } from '@/services/serviceAvailability';
 import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixture';
@@ -33,7 +36,10 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
-  afterEach(() => vi.mocked(console.warn).mockRestore());
+  afterEach(() => {
+    vi.mocked(console.warn).mockRestore();
+    resetInternalAuthForTests();
+  });
 
   beforeAll(async () => {
     const { rows } = await db.execute(sql`
@@ -144,6 +150,23 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     }, {})).rejects.toMatchObject({ code: 'BOOKING_CONFLICT' });
   });
 
+  function legacyPatch(
+    organizationId: number,
+    customerId: number,
+    bookingCode: string,
+    updates: { starts_at?: string; ends_at?: string; staff_id?: number; notes?: string },
+  ) {
+    setInternalAuthSecretForTests('isolated-legacy-patch');
+    return PATCH(new Request(
+      `http://localhost/api/internal/bookings/${bookingCode}?organization_id=${organizationId}&customer_id=${customerId}`,
+      {
+        method: 'PATCH',
+        headers: { 'x-internal-service-key': 'isolated-legacy-patch' },
+        body: JSON.stringify({ updates }),
+      },
+    ), { params: Promise.resolve({ bookingCode }) });
+  }
+
   it('checks a legacy reschedule against local schedules and keeps its absolute input', async () => {
     const { payload, staff, options } = await fixture();
     await db.update(organizationsSchema).set({ timezone: 'Asia/Tokyo' })
@@ -156,20 +179,112 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     const [unassigned] = await db.insert(staffSchema).values({
       organizationId: payload.organizationId, name: 'Unassigned', role: 'stylist', isAvailable: true,
     }).returning();
-    expect(await rescheduleBooking(payload.organizationId, original.booking.booking_code, {
-      staffId: unassigned!.id,
-    })).toMatchObject({ success: false, error: { type: 'conflict' } });
-    expect(await rescheduleBooking(payload.organizationId, original.booking.booking_code, {
-      endsAt: new Date(end.getTime() + 60000),
-    })).toMatchObject({ success: false, error: { type: 'conflict' } });
-    expect((await bookings(payload.organizationId))[0]).toMatchObject({ startsAt: start, endsAt: end, staffId: staff[0]!.id });
+    const { organizationId, customerId } = payload;
+    const bookingCode = original.booking.booking_code;
+    const [before] = await bookings(organizationId);
     const movedEnd = new Date(end.getTime() + 30 * 60000);
-    const moved = await rescheduleBooking(payload.organizationId, original.booking.booking_code, {
-      startsAt: end, endsAt: movedEnd,
+    const move = { starts_at: end.toISOString(), ends_at: movedEnd.toISOString() };
+
+    const rejected = await legacyPatch(organizationId, customerId + 1, bookingCode, move);
+    expect(rejected.status).toBe(404);
+    expect(await rejected.json()).toEqual({ success: false, data: null, message: 'Booking not found.' });
+    expect(await rescheduleBooking(organizationId, bookingCode, {
+      bookingId: before!.id,
+      customerId: customerId + 1,
+      bookingType: 'service',
+      expectedRevision: toProviderRevision(before!.updatedAt),
+    }, { startsAt: end, endsAt: movedEnd })).toEqual({
+      success: false, error: { type: 'booking_not_found' },
     });
-    expect(moved).toMatchObject({ success: true });
-    const [saved] = await bookings(payload.organizationId);
-    expect(saved).toMatchObject({ startsAt: end, endsAt: movedEnd });
+    expect((await legacyPatch(organizationId, customerId, bookingCode, { staff_id: unassigned!.id })).status).toBe(409);
+    expect((await legacyPatch(organizationId, customerId, bookingCode, {
+      ends_at: new Date(end.getTime() + 60000).toISOString(),
+    })).status).toBe(409);
+    expect(await bookings(organizationId)).toEqual([before]);
+
+    const moved = await legacyPatch(organizationId, customerId, bookingCode, move);
+    expect(moved.status).toBe(200);
+    expect(await moved.json()).toMatchObject({
+      success: true,
+      data: { booking: { starts_at: move.starts_at, ends_at: move.ends_at } },
+    });
+    const [saved] = await bookings(organizationId);
+    expect(saved).toMatchObject({ startsAt: end, endsAt: movedEnd, staffId: staff[0]!.id });
+    expect(saved!.endsAt.getTime() - saved!.startsAt.getTime()).toBe(end.getTime() - start.getTime());
+    expect(saved!.updatedAt.getTime()).toBeGreaterThan(before!.updatedAt.getTime());
+  });
+
+  it('waits for a canonical move before applying the legacy revision guard', async () => {
+    const { payload, staff, options } = await fixture();
+    const { organizationId, customerId } = payload;
+    await db.update(organizationsSchema).set({ timezone: 'UTC' })
+      .where(eq(organizationsSchema.id, organizationId));
+    const { booking } = await createBooking({ ...payload, staffId: staff[0]!.id }, options);
+    const bookingCode = booking.booking_code;
+    const [before] = await bookings(organizationId);
+    const canonicalStart = new Date(before!.startsAt.getTime() + 3600000);
+    const canonicalEnd = new Date(before!.endsAt.getTime() + 3600000);
+    let markWritten!: (pid: number) => void;
+    let resume!: () => void;
+    const written = new Promise<number>(resolve => { markWritten = resolve; });
+    const release = new Promise<void>(resolve => { resume = resolve; });
+    const complete = idempotency.completeIdempotencyKey;
+    const delayed = vi.spyOn(idempotency, 'completeIdempotencyKey').mockImplementationOnce(async (...args) => {
+      const { rows } = await args[0].execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      markWritten(rows[0]!.pid);
+      await release;
+      await complete(...args);
+    });
+
+    const canonical = rescheduleAppointmentByCode({
+      organizationId, customerId, bookingCode, newStartsAt: canonicalStart,
+      expectedRevision: toProviderRevision(before!.updatedAt),
+      idempotencyKey: randomUUID(),
+    });
+    let legacy: Promise<Response> | undefined;
+    try {
+      const canonicalPid = await Promise.race([
+        written,
+        canonical.then(result => { throw new Error(`Canonical move did not reach its commit gate: ${JSON.stringify(result)}`); }),
+      ]);
+      legacy = legacyPatch(organizationId, customerId, bookingCode, {
+        starts_at: new Date(canonicalStart.getTime() + 3600000).toISOString(),
+        ends_at: new Date(canonicalEnd.getTime() + 3600000).toISOString(),
+        staff_id: staff[1]!.id,
+        notes: 'Stale legacy change',
+      });
+      await vi.waitFor(async () => {
+        const { rows } = await db.execute(sql`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE ${canonicalPid}::integer = ANY(pg_blocking_pids(pid))
+              AND query ILIKE 'SELECT id FROM bookings%FOR UPDATE'
+          ) AS waiting
+        `);
+        expect(rows[0]?.waiting).toBe(true);
+      }, { timeout: 1500 });
+    } finally {
+      resume();
+      await Promise.allSettled([canonical, legacy]);
+      delayed.mockRestore();
+    }
+
+    const winner = await canonical;
+    expect(winner.ok).toBe(true);
+    if (!winner.ok) throw new Error(winner.message);
+    const response = await legacy!;
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      success: false,
+      data: null,
+      message: 'The booking changed or the requested time is no longer available.',
+    });
+    expect(await bookings(organizationId)).toEqual([{
+      ...before,
+      startsAt: canonicalStart,
+      endsAt: canonicalEnd,
+      updatedAt: new Date(winner.data.provider_revision),
+    }]);
   });
 
   it('uses numeric-string horizons for both offer search and bounded direct booking', async () => {

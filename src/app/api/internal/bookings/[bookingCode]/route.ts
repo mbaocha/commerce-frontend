@@ -105,13 +105,7 @@ export async function GET(request: Request, context: RouteContext) {
   }
 }
 
-/**
- * NOT SAFE FOR CORE PRODUCTION USE (Phase C containment):
- * lacks transaction/locking, revision checks, idempotency, and concurrency-safe
- * slot allocation. Customer + org ownership and internal auth are enforced so the
- * route is not anonymously writable; DialogCart Core must not call this.
- * Use POST /api/internal/bookings/{bookingCode}/reschedule instead.
- */
+/** Legacy PATCH. Core uses POST /api/internal/bookings/{bookingCode}/reschedule. */
 export async function PATCH(request: Request, context: RouteContext) {
   try {
     const authError = assertInternalServiceAuth(request);
@@ -146,7 +140,6 @@ export async function PATCH(request: Request, context: RouteContext) {
       return fail('customer_id must be a positive integer.', 422);
     }
 
-    // Ownership gate before reschedule (still not concurrency-safe).
     const owned = await getCanonicalAppointment({
       organizationId,
       customerId,
@@ -164,7 +157,12 @@ export async function PATCH(request: Request, context: RouteContext) {
       return fail(message, 422, parsed.error.flatten());
     }
 
-    const result = await rescheduleBooking(organizationId, bookingCode, parsed.data.updates);
+    const result = await rescheduleBooking(organizationId, bookingCode, {
+      bookingId: owned.appointment_id,
+      customerId: owned.customer_id,
+      bookingType: owned.booking_type,
+      expectedRevision: owned.provider_revision,
+    }, parsed.data.updates);
 
     if (!result.success) {
       const error = result.error;

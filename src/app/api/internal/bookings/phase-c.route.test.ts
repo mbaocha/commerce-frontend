@@ -12,6 +12,7 @@ import {
   cancelAppointmentByCode,
   getCanonicalCancellationQuote,
 } from '@/services/cancelAppointment';
+import { rescheduleBooking } from '@/services/rescheduleBooking';
 
 vi.mock('@/services/appointments', () => ({
   getCanonicalAppointment: vi.fn(),
@@ -223,5 +224,27 @@ describe('Core booking routes Phase C', () => {
       ctx('ABC'),
     );
     expect(res.status).toBe(422);
+  });
+
+  it('passes the owned service row and server-read revision to legacy PATCH', async () => {
+    vi.mocked(getCanonicalAppointment).mockResolvedValue(appointment);
+    const message = 'The booking changed or the requested time is no longer available.';
+    vi.mocked(rescheduleBooking).mockResolvedValue({ success: false, error: { type: 'conflict', message } });
+
+    const res = await PATCH(
+      new Request('http://localhost/api/internal/bookings/12345?organization_id=1&customer_id=7', {
+        method: 'PATCH',
+        headers: { [INTERNAL_SERVICE_KEY_HEADER]: 'phase-c-secret' },
+        body: JSON.stringify({ expected_revision: 'caller-supplied', updates: { notes: 'Move requested' } }),
+      }),
+      ctx('12345'),
+    );
+
+    expect(getCanonicalAppointment).toHaveBeenCalledWith({ organizationId: 1, customerId: 7, bookingCode: '12345' });
+    expect(rescheduleBooking).toHaveBeenCalledWith(1, '12345', {
+      bookingId: 42, customerId: 7, bookingType: 'service', expectedRevision: appointment.provider_revision,
+    }, { notes: 'Move requested' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ success: false, data: null, message });
   });
 });
