@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { BookingError } from '@/libs/errors/bookingErrors';
 import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
 import { POST } from '@/app/api/internal/bookings/route';
 import { createBooking } from '@/services/bookings';
@@ -123,7 +124,10 @@ describe('POST /api/internal/bookings — exact booking authorization', () => {
     vi.clearAllMocks();
     setInternalAuthSecretForTests('gate-a-secret');
   });
-  afterEach(resetInternalAuthForTests);
+  afterEach(() => {
+    resetInternalAuthForTests();
+    vi.restoreAllMocks();
+  });
 
   it('rejects an untrusted request before calling booking or replay', async () => {
     expect((await POST(exactRequest('wrong-secret', 'operation'))).status).toBe(401);
@@ -131,19 +135,59 @@ describe('POST /api/internal/bookings — exact booking authorization', () => {
   });
 
   it.each([undefined, ' ', 'x'.repeat(256)])('rejects a missing or invalid key', async (key) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const result = await POST(exactRequest('gate-a-secret', key));
     expect(result.status).toBe(422);
     expect(await result.json()).toMatchObject({ error: { code: 'INVALID_IDEMPOTENCY_KEY' } });
     expect(createBooking).not.toHaveBeenCalled();
   });
 
-  it('passes the authorized key to the existing service', async () => {
+  it('passes the authorized key to the existing service without logging', async () => {
+    const info = vi.spyOn(console, 'info');
+    const warn = vi.spyOn(console, 'warn');
+    const error = vi.spyOn(console, 'error');
     vi.mocked(createBooking).mockResolvedValueOnce({ booking: { id: 11 } } as Awaited<ReturnType<typeof createBooking>>);
     const result = await POST(exactRequest('gate-a-secret', 'operation'));
     expect(result.status).toBe(201);
+    expect(info).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
     expect(createBooking).toHaveBeenCalledWith(
       expect.objectContaining({ expectedEndTime: new Date('2026-08-31T15:30:00Z') }),
       { idempotencyKey: 'operation', holdMinutes: undefined },
     );
+  });
+
+  it.each(['BOOKING_CONFLICT', 'IDEMPOTENCY_CONFLICT', 'IDEMPOTENCY_IN_PROGRESS'] as const)(
+    'warns with allowlisted fields for %s',
+    async (errorCode) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.mocked(createBooking).mockRejectedValueOnce(new BookingError(errorCode, { name: 'Private' }));
+
+      const result = await POST(exactRequest('gate-a-secret', 'operation'));
+
+      expect(result.status).toBe(409);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith('booking.create.failed', {
+        operation: 'booking.create', errorCode, httpStatus: 409, idempotencyKeyHash: '9bf5a24e4aa7',
+      });
+    },
+  );
+
+  it.each([
+    [new BookingError('BOOKING_CREATION_FAILED'), 'BOOKING_CREATION_FAILED'],
+    [new Error('private database details'), 'INTERNAL_ERROR'],
+  ] as const)('logs a safe error for a 500 response (%s)', async (failure, errorCode) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(createBooking).mockRejectedValueOnce(failure);
+
+    const result = await POST(exactRequest('gate-a-secret', 'operation'));
+
+    expect(result.status).toBe(500);
+    expect(await result.json()).toMatchObject({ error: { code: errorCode } });
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith('booking.create.failed', {
+      operation: 'booking.create', errorCode, httpStatus: 500, idempotencyKeyHash: '9bf5a24e4aa7',
+    });
   });
 });

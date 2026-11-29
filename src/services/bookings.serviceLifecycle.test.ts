@@ -1,10 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/libs/DB';
 import { availabilitySettingsSchema, bookingsSchema, catalogItemsSchema, customersSchema, staffLeaveSchema, staffSchema } from '@/models/Schema';
-import { createBooking } from '@/services/bookings';
-import { claimIdempotencyKey, completeIdempotencyKey } from '@/services/idempotency';
+import { createBooking, resolveExactServiceCreate } from '@/services/bookings';
+import { claimIdempotencyKey, completeIdempotencyKey, failIdempotencyKey } from '@/services/idempotency';
+import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
+
+import type { BookingSubjectSnapshot } from '@/types/bookedFor';
+
+vi.mock('@/utils/whatsapp-formatting', () => ({ getOrganizationTimezone: vi.fn(async () => 'UTC') }));
+
+vi.mock('@/services/serviceIntervalValidation', { spy: true });
 
 vi.mock('@/libs/DB', () => ({
   db: {
@@ -24,6 +31,7 @@ vi.mock('@/services/availabilitySettings', () => ({
 vi.mock('@/services/idempotency', () => ({
   claimIdempotencyKey: vi.fn(),
   completeIdempotencyKey: vi.fn(),
+  failIdempotencyKey: vi.fn(),
 }));
 
 const staffMember = {
@@ -93,6 +101,7 @@ function mockTransactions(returningRow?: Record<string, unknown>) {
 describe('createBooking — service lifecycle at create', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(validateServiceStaffInterval).mockResolvedValue({ ok: true });
     vi.mocked(getAvailabilitySettings).mockResolvedValue(null);
   });
 
@@ -197,6 +206,10 @@ describe('createBooking — service lifecycle at create', () => {
 });
 
 describe('exact service placement under the scheduling transaction', () => {
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof import('@/services/serviceIntervalValidation')>('@/services/serviceIntervalValidation');
+    vi.mocked(validateServiceStaffInterval).mockImplementation(actual.validateServiceStaffInterval);
+  });
   const start = new Date('2099-08-31T09:00:00Z');
   const end = new Date('2099-08-31T09:45:00Z');
   const payload = {
@@ -229,6 +242,7 @@ describe('exact service placement under the scheduling transaction', () => {
       let candidate = 0;
       let staffRead = 0;
       const trx = {
+        transaction: async (work: (tx: unknown) => Promise<unknown>): Promise<unknown> => work(trx),
         execute,
         select: () => ({
           from: (table: unknown) => ({
@@ -274,6 +288,25 @@ describe('exact service placement under the scheduling transaction', () => {
     return { values, execute, record };
   }
 
+  it.each([
+    ['bookings_staff_time_excl', 'BOOKING_CONFLICT'],
+    ['unrelated_exclusion', 'INTERNAL_ERROR'],
+  ])('handles a wrapped exclusion violation for %s', async (constraint, receiptCode) => {
+    const { values, record } = setup();
+    const cause = Object.assign(new Error('exclusion violation'), { code: '23P01', constraint });
+    const error = Object.assign(new Error('query failed'), { cause });
+    values.mockReturnValueOnce({ returning: async () => { throw error; } });
+
+    await expect(createBooking({ ...payload, staffId: 7 }, { idempotencyKey: 'operation' }))
+      .rejects.toEqual(receiptCode === 'BOOKING_CONFLICT'
+        ? expect.objectContaining({ code: 'BOOKING_CONFLICT' })
+        : error);
+    expect(failIdempotencyKey).toHaveBeenCalledWith(expect.anything(), record.id, {
+      terminal: true, code: receiptCode,
+    });
+    expect(completeIdempotencyKey).not.toHaveBeenCalled();
+  });
+
   it('assigns another eligible staff member at the exact interval after an overlap', async () => {
     const { values, execute } = setup({ overlap: true });
     await createBooking({ ...payload, staffId: null }, { idempotencyKey: 'operation' });
@@ -304,6 +337,23 @@ describe('exact service placement under the scheduling transaction', () => {
     expect(db.transaction).toHaveBeenCalledTimes(1);
   });
 
+  it('seals a rolled-back exact create before returning the failure', async () => {
+    const { values, record } = setup({ eligible: [] });
+    const args = { ...payload, staffId: null };
+    const options = { idempotencyKey: 'operation' };
+    vi.mocked(completeIdempotencyKey).mockRejectedValueOnce(new Error('savepoint work failed'));
+    await expect(createBooking(args, options)).rejects.toBeDefined();
+    expect(failIdempotencyKey).toHaveBeenCalledWith(expect.anything(), record.id,
+      expect.objectContaining({ terminal: true }));
+    const response = vi.mocked(failIdempotencyKey).mock.lastCall![2];
+    vi.mocked(claimIdempotencyKey).mockResolvedValue({
+      kind: 'terminal_failure', record: { ...record, status: 'failed', response },
+    });
+    const inserts = values.mock.calls.length;
+    await expect(createBooking(args, options)).rejects.toMatchObject({ code: response.code });
+    expect(values).toHaveBeenCalledTimes(inserts);
+  });
+
   it('returns the committed booking on replay after losing the first response', async () => {
     const { values, record } = setup({ commitError: true });
     const options = { idempotencyKey: 'operation' };
@@ -319,6 +369,16 @@ describe('exact service placement under the scheduling transaction', () => {
     } as never));
     await expect(createBooking({ ...payload, staffId: null }, options)).resolves.toEqual(response);
     expect(values).toHaveBeenCalledTimes(1);
+  });
+
+  const subjects: BookingSubjectSnapshot[] = [
+    { service_recipient: 'Synthetic Recipient' },
+    { registration_number: 'AB12 CDE', engine_type: 'Electric' },
+  ];
+  it.each(subjects)('persists the validated flat subject %j in exact service creation', async (subject) => {
+    const { values } = setup();
+    await createBooking({ ...payload, staffId: null, bookedFor: subject }, { idempotencyKey: 'operation' });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ bookingSubject: subject }));
   });
 
   it('fingerprints canonical instants and recipient fields but distinguishes required staff', async () => {
@@ -352,5 +412,54 @@ describe('exact service placement under the scheduling transaction', () => {
     await expect(createBooking({ ...payload, staffId: null }, { idempotencyKey: 'operation' }))
       .rejects.toMatchObject({ code });
     expect(values).not.toHaveBeenCalled();
+  });
+});
+
+describe('exact-create outcome resolution', () => {
+  const payload = {
+    type: 'service' as const, organizationId: 1, customerId: 10, itemId: 18,
+    startTime: new Date('2099-01-01T09:00:00Z'),
+    expectedEndTime: new Date('2099-01-01T09:30:00Z'),
+    staffId: null, windowEndTime: null, bookedFor: null,
+    addons: [],
+  };
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['conflict', 'IDEMPOTENCY_CONFLICT'],
+    ['in_progress', 'IDEMPOTENCY_IN_PROGRESS'],
+  ] as const)('logs the reason a %s claim leaves resolution unknown', async (kind, errorCode) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(db.transaction).mockImplementationOnce(async run => run({
+      execute: vi.fn().mockResolvedValue(undefined),
+    } as never));
+    vi.mocked(claimIdempotencyKey).mockResolvedValueOnce({ kind, record: {
+      id: 1, organizationId: 1, operation: 'booking.create_exact', idempotencyKey: 'original',
+      requestFingerprint: 'fixture', status: 'processing', response: null,
+    } });
+
+    await expect(resolveExactServiceCreate(payload, 'original')).resolves.toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('booking.exact_create.resolve_unknown', {
+      operation: 'booking.create_exact.resolve', outcome: 'unknown',
+      errorCode, idempotencyKeyHash: '0682c5f2076f',
+    });
+  });
+
+  it('leaves a timed-out claim pending and propagates other database failures', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const lockTimeout = Object.assign(new Error('lock wait exceeded'), { code: '55P03' });
+    const wrapped = Object.assign(new Error('query failed'), { cause: lockTimeout });
+    vi.mocked(db.transaction).mockRejectedValueOnce(wrapped);
+    await expect(resolveExactServiceCreate(payload, 'original')).resolves.toBeNull();
+    const disconnected = new Error('connection failed');
+    vi.mocked(db.transaction).mockRejectedValueOnce(disconnected);
+    await expect(resolveExactServiceCreate(payload, 'original')).rejects.toBe(disconnected);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('booking.exact_create.resolve_unknown', {
+      operation: 'booking.create_exact.resolve', outcome: 'unknown',
+      errorCode: '55P03', idempotencyKeyHash: '0682c5f2076f',
+    });
   });
 });

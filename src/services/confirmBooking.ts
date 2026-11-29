@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { bookingsSchema } from '@/models/Schema';
@@ -70,6 +70,7 @@ export async function confirmBooking(
     .where(
       and(
         eq(bookingsSchema.organizationId, organizationId),
+        booking.booking_type === 'service' ? eq(bookingsSchema.status, previousStatus) : undefined,
         sql`(bookings.booking_code = ${bookingCode} OR bookings.meta ->> 'booking_code' = ${bookingCode})`,
       ),
     )

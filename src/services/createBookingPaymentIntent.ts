@@ -74,6 +74,7 @@ type PaymentReference = {
   payment_intent_id?: unknown;
   payment_url?: unknown;
   stored_at?: unknown;
+  checkout_session_id?: unknown;
 };
 
 export function paymentIntentScopeKey(organizationId: number, bookingId: number): string {
@@ -113,7 +114,7 @@ export function fingerprintPaymentIntentRequest(input: {
 
 export function isValidStoredPaymentReference(
   reference: unknown,
-): reference is { payment_intent_id: string; payment_url: string } {
+): reference is { payment_url: string } {
   if (!reference || typeof reference !== 'object' || Array.isArray(reference)) {
     return false;
   }
@@ -121,8 +122,8 @@ export function isValidStoredPaymentReference(
   const paymentIntentId = record.payment_intent_id;
   const paymentUrl = record.payment_url;
   return (
-    typeof paymentIntentId === 'string'
-    && paymentIntentId.trim().length > 0
+    ((typeof paymentIntentId === 'string' && paymentIntentId.trim().length > 0)
+      || (typeof record.checkout_session_id === 'string' && record.checkout_session_id.startsWith('cs_')))
     && typeof paymentUrl === 'string'
     && paymentUrl.trim().length > 0
     && paymentUrl.startsWith('https://')
@@ -141,7 +142,7 @@ export function isMalformedStoredPaymentReference(reference: unknown): boolean {
     && record.payment_intent_id.trim().length > 0;
   const hasUrl = typeof record.payment_url === 'string'
     && record.payment_url.trim().length > 0;
-  if (!hasIntent && !hasUrl) {
+  if (!hasIntent && !hasUrl && record.checkout_session_id === undefined) {
     return false;
   }
   return !isValidStoredPaymentReference(reference);
@@ -325,14 +326,15 @@ async function persistPaymentReference(
   tx: Tx,
   bookingId: number,
   meta: Record<string, unknown>,
-  paymentIntentId: string,
-  paymentUrl: string,
+  resource: StripePaymentResource,
 ) {
   const updatedMeta = {
     ...meta,
     payment_reference: {
-      payment_intent_id: paymentIntentId,
-      payment_url: paymentUrl,
+      ...('sessionId' in resource
+        ? { checkout_session_id: resource.sessionId, stripe_account: resource.account }
+        : { payment_intent_id: resource.paymentIntentId }),
+      payment_url: resource.paymentUrl,
       stored_at: new Date().toISOString(),
     },
   };
@@ -346,17 +348,48 @@ async function persistPaymentReference(
     .where(eq(bookingsSchema.id, bookingId));
 }
 
+type StripePaymentResource = { paymentUrl: string } & (
+  { paymentIntentId: string } | { sessionId: string; account: string | null }
+);
+
 async function createStripePaymentResources(params: {
   booking: BookingRecord;
   organizationId: number;
   charge: ChargeContext;
   stripeConnectAccountId: string | null;
-}) {
+}): Promise<StripePaymentResource> {
   const { booking, organizationId, charge, stripeConnectAccountId } = params;
   const metadata = {
     booking_id: String(booking.id),
     booking_type: booking.type,
   };
+  if (booking.type === 'service' && booking.meta.service_checkout === true) {
+    const appUrl = process.env.NEXT_PUBLIC_APP_URL;
+    if (!appUrl) throw new Error('NEXT_PUBLIC_APP_URL is not configured.');
+    const expiresAt = Math.floor((booking.holdExpiresAt?.getTime() ?? 0) / 1000);
+    const remaining = expiresAt - Math.ceil(Date.now() / 1000);
+    const session = await stripe.checkout.sessions.create({
+      mode: 'payment',
+      success_url: appUrl,
+      ...(remaining >= 30 * 60 && remaining <= 24 * 60 * 60 ? { expires_at: expiresAt } : {}),
+      line_items: [{
+        price_data: {
+          currency: charge.currency,
+          product_data: { name: booking.itemName },
+          unit_amount: charge.amountInMinor,
+        },
+        quantity: 1,
+      }],
+      metadata,
+      payment_intent_data: { metadata },
+    }, {
+      ...(stripeConnectAccountId ? { stripeAccount: stripeConnectAccountId } : {}),
+      idempotencyKey: `service-checkout-${organizationId}-${booking.id}`,
+    });
+    if (!session.id || !session.url) throw new Error('Stripe Checkout returned no hosted URL.');
+    return { sessionId: session.id, account: stripeConnectAccountId, paymentUrl: session.url };
+  }
+
   const stripeOptions: Stripe.RequestOptions = {
     ...(stripeConnectAccountId ? { stripeAccount: stripeConnectAccountId } : {}),
     idempotencyKey: stripePaymentIntentIdempotencyKey(organizationId, booking.id),
@@ -464,6 +497,16 @@ export async function createBookingPaymentIntent(
         };
       }
 
+      if (provisionalBooking.type === 'service') {
+        const eligibility = validateBookingEligibility(provisionalBooking);
+        if (eligibility) return eligibility;
+        if (provisionalBooking.meta.checkout_issuance_started === true
+          && !isValidStoredPaymentReference(readStoredPaymentReference(provisionalBooking.meta))) {
+          return { ok: false as const, status: 409, code: 'checkout_pending',
+            message: 'The existing checkout outcome is still pending.' };
+        }
+      }
+
       const chargeResult = resolveChargeContext(
         provisionalBooking,
         input,
@@ -533,6 +576,12 @@ export async function createBookingPaymentIntent(
         return { ...success, replayed: true };
       }
 
+      if (booking.type === 'service' && booking.meta.service_checkout === true) {
+        await tx.update(bookingsSchema).set({
+          meta: { ...booking.meta, checkout_issuance_started: true },
+        }).where(eq(bookingsSchema.id, booking.id));
+      }
+
       return {
         recordId: claim.record.id,
         booking,
@@ -555,7 +604,7 @@ export async function createBookingPaymentIntent(
 
   const { recordId, booking, charge } = prepared;
 
-  let stripeResult: { paymentIntentId: string; paymentUrl: string };
+  let stripeResult: StripePaymentResource;
   try {
     stripeResult = await createStripePaymentResources({
       booking,
@@ -596,6 +645,11 @@ export async function createBookingPaymentIntent(
         return failure;
       }
 
+      // Save the session identity even if issuance crossed the deadline. It is
+      // needed to close the provider session safely, but must not be returned.
+      if ('sessionId' in stripeResult) {
+        await persistPaymentReference(tx, lockedBooking.id, lockedBooking.meta, stripeResult);
+      }
       const eligibility = validateBookingEligibility(lockedBooking);
       if (eligibility) {
         await failIdempotencyKey(tx, recordId, eligibility);
@@ -607,13 +661,9 @@ export async function createBookingPaymentIntent(
         return { ...await completeSuccess(tx, recordId, storedReference.payment_url), replayed: true };
       }
 
-      await persistPaymentReference(
-        tx,
-        lockedBooking.id,
-        lockedBooking.meta,
-        stripeResult.paymentIntentId,
-        stripeResult.paymentUrl,
-      );
+      if (!('sessionId' in stripeResult)) {
+        await persistPaymentReference(tx, lockedBooking.id, lockedBooking.meta, stripeResult);
+      }
 
       return completeSuccess(tx, recordId, stripeResult.paymentUrl);
     });

@@ -1,20 +1,38 @@
 import type { ZodError } from 'zod';
 
+import { bookingKeyHash } from '@/libs/bookingLog';
 import { BookingError, bookingErrorResponse } from '@/libs/errors/bookingErrors';
-import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { ok } from '@/libs/http/responses';
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { validateBookingPayload } from '@/libs/validation/booking';
 import { createBooking } from '@/services/bookings';
+import { bindReservationDates } from '@/services/reservationAvailability';
 
 const DEFAULT_HOLD_MINUTES = 15;
 
 export async function POST(request: Request) {
+  let idempotencyKey: string | undefined;
+
+  function respondWithFailure(error: BookingError) {
+    const log = error.status >= 500 ? console.error : console.warn;
+    log('booking.create.failed', {
+      operation: 'booking.create',
+      errorCode: error.code,
+      httpStatus: error.status,
+      idempotencyKeyHash: bookingKeyHash(idempotencyKey),
+    });
+    return bookingErrorResponse(error);
+  }
+
   try {
     const payload = await request.json();
-    const parsed = validateBookingPayload(payload);
+    const input = payload?.booking_type === 'room' || payload?.booking_type === 'reservation'
+      ? await bindReservationDates(payload)
+      : payload;
+    const parsed = validateBookingPayload(input);
 
     if (!parsed.success) {
-      return bookingErrorResponse(
+      return respondWithFailure(
         new BookingError(
           'VALIDATION_ERROR',
           { issues: parsed.error.flatten() },
@@ -27,14 +45,14 @@ export async function POST(request: Request) {
       ? undefined
       : normalizeHoldMinutes(request.headers.get('x-booking-hold-minutes'));
 
-    let idempotencyKey: string | undefined;
     if (parsed.data.type === 'service' && parsed.data.expectedEndTime) {
       const authError = assertInternalServiceAuth(request);
       if (authError) return authError;
-      idempotencyKey = request.headers.get('Idempotency-Key')?.trim();
-      if (!idempotencyKey || idempotencyKey.length > 255) {
-        return bookingErrorResponse(new BookingError('INVALID_IDEMPOTENCY_KEY'));
+      const key = request.headers.get('Idempotency-Key')?.trim();
+      if (!key || key.length > 255) {
+        return respondWithFailure(new BookingError('INVALID_IDEMPOTENCY_KEY'));
       }
+      idempotencyKey = key;
     }
 
     const result = await createBooking(parsed.data, {
@@ -45,20 +63,16 @@ export async function POST(request: Request) {
     return ok({ booking: result.booking }, 201);
   } catch (err) {
     if (err instanceof SyntaxError) {
-      return bookingErrorResponse(new BookingError('INVALID_JSON'));
+      return respondWithFailure(new BookingError('INVALID_JSON'));
     }
 
     if (err instanceof BookingError) {
-      return bookingErrorResponse(err);
+      return respondWithFailure(err);
     }
 
-    if (err instanceof Error) {
-      return bookingErrorResponse(
-        new BookingError('INTERNAL_ERROR', { message: err.message }),
-      );
-    }
-
-    return bookingErrorResponse(new BookingError('INTERNAL_ERROR'));
+    return respondWithFailure(
+      new BookingError('INTERNAL_ERROR', err instanceof Error ? { message: err.message } : undefined),
+    );
   }
 }
 

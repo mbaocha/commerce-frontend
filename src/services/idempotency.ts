@@ -31,12 +31,14 @@ export async function claimIdempotencyKey(
     operation: string;
     idempotencyKey: string;
     requestFingerprint: string;
+    reclaimFailed?: boolean;
   },
 ): Promise<
   | { kind: 'claimed'; record: IdempotencyRecord }
   | { kind: 'replay'; record: IdempotencyRecord }
   | { kind: 'in_progress'; record: IdempotencyRecord }
   | { kind: 'conflict'; record: IdempotencyRecord }
+  | { kind: 'terminal_failure'; record: IdempotencyRecord }
 > {
   const inserted = await tx
     .insert(idempotencyRecordsSchema)
@@ -89,6 +91,14 @@ export async function claimIdempotencyKey(
     return { kind: 'in_progress', record };
   }
 
+  if (params.operation === 'booking.create_exact' && record.response?.terminal === true) {
+    return { kind: 'terminal_failure', record };
+  }
+
+  if (params.reclaimFailed === false) {
+    return { kind: 'in_progress', record };
+  }
+
   // failed with same fingerprint — allow reclaim by resetting to processing
   await tx
     .update(idempotencyRecordsSchema)
@@ -103,6 +113,17 @@ export async function claimIdempotencyKey(
     kind: 'claimed',
     record: { ...record, status: 'processing', response: null },
   };
+}
+
+export async function readIdempotencyReceipt(
+  organizationId: number, operation: string, idempotencyKey: string,
+): Promise<IdempotencyRecord | null> {
+  const [row] = await db.select().from(idempotencyRecordsSchema).where(and(
+    eq(idempotencyRecordsSchema.organizationId, organizationId),
+    eq(idempotencyRecordsSchema.operation, operation),
+    eq(idempotencyRecordsSchema.idempotencyKey, idempotencyKey),
+  )).limit(1);
+  return row ? mapRow(row) : null;
 }
 
 export async function completeIdempotencyKey(

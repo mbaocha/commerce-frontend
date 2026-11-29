@@ -17,7 +17,7 @@ import {
 import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
 import { createBooking } from '@/services/bookings';
 import { searchBookings } from '@/services/bookingSearch';
-import { rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
+import { lookupRescheduleOutcome, rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
 import { RESCHEDULE_CORE_SAFE } from '@/services/rescheduleBooking.phase-c.md';
 
 const dbConfigured = Boolean(process.env.DB_HOST || process.env.DATABASE_URL);
@@ -212,6 +212,8 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     expect(result.data.appointment.appointment_id).toBe(booking.id);
     expect(result.data.appointment.booking_code).toBe(booking.bookingCode);
     expect(result.data.appointment.item.id).toBe(fixture.serviceId);
+    expect(result.data.appointment.staff_id).toBe(fixture.staffId);
+    expect(result.data.previous.staff_id).toBe(fixture.staffId);
     expect(result.data.appointment.starts_at).toBe(target.startsAt.toISOString());
     expect(result.data.appointment.ends_at).toBe(target.endsAt.toISOString());
     expect(result.data.previous.starts_at).toBe(original.startsAt.toISOString());
@@ -233,6 +235,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       bookingCode: booking.bookingCode!,
     });
     expect(fetched?.starts_at).toBe(target.startsAt.toISOString());
+    expect(fetched?.staff_id).toBe(fixture.staffId);
 
     const search = await searchBookings({
       organization_id: fixture.organizationId,
@@ -479,15 +482,32 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     });
     expect(committed.ok).toBe(true);
 
-    // Simulate client timeout: retry with same key/payload after commit
-    const retried = await rescheduleAppointmentByCode({
+    const lookup = {
       organizationId: fixture.organizationId,
       customerId: fixture.customerId,
       bookingCode: booking.bookingCode!,
       newStartsAt: target.startsAt,
       expectedRevision: toProviderRevision(booking.updatedAt),
       idempotencyKey: key,
+      newEndsAt: target.endsAt,
+    };
+    expect(await lookupRescheduleOutcome(lookup)).toMatchObject({
+      status: 'completed',
+      receipt: {
+        operation_id: key, replayed: true,
+        appointment: { staff_id: fixture.staffId, starts_at: target.startsAt.toISOString() },
+      },
     });
+    expect(await lookupRescheduleOutcome({ ...lookup, customerId: fixture.customerId + 1 }))
+      .toEqual({ status: 'conflict' });
+    expect(await lookupRescheduleOutcome({ ...lookup, bookingCode: 'OTHER-CODE' }))
+      .toEqual({ status: 'conflict' });
+    expect(await lookupRescheduleOutcome({ ...lookup, expectedRevision: 'changed' }))
+      .toEqual({ status: 'conflict' });
+    expect(await lookupRescheduleOutcome({ ...lookup, idempotencyKey: 'absent' }))
+      .toEqual({ status: 'uncommitted' });
+
+    const retried = await rescheduleAppointmentByCode(lookup);
     expect(retried.ok).toBe(true);
     if (retried.ok) {
       expect(retried.data.replayed).toBe(true);

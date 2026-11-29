@@ -5,6 +5,10 @@ import { db } from '@/libs/DB';
 import { createBooking } from '@/services/bookings';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
 
+vi.mock('@/utils/whatsapp-formatting', () => ({ getOrganizationTimezone: vi.fn(async () => 'UTC') }));
+
+vi.mock('@/services/serviceIntervalValidation', () => ({ validateServiceStaffInterval: vi.fn(async () => ({ ok: true })) }));
+
 vi.mock('@/libs/DB', () => ({
   db: {
     select: vi.fn(),

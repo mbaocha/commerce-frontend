@@ -26,6 +26,12 @@ describe('serviceBookingLifecycle — catalogue reservation fee', () => {
 });
 
 describe('serviceBookingLifecycle — create response contract', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-31T09:05:00.000Z'));
+  });
+  afterEach(() => vi.useRealTimers());
+
   it('zero fee → confirmed, no hold, not_required payment', () => {
     const { booking } = buildCreateServiceBookingResponse({
       id: 42,
@@ -142,6 +148,12 @@ describe('serviceBookingLifecycle — payment intent amount', () => {
 });
 
 describe('serviceBookingLifecycle — payment completion evidence', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-31T09:05:00.000Z'));
+  });
+  afterEach(() => vi.useRealTimers());
+
   it('confirmed after payment shows paid lifecycle', () => {
     const evidence = buildServiceBookingLifecycleEvidence({
       status: 'confirmed',

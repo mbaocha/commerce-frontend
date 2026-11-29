@@ -12,10 +12,11 @@ import {
   sql,
 } from 'drizzle-orm';
 
+import { bookingKeyHash } from '@/libs/bookingLog';
 import { clock, computeHoldExpiry } from '@/libs/clock';
 import { db } from '@/libs/DB';
 import { resolveBookedForCreate, parseStoredBookedFor, projectPublicBookedFor } from '@/libs/validation/bookedFor';
-import { BookingError } from '@/libs/errors/bookingErrors';
+import { BOOKING_ERRORS, BookingError, type BookingErrorCode } from '@/libs/errors/bookingErrors';
 import type { BookingPayload } from '@/libs/validation/booking';
 import type { CancelBookingInput } from '@/libs/validation/cancellation';
 import {
@@ -30,10 +31,12 @@ import {
   staffSchema,
 } from '@/models/Schema';
 import { resolveServiceBookingHoldMinutes } from '@/libs/validation/servicePaymentSettings';
-import { claimIdempotencyKey, completeIdempotencyKey } from '@/services/idempotency';
+import { claimIdempotencyKey, completeIdempotencyKey, failIdempotencyKey, readIdempotencyReceipt } from '@/services/idempotency';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
 import { acquireServiceStaffSchedulingLocks } from '@/services/schedulingLock';
 import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
+import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
+import { bookingHours, nextScheduleDate, scheduleDate, scheduleInstants, scheduleMinutes } from '@/services/scheduleTime';
 import { resolveServiceRecipient } from '@/services/serviceRecipient';
 import {
   buildCreateServiceBookingResponse,
@@ -41,7 +44,8 @@ import {
   extractServiceReservationFee,
   isServicePaymentRequiredBeforeConfirmation,
   parseServiceHoldExpiresAt,
-  serviceBookingBlocksAvailability,
+  readPaymentRequiredBeforeConfirmation,
+  readStoredConfirmationReservationFee,
   type CreateServiceBookingResponseBooking,
 } from '@/services/serviceBookingLifecycle';
 import type { BookingSubjectSnapshot, PublicBookedForProjection } from '@/types/bookedFor';
@@ -66,6 +70,7 @@ type OptionMeta = {
 type BookingMeta = {
   booking_code: string;
   hold_expires_at?: string;
+  service_checkout?: true;
   staff_id?: number | null;
   room_id?: number | null;
   addons?: OptionMeta[];
@@ -216,18 +221,7 @@ async function createServiceBooking(
     throw new BookingError('INVALID_IDEMPOTENCY_KEY');
   }
   const requestFingerprint = fingerprintExactServiceBooking(payload, expectedEnd);
-  return db.transaction(async (tx) => {
-    const [customer] = await tx.select({ id: customersSchema.id })
-      .from(customersSchema)
-      .where(and(
-        eq(customersSchema.organizationId, payload.organizationId),
-        eq(customersSchema.id, payload.customerId),
-      ))
-      .limit(1);
-    if (!customer) {
-      throw new BookingError('BOOKING_CUSTOMER_NOT_FOUND');
-    }
-
+  const outcome = await db.transaction(async (tx) => {
     const claim = await claimIdempotencyKey(tx, {
       organizationId: payload.organizationId,
       operation: EXACT_CREATE_OPERATION,
@@ -240,18 +234,140 @@ async function createServiceBooking(
     if (claim.kind === 'in_progress') {
       throw new BookingError('IDEMPOTENCY_IN_PROGRESS');
     }
+    if (claim.kind === 'terminal_failure') {
+      throw new BookingError(exactCreateFailureCode(claim.record.response?.code));
+    }
     if (claim.kind === 'replay') {
       const result = claim.record.response as CreateBookingResult | null;
       if (typeof result?.booking?.id !== 'number' || !result.booking.booking_code) {
         throw new BookingError('INTERNAL_ERROR');
       }
-      return result;
+      return { status: 'succeeded' as const, result };
     }
 
-    const result = await placeServiceBooking(payload, tx);
-    await completeIdempotencyKey(tx, claim.record.id, result);
-    return result;
+    // Keep the key claimed in the outer transaction while the booking work
+    // rolls back to a savepoint. A late request can never reclaim this key.
+    let workFailure: { error: unknown } | undefined;
+    try {
+      return await tx.transaction(async (bookingTx) => {
+        try {
+          const [customer] = await bookingTx.select({ id: customersSchema.id })
+            .from(customersSchema)
+            .where(and(
+              eq(customersSchema.organizationId, payload.organizationId),
+              eq(customersSchema.id, payload.customerId),
+            ))
+            .limit(1);
+          if (!customer) throw new BookingError('BOOKING_CUSTOMER_NOT_FOUND');
+          const result = await placeServiceBooking(payload, bookingTx);
+          await completeIdempotencyKey(bookingTx, claim.record.id, result);
+          return { status: 'succeeded' as const, result };
+        } catch (error) {
+          workFailure = { error };
+          throw error;
+        }
+      });
+    } catch (error) {
+      // Drizzle rethrows the original work error after rolling back. Errors
+      // opening/releasing/rolling back the savepoint cannot prove failure.
+      if (!workFailure || error !== workFailure.error) throw error;
+      await failIdempotencyKey(tx, claim.record.id, {
+        terminal: true,
+        code: error instanceof BookingError ? error.code : 'INTERNAL_ERROR',
+      });
+      return { status: 'failed' as const, failure: workFailure };
+    }
   });
+  if (outcome.status === 'failed') throw outcome.failure.error;
+  return outcome.result;
+}
+
+function exactCreateFailureCode(code: unknown): BookingErrorCode {
+  return typeof code === 'string' && Object.hasOwn(BOOKING_ERRORS, code)
+    ? code as BookingErrorCode
+    : 'INTERNAL_ERROR';
+}
+
+/** Seal an unclaimed exact-create key without dispatching booking work. */
+export async function resolveExactServiceCreate(payload: ServiceBookingPayload, key: string) {
+  if (!payload.expectedEndTime) return null;
+  const requestFingerprint = fingerprintExactServiceBooking(payload, payload.expectedEndTime);
+  function logUnknown(errorCode: 'IDEMPOTENCY_CONFLICT' | 'IDEMPOTENCY_IN_PROGRESS' | '55P03') {
+    console.warn('booking.exact_create.resolve_unknown', {
+      operation: 'booking.create_exact.resolve',
+      outcome: 'unknown',
+      errorCode,
+      idempotencyKeyHash: bookingKeyHash(key),
+    });
+  }
+
+  try {
+    const resolved = await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '750ms'`);
+      const claim = await claimIdempotencyKey(tx, {
+        organizationId: payload.organizationId,
+        operation: EXACT_CREATE_OPERATION,
+        idempotencyKey: key,
+        requestFingerprint,
+        reclaimFailed: false,
+      });
+      if (claim.kind === 'claimed') {
+        await failIdempotencyKey(tx, claim.record.id, { terminal: true, code: 'INTERNAL_ERROR' });
+      }
+      return claim.kind;
+    });
+    if (resolved === 'conflict' || resolved === 'in_progress') {
+      logUnknown(resolved === 'conflict' ? 'IDEMPOTENCY_CONFLICT' : 'IDEMPOTENCY_IN_PROGRESS');
+      return null;
+    }
+    return await lookupExactServiceCreate(payload, key);
+  } catch (error) {
+    // PostgreSQL lock_not_available. Drizzle may wrap the database error.
+    const pgError = error as { code?: string; cause?: { code?: string } } | null;
+    if (pgError?.code === '55P03' || pgError?.cause?.code === '55P03') {
+      logUnknown('55P03');
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** Read the authoritative receipt using the same validation and fingerprint as creation. */
+export async function lookupExactServiceCreate(payload: ServiceBookingPayload, key: string) {
+  if (!payload.expectedEndTime) return null;
+  const receipt = await readIdempotencyReceipt(payload.organizationId, EXACT_CREATE_OPERATION, key);
+  if (!receipt || receipt.requestFingerprint !== fingerprintExactServiceBooking(payload, payload.expectedEndTime)) {
+    return null;
+  }
+  if (receipt.status === 'failed' && receipt.response?.terminal === true) {
+    return { status: 'failed' as const, code: exactCreateFailureCode(receipt.response.code) };
+  }
+  if (receipt.status !== 'completed') return null;
+  const original = (receipt.response as CreateBookingResult | null)?.booking;
+  if (!original || !Number.isSafeInteger(original.id) || original.id <= 0 || !original.booking_code
+      || Date.parse(original.starts_at) !== payload.startTime.getTime()
+      || Date.parse(original.ends_at) !== payload.expectedEndTime.getTime()) return null;
+  const current = await fetchBookingWithRelations(payload.organizationId, original.booking_code, db);
+  if (!current || current.id !== original.id || current.customerId !== payload.customerId || current.bookingType !== 'service') {
+    return null;
+  }
+  const status = current.status;
+  const meta = current.meta ?? {};
+  const holdExpiresAt = parseServiceHoldExpiresAt(meta);
+  const booking = buildCreateServiceBookingResponse({
+    id: current.id,
+    bookingCode: original.booking_code,
+    status: status === 'pending' ? 'pending' : 'confirmed',
+    totalAmount: Number(current.totalAmount),
+    holdExpiresAt,
+    startsAt: current.startsAt.toISOString(),
+    endsAt: current.endsAt.toISOString(),
+    reservationFee: readStoredConfirmationReservationFee(meta) ?? 0,
+    paymentRequiredBeforeConfirmation: readPaymentRequiredBeforeConfirmation(meta),
+    currency: extractCatalogCurrency(current.itemConfig ?? {}),
+    createdAt: current.createdAt,
+  }).booking;
+  return { status: 'succeeded' as const, booking, current_status: status };
 }
 
 async function placeServiceBooking(
@@ -263,6 +379,7 @@ async function placeServiceBooking(
   const expectedEnd = payload.expectedEndTime;
   const windowEnd = payload.windowEndTime && payload.windowEndTime > windowStart ? payload.windowEndTime : null;
   const isExactStart = !windowEnd || windowEnd.getTime() === windowStart.getTime();
+  const timezone = await getOrganizationTimezone(payload.organizationId, reader);
 
   const [serviceItem] = await reader
     .select()
@@ -300,7 +417,7 @@ async function placeServiceBooking(
     .select({
       id: staffSchema.id,
       workStartTime: staffSchema.workStartTime,
-      workEndTime: staffSchema.workEndTime,
+      breakEndTime: staffSchema.breakEndTime,
     })
     .from(staffSchema)
     .innerJoin(staffServicesSchema, eq(staffSchema.id, staffServicesSchema.staffId))
@@ -327,14 +444,6 @@ async function placeServiceBooking(
       : [payload.staffId, ...staffIds.filter(id => id !== payload.staffId)];
   }
   const conflictWindowEnd = expectedEnd ?? windowEnd ?? new Date(windowStart.getTime() + durationMs);
-
-  const workTimes = new Map<number, { start: string | null; end: string | null }>();
-  staffMembers.forEach((staff) => {
-    workTimes.set(staff.id, {
-      start: (staff.workStartTime as string | null) ?? null,
-      end: (staff.workEndTime as string | null) ?? null,
-    });
-  });
 
   const addonsRecords = payload.addons.length
     ? await reader
@@ -397,8 +506,18 @@ async function placeServiceBooking(
   const insertBooking = async (trx: BookingTx) => {
     await acquireServiceStaffSchedulingLocks(trx, payload.organizationId, staffIds);
 
+    const now = clock.now();
+    const rules = availabilitySettings?.config?.booking_rules;
+    const latestHours = bookingHours(rules?.latestBookingHours);
+    const earliest = now.getTime() + (bookingHours(rules?.earliestBookingHours) ?? 0) * 3600000;
+    const latest = latestHours !== null && latestHours > 0 ? now.getTime() + latestHours * 3600000 : Infinity;
+    const firstWindowStart = Math.max(windowStart.getTime(), earliest);
+    const finalWindowStart = windowEnd ? Math.min(latest, windowEnd.getTime() - durationMs) : firstWindowStart;
+    if (!isExactStart && firstWindowStart > finalWindowStart) {
+      throw new BookingError('BOOKING_CONFLICT', { item_id: payload.itemId });
+    }
     const exactCandidates = expectedEnd
-      ? await exactServiceCandidates(trx, payload, staffIds, expectedEnd, durationMinutes)
+      ? await exactServiceCandidates(trx, payload, staffIds, expectedEnd, durationMinutes, timezone, now)
       : null;
 
     const bookingConflicts = await trx
@@ -406,9 +525,6 @@ async function placeServiceBooking(
         staffId: bookingsSchema.staffId,
         startTime: bookingsSchema.startsAt,
         endTime: bookingsSchema.endsAt,
-        status: bookingsSchema.status,
-        meta: bookingsSchema.meta,
-        createdAt: bookingsSchema.createdAt,
       })
       .from(bookingsSchema)
       .where(
@@ -418,8 +534,8 @@ async function placeServiceBooking(
           isNotNull(bookingsSchema.staffId),
           inArray(bookingsSchema.staffId, staffIds),
           inArray(bookingsSchema.status, ACTIVE_SERVICE_BOOKING_STATUSES),
-          lt(bookingsSchema.startsAt, conflictWindowEnd),
-          gt(bookingsSchema.endsAt, windowStart),
+          lt(bookingsSchema.startsAt, isExactStart ? conflictWindowEnd : new Date(finalWindowStart + durationMs)),
+          gt(bookingsSchema.endsAt, isExactStart ? windowStart : new Date(firstWindowStart)),
         ),
       );
 
@@ -428,30 +544,29 @@ async function placeServiceBooking(
       if (!bookingConflict.staffId || !bookingConflict.startTime || !bookingConflict.endTime) {
         continue;
       }
-      const conflictMeta = (bookingConflict.meta ?? {}) as Record<string, unknown>;
-      const conflictHold = parseServiceHoldExpiresAt(conflictMeta);
-      if (
-        !serviceBookingBlocksAvailability(
-          bookingConflict.status,
-          conflictHold,
-          bookingConflict.createdAt,
-        )
-      ) {
-        continue;
-      }
       const list = conflictMap.get(bookingConflict.staffId) ?? [];
       list.push({ start: bookingConflict.startTime, end: bookingConflict.endTime });
       conflictMap.set(bookingConflict.staffId, list);
     }
 
-    const slot = findEarliestSlotForAnyStaff({
+    const slot = await findEarliestSlotForAnyStaff({
       staffIds: exactCandidates ?? staffIds,
       conflictMap,
       windowStart,
       windowEnd,
       durationMs,
       exactStart: isExactStart,
-      workTimes: exactCandidates ? new Map() : workTimes,
+      timezone,
+      earliest,
+      latest,
+      businessHours: availabilitySettings?.config?.business_hours,
+      staffMembers,
+      validate: exactCandidates ? undefined : async (staffId, startsAt, endsAt) => (
+        await validateServiceStaffInterval(trx, {
+          organizationId: payload.organizationId,
+          staffId, startsAt, endsAt, timezone, now, forExactCreate: true,
+        })
+      ).ok,
     });
 
     if (!slot) {
@@ -471,7 +586,7 @@ async function placeServiceBooking(
 
     const meta: BookingMeta = {
       booking_code: code,
-      ...(holdExpiresAt ? { hold_expires_at: holdExpiresAt.toISOString() } : {}),
+      ...(holdExpiresAt ? { hold_expires_at: holdExpiresAt.toISOString(), service_checkout: true } : {}),
       staff_id: slot.staffId,
       addons: addonsMeta,
       payment_required_before_confirmation: paymentRequiredBeforeConfirmation,
@@ -502,7 +617,18 @@ async function placeServiceBooking(
     const [created] = await trx
       .insert(bookingsSchema)
       .values(insertValues)
-      .returning();
+      .returning()
+      .catch((error: unknown) => {
+        // Drizzle may wrap a PostgreSQL error in a query error.
+        const isStaffOverlap = (value: unknown) =>
+          typeof value === 'object' && value !== null
+          && 'code' in value && value.code === '23P01'
+          && 'constraint' in value && value.constraint === 'bookings_staff_time_excl';
+        if (isStaffOverlap(error) || isStaffOverlap(error instanceof Error ? error.cause : undefined)) {
+          throw new BookingError('BOOKING_CONFLICT', { service_id: payload.itemId });
+        }
+        throw error;
+      });
 
     if (!created) {
       throw new BookingError('BOOKING_CREATION_FAILED');
@@ -549,6 +675,8 @@ async function exactServiceCandidates(
   lockedStaffIds: number[],
   expectedEnd: Date,
   quotedDuration: number,
+  timezone: string,
+  now: Date,
 ): Promise<number[]> {
   const [service] = await trx
     .select({ config: catalogItemsSchema.config })
@@ -579,7 +707,6 @@ async function exactServiceCandidates(
     ));
   const eligibleIds = new Set(eligible.map(staff => staff.id));
   const candidates: number[] = [];
-  const now = clock.now();
   for (const staffId of lockedStaffIds) {
     if (!eligibleIds.has(staffId)) continue;
     const validation = await validateServiceStaffInterval(trx, {
@@ -587,8 +714,7 @@ async function exactServiceCandidates(
       staffId,
       startsAt: payload.startTime,
       endsAt: expectedEnd,
-      // Service availability constructs intervals from UTC schedule fields.
-      timezone: 'UTC',
+      timezone,
       forExactCreate: true,
       now,
     });
@@ -597,14 +723,19 @@ async function exactServiceCandidates(
   return candidates;
 }
 
-function findEarliestSlotForAnyStaff({
+async function findEarliestSlotForAnyStaff({
   staffIds,
   conflictMap,
   windowStart,
   windowEnd,
   durationMs,
   exactStart,
-  workTimes,
+  timezone,
+  earliest,
+  latest,
+  businessHours,
+  staffMembers,
+  validate,
 }: {
   staffIds: number[];
   conflictMap: Map<number, Array<{ start: Date; end: Date }>>;
@@ -612,118 +743,55 @@ function findEarliestSlotForAnyStaff({
   windowEnd: Date | null;
   durationMs: number;
   exactStart: boolean;
-  workTimes: Map<number, { start: string | null; end: string | null }>;
-}): { staffId: number; start: Date; end: Date } | null {
+  timezone: string;
+  earliest: number;
+  latest: number;
+  businessHours?: Array<{ dayOfWeek: number; isOpen: boolean; startTime: string; endTime: string }>;
+  staffMembers: Array<{ id: number; workStartTime: string | null; breakEndTime: string | null }>;
+  validate?: (staffId: number, start: Date, end: Date) => Promise<boolean>;
+}): Promise<{ staffId: number; start: Date; end: Date } | null> {
+  const first = exactStart ? windowStart.getTime() : Math.max(windowStart.getTime(), earliest);
+  const last = exactStart ? first : Math.min(latest, windowEnd!.getTime() - durationMs);
+  if (first > last) return null;
   for (const staffId of staffIds) {
-    const conflicts = (conflictMap.get(staffId) ?? []).sort((a, b) => a.start.getTime() - b.start.getTime());
-    const workTime = workTimes.get(staffId);
-    const slotStart = findEarliestSlot(conflicts, windowStart, windowEnd, durationMs, exactStart, workTime);
-    if (slotStart) {
-      return {
-        staffId,
-        start: slotStart,
-        end: new Date(slotStart.getTime() + durationMs),
-      };
-    }
-  }
-
-  return null;
-}
-
-function findEarliestSlot(
-  conflicts: Array<{ start: Date; end: Date }>,
-  windowStart: Date,
-  windowEnd: Date | null,
-  durationMs: number,
-  exactStart: boolean,
-  workTime?: { start: string | null; end: string | null },
-): Date | null {
-  const candidate = new Date(windowStart);
-
-  const fitsWork = (start: Date, end: Date) => {
-    if (!workTime) {
-      return true;
-    }
-    return isWithinWorkHours(start, end, workTime.start, workTime.end);
-  };
-
-  if (exactStart) {
-    const endCandidate = new Date(candidate.getTime() + durationMs);
-    const overlaps = conflicts.some(conflict => rangesOverlap(candidate, endCandidate, conflict));
-    return !overlaps && fitsWork(candidate, endCandidate) ? candidate : null;
-  }
-
-  let cursor = new Date(windowStart);
-  const windowLimit = windowEnd ?? new Date(windowStart.getTime() + durationMs);
-
-  for (const conflict of conflicts) {
-    const endCursor = new Date(cursor.getTime() + durationMs);
-    // If the current cursor fits before this conflict, return it
-    if (cursor.getTime() + durationMs <= conflict.start.getTime() && cursor.getTime() + durationMs <= windowLimit.getTime()) {
-      if (fitsWork(cursor, endCursor)) {
-        return cursor;
+    const conflicts = conflictMap.get(staffId) ?? [];
+    const firstDate = scheduleDate(new Date(first), timezone);
+    const lastDate = scheduleDate(new Date(last), timezone);
+    for (let date = firstDate; date <= lastDate; date = nextScheduleDate(date)) {
+      const candidates = new Set<number>();
+      if (date === firstDate) candidates.add(first);
+      if (!exactStart) {
+        for (const conflict of conflicts) {
+          const end = conflict.end.getTime();
+          if (end >= first && end <= last && scheduleDate(conflict.end, timezone) === date) candidates.add(end);
+        }
+        const staff = staffMembers.find(member => member.id === staffId);
+        const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+        const hours = businessHours?.find(entry => entry.dayOfWeek === weekday && entry.isOpen);
+        for (const time of [hours?.startTime, staff?.workStartTime, staff?.breakEndTime]) {
+          if (!time) continue;
+          const minute = scheduleMinutes(time);
+          const close = scheduleMinutes(hours?.endTime);
+          if (minute === null || close === null) continue;
+          // If a schedule boundary is in the gap, begin at the next valid clock.
+          for (let next = minute; next < close; next += 1) {
+            const clock = new Date(Math.round(next * 60000)).toISOString().slice(11, 19);
+            const instants = scheduleInstants(date, clock, timezone);
+            for (const instant of instants) candidates.add(instant.getTime());
+            if (instants.length) break;
+          }
+        }
+      }
+      for (const instant of [...candidates].sort((a, b) => a - b)) {
+        if (instant < first || instant > last) continue;
+        const start = new Date(instant);
+        const end = new Date(instant + durationMs);
+        if (conflicts.some(conflict => start < conflict.end && conflict.start < end)) continue;
+        if (!validate || await validate(staffId, start, end)) return { staffId, start, end };
       }
     }
-
-    // Move cursor past this conflict
-    if (conflict.end.getTime() > cursor.getTime()) {
-      cursor = new Date(conflict.end);
-    }
-
-    // If cursor already beyond window, stop
-    if (cursor.getTime() + durationMs > windowLimit.getTime()) {
-      return null;
-    }
   }
-
-  // After iterating conflicts, check final cursor
-  const endCursor = new Date(cursor.getTime() + durationMs);
-  if (cursor.getTime() + durationMs <= windowLimit.getTime() && fitsWork(cursor, endCursor)) {
-    return cursor;
-  }
-
   return null;
-}
-
-function rangesOverlap(
-  startA: Date,
-  endA: Date,
-  rangeB: { start: Date; end: Date },
-) {
-  return startA < rangeB.end && endA > rangeB.start;
-}
-
-function isWithinWorkHours(start: Date, end: Date, workStart: string | null, workEnd: string | null) {
-  if (!workStart && !workEnd) {
-    return true;
-  }
-
-  const parseTime = (base: Date, timeStr: string | null) => {
-    if (!timeStr) {
-      return null;
-    }
-    const [hRaw, mRaw] = timeStr.split(':');
-    const h = Number(hRaw);
-    const m = Number(mRaw);
-    if (Number.isNaN(h) || Number.isNaN(m)) {
-      return null;
-    }
-    const d = new Date(base);
-    d.setHours(h, m, 0, 0);
-    return d;
-  };
-
-  const dayStart = parseTime(start, workStart);
-  const dayEnd = parseTime(start, workEnd);
-
-  if (dayStart && start < dayStart) {
-    return false;
-  }
-  if (dayEnd && end > dayEnd) {
-    return false;
-  }
-
-  return true;
 }
 
 async function createRoomBooking(
@@ -750,6 +818,10 @@ async function createRoomBooking(
 
   if (availability.violation) {
     throw new BookingError('INVALID_DATE_RANGE', { violation: availability.violation }, availability.violation);
+  }
+
+  if (!availability.rooms.some(room => room.id === payload.itemId)) {
+    throw new BookingError('BOOKING_CONFLICT', { item_id: payload.itemId });
   }
 
   const [roomItem] = await db
@@ -779,7 +851,10 @@ async function createRoomBooking(
     throw new BookingError('ROOM_CONFIGURATION_ERROR', { item_id: payload.itemId, reason: 'inventory_missing' });
   }
 
-  const nights = Math.max(1, Math.round((checkOut.getTime() - checkIn.getTime()) / (1000 * 60 * 60 * 24)));
+  const timezone = await getOrganizationTimezone(payload.organizationId);
+  const arrival = Date.parse(`${scheduleDate(checkIn, timezone)}T00:00:00Z`);
+  const departure = Date.parse(`${scheduleDate(checkOut, timezone)}T00:00:00Z`);
+  const nights = Math.max(1, (departure - arrival) / 86400000);
 
   const enforceStayRules = payload.bookingKind === 'reservation';
 
@@ -878,6 +953,7 @@ async function createRoomBooking(
         and(
           eq(bookingsSchema.organizationId, payload.organizationId),
           inArray(bookingsSchema.bookingType, ['room', 'reservation']),
+          inArray(bookingsSchema.status, ['pending', 'confirmed', 'upcoming', 'checked_in']),
           eq(bookingsSchema.catalogItemId, payload.itemId),
           lt(bookingsSchema.startsAt, checkOut),
           gt(bookingsSchema.endsAt, checkIn),

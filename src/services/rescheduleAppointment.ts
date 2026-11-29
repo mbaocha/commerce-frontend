@@ -23,6 +23,7 @@ import {
   completeIdempotencyKey,
   failIdempotencyKey,
   lockBookingRowForUpdate,
+  readIdempotencyReceipt,
 } from './idempotency';
 import { acquireServiceStaffSchedulingLock } from './schedulingLock';
 import { validateServiceStaffInterval } from './serviceIntervalValidation';
@@ -85,6 +86,39 @@ function appendRescheduleNote(existing: string | null, reason: string | null | u
   }
   const line = `[Rescheduled] ${reason.trim()}`;
   return existing ? `${existing}\n${line}` : line;
+}
+
+export async function lookupRescheduleOutcome(
+  input: RescheduleAppointmentInput & { newEndsAt: Date },
+) {
+  const record = await readIdempotencyReceipt(input.organizationId, RESCHEDULE_OPERATION, input.idempotencyKey);
+  if (!record) {
+    return { status: 'uncommitted' as const };
+  }
+  const fingerprint = fingerprintRescheduleRequest({
+    ...input,
+    newStartsAt: input.newStartsAt.toISOString(),
+    newEndsAt: input.newEndsAt.toISOString(),
+  });
+  if (record.requestFingerprint !== fingerprint) {
+    return { status: 'conflict' as const };
+  }
+  if (record.status === 'processing') {
+    return { status: 'processing' as const };
+  }
+  if (record.status === 'failed') {
+    return { status: 'uncommitted' as const };
+  }
+  const receipt = record.response as unknown as CanonicalRescheduleResult | null;
+  const ownsSnapshot = (snapshot: CanonicalAppointment | undefined) =>
+    snapshot?.organization_id === input.organizationId
+    && snapshot.customer_id === input.customerId
+    && snapshot.booking_code === input.bookingCode;
+  if (receipt?.operation_id !== input.idempotencyKey
+    || !ownsSnapshot(receipt.previous) || !ownsSnapshot(receipt.appointment)) {
+    return { status: 'conflict' as const };
+  }
+  return { status: 'completed' as const, receipt: { ...receipt, replayed: true } };
 }
 
 export async function rescheduleAppointmentByCode(

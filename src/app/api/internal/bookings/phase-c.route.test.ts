@@ -65,7 +65,14 @@ describe('Core booking routes Phase C', () => {
   });
 
   it('treats numeric bookingCode as a public code (not DB id dispatch)', async () => {
-    vi.mocked(getCanonicalAppointment).mockResolvedValue(appointment as never);
+    const financials = {
+      paid_amount: '5.00',
+      balance_due: '29.00',
+      currency: 'GBP',
+      payment_required_before_confirmation: true,
+      reservation_fee: 5,
+    };
+    vi.mocked(getCanonicalAppointment).mockResolvedValue({ ...appointment, ...financials });
 
     const res = await GET(
       new Request('http://localhost/api/internal/bookings/12345?organization_id=1&customer_id=7', {
@@ -78,6 +85,7 @@ describe('Core booking routes Phase C', () => {
     expect(res.status).toBe(200);
     expect(json.data.appointment.booking_code).toBe('12345');
     expect(json.data.appointment.appointment_id).toBe(42);
+    expect(json.data.appointment).toMatchObject(financials);
     expect(getCanonicalAppointment).toHaveBeenCalledWith({
       organizationId: 1,
       customerId: 7,

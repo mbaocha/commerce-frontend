@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const stripeMocks = vi.hoisted(() => ({
   paymentIntentsCreate: vi.fn(),
   paymentLinksCreate: vi.fn(),
+  checkoutCreate: vi.fn(),
 }));
 
 vi.mock('stripe', () => ({
   default: vi.fn().mockImplementation(() => ({
     paymentIntents: { create: stripeMocks.paymentIntentsCreate },
     paymentLinks: { create: stripeMocks.paymentLinksCreate },
+    checkout: { sessions: { create: stripeMocks.checkoutCreate } },
   })),
 }));
 
@@ -162,6 +164,48 @@ describe('createBookingPaymentIntent', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each([
+    ['2026-08-31T09:15:00.000Z', false],
+    ['2026-08-31T09:45:00.000Z', true],
+  ])('issues one Checkout Session with a supported hold deadline (%s)', async (deadline, nativeExpiry) => {
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://commerce.test');
+    try {
+      const booking = {
+        ...baseBooking,
+        meta: { ...baseBooking.meta, service_checkout: true, hold_expires_at: deadline },
+      };
+      mockOrganizationSelect({ id: 1, country: 'US', stripeConnectAccountId: 'acct_test' });
+      mockBookingSelect(booking);
+      mockBookingSelect({ ...booking, meta: { ...booking.meta, checkout_issuance_started: true } });
+      idempotencyMocks.claimIdempotencyKey.mockResolvedValue({ kind: 'claimed', record: { id: 10 } });
+      stripeMocks.checkoutCreate.mockResolvedValue({ id: 'cs_test', url: 'https://checkout.stripe.com/test' });
+      const input = { organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe' as const };
+      expect(await createBookingPaymentIntent(input)).toMatchObject({
+        ok: true, paymentUrl: 'https://checkout.stripe.com/test',
+      });
+      expect(stripeMocks.checkoutCreate).toHaveBeenCalledOnce();
+      expect(stripeMocks.checkoutCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: 'payment' }),
+        { stripeAccount: 'acct_test', idempotencyKey: 'service-checkout-1-51' },
+      );
+      expect(stripeMocks.checkoutCreate.mock.calls[0]?.[0].expires_at).toBe(
+        nativeExpiry ? Date.parse(deadline) / 1000 : undefined,
+      );
+      const set = dbMocks.update.mock.results[0]!.value.set;
+      expect(set).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({
+        payment_reference: expect.objectContaining({ checkout_session_id: 'cs_test', stripe_account: 'acct_test' }),
+      }) }));
+      expect(stripeMocks.paymentIntentsCreate).not.toHaveBeenCalled();
+      expect(stripeMocks.paymentLinksCreate).not.toHaveBeenCalled();
+      mockOrganizationSelect({ id: 1, country: 'US', stripeConnectAccountId: 'acct_test' });
+      mockBookingSelect({ ...booking, status: 'expired' });
+      expect(await createBookingPaymentIntent(input)).toMatchObject({ ok: false, status: 409 });
+      expect(stripeMocks.checkoutCreate).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('creates one PaymentIntent and one PaymentLink on first valid request', async () => {

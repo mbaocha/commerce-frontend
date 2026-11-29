@@ -34,7 +34,7 @@ export type ServiceBookingLifecycleEvidence = {
 
 const ACTIVE_SLOT_BLOCKING_STATUSES = ['pending', 'confirmed', 'upcoming'] as const;
 
-const DEFAULT_HOLD_MINUTES = 15;
+export const DEFAULT_HOLD_MINUTES = 15;
 
 function extractNumber(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -153,6 +153,7 @@ export function deriveServiceLifecycleStatus(
   holdExpiresAt: Date | null,
   createdAt?: Date | null,
 ): ServiceLifecycleStatus {
+  if (status === 'expired') return 'expired';
   if (status === 'confirmed' || status === 'upcoming' || status === 'completed') {
     return 'confirmed';
   }

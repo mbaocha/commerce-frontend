@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { validateBookingPayload } from '@/libs/validation/booking';
 
@@ -18,10 +18,6 @@ const baseRoomPayload = {
   check_in: '2026-08-15T14:00:00+01:00',
   check_out: '2026-08-17T11:00:00+01:00',
 };
-
-afterEach(() => {
-  delete process.env.BOOKING_SUBJECT_GENERIC_WRITES_ENABLED;
-});
 
 describe('validateBookingPayload — service booking_subject', () => {
   it('accepts start_time without end_time', () => {

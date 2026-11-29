@@ -1,5 +1,5 @@
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
-import { assertInternalServiceAuth, INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { cancelAppointmentByCode } from '@/services/cancelAppointment';
 import { z } from 'zod';
 
@@ -85,6 +85,3 @@ export async function POST(request: Request, context: RouteContext) {
     return errorResponse(err);
   }
 }
-
-/** Documented for Core clients — do not put this secret in browser code. */
-export const CORE_CANCEL_AUTH_HEADER = INTERNAL_SERVICE_KEY_HEADER;

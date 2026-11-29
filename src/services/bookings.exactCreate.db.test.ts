@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
 import { and, eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { POST } from '@/app/api/internal/bookings/route';
+import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
 import { connection, db } from '@/libs/DB';
 import {
   availabilitySettingsSchema,
@@ -14,7 +16,13 @@ import {
   staffSchema,
   staffServicesSchema,
 } from '@/models/Schema';
-import { createBooking } from '@/services/bookings';
+import { createBooking, lookupExactServiceCreate, resolveExactServiceCreate } from '@/services/bookings';
+import { reconcileServiceCheckoutHolds } from '@/services/serviceCheckoutExpiry';
+import { getOrganizationDetails } from '@/services/organizationDetails';
+import { bindReservationDates } from '@/services/reservationAvailability';
+import { rescheduleBooking } from '@/services/rescheduleBooking';
+import { findAvailableServiceSlots } from '@/services/serviceAvailability';
+import { getStaffAvailability } from '@/services/staffAvailability';
 import * as idempotency from '@/services/idempotency';
 
 const isolatedDatabase = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
@@ -23,6 +31,11 @@ const isolatedDatabase = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
 
 describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL', () => {
   const organizations: number[] = [];
+
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => vi.mocked(console.warn).mockRestore());
 
   beforeAll(async () => {
     const { rows } = await db.execute(sql`
@@ -96,6 +109,138 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     return db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, organizationId));
   }
 
+  it('offers and creates the same organization-local service intervals', async () => {
+    const { payload, staff, options } = await fixture();
+    await db.update(organizationsSchema).set({ country: 'JP', timezone: 'Asia/Tokyo' })
+      .where(eq(organizationsSchema.id, payload.organizationId));
+    const zone = await getOrganizationDetails(payload.organizationId);
+    expect(zone?.organization.timezone).toBe('Asia/Tokyo');
+    const date = payload.startTime.toISOString().slice(0, 10);
+    const offers = await findAvailableServiceSlots({
+      organizationId: payload.organizationId, serviceId: payload.itemId, dateString: date, date: undefined,
+    });
+    expect('data' in offers).toBe(true);
+    if (!('data' in offers)) throw new Error(offers.violation.message);
+    const offer = offers.data.available_slots.find(row => row.staff.id === staff[0]!.id);
+    expect(offer?.start_time).toBe(new Date(Date.parse(`${date}T00:00:00Z`) - 3600000).toISOString());
+    const start = new Date(offer!.start_time);
+    const end = new Date(offer!.end_time);
+    const exact = await createBooking({
+      ...payload, staffId: staff[0]!.id, startTime: start, expectedEndTime: end,
+    }, options);
+    expect(exact.booking).toMatchObject({ starts_at: offer!.start_time, ends_at: offer!.end_time });
+
+    const direct = await createBooking({
+      ...payload, staffId: staff[1]!.id, startTime: start, expectedEndTime: undefined,
+    }, {});
+    expect(direct.booking).toMatchObject({ starts_at: offer!.start_time, ends_at: offer!.end_time });
+
+    const window = await createBooking({
+      ...payload, staffId: staff[0]!.id, startTime: start, windowEndTime: new Date(start.getTime() + 3600000),
+      expectedEndTime: undefined,
+    }, {});
+    expect(window.booking).toMatchObject({ starts_at: offer!.end_time });
+
+    const staffAvailability = await getStaffAvailability({
+      organizationId: payload.organizationId, serviceId: payload.itemId,
+      date: new Date(`${date}T00:00:00Z`), dateString: date, durationMinutes: 30,
+      timeFrom: undefined, timeTo: undefined, role: undefined,
+    }, true);
+    expect(staffAvailability.staff.find(member => member.id === staff[0]!.id)?.availability.booked_slots[0])
+      .toMatchObject({ start_time: '08:00', end_time: '08:30' });
+  });
+
+  it('binds room calendar dates and preserves explicit offset-bearing values', async () => {
+    const { payload } = await fixture();
+    await db.update(organizationsSchema).set({ timezone: 'Asia/Tokyo' })
+      .where(eq(organizationsSchema.id, payload.organizationId));
+    const dates = await bindReservationDates({
+      organization_id: payload.organizationId, check_in: '2026-09-12',
+      check_out: '2026-09-13T11:00:00+09:00',
+    });
+    expect(dates.check_in).toBe('2026-09-12T05:00:00.000Z');
+    expect(dates.check_out).toBe('2026-09-13T11:00:00+09:00');
+  });
+
+  it('uses identical reservation search and create instants', async () => {
+    const { payload } = await fixture();
+    const organizationId = payload.organizationId;
+    await db.update(organizationsSchema).set({ timezone: 'Asia/Tokyo' })
+      .where(eq(organizationsSchema.id, organizationId));
+    const [room] = await db.insert(catalogItemsSchema).values({
+      organizationId, type: 'reservation', canonicalKey: 'room', name: 'Room',
+      config: { inventoryCount: 1, pricePerNight: 50 },
+    }).returning();
+    const day = payload.startTime.toISOString().slice(0, 10);
+    const nextDay = new Date(payload.startTime.getTime() + 86400000).toISOString().slice(0, 10);
+    const dates = await bindReservationDates({ organization_id: organizationId, check_in: day, check_out: nextDay });
+    const result = await createBooking({
+      type: 'reservation', bookingKind: 'reservation', organizationId, customerId: payload.customerId, itemId: room!.id,
+      checkIn: new Date(dates.check_in), checkOut: new Date(dates.check_out), guests: 1, extras: [], bookedFor: null,
+    }, {});
+    expect(result.booking).toMatchObject({
+      starts_at: `${day}T05:00:00.000Z`,
+      ends_at: `${nextDay}T02:00:00.000Z`,
+    });
+    await expect(createBooking({
+      type: 'reservation', bookingKind: 'reservation', organizationId, customerId: payload.customerId, itemId: room!.id,
+      checkIn: new Date(dates.check_in), checkOut: new Date(dates.check_out), guests: 1, extras: [], bookedFor: null,
+    }, {})).rejects.toMatchObject({ code: 'BOOKING_CONFLICT' });
+  });
+
+  it('checks a legacy reschedule against local schedules and keeps its absolute input', async () => {
+    const { payload, staff, options } = await fixture();
+    await db.update(organizationsSchema).set({ timezone: 'Asia/Tokyo' })
+      .where(eq(organizationsSchema.id, payload.organizationId));
+    const start = new Date(payload.startTime.getTime() - 9 * 3600000);
+    const end = new Date(start.getTime() + 30 * 60000);
+    const original = await createBooking({
+      ...payload, staffId: staff[0]!.id, startTime: start, expectedEndTime: end,
+    }, options);
+    const [unassigned] = await db.insert(staffSchema).values({
+      organizationId: payload.organizationId, name: 'Unassigned', role: 'stylist', isAvailable: true,
+    }).returning();
+    expect(await rescheduleBooking(payload.organizationId, original.booking.booking_code, {
+      staffId: unassigned!.id,
+    })).toMatchObject({ success: false, error: { type: 'conflict' } });
+    expect(await rescheduleBooking(payload.organizationId, original.booking.booking_code, {
+      endsAt: new Date(end.getTime() + 60000),
+    })).toMatchObject({ success: false, error: { type: 'conflict' } });
+    expect((await bookings(payload.organizationId))[0]).toMatchObject({ startsAt: start, endsAt: end, staffId: staff[0]!.id });
+    const movedEnd = new Date(end.getTime() + 30 * 60000);
+    const moved = await rescheduleBooking(payload.organizationId, original.booking.booking_code, {
+      startsAt: end, endsAt: movedEnd,
+    });
+    expect(moved).toMatchObject({ success: true });
+    const [saved] = await bookings(payload.organizationId);
+    expect(saved).toMatchObject({ startsAt: end, endsAt: movedEnd });
+  });
+
+  it('uses numeric-string horizons for both offer search and bounded direct booking', async () => {
+    const { payload } = await fixture();
+    await db.execute(sql`UPDATE availability_settings
+      SET config = jsonb_set(config, '{booking_rules,latestBookingHours}', '"192"'::jsonb)
+      WHERE organization_id = ${payload.organizationId}`);
+    const date = payload.startTime.toISOString().slice(0, 10);
+    const offers = await findAvailableServiceSlots({
+      organizationId: payload.organizationId, date: undefined, dateString: date, serviceId: payload.itemId,
+    });
+    expect(offers).toHaveProperty('data.available_slots');
+    const booking = await createBooking({
+      ...payload, expectedEndTime: undefined, windowEndTime: new Date('2099-01-01T00:00:00Z'),
+    }, {});
+    expect(booking.booking.starts_at).toBe(payload.startTime.toISOString());
+    const farStart = new Date('2099-01-01T09:00:00Z');
+    const farDate = farStart.toISOString().slice(0, 10);
+    const future = await findAvailableServiceSlots({
+      organizationId: payload.organizationId, date: undefined, dateString: farDate, serviceId: payload.itemId,
+    });
+    expect('violation' in future || future.data.available_slots.length === 0).toBe(true);
+    await expect(createBooking({
+      ...payload, startTime: farStart, expectedEndTime: undefined, windowEndTime: new Date('9998-01-01T00:00:00Z'),
+    }, {})).rejects.toMatchObject({ code: 'BOOKING_CONFLICT' });
+  });
+
   it('recovers a lost response without assigning the other available staff member', async () => {
     const { payload, options } = await fixture();
     // Do not use the first response. Read the committed identity independently.
@@ -137,6 +282,103 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     })]);
   });
 
+  it('releases a proven unpaid expired hold to exactly one concurrent replacement', async () => {
+    const { payload, staff, options } = await fixture(5);
+    const strict = { ...payload, staffId: staff[0]!.id };
+    const first = await createBooking(strict, options);
+    const [original] = await bookings(payload.organizationId);
+    const meta = { ...original!.meta, hold_expires_at: '2000-01-01T00:00:00Z' };
+    await db.update(bookingsSchema).set({ meta }).where(eq(bookingsSchema.id, first.booking.id));
+    const page = { afterId: first.booking.id - 1, limit: 1 };
+    const sweeps = await Promise.all([reconcileServiceCheckoutHolds(page), reconcileServiceCheckoutHolds(page)]);
+    expect(sweeps.reduce((expired, sweep) => expired + sweep.expired, 0)).toBe(1);
+    expect(await reconcileServiceCheckoutHolds(page)).toEqual({
+      processed: 0, expired: 0, skipped: 0, failed: 0, skipReasons: {}, nextAfterId: null,
+    });
+
+    const results = await Promise.allSettled([
+      createBooking(strict, { idempotencyKey: randomUUID() }),
+      createBooking(strict, { idempotencyKey: randomUUID() }),
+    ]);
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results).toContainEqual({
+      status: 'rejected', reason: expect.objectContaining({ code: 'BOOKING_CONFLICT' }),
+    });
+    expect(await bookings(payload.organizationId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: first.booking.id, status: 'expired' }),
+      expect.objectContaining({ status: 'pending', staffId: strict.staffId }),
+    ]));
+  });
+
+  it('preserves a payment confirmation committed while reconciliation holds a stale snapshot', async () => {
+    const { payload, options } = await fixture(5);
+    const first = await createBooking(payload, options);
+    const [original] = await bookings(payload.organizationId);
+    const id = first.booking.id;
+    const meta = { ...original!.meta, hold_expires_at: '2000-01-01T00:00:00Z' };
+    await db.update(bookingsSchema).set({ meta }).where(eq(bookingsSchema.id, id));
+
+    let markUpdate = () => {};
+    const updateAttempted = new Promise<void>(resolve => { markUpdate = resolve; });
+    const update = db.update.bind(db);
+    const observe = vi.spyOn(db, 'update').mockImplementation((...args) => {
+      markUpdate();
+      return update(...args);
+    });
+    let sweep: ReturnType<typeof reconcileServiceCheckoutHolds> | undefined;
+    try {
+      await db.transaction(async (tx) => {
+        await tx.update(bookingsSchema).set({
+          status: 'confirmed',
+          paidAmount: '5.00',
+          balanceDue: sql`${bookingsSchema.totalAmount} - 5.00`,
+        })
+          .where(eq(bookingsSchema.id, id));
+        sweep = reconcileServiceCheckoutHolds({ afterId: id - 1, limit: 1 });
+        await Promise.race([updateAttempted, sweep]);
+      });
+      expect(await sweep).toMatchObject({ processed: 1, expired: 0, skipped: 1, failed: 0 });
+      expect(await bookings(payload.organizationId)).toEqual([
+        expect.objectContaining({ id, status: 'confirmed' }),
+      ]);
+    } finally {
+      observe.mockRestore();
+    }
+  });
+
+  it('returns and replays HTTP 409 when the staff exclusion rejects a historical overlap', async () => {
+    const { payload, options, staff } = await fixture(5);
+    const strict = { ...payload, staffId: staff[0]!.id };
+    const original = await createBooking(strict, options);
+    await db.update(bookingsSchema)
+      .set({ status: 'completed' })
+      .where(eq(bookingsSchema.id, original.booking.id));
+
+    const key = randomUUID();
+    setInternalAuthSecretForTests('isolated-exact-create');
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const response = await POST(new Request('http://localhost/api/internal/bookings', {
+          method: 'POST',
+          headers: { 'x-internal-service-key': 'isolated-exact-create', 'Idempotency-Key': key },
+          body: JSON.stringify({
+            booking_type: 'service', organization_id: strict.organizationId,
+            customer_id: strict.customerId, item_id: strict.itemId, staff_id: strict.staffId,
+            start_time: strict.startTime.toISOString(), expected_end_time: strict.expectedEndTime.toISOString(),
+          }),
+        }));
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: { code: 'BOOKING_CONFLICT' } });
+      }
+    } finally {
+      resetInternalAuthForTests();
+    }
+    expect(await lookupExactServiceCreate(strict, key)).toEqual({
+      status: 'failed', code: 'BOOKING_CONFLICT',
+    });
+    expect(await bookings(payload.organizationId)).toHaveLength(1);
+  });
+
   it('allows concurrent distinct keys to book different eligible staff', async () => {
     const { payload, options, staff } = await fixture();
     const results = await Promise.all([
@@ -148,21 +390,78 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
       .toEqual(staff.map(member => member.id).sort());
   });
 
-  it('replays the original hold after expiry and cancellation', async () => {
-    const { payload, options } = await fixture(5);
-    const first = await createBooking(payload, options);
+  it('releases a cancelled slot while preserving active hold protection and replay', async () => {
+    const { payload, options, staff } = await fixture(5);
+    const strict = { ...payload, staffId: staff[0]!.id };
+    const first = await createBooking(strict, options);
     expect(first.booking.status).toBe('pending');
+    await expect(createBooking(strict, { idempotencyKey: randomUUID() }))
+      .rejects.toMatchObject({ code: 'BOOKING_CONFLICT' });
+
     await db.update(bookingsSchema)
       .set({ meta: { hold_expires_at: '2000-01-01T00:00:00Z' } })
       .where(eq(bookingsSchema.id, first.booking.id));
-    expect(await createBooking(payload, options)).toEqual(first);
+    expect(await createBooking(strict, options)).toEqual(first);
     await db.update(bookingsSchema).set({ status: 'cancelled' })
       .where(eq(bookingsSchema.id, first.booking.id));
-    expect(await createBooking(payload, options)).toEqual(first);
+    expect(await createBooking(strict, options)).toEqual(first);
+
+    const replacement = await createBooking(strict, { idempotencyKey: randomUUID() });
+    expect(replacement.booking.id).not.toBe(first.booking.id);
+    expect(await bookings(payload.organizationId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: first.booking.id, status: 'cancelled', staffId: strict.staffId }),
+      expect.objectContaining({ id: replacement.booking.id, status: 'pending', staffId: strict.staffId }),
+    ]));
+    expect(await bookings(payload.organizationId)).toHaveLength(2);
+  });
+
+  it('cannot see a receipt while the original create is still in flight', async () => {
+    const { payload, options } = await fixture();
+    let entered!: () => void;
+    let resume!: () => void;
+    const reached = new Promise<void>(resolve => { entered = resolve; });
+    const release = new Promise<void>(resolve => { resume = resolve; });
+    const complete = idempotency.completeIdempotencyKey;
+    const delayed = vi.spyOn(idempotency, 'completeIdempotencyKey').mockImplementationOnce(async (...args) => {
+      entered();
+      await release;
+      await complete(...args);
+    });
+    const original = createBooking(payload, options);
+    try {
+      await Promise.race([reached, original]);
+      expect(await lookupExactServiceCreate(payload, options.idempotencyKey)).toBeNull();
+      expect(await resolveExactServiceCreate(payload, options.idempotencyKey)).toBeNull();
+    } finally {
+      resume();
+      delayed.mockRestore();
+      await original;
+    }
+    expect(await resolveExactServiceCreate(payload, options.idempotencyKey))
+      .toMatchObject({ status: 'succeeded' });
     expect(await bookings(payload.organizationId)).toHaveLength(1);
   });
 
-  it('rolls back insertion if receipt completion fails', async () => {
+  it('looks up a committed receipt and returns the current expired hold', async () => {
+    const { payload, options } = await fixture(5);
+    const key = options.idempotencyKey;
+    expect(await lookupExactServiceCreate(payload, key)).toBeNull();
+    const first = await createBooking(payload, options);
+    const [current] = await bookings(payload.organizationId);
+    await db.update(bookingsSchema)
+      .set({ meta: { ...(current!.meta ?? {}), hold_expires_at: '2000-01-01T00:00:00Z' } })
+      .where(eq(bookingsSchema.id, first.booking.id));
+    expect(await resolveExactServiceCreate(payload, key)).toMatchObject({
+      status: 'succeeded', current_status: 'pending', booking: {
+        id: first.booking.id, booking_code: first.booking.booking_code,
+        lifecycle_status: 'expired', next_action: { type: 'none', expires_at: null },
+      },
+    });
+    expect(await lookupExactServiceCreate({ ...payload, customerId: payload.customerId + 1 }, key))
+      .toBeNull();
+  });
+
+  it('rolls back insertion and permanently seals the failed key if receipt completion fails', async () => {
     const { payload, options } = await fixture();
     const complete = vi.spyOn(idempotency, 'completeIdempotencyKey')
       .mockRejectedValueOnce(new Error('injected completion failure'));
@@ -170,23 +469,68 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
       await expect(createBooking(payload, options)).rejects.toThrow('injected completion failure');
       expect(await bookings(payload.organizationId)).toHaveLength(0);
       expect(await db.select().from(idempotencyRecordsSchema)
-        .where(eq(idempotencyRecordsSchema.organizationId, payload.organizationId))).toHaveLength(0);
+        .where(eq(idempotencyRecordsSchema.organizationId, payload.organizationId)))
+        .toMatchObject([{ status: 'failed', response: { terminal: true, code: 'INTERNAL_ERROR' } }]);
     } finally {
       complete.mockRestore();
     }
-    await createBooking(payload, options);
+    await expect(createBooking(payload, options)).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    expect(await bookings(payload.organizationId)).toHaveLength(0);
+    await createBooking(payload, { ...options, idempotencyKey: 'new-approved-attempt' });
     expect(await bookings(payload.organizationId)).toHaveLength(1);
   });
 
-  it('isolates the same key by tenant and rejects a foreign customer before replay', async () => {
+  it('serializes a seal racing creation and preserves the winning receipt', async () => {
+    const { payload, options } = await fixture();
+    const key = options.idempotencyKey;
+    const [seal, create] = await Promise.allSettled([
+      resolveExactServiceCreate(payload, key), createBooking(payload, options),
+    ]);
+    expect(seal.status).toBe('fulfilled');
+    const outcome = await resolveExactServiceCreate(payload, key);
+    expect(seal).toEqual({ status: 'fulfilled', value: outcome });
+    if (create.status === 'fulfilled') {
+      expect(outcome).toMatchObject({ status: 'succeeded', booking: { id: create.value.booking.id } });
+      expect(await bookings(payload.organizationId)).toHaveLength(1);
+    } else {
+      expect(create.reason).toMatchObject({ code: 'INTERNAL_ERROR' });
+      expect(outcome).toMatchObject({ status: 'failed' });
+      expect(await bookings(payload.organizationId)).toHaveLength(0);
+    }
+  });
+
+  it('can seal after an aborted claim and blocks late, repeated and mismatched creates', async () => {
+    const { payload, options, staff } = await fixture();
+    const key = options.idempotencyKey;
+    const fail = vi.spyOn(idempotency, 'failIdempotencyKey')
+      .mockRejectedValueOnce(new Error('injected transaction rollback'));
+    try {
+      await expect(resolveExactServiceCreate(payload, key)).rejects.toThrow('injected transaction rollback');
+    } finally {
+      fail.mockRestore();
+    }
+    expect(await lookupExactServiceCreate(payload, key)).toBeNull();
+    const sealed = await resolveExactServiceCreate(payload, key);
+    expect(sealed).toEqual({ status: 'failed', code: 'INTERNAL_ERROR' });
+    expect(await resolveExactServiceCreate(payload, key)).toEqual(sealed);
+    const mismatched = { ...payload, staffId: staff[0]!.id };
+    expect(await resolveExactServiceCreate(mismatched, key)).toBeNull();
+    await expect(createBooking(mismatched, options)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    await expect(createBooking(payload, options)).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    expect(await bookings(payload.organizationId)).toHaveLength(0);
+  });
+
+  it('scopes keys by tenant and rejects a changed customer before replay', async () => {
     const first = await fixture();
     const second = await fixture();
     const a = await createBooking(first.payload, first.options);
     const b = await createBooking(second.payload, first.options);
     expect(a.booking.id).not.toBe(b.booking.id);
-    await expect(createBooking({
-      ...first.payload, customerId: second.payload.customerId,
-    }, first.options)).rejects.toMatchObject({ code: 'BOOKING_CUSTOMER_NOT_FOUND' });
+    const foreignCustomer = { ...first.payload, customerId: second.payload.customerId };
+    await expect(createBooking(foreignCustomer, first.options))
+      .rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    await expect(createBooking(foreignCustomer, { idempotencyKey: randomUUID() }))
+      .rejects.toMatchObject({ code: 'BOOKING_CUSTOMER_NOT_FOUND' });
     expect(await bookings(first.payload.organizationId)).toHaveLength(1);
     expect(await bookings(second.payload.organizationId)).toHaveLength(1);
   });
