@@ -330,7 +330,7 @@ export async function rescheduleAppointmentByCode(
         endsAt: authoritativeEnds,
         timezone,
         excludeBookingId: locked.id,
-        enforceReschedulePolicy: true,
+        reschedulePolicyStartsAt: locked.startsAt,
       });
 
       if (!interval.ok) {

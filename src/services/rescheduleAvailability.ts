@@ -25,7 +25,7 @@ import {
   toProviderRevision,
 } from './appointments';
 import { scheduleInstants, scheduleMinutes } from './scheduleTime';
-import { validateServiceStaffInterval } from './serviceIntervalValidation';
+import { minimumRescheduleNoticeError, validateServiceStaffInterval } from './serviceIntervalValidation';
 
 const RESCHEDULABLE = new Set<string>(RESCHEDULABLE_STATUSES);
 const QUOTE_TTL_MS = 5 * 60 * 1000;
@@ -310,9 +310,11 @@ export async function getRescheduleAvailability(
   const availableSlots: CanonicalRescheduleAvailability['available_slots'] = [];
   const now = new Date();
   const candidates: Date[] = [];
-  for (let minute = window.open; minute < window.close; minute += slotStepMinutes) {
-    const clock = new Date(Math.round(minute * 60000)).toISOString().slice(11, 19);
-    candidates.push(...scheduleInstants(input.date, clock, timezone));
+  if (!minimumRescheduleNoticeError(config.rescheduling_policy, row.startsAt, now)) {
+    for (let minute = window.open; minute < window.close; minute += slotStepMinutes) {
+      const clock = new Date(Math.round(minute * 60000)).toISOString().slice(11, 19);
+      candidates.push(...scheduleInstants(input.date, clock, timezone));
+    }
   }
   candidates.sort((a, b) => a.getTime() - b.getTime());
   for (const slotStart of candidates) {
@@ -324,7 +326,6 @@ export async function getRescheduleAvailability(
       endsAt: slotEnd,
       timezone,
       excludeBookingId: row.id,
-      enforceReschedulePolicy: true,
       now,
     });
 
@@ -350,17 +351,7 @@ export async function getRescheduleAvailability(
           endsAt: endsAtIso,
         }),
       });
-    } else if (validation.error.code === 'min_reschedule_notice') {
-      // Exclude slots that violate notice — do not fail the whole browse response.
-    } else if (validation.error.code === 'reschedule_policy_denied') {
-      return {
-        ok: false,
-        status: 422,
-        code: 'reschedule_policy_denied',
-        message: validation.error.message,
-      };
     }
-
   }
 
   const slotFingerprints = availableSlots.map(s => s.availability_fingerprint);

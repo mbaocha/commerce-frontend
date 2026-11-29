@@ -42,6 +42,24 @@ function rangesOverlap(startA: Date, endA: Date, startB: Date, endB: Date) {
   return startA < endB && startB < endA;
 }
 
+export function minimumRescheduleNoticeError(
+  policy: AvailabilityConfig['rescheduling_policy'],
+  appointmentStartsAt: Date,
+  now: Date,
+): IntervalValidationFailure | undefined {
+  if (policy?.type === 'allowed_until') {
+    const hours = policy.rescheduleBeforeHours ?? 0;
+    const requiredMs = Math.max(0, hours) * 60 * 60 * 1000;
+    if (appointmentStartsAt.getTime() - now.getTime() < requiredMs) {
+      return {
+        code: 'min_reschedule_notice',
+        message: `Rescheduling requires at least ${hours} hours notice.`,
+      };
+    }
+  }
+  return undefined;
+}
+
 /**
  * Validate that [startsAt, endsAt) may be occupied by staffId for a service booking.
  * Caller must already hold the shared staff scheduling lock.
@@ -58,6 +76,8 @@ export async function validateServiceStaffInterval(
     excludeBookingId?: number;
     /** When true, enforce rescheduling_policy against startsAt. */
     enforceReschedulePolicy?: boolean;
+    /** For canonical reschedules, enforce policy against the locked appointment start. */
+    reschedulePolicyStartsAt?: Date;
     now?: Date;
     /** Create checks hold-aware overlaps under its existing scheduling locks. */
     forExactCreate?: boolean;
@@ -121,7 +141,7 @@ export async function validateServiceStaffInterval(
     };
   }
 
-  if (params.enforceReschedulePolicy) {
+  if (params.enforceReschedulePolicy || params.reschedulePolicyStartsAt) {
     const policy = config.rescheduling_policy;
     if (policy?.type === 'not_allowed') {
       return {
@@ -132,18 +152,13 @@ export async function validateServiceStaffInterval(
         },
       };
     }
-    if (policy?.type === 'allowed_until') {
-      const hours = policy.rescheduleBeforeHours ?? 0;
-      const requiredMs = Math.max(0, hours) * 60 * 60 * 1000;
-      if (startsAt.getTime() - now.getTime() < requiredMs) {
-        return {
-          ok: false,
-          error: {
-            code: 'min_reschedule_notice',
-            message: `Rescheduling requires at least ${hours} hours notice.`,
-          },
-        };
-      }
+    const noticeError = minimumRescheduleNoticeError(
+      policy,
+      params.reschedulePolicyStartsAt ?? startsAt,
+      now,
+    );
+    if (noticeError) {
+      return { ok: false, error: noticeError };
     }
   }
 

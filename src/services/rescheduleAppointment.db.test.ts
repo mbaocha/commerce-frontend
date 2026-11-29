@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { and, eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/libs/DB';
 import {
@@ -19,6 +19,7 @@ import { createBooking } from '@/services/bookings';
 import { searchBookings } from '@/services/bookingSearch';
 import { lookupRescheduleOutcome, rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
 import { RESCHEDULE_CORE_SAFE } from '@/services/rescheduleBooking.phase-c.md';
+import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
 
 const dbConfigured = Boolean(process.env.DB_HOST || process.env.DATABASE_URL);
 
@@ -30,7 +31,9 @@ type Fixture = {
   serviceId: number;
 };
 
-async function seedFixture(): Promise<Fixture> {
+async function seedFixture(
+  reschedulingPolicy: AvailabilityConfig['rescheduling_policy'] = { type: 'always' },
+): Promise<Fixture> {
   const suffix = randomUUID().slice(0, 8);
   const [org] = await db
     .insert(organizationsSchema)
@@ -115,9 +118,7 @@ async function seedFixture(): Promise<Fixture> {
         cancelBeforeHours: 0,
         refundPercent: 0,
       },
-      rescheduling_policy: {
-        type: 'always',
-      },
+      rescheduling_policy: reschedulingPolicy,
     },
   });
 
@@ -317,6 +318,8 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     if (!result.ok) {
       expect(result.code).toBe('stale_revision');
     }
+    const [row] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
+    expect(row).toMatchObject(slot);
   });
 
   it('rejects cancelled appointments', async () => {
@@ -517,62 +520,65 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     }
   });
 
-  it('rejects insufficient notice when policy is allowed_until', async () => {
-    await db
-      .update(availabilitySettingsSchema)
-      .set({
-        config: {
-          business_hours: [0, 1, 2, 3, 4, 5, 6].map(dayOfWeek => ({
-            dayOfWeek,
-            isOpen: true,
-            startTime: '00:00',
-            endTime: '23:59',
-          })),
-          booking_rules: { earliestBookingHours: 0, latestBookingHours: 24 * 365 },
-          cancellation_rules: { refundType: 'none', cancelBeforeHours: 0, refundPercent: 0 },
-          rescheduling_policy: { type: 'allowed_until', rescheduleBeforeHours: 48 },
-        },
-      })
-      .where(eq(availabilitySettingsSchema.organizationId, fixture.organizationId));
+  it.each([
+    {
+      scenario: 'rejects a distant replacement when notice on the original is insufficient',
+      originalHours: 24,
+      replacementHours: 72,
+      error: {
+        status: 422,
+        code: 'min_reschedule_notice',
+        message: 'Rescheduling requires at least 48 hours notice.',
+      },
+    },
+    {
+      scenario: 'allows a valid replacement at the exact original notice cutoff',
+      originalHours: 48,
+      replacementHours: 24,
+    },
+    {
+      scenario: 'rejects a replacement outside working hours for an eligible original',
+      originalHours: 48,
+      replacementHours: 85.5,
+      error: {
+        status: 409,
+        code: 'replacement_unavailable',
+        message: 'Requested interval is outside the available staff schedule.',
+      },
+    },
+  ])('$scenario', async ({ originalHours, replacementHours, error }) => {
+    const tenant = await seedFixture({ type: 'allowed_until', rescheduleBeforeHours: 48 });
+    vi.setSystemTime(new Date('2031-01-07T10:00:00.000Z'));
+    try {
+      const original = futureSlot(originalHours);
+      const replacement = futureSlot(replacementHours);
+      const booking = await insertAppointment({
+        ...tenant,
+        ...original,
+        bookingCode: `MN-${randomUUID().slice(0, 6)}`,
+      });
 
-    const slot = futureSlot(200);
-    const booking = await insertAppointment({
-      ...fixture,
-      ...slot,
-      bookingCode: `MN-${randomUUID().slice(0, 6)}`,
-    });
+      const result = await rescheduleAppointmentByCode({
+        ...tenant,
+        bookingCode: booking.bookingCode!,
+        newStartsAt: replacement.startsAt,
+        newEndsAt: replacement.endsAt,
+        expectedRevision: toProviderRevision(booking.updatedAt),
+        idempotencyKey: `mn-${randomUUID()}`,
+      });
 
-    const tooSoon = futureSlot(2);
-    const result = await rescheduleAppointmentByCode({
-      organizationId: fixture.organizationId,
-      customerId: fixture.customerId,
-      bookingCode: booking.bookingCode!,
-      newStartsAt: tooSoon.startsAt,
-      expectedRevision: toProviderRevision(booking.updatedAt),
-      idempotencyKey: `mn-${randomUUID()}`,
-    });
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.code).toBe('min_reschedule_notice');
+      const [row] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
+      if (error) {
+        expect(result).toEqual({ ok: false, ...error });
+        expect(row).toMatchObject(original);
+      } else {
+        expect(result).toMatchObject({ ok: true, status: 200 });
+        expect(row).toMatchObject(replacement);
+      }
+    } finally {
+      vi.useRealTimers();
+      await cleanupOrg(tenant.organizationId);
     }
-
-    // restore permissive policy for remaining tests
-    await db
-      .update(availabilitySettingsSchema)
-      .set({
-        config: {
-          business_hours: [0, 1, 2, 3, 4, 5, 6].map(dayOfWeek => ({
-            dayOfWeek,
-            isOpen: true,
-            startTime: '00:00',
-            endTime: '23:59',
-          })),
-          booking_rules: { earliestBookingHours: 0, latestBookingHours: 24 * 365 },
-          cancellation_rules: { refundType: 'none', cancelBeforeHours: 0, refundPercent: 0 },
-          rescheduling_policy: { type: 'always' },
-        },
-      })
-      .where(eq(availabilitySettingsSchema.organizationId, fixture.organizationId));
   });
 
   it('rejects business-hours violation', async () => {

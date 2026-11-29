@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/libs/DB';
 import {
@@ -15,6 +15,7 @@ import {
 } from '@/models/Schema';
 import { toProviderRevision } from '@/services/appointments';
 import { getRescheduleAvailability } from '@/services/rescheduleAvailability';
+import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
 
 const dbConfigured = Boolean(process.env.DB_HOST || process.env.DATABASE_URL);
 
@@ -26,7 +27,9 @@ type Fixture = {
   serviceId: number;
 };
 
-async function seedFixture(): Promise<Fixture> {
+async function seedFixture(
+  reschedulingPolicy: AvailabilityConfig['rescheduling_policy'] = { type: 'always' },
+): Promise<Fixture> {
   const suffix = randomUUID().slice(0, 8);
   const [org] = await db
     .insert(organizationsSchema)
@@ -100,7 +103,7 @@ async function seedFixture(): Promise<Fixture> {
       })),
       booking_rules: { earliestBookingHours: 0, latestBookingHours: 24 * 365 },
       cancellation_rules: { refundType: 'none', cancelBeforeHours: 0, refundPercent: 0 },
-      rescheduling_policy: { type: 'always' },
+      rescheduling_policy: reschedulingPolicy,
     },
   });
 
@@ -202,6 +205,43 @@ describe.skipIf(!dbConfigured)('getRescheduleAvailability (live DB)', () => {
     expect(result.data.available_slots.length).toBeGreaterThan(0);
     expect(result.data.available_slots.every(s => s.staff_id === fixture.staffId)).toBe(true);
     expect(after[0]!.startsAt.toISOString()).toBe(before[0]!.startsAt.toISOString());
+  });
+
+  it.each([
+    { originalHours: 24, eligible: false },
+    { originalHours: 48, eligible: true },
+  ])('browses a distant slot with $originalHours hours of notice on the original', async ({ originalHours, eligible }) => {
+    const tenant = await seedFixture({ type: 'allowed_until', rescheduleBeforeHours: 48 });
+    vi.setSystemTime(new Date('2031-01-07T10:00:00.000Z'));
+    try {
+      const booking = await insertAppointment({
+        ...tenant,
+        ...futureSlot(originalHours),
+        bookingCode: `AV-${randomUUID().slice(0, 6)}`,
+      });
+      const replacement = futureSlot(72);
+      const result = await getRescheduleAvailability({
+        ...tenant,
+        bookingCode: booking.bookingCode!,
+        date: localDateFor(replacement.startsAt),
+        expectedRevision: toProviderRevision(booking.updatedAt),
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (eligible) {
+        expect(result.data.available_slots).toContainEqual(expect.objectContaining({
+          starts_at: replacement.startsAt.toISOString(),
+          ends_at: replacement.endsAt.toISOString(),
+        }));
+        expect(result.data.available_slots.some(slot => slot.starts_at.endsWith('T23:30:00.000Z'))).toBe(false);
+      } else {
+        expect(result.data.available_slots).toEqual([]);
+      }
+    } finally {
+      vi.useRealTimers();
+      await cleanupOrg(tenant.organizationId);
+    }
   });
 
   it('returns not_found for wrong customer (non-enumerating)', async () => {
