@@ -1,6 +1,6 @@
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { assertInternalServiceAuth } from '@/libs/internalAuth';
-import { getPaymentUrl } from '@/services/paymentUrl';
+import { getPaymentUrl, recoverPaymentUrl } from '@/services/paymentUrl';
 
 type RouteContext = {
   params: Promise<{
@@ -34,7 +34,14 @@ export async function GET(request: Request, context: RouteContext) {
       return fail('organization_id must be a positive integer.', 422);
     }
 
-    const result = await getPaymentUrl(organizationId, bookingCode);
+    const rawCustomerId = url.searchParams.get('customer_id');
+    const customerId = rawCustomerId === null ? undefined : Number(rawCustomerId);
+    if (customerId !== undefined && (!Number.isSafeInteger(customerId) || customerId <= 0)) {
+      return fail('customer_id must be a positive integer.', 422);
+    }
+    const result = customerId === undefined
+      ? await getPaymentUrl(organizationId, bookingCode)
+      : await getPaymentUrl(organizationId, bookingCode, customerId);
 
     if (!result) {
       return fail('Booking not found.', 404);
@@ -47,4 +54,18 @@ export async function GET(request: Request, context: RouteContext) {
     }
     return errorResponse(err);
   }
+}
+
+
+export async function POST(request: Request, context: RouteContext) {
+  const authError = assertInternalServiceAuth(request);
+  if (authError) return authError;
+  const { bookingCode } = await context.params;
+  const query = new URL(request.url).searchParams;
+  const organizationId = Number(query.get('organization_id'));
+  const customerId = Number(query.get('customer_id'));
+  if (!bookingCode || !Number.isSafeInteger(organizationId) || organizationId <= 0
+    || !Number.isSafeInteger(customerId) || customerId <= 0) return fail('Invalid booking scope.', 422);
+  const result = await recoverPaymentUrl(organizationId, bookingCode, customerId);
+  return result ? ok(result, 200) : fail('Booking not found.', 404);
 }

@@ -11,6 +11,7 @@ import {
 import { createBooking } from './bookings';
 import { cancelAppointmentByCode, getCanonicalCancellationQuote } from './cancelAppointment';
 import { createBookingPaymentIntent, fingerprintPaymentIntentRequest, PAYMENT_INTENT_OPERATION, paymentIntentScopeKey } from './createBookingPaymentIntent';
+import { getPaymentUrl, recoverPaymentUrl } from './paymentUrl';
 import { processRefund } from './refund/RefundService';
 import { findAvailableServiceSlots } from './serviceAvailability';
 import { createServiceBookingDbFixture } from './serviceBookingDbFixture';
@@ -28,7 +29,7 @@ vi.mock('stripe', () => ({
     events: { list: stripe.list },
     charges: { retrieve: stripe.charge },
     refunds: { create: stripe.refund },
-  })), { createFetchHttpClient: vi.fn() }),
+  })), { createFetchHttpClient: vi.fn(), errors: { StripeInvalidRequestError: class extends Error {} } }),
 }));
 
 const isolatedDatabase = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
@@ -90,7 +91,8 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     };
     const url = 'https://checkout.fixture.invalid';
     if (account) {
-      stripe.create.mockResolvedValue({ id: session.id, url });
+      stripe.create.mockResolvedValue({ ...session, url, status: 'open', payment_status: 'unpaid',
+        expires_at: Math.floor(Date.now() / 1000) + 3600 });
       expect(await createBookingPaymentIntent({
         organizationId, bookingId: booking.id, requestedAmount: 5, overrideCurrency: 'usd', method: 'stripe',
       })).toMatchObject({ ok: true });
@@ -364,6 +366,69 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     await f.assertCapacity(true);
   });
 
+  it('recovers a lost Checkout response by replaying the exact owned operation', async () => {
+    const { payload, staff, options } = await createServiceBookingDbFixture(organizations, 5);
+    const { organizationId, customerId } = payload;
+    await db.update(organizationsSchema).set({ stripeConnectAccountId: 'acct_fixture', country: 'US', timezone: 'UTC' })
+      .where(eq(organizationsSchema.id, organizationId));
+    const { booking } = await createBooking({ ...payload, staffId: staff[0]!.id }, options);
+    const session = {
+      id: 'cs_missing_response',
+      mode: 'payment', status: 'open', payment_status: 'unpaid', livemode: false,
+      metadata: { booking_id: String(booking.id), booking_type: 'service' },
+      amount_total: 500, currency: 'usd', expires_at: Math.floor(Date.now() / 1000) + 3600,
+      url: 'https://checkout.fixture.invalid/recovered', payment_intent: null,
+    };
+    stripe.create.mockRejectedValueOnce(new Error('Transport response lost'));
+    expect(await createBookingPaymentIntent({
+      organizationId, bookingId: booking.id, requestedAmount: 5, method: 'stripe',
+    })).toMatchObject({ ok: false, code: 'checkout_pending' });
+
+    expect(await recoverPaymentUrl(organizationId, booking.booking_code, customerId + 1)).toBeNull();
+    expect(await getPaymentUrl(organizationId, booking.booking_code, customerId)).toMatchObject({ payment_url: null });
+    expect(stripe.retrieve).not.toHaveBeenCalled();
+    expect(stripe.create).toHaveBeenCalledTimes(1);
+
+    let release!: () => void;
+    let entered!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    stripe.create.mockImplementationOnce(async () => {
+      entered();
+      await resume;
+      return session;
+    }).mockResolvedValueOnce(session);
+    stripe.retrieve.mockResolvedValue(session);
+    const first = recoverPaymentUrl(organizationId, booking.booking_code, customerId);
+    await Promise.race([waiting, first.then(() => { throw new Error('Recovery did not dispatch'); })]);
+    try {
+      expect(await recoverPaymentUrl(organizationId, booking.booking_code, customerId)).toMatchObject({
+        checkout_status: 'available', payment_url: session.url,
+      });
+    } finally {
+      release();
+      await first;
+    }
+    expect(stripe.create.mock.calls[1]).toEqual(stripe.create.mock.calls[0]);
+    expect(stripe.create.mock.calls[2]).toEqual(stripe.create.mock.calls[0]);
+    expect(await recoverPaymentUrl(organizationId, booking.booking_code, customerId)).toMatchObject({
+      checkout_status: 'available', payment_url: session.url,
+    });
+    expect(stripe.create).toHaveBeenCalledTimes(3);
+
+    for (const mismatch of [
+      { amount_total: 501 }, { metadata: { booking_id: '999', booking_type: 'service' } },
+    ]) {
+      stripe.retrieve.mockResolvedValue({ ...session, ...mismatch });
+      expect(await getPaymentUrl(organizationId, booking.booking_code, customerId)).toMatchObject({ payment_url: null });
+    }
+    stripe.retrieve.mockResolvedValue({ ...session, status: 'expired', url: null });
+    expect(await recoverPaymentUrl(organizationId, booking.booking_code, customerId)).toMatchObject({
+      checkout_status: 'unavailable', payment_url: null,
+    });
+    expect(stripe.create).toHaveBeenCalledTimes(3);
+  });
+
   it('preserves the cancellation revision and marker while Checkout issuance completes late', async () => {
     vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_fixture');
     const { payload, staff, options } = await createServiceBookingDbFixture(organizations, 5);
@@ -384,7 +449,7 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     stripe.create.mockImplementationOnce(async () => {
       entered();
       await resume;
-      return { id: session.id, url: 'https://checkout.fixture.invalid' };
+      return { ...session, mode: 'payment', amount_total: 500, currency: 'usd', livemode: false };
     });
     const issuance = createBookingPaymentIntent({
       organizationId, bookingId: booking.id, requestedAmount: 5, overrideCurrency: 'usd', method: 'stripe',

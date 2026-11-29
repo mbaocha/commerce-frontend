@@ -76,6 +76,14 @@ const baseBooking = {
   itemConfig: { price: 80, reservationFee: 25, currency: 'USD' },
 };
 
+function openCheckout(id: string) {
+  return {
+    id, url: 'https://checkout.stripe.com/one', mode: 'payment', status: 'open', payment_status: 'unpaid',
+    metadata: { booking_id: '51', booking_type: 'service' }, amount_total: 2500, currency: 'usd',
+    expires_at: Math.floor(Date.now() / 1000) + 3600, livemode: false,
+  };
+}
+
 function mockOrganizationSelect(org: Record<string, unknown> | null) {
   vi.mocked(dbMocks.select).mockImplementationOnce(() => ({
     from: () => ({
@@ -298,7 +306,7 @@ describe('createBookingPaymentIntent', () => {
       idempotencyMocks.readIdempotencyReceipt
         .mockResolvedValueOnce({ id: 10, requestFingerprint: fingerprint, status: 'failed', response: failed })
         .mockResolvedValueOnce({ id: 10, requestFingerprint: fingerprint, status: 'processing' });
-      stripeMocks.checkoutCreate.mockResolvedValueOnce({ id: 'cs_one', url: 'https://checkout.stripe.com/one' });
+      stripeMocks.checkoutCreate.mockResolvedValueOnce(openCheckout('cs_one'));
       expect(await createBookingPaymentIntent(input)).toMatchObject({ ok: true });
       expect(stripeMocks.checkoutCreate.mock.calls[1]).toEqual(stripeMocks.checkoutCreate.mock.calls[0]);
       expect(stripeMocks.checkoutCreate.mock.calls[0]![0].success_url).toBe('https://commerce.test/tenant/checkout-return.html');
@@ -393,7 +401,7 @@ describe('createBookingPaymentIntent', () => {
       idempotencyMocks.readIdempotencyReceipt.mockResolvedValueOnce(null).mockResolvedValueOnce({
         id: 10, requestFingerprint: fingerprint, status: intervening === 'non-processing receipt' ? 'completed' : 'processing',
       });
-      stripeMocks.checkoutCreate.mockResolvedValueOnce({ id: 'cs_one', url: 'https://checkout.stripe.com/one' });
+      stripeMocks.checkoutCreate.mockResolvedValueOnce(openCheckout('cs_one'));
 
       expect(await createBookingPaymentIntent({
         organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe',
@@ -429,7 +437,7 @@ describe('createBookingPaymentIntent', () => {
           organizationId: 1, bookingId: 51, bookingType: 'service', currency: 'usd', amountInMinor: 2500,
         }),
       });
-      stripeMocks.checkoutCreate.mockResolvedValue({ id: 'cs_test', url: 'https://checkout.stripe.com/test' });
+      stripeMocks.checkoutCreate.mockResolvedValue({ ...openCheckout('cs_test'), url: 'https://checkout.stripe.com/test' });
       const input = { organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe' as const };
       expect(await createBookingPaymentIntent(input)).toMatchObject({
         ok: true, paymentUrl: 'https://checkout.stripe.com/test',
