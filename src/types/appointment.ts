@@ -2,6 +2,8 @@
  * Canonical Core-facing appointment / cancellation contracts (Commerce Phase C).
  */
 
+import type { BookingSubjectSnapshot } from '@/types/bookedFor';
+
 export type CanonicalAppointment = {
   appointment_id: number;
   booking_code: string;
@@ -12,11 +14,21 @@ export type CanonicalAppointment = {
   starts_at: string;
   ends_at: string;
   timezone: string;
+  /** Legacy receipts and list results can omit assigned staff. */
+  staff_id?: number | null;
   item: {
     id: number;
     name: string;
     canonical_key: string | null;
   };
+  booking_subject?: BookingSubjectSnapshot;
+  total_amount?: string;
+  paid_amount?: string;
+  balance_due?: string;
+  currency?: string | null;
+  payment_required_before_confirmation?: boolean;
+  reservation_fee?: number | null;
+  hold_expires_at?: string | null;
   /** Freshness token: ISO `updated_at` — cancel and quote verify this. */
   provider_revision: string;
 };

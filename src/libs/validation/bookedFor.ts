@@ -24,17 +24,6 @@ export const BOOKING_SUBJECT_KEY_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-/**
- * Deployment gate: non-person `booking_subject` writes (no usable `name`) are
- * rejected until all Commerce readers understand the flat storage shape.
- *
- * Order: deploy dual-shape readers → verify instances → set
- * BOOKING_SUBJECT_GENERIC_WRITES_ENABLED=true
- */
-export function isGenericBookingSubjectWriteEnabled(): boolean {
-  return process.env.BOOKING_SUBJECT_GENERIC_WRITES_ENABLED === 'true';
-}
-
 function normalizeName(name: string): string {
   return toNamecase(name.trim().replace(/\s+/g, ' '));
 }
@@ -82,11 +71,6 @@ function subjectsEqual(
     }
   }
   return true;
-}
-
-function hasUsablePersonName(subject: BookingSubjectSnapshot): boolean {
-  const name = subject.name;
-  return typeof name === 'string' && name.trim().length > 0;
 }
 
 type SubjectResult =
@@ -186,15 +170,6 @@ export function validateBookingSubjectWrite(raw: unknown): SubjectResult {
     };
   }
 
-  if (!hasUsablePersonName(out) && !isGenericBookingSubjectWriteEnabled()) {
-    return {
-      ok: false,
-      error:
-        'booking_subject without a person name is disabled until BOOKING_SUBJECT_GENERIC_WRITES_ENABLED=true '
-        + '(deploy dual-shape readers first)',
-    };
-  }
-
   return { ok: true, value: out };
 }
 
@@ -265,7 +240,6 @@ export function validateLegacyBookedForWrite(raw: unknown): SubjectResult {
     }
   }
 
-  // Legacy always includes name, so the generic-write gate does not apply.
   const validated = validateBookingSubjectWrite(flat);
   if (!validated.ok) {
     return {
@@ -442,7 +416,7 @@ export function resolveBookedForCreate(
   if (isPlainObject(input) && isPlainObject(input.fields)) {
     return validateLegacyBookedForWrite(input);
   }
-  // Flat person { name } or gated generic
+  // Flat person or generic subject
   return validateBookingSubjectWrite(input);
 }
 
@@ -593,8 +567,8 @@ export function projectAdminBookedFor(
  *
  * Returns:
  * - `undefined` — omit (name unchanged)
- * - `null` — clear subject (explicit empty name)
- * - snapshot — full replace with updated name
+ * - `null` — clear when removing the name leaves no fields
+ * - snapshot — full replace with the other fields preserved
  */
 export function buildDashboardBookedForNameUpdate(input: {
   existing: BookingSubjectSnapshot | null | undefined;
@@ -608,18 +582,13 @@ export function buildDashboardBookedForNameUpdate(input: {
     return undefined;
   }
 
-  if (!nextName) {
-    return null;
+  const snapshot: BookingSubjectSnapshot = { ...input.existing };
+  if (nextName) {
+    snapshot.name = nextName;
+  } else {
+    delete snapshot.name;
   }
-
-  const existing = input.existing ?? null;
-  if (existing && Object.keys(existing).length > 0) {
-    const rest: BookingSubjectSnapshot = { ...existing };
-    rest.name = nextName;
-    return rest;
-  }
-
-  return { name: nextName };
+  return Object.keys(snapshot).length > 0 ? snapshot : null;
 }
 
 /**

@@ -13,9 +13,11 @@ import { ACTIVE_CANCELLABLE_STATUSES, type CanonicalAppointment } from '@/types/
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 import { projectPublicBookedFor, parseStoredBookedFor } from '@/libs/validation/bookedFor';
 import type { PublicBookedForProjection } from '@/types/bookedFor';
+import { extractCatalogCurrency, parseServiceHoldExpiresAt } from '@/services/serviceBookingLifecycle';
 import { toProviderRevision } from './appointments';
 import { getCustomerByContact } from './customers';
 import { resolveServiceRecipient } from './serviceRecipient';
+import { serviceHoldDeadline } from './serviceCheckoutExpiry';
 
 export type BookingSearchResult = {
   id: number;
@@ -80,6 +82,10 @@ export async function searchBookings(
     }
   }
 
+  if (input.appointment_ids) {
+    conditions.push(inArray(bookingsSchema.id, input.appointment_ids));
+  }
+
   // Date filters
   if (input.date) {
     // Single date search - find bookings that overlap with this date
@@ -125,6 +131,17 @@ export async function searchBookings(
     if (statuses.length > 0) {
       conditions.push(inArray(bookingsSchema.status, statuses));
     }
+  }
+
+  if (input.routine_appointments) {
+    const now = new Date().toISOString();
+    conditions.push(sql`(
+      ${inArray(bookingsSchema.status, ['confirmed', 'upcoming'])}
+      or (${bookingsSchema.startsAt} < ${now}::timestamptz
+        and ${inArray(bookingsSchema.status, ['completed', 'no-show', 'no_show'])})
+      or (${bookingsSchema.startsAt} >= ${now}::timestamptz
+        and ${eq(bookingsSchema.status, 'pending')} and ${serviceHoldDeadline} >= ${now}::timestamptz)
+    )`);
   }
 
   // Booking type filter
@@ -237,6 +254,9 @@ export async function searchBookings(
         bookingId: paymentsSchema.bookingId,
         totalPaid: sql<string>`COALESCE(SUM(${paymentsSchema.amount}), '0')`.as('total_paid'),
         currency: sql<string>`MAX(${paymentsSchema.currency})`.as('currency'),
+        currencyCount: input.include_inquiry_facts
+          ? sql<number>`COUNT(DISTINCT UPPER(${paymentsSchema.currency}))`.as('currency_count')
+          : sql<number>`0`.as('currency_count'),
       })
       .from(paymentsSchema)
       .where(
@@ -249,7 +269,7 @@ export async function searchBookings(
     : [];
 
   const paymentsByBookingId = new Map(
-    paymentTotals.map(p => [p.bookingId, { totalPaid: p.totalPaid, currency: p.currency }]),
+    paymentTotals.map(p => [p.bookingId, { totalPaid: p.totalPaid, currency: p.currency, currencyCount: Number(p.currencyCount) }]),
   );
 
   const timezone = await getOrganizationTimezone(input.organization_id);
@@ -292,6 +312,10 @@ export async function searchBookings(
         })
       : null;
 
+    const subject = input.include_inquiry_facts && isService
+      ? parseStoredBookedFor(booking.bookedFor)
+      : null;
+
     const appointment: CanonicalAppointment = {
       appointment_id: booking.id,
       booking_code: booking.bookingCode ?? '',
@@ -308,6 +332,23 @@ export async function searchBookings(
         canonical_key: booking.itemCanonicalKey,
       },
       provider_revision: toProviderRevision(booking.updatedAt),
+      ...(input.include_inquiry_facts
+        ? {
+            total_amount: booking.totalAmount,
+            paid_amount: booking.paidAmount,
+            balance_due: booking.balanceDue,
+            hold_expires_at: parseServiceHoldExpiresAt(booking.meta ?? {})?.toISOString() ?? null,
+            currency: payment?.currencyCount === 1
+              ? payment.currency.toUpperCase()
+              : payment?.currencyCount ? null : extractCatalogCurrency(config),
+            ...(isService && {
+              booking_subject: {
+                ...(serviceRecipient?.name && { service_recipient: serviceRecipient.name }),
+                ...subject,
+              },
+            }),
+          }
+        : {}),
     };
 
     return {

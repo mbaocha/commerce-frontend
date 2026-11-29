@@ -10,11 +10,6 @@ export const Env = createEnv({
     STRIPE_WEBHOOK_SECRET: z.string().min(1),
     BILLING_PLAN_ENV: z.enum(['dev', 'test', 'prod']),
     /**
-     * Gate for non-person booking_subject writes (no usable `name`).
-     * Deploy dual-shape readers first, then set to "true".
-     */
-    BOOKING_SUBJECT_GENERIC_WRITES_ENABLED: z.enum(['true', 'false']).optional(),
-    /**
      * Shared secret for Core → Commerce `/api/internal` booking routes.
      * Never expose to the browser. Required in production (enforced at auth gate).
      */
@@ -37,8 +32,6 @@ export const Env = createEnv({
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
     STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET,
     BILLING_PLAN_ENV: process.env.BILLING_PLAN_ENV,
-    BOOKING_SUBJECT_GENERIC_WRITES_ENABLED:
-      process.env.BOOKING_SUBJECT_GENERIC_WRITES_ENABLED,
     INTERNAL_API_SECRET: process.env.INTERNAL_API_SECRET,
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
     NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:

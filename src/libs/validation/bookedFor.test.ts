@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import {
   BOOKING_SUBJECT_MAX_BYTES,
@@ -39,10 +39,6 @@ const baseRoomPayload = {
   check_out: '2026-08-17T11:00:00+01:00',
 };
 
-afterEach(() => {
-  delete process.env.BOOKING_SUBJECT_GENERIC_WRITES_ENABLED;
-});
-
 describe('booking_subject flat write validation', () => {
   it('accepts flat person subject', () => {
     const result = validateBookingSubjectWrite({
@@ -55,8 +51,7 @@ describe('booking_subject flat write validation', () => {
     });
   });
 
-  it('accepts non-person subject when generic writes enabled', () => {
-    process.env.BOOKING_SUBJECT_GENERIC_WRITES_ENABLED = 'true';
+  it('accepts non-person subject', () => {
     const result = validateBookingSubjectWrite({
       registration_number: 'AB12 CDE',
       vehicle_type: 'SUV',
@@ -68,13 +63,6 @@ describe('booking_subject flat write validation', () => {
         vehicle_type: 'SUV',
       });
     }
-  });
-
-  it('rejects non-person subject when generic writes disabled', () => {
-    const result = validateBookingSubjectWrite({
-      registration_number: 'AB12 CDE',
-    });
-    expect(result.ok).toBe(false);
   });
 
   it('rejects empty object, nested values, arrays, null properties and unsafe keys', () => {
@@ -90,7 +78,6 @@ describe('booking_subject flat write validation', () => {
   });
 
   it('accepts finite primitives within limits', () => {
-    process.env.BOOKING_SUBJECT_GENERIC_WRITES_ENABLED = 'true';
     expect(
       validateBookingSubjectWrite({
         label: 'ok',
@@ -381,14 +368,20 @@ describe('dashboard name edit preserves other subject properties', () => {
     });
   });
 
-  it('clears subject when name cleared explicitly', () => {
-    expect(
-      buildDashboardBookedForNameUpdate({
-        existing: { name: 'Maya', date_of_birth: '2019-05-10' },
-        nextName: '',
-        initialName: 'Maya',
-      }),
-    ).toBeNull();
+  it('preserves non-name fields when the name is removed', () => {
+    const update = buildDashboardBookedForNameUpdate({
+      existing: { name: 'Maya', registration_number: 'AB12 CDE' },
+      nextName: '',
+      initialName: 'Maya',
+    });
+    expect(update).toEqual({ registration_number: 'AB12 CDE' });
+    expect(resolveBookedForColumnUpdate(update)).toEqual({ ok: true, value: update });
+  });
+
+  it('clears a name-only subject when the name is removed', () => {
+    expect(buildDashboardBookedForNameUpdate({
+      existing: { name: 'Maya' }, nextName: '', initialName: 'Maya',
+    })).toBeNull();
   });
 
   it('omits update when name unchanged', () => {
@@ -437,8 +430,7 @@ describe('validateBookingPayload — booking_subject / booked_for', () => {
     }
   });
 
-  it('accepts non-person booking_subject when gate enabled', () => {
-    process.env.BOOKING_SUBJECT_GENERIC_WRITES_ENABLED = 'true';
+  it('accepts non-person booking_subject', () => {
     const result = validateBookingPayload({
       ...baseServicePayload,
       booking_subject: { registration_number: 'AB12 CDE' },

@@ -17,6 +17,11 @@ export const bookingSearchSchema = z.object({
   status_in: z.string().optional(), // Comma-separated list of statuses
   // Booking type
   booking_type: z.enum(['service', 'reservation']).optional(),
+  appointment_ids: z.string().max(800).regex(/^\d+(,\d+)*$/)
+    .transform(value => value.split(',').map(Number))
+    .pipe(z.array(z.number().int().positive().max(2147483647)).max(50)).optional(),
+  include_inquiry_facts: z.literal('true').optional(),
+  routine_appointments: z.literal('true').optional(),
   // Pagination
   limit: z.coerce.number().int().min(1).max(100).default(20),
   offset: z.coerce.number().int().min(0).default(0),
@@ -32,7 +37,7 @@ export const bookingSearchSchema = z.object({
   /** When true (Core), customer_id is required. */
   require_customer_id: z.coerce.boolean().optional(),
 }).superRefine((data, ctx) => {
-  if (data.require_customer_id && !data.customer_id) {
+  if ((data.require_customer_id || data.appointment_ids || data.include_inquiry_facts || data.routine_appointments) && !data.customer_id) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message: 'customer_id is required.',

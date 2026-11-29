@@ -167,6 +167,7 @@ describe.skipIf(!hasDbConfig)(
           startsAt: futureStart,
           endsAt: futureEnd,
           bookingCode: futurePendingCode,
+          bookingSubject: { name: 'Maya', engine_type: 'Petrol' },
         })
         .returning({ id: bookingsSchema.id });
       if (!futurePending) {
@@ -281,8 +282,45 @@ describe.skipIf(!hasDbConfig)(
         }),
       });
 
+      expect(appointment).not.toHaveProperty('booking_subject');
+      expect(appointment).not.toHaveProperty('total_amount');
+
       const booking = json.data.bookings.find((b: { id: number }) => b.id === fx.futurePendingId);
       expect(booking?.item?.canonical_key).toBe('haircut');
+    });
+
+    it('returns bounded inquiry facts only within the owned presentation IDs', async () => {
+      const query = {
+        customer_id: String(fx.customerId),
+        appointment_ids: String(fx.futurePendingId),
+        include_inquiry_facts: 'true',
+      };
+      const request = (orgId: number, customerId: number, headers: Record<string, string>) =>
+        searchBookingsRoute(new Request(searchUrl(orgId, {
+          ...query,
+          customer_id: String(customerId),
+        }), { headers }), orgCtx(orgId));
+
+      const res = await request(fx.orgId, fx.customerId, authHeaders());
+      const body = await res.json();
+      expect(res.status).toBe(200);
+      expect(body.data.has_more).toBe(false);
+      expect(body.data.appointments).toHaveLength(1);
+      expect(body.data.appointments[0]).toMatchObject({
+        appointment_id: fx.futurePendingId,
+        status: 'pending',
+        total_amount: '34.00',
+        paid_amount: '0.00',
+        balance_due: '34.00',
+        currency: 'GBP',
+        booking_subject: { service_recipient: 'Maya', engine_type: 'Petrol' },
+      });
+      for (const [orgId, customerId] of [[fx.orgId, fx.otherCustomerId], [fx.otherOrgId, fx.otherOrgCustomerId]]) {
+        const foreign = await request(orgId!, customerId!, authHeaders());
+        expect(foreign.status).toBe(200);
+        expect((await foreign.json()).data.appointments).toEqual([]);
+      }
+      expect((await request(fx.orgId, fx.customerId, {})).status).toBe(401);
     });
 
     it('canonical Core query (date_from + status_in) returns the future pending haircut booking', async () => {

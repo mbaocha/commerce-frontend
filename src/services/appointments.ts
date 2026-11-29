@@ -1,15 +1,24 @@
 import { createHash } from 'node:crypto';
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
+import { parseStoredBookingSubject } from '@/libs/validation/bookedFor';
 import {
   bookingsSchema,
   catalogItemsSchema,
   organizationsSchema,
+  paymentsSchema,
 } from '@/models/Schema';
+import {
+  extractCatalogCurrency,
+  parseServiceHoldExpiresAt,
+  readStoredConfirmationReservationFee,
+} from '@/services/serviceBookingLifecycle';
 import type { CanonicalAppointment } from '@/types/appointment';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
+
+import { resolveServiceRecipient } from './serviceRecipient';
 
 export type OwnedBookingRow = {
   id: number;
@@ -24,10 +33,12 @@ export type OwnedBookingRow = {
   paidAmount: string;
   balanceDue: string;
   bookingCode: string | null;
+  bookingSubject?: unknown;
   meta: Record<string, unknown> | null;
   updatedAt: Date;
   staffId: number | null;
   itemName: string;
+  itemConfig?: Record<string, unknown> | null;
   itemCanonicalKey: string | null;
   organizationCountry: string | null;
 };
@@ -57,10 +68,12 @@ export async function findOwnedBookingByCode(params: {
       paidAmount: bookingsSchema.paidAmount,
       balanceDue: bookingsSchema.balanceDue,
       bookingCode: bookingsSchema.bookingCode,
+      bookingSubject: bookingsSchema.bookingSubject,
       meta: bookingsSchema.meta,
       updatedAt: bookingsSchema.updatedAt,
       staffId: bookingsSchema.staffId,
       itemName: catalogItemsSchema.name,
+      itemConfig: catalogItemsSchema.config,
       itemCanonicalKey: catalogItemsSchema.canonicalKey,
       organizationCountry: organizationsSchema.country,
     })
@@ -110,6 +123,7 @@ export async function toCanonicalAppointment(row: OwnedBookingRow): Promise<Cano
     starts_at: row.startsAt.toISOString(),
     ends_at: row.endsAt.toISOString(),
     timezone,
+    staff_id: row.staffId,
     item: {
       id: row.catalogItemId,
       name: row.itemName,
@@ -128,7 +142,47 @@ export async function getCanonicalAppointment(params: {
   if (!row) {
     return null;
   }
-  return toCanonicalAppointment(row);
+  const paymentTypes = row.bookingType === 'room' || row.bookingType === 'reservation'
+    ? ['room', 'reservation']
+    : [row.bookingType];
+  const paymentCurrencies = await db
+    .selectDistinct({ currency: sql<string>`UPPER(${paymentsSchema.currency})` })
+    .from(paymentsSchema)
+    .where(and(
+      eq(paymentsSchema.organizationId, row.organizationId),
+      eq(paymentsSchema.bookingId, row.id),
+      inArray(paymentsSchema.bookingType, paymentTypes),
+      isNotNull(paymentsSchema.currency),
+    ))
+    .limit(2);
+  const currency = paymentCurrencies.length === 0
+    ? extractCatalogCurrency(row.itemConfig ?? {})
+    : paymentCurrencies.length === 1 ? paymentCurrencies[0]?.currency ?? null : null;
+  const meta = row.meta ?? {};
+  const fee = readStoredConfirmationReservationFee(meta);
+  const required = meta.payment_required_before_confirmation;
+  let bookingSubject = parseStoredBookingSubject(row.bookingSubject);
+  if (row.bookingType === 'service' && !bookingSubject?.service_recipient) {
+    const recipient = resolveServiceRecipient({
+      bookingType: row.bookingType,
+      bookedFor: bookingSubject,
+      meta,
+    });
+    if (recipient.source !== 'contact') {
+      bookingSubject = { ...bookingSubject, service_recipient: recipient.name };
+    }
+  }
+  return {
+    ...await toCanonicalAppointment(row),
+    ...(bookingSubject ? { booking_subject: bookingSubject } : {}),
+    paid_amount: row.paidAmount,
+    balance_due: row.balanceDue,
+    currency,
+    payment_required_before_confirmation: typeof required === 'boolean'
+      ? required : fee === null ? undefined : fee > 0,
+    reservation_fee: fee,
+    hold_expires_at: parseServiceHoldExpiresAt(meta)?.toISOString() ?? null,
+  };
 }
 
 export function fingerprintCancelRequest(input: {
