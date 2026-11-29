@@ -10,7 +10,9 @@ import {
   cancellationsSchema,
   catalogItemsSchema,
   customersSchema,
+  idempotencyRecordsSchema,
   organizationsSchema,
+  paymentsSchema,
   staffSchema,
   staffServicesSchema,
 } from '@/models/Schema';
@@ -518,6 +520,57 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     if (retried.ok) {
       expect(retried.data.replayed).toBe(true);
     }
+
+    if (!committed.ok) throw new Error('Expected a committed reschedule');
+    const records = idempotencyRecordsSchema;
+    const receiptScope = and(eq(records.organizationId, fixture.organizationId),
+      eq(records.operation, 'booking.reschedule'), eq(records.idempotencyKey, key));
+    const stored = () => db.select().from(records).where(receiptScope);
+    const [original] = await stored();
+    const revision = new Date(Date.parse(committed.data.provider_revision) + 1000);
+    const bookingScope = eq(bookingsSchema.id, booking.id);
+    await db.update(bookingsSchema).set({
+      status: 'cancelled', updatedAt: revision, paidAmount: '5.00', balanceDue: '35.00',
+    }).where(bookingScope);
+    const related = { organizationId: fixture.organizationId, bookingType: 'service', bookingId: booking.id };
+    const historyScope = and(eq(cancellationsSchema.organizationId, related.organizationId),
+      eq(cancellationsSchema.bookingId, related.bookingId), eq(cancellationsSchema.bookingType, related.bookingType));
+    const paymentScope = and(eq(paymentsSchema.organizationId, related.organizationId),
+      eq(paymentsSchema.bookingId, related.bookingId), eq(paymentsSchema.bookingType, related.bookingType));
+    const [cancellation] = await db.insert(cancellationsSchema).values({
+      ...related, cancellationType: 'cancelled', cancelledAt: revision,
+    }).returning();
+    const [payment] = await db.insert(paymentsSchema).values({
+      ...related, amount: '5.00', amountMinor: 500, currency: 'GBP', paymentDate: revision,
+    }).returning();
+
+    const recovered = await lookupRescheduleOutcome(lookup);
+    expect(recovered).toEqual({
+      status: 'completed',
+      receipt: { ...committed.data, replayed: true },
+      current_appointment: expect.objectContaining({
+        appointment_id: booking.id, status: 'cancelled',
+        starts_at: target.startsAt.toISOString(), ends_at: target.endsAt.toISOString(),
+        provider_revision: revision.toISOString(),
+      }),
+    });
+    if (recovered.status !== 'completed') throw new Error('Expected a completed reschedule outcome');
+    expect(await getCanonicalAppointment(lookup)).toMatchObject(recovered.current_appointment);
+    expect(await db.select().from(cancellationsSchema).where(historyScope)).toEqual([cancellation]);
+    expect(await db.select().from(paymentsSchema).where(paymentScope)).toEqual([payment]);
+    expect(await stored()).toEqual([original]);
+
+    for (const snapshot of ['previous', 'appointment'] as const) {
+      await db.update(records).set({
+        response: { ...committed.data, [snapshot]: { ...committed.data[snapshot], appointment_id: booking.id + 1 } },
+      }).where(receiptScope);
+      expect(await lookupRescheduleOutcome(lookup)).toEqual({ status: 'conflict' });
+    }
+    await db.update(records).set({ response: original!.response }).where(receiptScope);
+    await db.update(bookingsSchema).set({ customerId: fixture.customerId2 })
+      .where(eq(bookingsSchema.id, booking.id));
+    expect(await lookupRescheduleOutcome(lookup)).toEqual({ status: 'conflict' });
+
   });
 
   it.each([

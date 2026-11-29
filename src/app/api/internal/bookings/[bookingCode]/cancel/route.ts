@@ -1,22 +1,13 @@
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { assertInternalServiceAuth } from '@/libs/internalAuth';
+import { validateCoreBookingCancellation } from '@/libs/validation/booking-cancellation-core';
 import { cancelAppointmentByCode } from '@/services/cancelAppointment';
-import { z } from 'zod';
 
 type RouteContext = {
   params: Promise<{
     bookingCode: string;
   }>;
 };
-
-const coreCancelRequestSchema = z.object({
-  organization_id: z.coerce.number().int().positive(),
-  customer_id: z.coerce.number().int().positive(),
-  cancellation_type: z.enum(['cancelled', 'no_show', 'rescheduled', 'user_initiated']),
-  reason: z.string().optional().nullable(),
-  notes: z.string().optional().nullable(),
-  expected_revision: z.string().min(1).optional().nullable(),
-});
 
 /**
  * POST /api/internal/bookings/{bookingCode}/cancel
@@ -43,7 +34,7 @@ export async function POST(request: Request, context: RouteContext) {
     }
 
     const payload = await request.json();
-    const parsed = coreCancelRequestSchema.safeParse(payload);
+    const parsed = validateCoreBookingCancellation(payload);
 
     if (!parsed.success) {
       const message = parsed.error.issues.map(issue => issue.message).join('; ') || 'Validation error';
@@ -51,13 +42,8 @@ export async function POST(request: Request, context: RouteContext) {
     }
 
     const result = await cancelAppointmentByCode({
-      organizationId: parsed.data.organization_id,
-      customerId: parsed.data.customer_id,
+      ...parsed.data,
       bookingCode,
-      cancellationType: parsed.data.cancellation_type,
-      reason: parsed.data.reason,
-      notes: parsed.data.notes,
-      expectedRevision: parsed.data.expected_revision,
       idempotencyKey,
     });
 

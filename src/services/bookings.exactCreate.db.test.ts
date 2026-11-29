@@ -12,11 +12,12 @@ import {
   catalogItemsSchema,
   idempotencyRecordsSchema,
   organizationsSchema,
+  paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
-import { toProviderRevision } from '@/services/appointments';
+import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
 import { createBooking, lookupExactServiceCreate, resolveExactServiceCreate } from '@/services/bookings';
-import { reconcileServiceCheckoutHolds } from '@/services/serviceCheckoutExpiry';
+import { expireServiceCheckoutHold, reconcileServiceCheckoutHolds } from '@/services/serviceCheckoutExpiry';
 import { getOrganizationDetails } from '@/services/organizationDetails';
 import { bindReservationDates } from '@/services/reservationAvailability';
 import { rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
@@ -374,12 +375,13 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     const [original] = await bookings(payload.organizationId);
     const meta = { ...original!.meta, hold_expires_at: '2000-01-01T00:00:00Z' };
     await db.update(bookingsSchema).set({ meta }).where(eq(bookingsSchema.id, first.booking.id));
-    const page = { afterId: first.booking.id - 1, limit: 1 };
-    const sweeps = await Promise.all([reconcileServiceCheckoutHolds(page), reconcileServiceCheckoutHolds(page)]);
-    expect(sweeps.reduce((expired, sweep) => expired + sweep.expired, 0)).toBe(1);
-    expect(await reconcileServiceCheckoutHolds(page)).toEqual({
-      processed: 0, expired: 0, recovered: 0, skipped: 0, failed: 0, skipReasons: {}, nextAfterId: null,
-    });
+    // Other suites can insert eligible holds after this booking's ID.
+    const hold = { ...original!, meta };
+    const expirations = await Promise.all([expireServiceCheckoutHold(hold), expireServiceCheckoutHold(hold)]);
+    expect(expirations.filter(Boolean)).toHaveLength(1);
+    const [expired] = await bookings(payload.organizationId);
+    expect(expired).toMatchObject({ id: first.booking.id, status: 'expired' });
+    expect(await expireServiceCheckoutHold({ ...expired!, meta })).toBe(false);
 
     const results = await Promise.allSettled([
       createBooking(strict, { idempotencyKey: randomUUID() }),
@@ -632,12 +634,71 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
       .where(eq(bookingsSchema.id, first.booking.id));
     expect(await resolveExactServiceCreate(payload, key)).toMatchObject({
       status: 'succeeded', current_status: 'pending', booking: {
-        id: first.booking.id, booking_code: first.booking.booking_code,
+        id: first.booking.id, booking_code: first.booking.booking_code, status: 'pending',
         lifecycle_status: 'expired', next_action: { type: 'none', expires_at: null },
       },
     });
     expect(await lookupExactServiceCreate({ ...payload, customerId: payload.customerId + 1 }, key))
       .toBeNull();
+  });
+
+  it('projects later persisted states without changing the create receipt or payment evidence', async () => {
+    const { payload, options } = await fixture(5);
+    const first = await createBooking(payload, options);
+    expect(first.booking).toMatchObject({
+      status: 'pending', lifecycle_status: 'reserved_pending_payment',
+      payment: { required: true, status: 'pending', amount_due: 5 }, next_action: { type: 'pay' },
+    });
+    const { organizationId } = payload;
+    const bookingScope = eq(bookingsSchema.id, first.booking.id);
+    const receipts = () => db.select().from(idempotencyRecordsSchema)
+      .where(eq(idempotencyRecordsSchema.organizationId, organizationId));
+    const payments = () => db.select().from(paymentsSchema).where(eq(paymentsSchema.organizationId, organizationId));
+    const originalReceipt = await receipts();
+    const originalPayments = await payments();
+    const [row] = await bookings(organizationId);
+
+    for (const [status, lifecycle, paidAmount] of [
+      ['confirmed', 'confirmed', 5],
+      ['confirmed', 'confirmed', 2],
+      ['expired', 'expired', 0],
+      ['cancelled', 'cancelled', 0],
+      ['checked_in', 'checked_in', 5],
+      ['no_show', 'no_show', 5],
+      ['no-show', 'no_show', 5],
+      ['completed', 'completed', 5],
+      ['checked_out', 'checked_out', 5],
+    ] as const) {
+      await db.update(bookingsSchema).set({
+        status, paidAmount: paidAmount.toFixed(2),
+        balanceDue: (Number(row!.totalAmount) - paidAmount).toFixed(2),
+      }).where(bookingScope);
+      const current = await bookings(organizationId);
+      const recovered = await lookupExactServiceCreate(payload, options.idempotencyKey);
+      expect(recovered).toMatchObject({
+        status: 'succeeded', current_status: status, booking: {
+          status, lifecycle_status: lifecycle, reservation_fee: 5,
+          starts_at: row!.startsAt.toISOString(), ends_at: row!.endsAt.toISOString(),
+          payment: { required: true, status: paidAmount >= 5 ? 'paid' : 'pending', amount_due: 0 },
+          next_action: { type: 'none', expires_at: null },
+        },
+      });
+      if (recovered?.status !== 'succeeded') throw new Error('Expected a completed create outcome');
+      expect(await getCanonicalAppointment({
+        organizationId, customerId: payload.customerId, bookingCode: first.booking.booking_code,
+      })).toMatchObject({
+        appointment_id: recovered.booking.id,
+        booking_code: recovered.booking.booking_code,
+        status: recovered.current_status,
+        starts_at: recovered.booking.starts_at,
+        ends_at: recovered.booking.ends_at,
+        paid_amount: paidAmount.toFixed(2),
+        reservation_fee: recovered.booking.reservation_fee,
+      });
+      expect(await bookings(organizationId)).toEqual(current);
+    }
+    expect(await receipts()).toEqual(originalReceipt);
+    expect(await payments()).toEqual(originalPayments);
   });
 
   it('rolls back insertion and permanently seals the failed key if receipt completion fails', async () => {

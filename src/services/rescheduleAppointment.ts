@@ -109,16 +109,26 @@ export async function lookupRescheduleOutcome(
   if (record.status === 'failed') {
     return { status: 'uncommitted' as const };
   }
+  const row = await findOwnedBookingByCode(input);
+  if (!row || row.bookingType !== 'service') return { status: 'conflict' as const };
+
+  const currentAppointment = await toCanonicalAppointment(row);
   const receipt = record.response as unknown as CanonicalRescheduleResult | null;
   const ownsSnapshot = (snapshot: CanonicalAppointment | undefined) =>
-    snapshot?.organization_id === input.organizationId
-    && snapshot.customer_id === input.customerId
-    && snapshot.booking_code === input.bookingCode;
-  if (receipt?.operation_id !== input.idempotencyKey
+    snapshot?.appointment_id === row.id
+    && snapshot.organization_id === row.organizationId
+    && snapshot.customer_id === row.customerId
+    && snapshot.booking_type === row.bookingType
+    && snapshot.booking_code === currentAppointment.booking_code;
+  if (record.status !== 'completed' || receipt?.operation_id !== input.idempotencyKey
     || !ownsSnapshot(receipt.previous) || !ownsSnapshot(receipt.appointment)) {
     return { status: 'conflict' as const };
   }
-  return { status: 'completed' as const, receipt: { ...receipt, replayed: true } };
+  return {
+    status: 'completed' as const,
+    receipt: { ...receipt, replayed: true },
+    current_appointment: currentAppointment,
+  };
 }
 
 export async function rescheduleAppointmentByCode(

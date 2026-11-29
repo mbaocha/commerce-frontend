@@ -4,6 +4,7 @@
  */
 
 import { and, eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
 
 import { db } from '@/libs/DB';
 import {
@@ -32,6 +33,7 @@ import {
   completeIdempotencyKey,
   failIdempotencyKey,
   lockBookingRowForUpdate,
+  readIdempotencyReceipt,
 } from './idempotency';
 
 const CANCEL_OPERATION = 'booking.cancel';
@@ -191,19 +193,64 @@ function buildQuote(
   };
 }
 
+const cancellationReceiptSchema = z.object({
+  appointment_id: z.number().int().positive(),
+  booking_code: z.string().min(1),
+  organization_id: z.number().int().positive(),
+  customer_id: z.number().int().positive(),
+  status: z.literal('cancelled'),
+  cancellation_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  cancellation_type: z.enum(['cancelled', 'no_show', 'rescheduled']),
+  cancelled_at: z.string().datetime({ precision: 3 }),
+  provider_revision: z.string(),
+  side_effects: z.object({
+    refund_executed: z.literal(false),
+    notification_dispatched: z.literal(false),
+    audit_recorded: z.literal(false),
+  }),
+});
+
+export async function lookupCancellationOutcome(input: CancelAppointmentInput) {
+  const { organizationId, idempotencyKey } = input;
+  // Read the receipt first so a visible commit is followed by a fresh booking read.
+  const record = await readIdempotencyReceipt(organizationId, CANCEL_OPERATION, idempotencyKey);
+  const row = await findOwnedBookingByCode(input);
+  if (!row) return null;
+  if (!record) return { status: 'unknown' as const };
+
+  const cancellationType = normalizeCancellationType(input.cancellationType);
+  if (record.organizationId !== organizationId || record.operation !== CANCEL_OPERATION
+    || record.idempotencyKey !== idempotencyKey
+    || record.requestFingerprint !== fingerprintCancelRequest({ ...input, cancellationType })) {
+    return { status: 'conflict' as const };
+  }
+  if (record.status === 'failed') return { status: 'unknown' as const };
+  if (record.status === 'processing' && record.response === null) return { status: 'processing' as const };
+
+  const parsed = cancellationReceiptSchema.safeParse(record.response);
+  if (record.status !== 'completed' || !parsed.success) return { status: 'conflict' as const };
+  const cancellation = parsed.data;
+  if (cancellation.appointment_id !== row.id || cancellation.organization_id !== row.organizationId
+    || cancellation.customer_id !== row.customerId
+    || cancellation.booking_code !== (row.bookingCode || input.bookingCode)
+    || cancellation.cancellation_type !== cancellationType
+    || cancellation.provider_revision !== cancellation.cancelled_at) {
+    return { status: 'conflict' as const };
+  }
+
+  return {
+    status: 'completed' as const,
+    cancellation,
+    replayed: true,
+    current_appointment: await toCanonicalAppointment(row),
+  };
+}
+
 export async function cancelAppointmentByCode(
   input: CancelAppointmentInput,
 ): Promise<CancelAppointmentOutcome> {
   const cancellationType = normalizeCancellationType(input.cancellationType);
-  const fingerprint = fingerprintCancelRequest({
-    organizationId: input.organizationId,
-    customerId: input.customerId,
-    bookingCode: input.bookingCode,
-    cancellationType,
-    reason: input.reason,
-    notes: input.notes,
-    expectedRevision: input.expectedRevision,
-  });
+  const fingerprint = fingerprintCancelRequest({ ...input, cancellationType });
 
   try {
     return await db.transaction(async (tx) => {

@@ -353,21 +353,40 @@ export async function lookupExactServiceCreate(payload: ServiceBookingPayload, k
   }
   const status = current.status;
   const meta = current.meta ?? {};
-  const holdExpiresAt = parseServiceHoldExpiresAt(meta);
-  const booking = buildCreateServiceBookingResponse({
+  const reservationFee = readStoredConfirmationReservationFee(meta) ?? 0;
+  const paymentRequired = readPaymentRequiredBeforeConfirmation(meta);
+  const { booking } = buildCreateServiceBookingResponse({
     id: current.id,
     bookingCode: original.booking_code,
-    status: status === 'pending' ? 'pending' : 'confirmed',
+    status,
     totalAmount: Number(current.totalAmount),
-    holdExpiresAt,
+    holdExpiresAt: parseServiceHoldExpiresAt(meta),
     startsAt: current.startsAt.toISOString(),
     endsAt: current.endsAt.toISOString(),
-    reservationFee: readStoredConfirmationReservationFee(meta) ?? 0,
-    paymentRequiredBeforeConfirmation: readPaymentRequiredBeforeConfirmation(meta),
+    reservationFee,
+    paymentRequiredBeforeConfirmation: paymentRequired,
     currency: extractCatalogCurrency(current.itemConfig ?? {}),
     createdAt: current.createdAt,
-  }).booking;
-  return { status: 'succeeded' as const, booking, current_status: status };
+  });
+
+  // Recovery can observe states reached after the immediate create response.
+  const lifecycleStatus = status === 'no-show' ? 'no_show' : status;
+  const confirmedOrLater = ['confirmed', 'cancelled', 'expired', 'no_show', 'checked_in', 'checked_out', 'completed'];
+  const recoveryBooking = confirmedOrLater.includes(lifecycleStatus)
+    ? {
+        ...booking,
+        lifecycle_status: lifecycleStatus,
+        payment: {
+          ...booking.payment,
+          status: !paymentRequired ? 'not_required' as const
+            : Number(current.paidAmount) > 0 && Number(current.paidAmount) >= reservationFee
+              ? 'paid' as const : 'pending' as const,
+          amount_due: 0,
+        },
+        next_action: { type: 'none' as const, expires_at: null },
+      }
+    : booking;
+  return { status: 'succeeded' as const, booking: recoveryBooking, current_status: status };
 }
 
 async function placeServiceBooking(
