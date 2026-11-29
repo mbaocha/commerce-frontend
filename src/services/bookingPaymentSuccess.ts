@@ -226,7 +226,8 @@ async function applyBookingPayment(
   }
   if (recovery) {
     if (!chargeId || !event) throw new UnverifiedCheckout();
-    const charge = await stripe.charges.retrieve(chargeId, {}, recovery.account ? { stripeAccount: recovery.account } : {});
+    const charge = recovery.account ? await stripe.charges.retrieve(chargeId, {}, { stripeAccount: recovery.account })
+      : await stripe.charges.retrieve(chargeId);
     const chargedIntent = typeof charge.payment_intent === 'string' ? charge.payment_intent : charge.payment_intent?.id;
     if (charge.id !== chargeId || chargedIntent !== intent.id || charge.livemode !== event.livemode
       || charge.amount !== amountMinor || charge.currency !== currency || !charge.paid || !charge.captured) {

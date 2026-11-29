@@ -251,11 +251,11 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     } finally {
       loseResponse.mockRestore();
     }
-    expect(stripe.list).toHaveBeenCalledWith(expect.any(Object), {});
+    expect(stripe.list).toHaveBeenCalledWith(expect.any(Object));
     await f.assertState('confirmed', true, true);
     stripe.retrieve.mockClear();
     expect(await f.sweep()).toMatchObject({ recovered: 0 });
-    expect(stripe.retrieve).not.toHaveBeenCalledWith(f.session.id, {}, {});
+    expect(stripe.retrieve).not.toHaveBeenCalledWith(f.session.id);
     expect((await (await f.webhook()).json()).data).toEqual({ received: true, duplicate: true });
     await f.assertState('confirmed', true, true);
   });
