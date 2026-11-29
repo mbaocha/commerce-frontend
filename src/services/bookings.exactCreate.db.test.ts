@@ -263,7 +263,7 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     const sweeps = await Promise.all([reconcileServiceCheckoutHolds(page), reconcileServiceCheckoutHolds(page)]);
     expect(sweeps.reduce((expired, sweep) => expired + sweep.expired, 0)).toBe(1);
     expect(await reconcileServiceCheckoutHolds(page)).toEqual({
-      processed: 0, expired: 0, skipped: 0, failed: 0, skipReasons: {}, nextAfterId: null,
+      processed: 0, expired: 0, recovered: 0, skipped: 0, failed: 0, skipReasons: {}, nextAfterId: null,
     });
 
     const results = await Promise.allSettled([

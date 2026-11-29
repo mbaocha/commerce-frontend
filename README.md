@@ -116,7 +116,7 @@ while [ -n "$cursor" ]; do
 done
 ```
 
-Set the scheduler cadence and runtime budget for the hold volume and Stripe request timeout. Use the scheduler's overlap prevention if available to avoid redundant provider requests. Monitor nonzero `failed` counts and command failures. Each sweep retries eligible failures from the previous sweep. Paid or uncertain holds retain capacity, and a conditional update protects against concurrent booking confirmation.
+Set the scheduler cadence and runtime budget for the hold volume and Stripe request timeout. Use the scheduler's overlap prevention if available to avoid redundant provider requests. Monitor nonzero `failed` counts and command failures. Each sweep retries eligible failures from the previous sweep. The `recovered` count reports linked service holds confirmed from verified Stripe success events. Uncertain holds retain capacity, and a conditional update protects unpaid expiry against concurrent booking confirmation.
 
 ## Available Scripts
 

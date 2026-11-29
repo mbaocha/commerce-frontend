@@ -1,0 +1,355 @@
+import { randomUUID } from 'node:crypto';
+
+import { eq } from 'drizzle-orm';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { POST } from '@/app/api/internal/payments/webhook/route';
+import { connection, db } from '@/libs/DB';
+import {
+  bookingsSchema, cancellationsSchema, organizationsSchema, paymentsSchema, staffSchema, webhookEventsSchema,
+} from '@/models/Schema';
+import { createBooking } from './bookings';
+import { cancelAppointmentByCode } from './cancelAppointment';
+import { createBookingPaymentIntent } from './createBookingPaymentIntent';
+import { processRefund } from './refund/RefundService';
+import { findAvailableServiceSlots } from './serviceAvailability';
+import { createServiceBookingDbFixture } from './serviceBookingDbFixture';
+import { reconcileServiceCheckoutHolds } from './serviceCheckoutExpiry';
+
+const stripe = vi.hoisted(() => ({
+  constructEvent: vi.fn(), create: vi.fn(), retrieve: vi.fn(), list: vi.fn(), charge: vi.fn(),
+  refund: vi.fn(),
+}));
+vi.mock('stripe', () => ({
+  default: vi.fn().mockImplementation(() => ({
+    webhooks: { constructEvent: stripe.constructEvent },
+    checkout: { sessions: { create: stripe.create, retrieve: stripe.retrieve } },
+    events: { list: stripe.list },
+    charges: { retrieve: stripe.charge },
+    refunds: { create: stripe.refund },
+  })),
+}));
+
+const isolatedDatabase = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
+  && /^dialogcart_test[a-z0-9_]*$/.test(process.env.DB_NAME ?? '')
+  && process.env.DB_HOST?.startsWith('/');
+
+describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated PostgreSQL', () => {
+  const organizations: number[] = [];
+  const eventIds: string[] = [];
+
+  beforeEach(() => {
+    Object.values(stripe).forEach(mock => mock.mockReset());
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://fixture.invalid');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  afterAll(async () => {
+    try {
+      for (const eventId of eventIds) {
+        await db.delete(webhookEventsSchema).where(eq(webhookEventsSchema.stripeEventId, eventId));
+      }
+      for (const id of organizations) {
+        await db.delete(bookingsSchema).where(eq(bookingsSchema.organizationId, id));
+        await db.delete(organizationsSchema).where(eq(organizationsSchema.id, id));
+      }
+    } finally {
+      await connection.end();
+    }
+  });
+
+  async function fixture({ late = false, account = 'acct_fixture' as string | null } = {}) {
+    const { payload, staff, options } = await createServiceBookingDbFixture(organizations, 5);
+    const { organizationId } = payload;
+    await db.update(organizationsSchema).set({ stripeConnectAccountId: account })
+      .where(eq(organizationsSchema.id, organizationId));
+    const { booking } = await createBooking({ ...payload, staffId: staff[0]!.id }, options);
+    const condition = eq(bookingsSchema.id, booking.id);
+    const suffix = randomUUID();
+    const metadata = { booking_id: String(booking.id), booking_type: 'service' };
+    const intent = {
+      id: `pi_${suffix}`, object: 'payment_intent', status: 'succeeded', metadata,
+      livemode: false, amount: 500, amount_received: 500, currency: 'usd', latest_charge: `ch_${suffix}`,
+    };
+    const created = Math.floor(Date.now() / 1000) - 120;
+    const event = {
+      id: `evt_${suffix}`, type: 'payment_intent.succeeded', livemode: false,
+      ...(account ? { account } : {}),
+      created: created + (late ? 80 : 20), data: { object: intent },
+    };
+    eventIds.push(event.id);
+    const session = {
+      id: `cs_${suffix}`, created, mode: 'payment', metadata, livemode: false,
+      status: 'complete', payment_status: 'paid', payment_intent: intent.id,
+      amount_total: 500, currency: 'usd',
+    };
+    stripe.create.mockResolvedValue({ id: session.id, url: 'https://checkout.fixture.invalid' });
+    expect(await createBookingPaymentIntent({
+      organizationId, bookingId: booking.id, requestedAmount: 5, overrideCurrency: 'usd', method: 'stripe',
+    })).toMatchObject({ ok: true });
+    const [original] = await db.select().from(bookingsSchema).where(condition);
+    await db.update(bookingsSchema).set({
+      meta: { ...original!.meta, hold_expires_at: new Date((created + 60) * 1000).toISOString() },
+    }).where(condition);
+    await db.update(staffSchema).set({ isAvailable: false }).where(eq(staffSchema.id, staff[1]!.id));
+
+    stripe.retrieve.mockResolvedValue(session);
+    stripe.list.mockResolvedValue({ data: [event], has_more: false });
+    stripe.constructEvent.mockReturnValue(event);
+    stripe.charge.mockResolvedValue({
+      id: intent.latest_charge, payment_intent: intent.id, livemode: false, amount: 500, currency: 'usd',
+      paid: true, captured: true, refunded: false, amount_refunded: 0,
+    });
+
+    const sweep = () => reconcileServiceCheckoutHolds({ afterId: booking.id - 1, limit: 1 });
+    const webhook = () => POST(new Request('http://localhost/api/internal/payments/webhook', {
+      method: 'POST', headers: { 'stripe-signature': 'sig_fixture' }, body: '{}',
+    }));
+
+    async function assertState(status: string, credited: boolean, evidence: boolean) {
+      const [row] = await db.select().from(bookingsSchema).where(condition);
+      const payments = await db.select().from(paymentsSchema).where(eq(paymentsSchema.bookingId, booking.id));
+      const receipts = await db.select().from(webhookEventsSchema).where(eq(webhookEventsSchema.stripeEventId, event.id));
+      expect(row).toMatchObject({
+        startsAt: original!.startsAt, endsAt: original!.endsAt, status,
+        paidAmount: credited ? '5.00' : '0.00',
+        balanceDue: credited ? (Number(original!.totalAmount) - 5).toFixed(2) : original!.balanceDue,
+      });
+      expect(row?.meta?.payment_events ?? []).toHaveLength(credited ? 1 : 0);
+      expect(payments).toHaveLength(evidence ? 1 : 0);
+      expect(receipts).toHaveLength(evidence ? 1 : 0);
+      if (evidence) {
+        expect(payments[0]?.stripePaymentIntentId).toBe(intent.id);
+        expect(payments[0]?.stripeChargeId).toBe(intent.latest_charge);
+        expect(payments[0]?.raw.reconciliation_required).toBe(credited ? undefined : true);
+      }
+    }
+
+    async function assertCapacity(available: boolean) {
+      const offers = await findAvailableServiceSlots({
+        organizationId, serviceId: payload.itemId,
+        dateString: payload.startTime.toISOString().slice(0, 10), date: undefined,
+      });
+      if (!('data' in offers)) throw new Error(offers.violation.message);
+      expect(offers.data.available_slots.some(slot =>
+        new Date(slot.start_time) < payload.expectedEndTime && payload.startTime < new Date(slot.end_time),
+      )).toBe(available);
+    }
+
+    return { payload, booking, session, event, sweep, webhook, assertState, assertCapacity };
+  }
+
+  it('recovers missed delivery on the second provider page and accepts a later signed duplicate', async () => {
+    const f = await fixture();
+    stripe.list.mockResolvedValueOnce({
+      data: [{ ...f.event, id: 'evt_unrelated', data: { object: { ...f.event.data.object, id: 'pi_unrelated' } } }],
+      has_more: true,
+    });
+    expect(await f.sweep()).toMatchObject({ recovered: 1, expired: 0 });
+    expect(stripe.list).toHaveBeenNthCalledWith(2, {
+      type: 'payment_intent.succeeded', created: { gte: f.session.created },
+      limit: 100, starting_after: 'evt_unrelated',
+    }, { stripeAccount: 'acct_fixture' });
+    expect(stripe.charge).toHaveBeenCalledWith(f.event.data.object.latest_charge, {}, { stripeAccount: 'acct_fixture' });
+    await f.assertState('confirmed', true, true);
+    expect((await (await f.webhook()).json()).data).toEqual({ received: true, duplicate: true });
+    await f.assertState('confirmed', true, true);
+  });
+
+  it('leaves an already credited signed success alone', async () => {
+    const f = await fixture();
+    expect((await (await f.webhook()).json()).data).toEqual({ received: true, duplicate: false });
+    expect(await f.sweep()).toMatchObject({ recovered: 0 });
+    expect(stripe.retrieve).not.toHaveBeenCalledWith(f.session.id, {}, { stripeAccount: 'acct_fixture' });
+    await f.assertState('confirmed', true, true);
+  });
+
+  it('converges when signed delivery overlaps scheduled discovery', async () => {
+    const f = await fixture();
+    let webhook: Promise<Response> | undefined;
+    stripe.list.mockImplementationOnce(async () => {
+      webhook = f.webhook();
+      return { data: [f.event], has_more: false };
+    });
+    expect(await f.sweep()).toMatchObject({ failed: 0 });
+    expect((await webhook)?.status).toBe(200);
+    await f.assertState('confirmed', true, true);
+  });
+
+  it('retries safely after losing the result of a committed sweep transaction', async () => {
+    const f = await fixture({ account: null });
+    const transaction = db.transaction.bind(db);
+    const loseResponse = vi.spyOn(db, 'transaction').mockImplementationOnce(async (...args) => {
+      await transaction(...args);
+      throw new Error('commit response lost');
+    });
+    try {
+      expect(await f.sweep()).toMatchObject({ failed: 1 });
+    } finally {
+      loseResponse.mockRestore();
+    }
+    expect(stripe.list).toHaveBeenCalledWith(expect.any(Object), {});
+    await f.assertState('confirmed', true, true);
+    stripe.retrieve.mockClear();
+    expect(await f.sweep()).toMatchObject({ recovered: 0 });
+    expect(stripe.retrieve).not.toHaveBeenCalledWith(f.session.id, {}, {});
+    expect((await (await f.webhook()).json()).data).toEqual({ received: true, duplicate: true });
+    await f.assertState('confirmed', true, true);
+  });
+
+  it.each([
+    ['evidence-only retry', 'matching', true],
+    ['evidence-only retry', 'charge mismatch', true],
+    ['evidence-only retry', 'refunded', true],
+    ['first delivery', 'charge mismatch', false],
+    ['first delivery', 'refunded', false],
+  ] as const)(
+    'checks %s with %s Charge evidence', async (_delivery, evidence, hasPriorEvidence) => {
+      const f = await fixture();
+      if (hasPriorEvidence) {
+        stripe.retrieve.mockResolvedValueOnce({ ...f.session, payment_intent: 'pi_unverified' });
+        expect((await f.webhook()).status).toBe(200);
+        await f.assertState('pending', false, true);
+      }
+      if (evidence !== 'matching') {
+        stripe.charge.mockResolvedValue({
+          id: evidence === 'charge mismatch' ? 'ch_other' : f.event.data.object.latest_charge,
+          payment_intent: f.event.data.object.id, livemode: false, amount: 500, currency: 'usd',
+          paid: true, captured: true, refunded: evidence === 'refunded',
+          amount_refunded: evidence === 'refunded' ? 500 : 0,
+        });
+      }
+      const recorded = hasPriorEvidence || evidence === 'refunded';
+      expect(await f.sweep()).toMatchObject({ recovered: 0, expired: 0, failed: 0 });
+      await f.assertState('pending', false, recorded);
+      await f.assertCapacity(false);
+      expect(await f.sweep()).toMatchObject({ recovered: 0, expired: 0, failed: 0 });
+      if (recorded) {
+        expect((await (await f.webhook()).json()).data).toEqual({ received: true, duplicate: true });
+      }
+      await f.assertState('pending', false, recorded);
+      await f.assertCapacity(false);
+    },
+  );
+
+  it.each(['matching', 'mismatched'] as const)(
+    'checks late success with a %s Charge and keeps capacity occupied', async (charge) => {
+      const f = await fixture({ late: true });
+      const matching = charge === 'matching';
+      if (!matching) {
+        stripe.charge.mockResolvedValue({
+          id: f.event.data.object.latest_charge, payment_intent: 'pi_other', livemode: false,
+          amount: 500, currency: 'usd', paid: true, captured: true, refunded: false, amount_refunded: 0,
+        });
+      }
+      expect(await f.sweep()).toMatchObject({ recovered: 0, expired: 0, failed: 0 });
+      await f.assertState('pending', false, matching);
+      await f.assertCapacity(false);
+    },
+  );
+
+  it('retains verified evidence when cancellation wins during provider discovery', async () => {
+    const f = await fixture();
+    stripe.list.mockImplementationOnce(async () => {
+      expect(await cancelAppointmentByCode({
+        organizationId: f.payload.organizationId, customerId: f.payload.customerId,
+        bookingCode: f.booking.booking_code, cancellationType: 'user_initiated', idempotencyKey: randomUUID(),
+      })).toMatchObject({ ok: true });
+      return { data: [f.event], has_more: false };
+    });
+    expect(await f.sweep()).toMatchObject({ recovered: 0, expired: 0, failed: 0 });
+    expect(stripe.charge).toHaveBeenCalledWith(f.event.data.object.latest_charge, {}, { stripeAccount: 'acct_fixture' });
+    await f.assertState('cancelled', false, true);
+    expect((await (await f.webhook()).json()).data).toEqual({ received: true, duplicate: true });
+    await f.assertState('cancelled', false, true);
+    await f.assertCapacity(true);
+  });
+
+  it('blocks provider and manual operator refunds while payment evidence requires reconciliation', async () => {
+    const f = await fixture();
+    const { organizationId, customerId } = f.payload;
+    expect(await cancelAppointmentByCode({
+      organizationId, customerId, bookingCode: f.booking.booking_code,
+      cancellationType: 'user_initiated', idempotencyKey: randomUUID(),
+    })).toMatchObject({ ok: true });
+    expect((await f.webhook()).status).toBe(200);
+    await f.assertState('cancelled', false, true);
+
+    const condition = eq(cancellationsSchema.bookingId, f.booking.id);
+    const [cancellation] = await db.select().from(cancellationsSchema).where(condition);
+    const refund = { organizationId, refundAmount: 5, refundCurrency: 'USD' };
+    const refundLog = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const refundError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const target of [{ cancellationId: cancellation!.id }, { bookingId: f.booking.id }]) {
+        for (const refundMethod of ['stripe_manual', 'cash'] as const) {
+          await expect(processRefund({ ...refund, ...target, refundMethod }))
+            .rejects.toThrow('Payment requires operator reconciliation');
+        }
+      }
+      expect(refundLog).toHaveBeenCalledWith('[RefundService] Payments fetched', {
+        paymentCount: 1,
+        totalAmount: 5,
+      });
+      expect(refundError).toHaveBeenCalledTimes(4);
+      for (const call of refundError.mock.calls) {
+        expect(call).toEqual([
+          '[RefundService] Error in processRefund:',
+          expect.objectContaining({ message: 'Payment requires operator reconciliation before a refund can be processed' }),
+        ]);
+      }
+    } finally {
+      refundError.mockRestore();
+      refundLog.mockRestore();
+    }
+
+    expect(stripe.refund).not.toHaveBeenCalled();
+    expect(await db.select().from(cancellationsSchema).where(condition)).toEqual([cancellation]);
+    await f.assertState('cancelled', false, true);
+  });
+
+  it.each(['account mismatch', 'missing Connect origin', 'wrong issued amount', 'incomplete pagination', 'provider failure'] as const)(
+    'retains capacity on %s', async (failure) => {
+      const f = await fixture();
+      if (failure === 'account mismatch' || failure === 'missing Connect origin') {
+        stripe.list.mockResolvedValue({
+          data: [{ ...f.event, account: failure === 'account mismatch' ? 'acct_other' : undefined }],
+          has_more: false,
+        });
+      } else if (failure === 'wrong issued amount') {
+        stripe.retrieve.mockResolvedValue({ ...f.session, amount_total: 600 });
+        stripe.list.mockResolvedValue({
+          data: [{ ...f.event, data: { object: { ...f.event.data.object, amount: 600, amount_received: 600 } } }],
+          has_more: false,
+        });
+      } else if (failure === 'incomplete pagination') {
+        for (const page of [1, 2, 3]) {
+          stripe.list.mockResolvedValueOnce({ data: [
+            ...(page === 1 ? [f.event] : []),
+            { ...f.event, id: `evt_cursor_${page}`, type: 'unusable' },
+          ], has_more: true });
+        }
+      } else {
+        stripe.list.mockRejectedValueOnce(new Error('Stripe timeout'));
+      }
+      expect(await f.sweep()).toMatchObject({
+        recovered: 0, expired: 0, failed: failure === 'provider failure' ? 1 : 0,
+      });
+      if (failure === 'incomplete pagination') expect(stripe.list).toHaveBeenCalledTimes(3);
+      await f.assertState('pending', false, false);
+      await f.assertCapacity(false);
+      expect(stripe.list).toHaveBeenCalledTimes(failure === 'incomplete pagination' ? 3 : 1);
+    },
+  );
+
+  it('releases a definitively unpaid linked hold through the same sweep', async () => {
+    const f = await fixture();
+    stripe.retrieve.mockResolvedValue({
+      ...f.session, status: 'expired', payment_status: 'unpaid', payment_intent: null,
+    });
+    expect(await f.sweep()).toMatchObject({ expired: 1, recovered: 0 });
+    expect(stripe.list).not.toHaveBeenCalled();
+    await f.assertState('expired', false, false);
+    await f.assertCapacity(true);
+  });
+});

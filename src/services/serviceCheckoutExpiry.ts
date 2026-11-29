@@ -17,20 +17,61 @@ type SkipReason = 'hold_not_eligible' | 'checkout_reference_missing' | 'checkout
   | 'stripe_not_configured' | 'checkout_not_unpaid' | 'checkout_not_terminal'
   | 'payment_intent_not_canceled' | 'booking_changed';
 
-/** Revisit a pending hold without releasing unknown or legacy payments. */
-export async function expireServiceCheckoutHold(hold: {
+type Hold = {
   id: number;
   status: string;
   meta: Record<string, unknown>;
   createdAt: Date | null;
-}, onOutcome?: (reason: SkipReason | 'provider_failure') => void): Promise<boolean> {
-  const skip = (reason: SkipReason | 'provider_failure') => {
-    onOutcome?.(reason);
-    return false;
-  };
+};
+
+async function recoverCheckoutSuccess(
+  stripe: Stripe, session: Stripe.Checkout.Session, account: string | null, options: Stripe.RequestOptions,
+) {
+  if (session.status !== 'complete' || !session.id.startsWith('cs_')
+    || (account !== null && !account.startsWith('acct_'))
+    || !Number.isSafeInteger(session.created) || session.created <= 0) return false;
+
+  const { commitServicePaymentSuccess, matchesCheckoutSuccess } = await import('./bookingPaymentSuccess');
+  let cursor: string | undefined;
+  let success: Stripe.PaymentIntentSucceededEvent | undefined;
+  for (let page = 0; page < 3; page++) {
+    const events = await stripe.events.list({
+      type: 'payment_intent.succeeded',
+      created: { gte: session.created },
+      limit: 100,
+      ...(cursor ? { starting_after: cursor } : {}),
+    }, options);
+    if (!Array.isArray(events.data) || typeof events.has_more !== 'boolean') return false;
+    for (const event of events.data) {
+      if (matchesCheckoutSuccess(session, account, event) && event.created >= session.created
+        && (!success || event.created < success.created)) success = event;
+    }
+    if (!events.has_more) {
+      return success ? (await commitServicePaymentSuccess(stripe, success, { session, account })).credited : false;
+    }
+    const next = events.data.at(-1)?.id;
+    if (!next?.startsWith('evt_') || next === cursor) return false;
+    cursor = next;
+  }
+  return false;
+}
+
+/** Revisit a pending hold without releasing unknown or legacy payments. */
+export async function expireServiceCheckoutHold(
+  hold: Hold, onOutcome?: (reason: SkipReason | 'provider_failure') => void,
+): Promise<boolean> {
+  const outcome = await reconcileHold(hold, false);
+  if (outcome === 'expired') return true;
+  if (outcome !== 'recovered') onOutcome?.(outcome);
+  return false;
+}
+
+async function reconcileHold(
+  hold: Hold, recoverSuccess: boolean,
+): Promise<SkipReason | 'provider_failure' | 'expired' | 'recovered'> {
   const { id, status, meta, createdAt } = hold;
   if (meta.service_checkout !== true
-    || !isServicePendingHoldExpired(status, parseServiceHoldExpiresAt(meta), createdAt)) return skip('hold_not_eligible');
+    || !isServicePendingHoldExpired(status, parseServiceHoldExpiresAt(meta), createdAt)) return 'hold_not_eligible';
 
   const reference = meta.payment_reference;
   if (reference != null || Object.hasOwn(meta, 'checkout_issuance_started')) {
@@ -38,10 +79,10 @@ export async function expireServiceCheckoutHold(hold: {
       || !('checkout_session_id' in reference) || typeof reference.checkout_session_id !== 'string'
       || !('stripe_account' in reference)
       || (reference.stripe_account !== null && typeof reference.stripe_account !== 'string')) {
-      return skip(reference == null ? 'checkout_reference_missing' : 'checkout_reference_invalid');
+      return reference == null ? 'checkout_reference_missing' : 'checkout_reference_invalid';
     }
     const key = process.env.STRIPE_SECRET_KEY;
-    if (!key) return skip('stripe_not_configured');
+    if (!key) return 'stripe_not_configured';
     const stripe = new Stripe(key, { timeout: 3000, maxNetworkRetries: 0 });
     const options = reference.stripe_account ? { stripeAccount: reference.stripe_account } : {};
     const sessionId = reference.checkout_session_id;
@@ -51,24 +92,28 @@ export async function expireServiceCheckoutHold(hold: {
       && session.metadata?.booking_type === 'service';
     try {
       let session = await stripe.checkout.sessions.retrieve(sessionId, {}, options);
-      if (!matchesHold(session)) return skip('checkout_reference_invalid');
+      if (!matchesHold(session)) return 'checkout_reference_invalid';
       if (session.status === 'open') {
         session = await stripe.checkout.sessions.expire(sessionId, {}, options);
-        if (!matchesHold(session)) return skip('checkout_reference_invalid');
+        if (!matchesHold(session)) return 'checkout_reference_invalid';
       }
-      if (session.payment_status !== 'unpaid') return skip('checkout_not_unpaid');
-      if (session.status !== 'expired' && session.status !== 'complete') return skip('checkout_not_terminal');
+      if (session.payment_status !== 'unpaid') {
+        if (recoverSuccess && session.payment_status === 'paid'
+          && await recoverCheckoutSuccess(stripe, session, reference.stripe_account, options)) return 'recovered';
+        return 'checkout_not_unpaid';
+      }
+      if (session.status !== 'expired' && session.status !== 'complete') return 'checkout_not_terminal';
       if (session.payment_intent === null) {
-        if (session.status !== 'expired') return skip('checkout_not_terminal');
+        if (session.status !== 'expired') return 'checkout_not_terminal';
       } else {
         const intentId = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent.id;
         const intent = await stripe.paymentIntents.retrieve(intentId, {}, options);
-        if (intent.status !== 'canceled') return skip('payment_intent_not_canceled');
+        if (intent.status !== 'canceled') return 'payment_intent_not_canceled';
       }
     } catch {
       // Includes completion winning the race against expiration. A later
       // observation or a success webhook can settle the hold.
-      return skip('provider_failure');
+      return 'provider_failure';
     }
   }
 
@@ -83,7 +128,7 @@ export async function expireServiceCheckoutHold(hold: {
       sql`${bookingsSchema.meta} = ${JSON.stringify(meta)}::jsonb`,
     ))
     .returning({ id: bookingsSchema.id });
-  return expired !== undefined || skip('booking_changed');
+  return expired ? 'expired' : 'booking_changed';
 }
 
 /** Process a keyset page. The caller can continue without retaining state in Commerce. */
@@ -113,26 +158,22 @@ export async function reconcileServiceCheckoutHolds({ limit = 25, afterId = 0 } 
   const result = {
     processed: batch.length,
     expired: 0,
+    recovered: 0,
     skipped: 0,
     failed: 0,
     skipReasons: {} as Partial<Record<SkipReason, number>>,
     nextAfterId: holds.length > limit ? batch[batch.length - 1]!.id : null,
   };
   for (const hold of batch) {
-    let providerFailed = false;
     try {
-      if (await expireServiceCheckoutHold({ ...hold, meta: hold.meta ?? {} }, (reason) => {
-        if (reason === 'provider_failure') {
-          providerFailed = true;
-        } else {
-          result.skipReasons[reason] = (result.skipReasons[reason] ?? 0) + 1;
-        }
-      })) {
-        result.expired += 1;
-      } else if (providerFailed) {
+      const outcome = await reconcileHold({ ...hold, meta: hold.meta ?? {} }, true);
+      if (outcome === 'expired' || outcome === 'recovered') {
+        result[outcome] += 1;
+      } else if (outcome === 'provider_failure') {
         result.failed += 1;
       } else {
         result.skipped += 1;
+        result.skipReasons[outcome] = (result.skipReasons[outcome] ?? 0) + 1;
       }
     } catch {
       result.failed += 1;

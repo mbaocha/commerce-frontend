@@ -252,6 +252,10 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
       throw new Error('No payments found for this booking');
     }
 
+    if (booking.bookingType === 'service' && payments.some(payment => payment.raw?.reconciliation_required === true)) {
+      throw new Error('Payment requires operator reconciliation before a refund can be processed');
+    }
+
     // Evaluate refund policy
     const refundContext: RefundContext = {
       organizationId: input.organizationId,

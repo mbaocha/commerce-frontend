@@ -78,7 +78,7 @@ it('counts an unrelated terminal Session as an invalid reference in the sweep', 
   });
 
   expect(await reconcileServiceCheckoutHolds({ limit: 1 })).toEqual({
-    processed: 1, expired: 0, skipped: 1, failed: 0, skipReasons: { checkout_reference_invalid: 1 }, nextAfterId: null,
+    processed: 1, expired: 0, recovered: 0, skipped: 1, failed: 0, skipReasons: { checkout_reference_invalid: 1 }, nextAfterId: null,
   });
   expect(provider.expire).not.toHaveBeenCalled();
   expect(provider.update).not.toHaveBeenCalled();
@@ -180,13 +180,13 @@ it('bounds the page and advances past unlinked holds and provider or database fa
   const first = await reconcileServiceCheckoutHolds({ limit: 3 });
   expect(limit).toHaveBeenNthCalledWith(1, 4);
   expect(first).toEqual({
-    processed: 3, expired: 0, skipped: 1, failed: 2, skipReasons: { checkout_reference_missing: 1 }, nextAfterId: 3,
+    processed: 3, expired: 0, recovered: 0, skipped: 1, failed: 2, skipReasons: { checkout_reference_missing: 1 }, nextAfterId: 3,
   });
   expect(await reconcileServiceCheckoutHolds({ afterId: first.nextAfterId!, limit: 3 })).toEqual({
-    processed: 1, expired: 1, skipped: 0, failed: 0, skipReasons: {}, nextAfterId: null,
+    processed: 1, expired: 1, recovered: 0, skipped: 0, failed: 0, skipReasons: {}, nextAfterId: null,
   });
   expect(await reconcileServiceCheckoutHolds({ afterId: 3, limit: 3 })).toEqual({
-    processed: 0, expired: 0, skipped: 0, failed: 0, skipReasons: {}, nextAfterId: null,
+    processed: 0, expired: 0, recovered: 0, skipped: 0, failed: 0, skipReasons: {}, nextAfterId: null,
   });
   expect(provider.retrieve).toHaveBeenCalledOnce();
   expect(provider.update).toHaveBeenCalledTimes(2);
@@ -199,6 +199,6 @@ it('counts a concurrent confirmation or repeated expiry as skipped', async () =>
   provider.retrieve.mockResolvedValue(expiredUnpaidSession);
   provider.update.mockReturnValue({ set: () => ({ where: () => ({ returning: async () => [] }) }) });
   expect(await reconcileServiceCheckoutHolds({ limit: 1 })).toEqual({
-    processed: 1, expired: 0, skipped: 1, failed: 0, skipReasons: { booking_changed: 1 }, nextAfterId: null,
+    processed: 1, expired: 0, recovered: 0, skipped: 1, failed: 0, skipReasons: { booking_changed: 1 }, nextAfterId: null,
   });
 });
