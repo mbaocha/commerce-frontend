@@ -362,7 +362,7 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     expect(await getBookingRefundTotals(f.bookingId)).toMatchObject({ data: { totalRefunded: 100, refundCount: 3 } });
   });
 
-  it('reserves before dispatch, repeats an immutable payload after timeout, and does not dispatch an old pending key', async () => {
+  it.each([false, true])('reserves before dispatch and recovers a timeout (provider accepted: %s)', async (accepted) => {
     const f = await fixture({ stripeMinor: 10000 });
     const target = { bookingId: f.bookingId };
     const options = { method: 'stripe_manual', key: randomUUID() };
@@ -371,8 +371,7 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     mocks.refund.mockImplementationOnce(async () => {
       [reservedBeforeDispatch] = await db.select().from(operations).where(eq(operations.bookingId, f.bookingId));
       overCapacityStatus = (await submit(target, 40.01)).status;
-      f.charge.amount_refunded = 6000;
-      throw new Error('Timeout after provider acceptance');
+      throw new Error('Stripe create timed out');
     });
     const first = await submit(target, 60, options);
     expect((await first.json()).data.refund.status).toBe('pending');
@@ -380,21 +379,29 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     expect(overCapacityStatus).toBe(422);
     expect(mocks.refund.mock.calls[0]?.[0].metadata.service_refund_operation).toBe(String(reservedBeforeDispatch?.id));
     const [row] = await db.select().from(operations).where(eq(operations.bookingId, f.bookingId));
-    mocks.refund.mockResolvedValueOnce(await evidence(f, row!.id, 'succeeded', 6000));
+    const success = { ...await evidence(f, row!.id, 'succeeded', 6000), created: Math.floor(Date.now() / 1000) };
+    if (accepted) {
+      f.charge.amount_refunded = 6000;
+      mocks.listRefunds.mockReturnValueOnce([success]);
+    } else {
+      mocks.refund.mockResolvedValueOnce(success);
+    }
     const resolved = await submit(target, 60, options);
     expect((await resolved.json()).data.refund).toMatchObject({ operation_id: row!.id, status: 'processed' });
-    expect(mocks.refund.mock.calls[0]).toEqual(mocks.refund.mock.calls[1]);
+    if (!accepted) expect(mocks.refund.mock.calls[0]).toEqual(mocks.refund.mock.calls[1]);
     expect(mocks.refund.mock.calls[0]?.[1]).toMatchObject({ stripeAccount: 'acct_fixture', idempotencyKey: expect.any(String) });
     expect((await submit(target, 60, options)).status).toBe(200);
-    expect(mocks.refund).toHaveBeenCalledTimes(2);
+    const createCount = accepted ? 1 : 2;
+    expect(mocks.refund).toHaveBeenCalledTimes(createCount);
 
+    f.charge.amount_refunded = 6000;
     const later = { ...options, key: randomUUID() };
     mocks.refund.mockRejectedValueOnce(new Error('No response'));
     expect((await (await submit(target, 40, later)).json()).data.refund.status).toBe('pending');
     await db.update(operations).set({ createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) })
       .where(eq(operations.amountMinor, 4000));
     expect((await (await submit(target, 40, later)).json()).data.refund.status).toBe('pending');
-    expect(mocks.refund).toHaveBeenCalledTimes(3);
+    expect(mocks.refund).toHaveBeenCalledTimes(createCount + 1);
   });
 
   it.each([
@@ -474,43 +481,53 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     })]);
   });
 
-  it('keeps a timed-out reservation pending after unmatched evidence on another payment', async () => {
+  it.each(['webhook', 'retrieval'])('keeps a timed-out reservation pending after unmatched evidence on another payment (%s)', async (source) => {
     const f = await fixture({ totalMinor: 19000, stripeMinor: 10000 });
     const otherCharge = { ...f.charge, id: `${f.chargeId}_other`, payment_intent: `${f.intent}_other`, amount_captured: 9000 };
     await db.update(paymentsSchema).set({
       paymentMethod: 'stripe', stripePaymentIntentId: otherCharge.payment_intent, stripeChargeId: otherCharge.id,
       raw: { source: 'stripe_webhook', stripe_account: 'acct_fixture', livemode: false },
     }).where(and(eq(paymentsSchema.bookingId, f.bookingId), eq(paymentsSchema.amountMinor, 9000)));
-    mocks.charge.mockImplementation(async (id: string) => id === otherCharge.id ? otherCharge : f.charge);
+    let otherSnapshot = otherCharge;
+    mocks.charge.mockImplementation(async (id: string) => id === otherCharge.id ? otherSnapshot : f.charge);
 
     const target = { bookingId: f.bookingId };
+    const manual = await submit(target, 40);
+    expect(manual.status).toBe(200);
+    expect((await manual.json()).data.refund.status).toBe('processed');
+
     const options = { method: 'stripe_manual', key: randomUUID() };
     mocks.refund.mockRejectedValueOnce(new Error('Timeout before Stripe received the request'));
     const first = await submit(target, 70, options);
     expect(first.status).toBe(200);
-    const before = await db.select().from(operations).where(eq(operations.bookingId, f.bookingId));
-    expect(before).toEqual([expect.objectContaining({
-      status: 'pending', amountMinor: 7000, stripeChargeId: f.chargeId, providerRef: null,
-    })]);
+    const scope = eq(operations.bookingId, f.bookingId);
+    const before = await db.select().from(operations).where(scope).orderBy(operations.id);
+    expect(before).toMatchObject([
+      { status: 'processed', amountMinor: 4000, method: 'cash' },
+      { status: 'pending', amountMinor: 7000, stripeChargeId: f.chargeId, providerRef: null },
+    ]);
     const pending = (await first.json()).data.refund;
-    expect(pending).toMatchObject({ operation_id: before[0]!.id, status: 'pending' });
+    expect(pending).toMatchObject({ operation_id: before[1]!.id, status: 'pending' });
     expect(mocks.refund).toHaveBeenCalledTimes(1);
 
     const external = {
       id: `re_${randomUUID()}`, amount: 9000, status: 'succeeded', currency: 'usd',
       charge: otherCharge.id, payment_intent: otherCharge.payment_intent,
     };
-    expect((await sendEvidence('charge.refunded', {
-      ...otherCharge, amount_refunded: external.amount, refunds: { data: [external], has_more: false },
-    })).status).toBe(200);
-    const [payment] = await db.select().from(paymentsSchema).where(eq(paymentsSchema.stripeChargeId, otherCharge.id));
-    expect(payment?.raw.service_refund_observed).toEqual({ [external.id]: external.amount });
+    const snapshot = { ...otherCharge, amount_refunded: external.amount, refunds: { data: [external], has_more: false } };
+    if (source === 'webhook') {
+      expect((await sendEvidence('charge.refunded', snapshot)).status).toBe(200);
+    } else {
+      otherSnapshot = snapshot;
+    }
 
     const retry = await submit(target, 70, options);
     expect(retry.status).toBe(200);
     expect((await retry.json()).data.refund).toEqual(pending);
     expect(mocks.refund).toHaveBeenCalledTimes(1);
-    expect(await db.select().from(operations).where(eq(operations.bookingId, f.bookingId))).toEqual(before);
+    expect(await db.select().from(operations).where(scope).orderBy(operations.id)).toEqual(before);
+    const [payment] = await db.select().from(paymentsSchema).where(eq(paymentsSchema.stripeChargeId, otherCharge.id));
+    expect(payment?.raw.service_refund_observed).toEqual({ [external.id]: external.amount });
   });
 
   it('atomically retries a rolled-back receipt and holds unmatched evidence', async () => {

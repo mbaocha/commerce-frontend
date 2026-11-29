@@ -150,6 +150,63 @@ function hasUnmatchedRefundObservation(payment: Payment, history: Operation[]) {
     .some(([id, amount]) => !attributedRefund(resolved, id, amount));
 }
 
+async function corroborateServiceRefundPayment(
+  tx: WebhookTx, stripe: Stripe, payment: Payment, tied: Operation[], pending?: Operation,
+) {
+  if (!payment.stripePaymentIntentId && !payment.stripeChargeId) {
+    return { held: ['online', 'stripe', 'stripe_checkout'].includes(payment.paymentMethod ?? '')
+      || Boolean(payment.raw.stripe_event_id) };
+  }
+  const account = paymentAccount(payment);
+  if (account === undefined || !payment.stripePaymentIntentId || !payment.stripeChargeId) return { held: true };
+  const processed = tied.filter(operation => operation.status === 'processed');
+  const accounted = processed.reduce((total, operation) => total + operation.amountMinor, 0);
+  const completeRetrieval = async (snapshot: ChargeRefundSnapshot, cutoff: number) => {
+    try {
+      // Stripe timestamps have second precision. At the boundary, require an
+      // embedded identity or a match to an operation already reserved then.
+      return await completeServiceChargeRefundList(stripe, snapshot, account, cutoff,
+        refund => tied.some(operation => operation.createdAt.getTime() < (cutoff + 1) * 1000
+          && matchesServiceRefund(operation, refund, account)));
+    } catch {
+      return snapshot;
+    }
+  };
+
+  // Corroborate even manual refunds so out-of-band activity cannot consume
+  // part of the opening balance without being detected.
+  let charge: Stripe.Charge;
+  try {
+    charge = await stripe.charges.retrieve(payment.stripeChargeId, { expand: ['refunds'] }, account ? { stripeAccount: account } : {});
+  } catch {
+    return { held: true };
+  }
+  const cutoff = Math.floor(Date.now() / 1000);
+  if (charge.id !== payment.stripeChargeId || objectId(charge.payment_intent) !== payment.stripePaymentIntentId
+    || charge.currency?.toUpperCase() !== payment.currency?.toUpperCase() || !charge.paid || !charge.captured
+    || charge.amount_captured !== payment.amountMinor
+    || charge.disputed || (typeof payment.raw.livemode === 'boolean' && charge.livemode !== payment.raw.livemode)) {
+    return { held: true };
+  }
+
+  const snapshot = { id: charge.id, amount_refunded: charge.amount_refunded, refunds: charge.refunds };
+  const retrieval = charge.refunds?.has_more !== false && charge.amount_refunded > accounted;
+  const observation = retrieval ? await completeRetrieval(snapshot, cutoff) : snapshot;
+  // Exact evidence can settle this reservation while other activity still holds the balance.
+  const exact = pending?.paymentId === payment.id
+    ? observation.refunds?.data.filter(refund => matchesServiceRefund(pending, refund, account))
+    : undefined;
+  const operation = pending && exact?.length === 1 && exact[0]
+    ? await applyServiceRefundEvidence(tx, pending, exact[0]) : undefined;
+  if (operation?.status === 'processed') processed.push(operation);
+
+  const held = await observeServiceChargeRefunds(tx, payment, observation, processed, retrieval,
+    retrieval ? { cutoff, snapshot } : undefined)
+    || charge.amount_refunded !== accounted + (operation?.status === 'processed' ? operation.amountMinor : 0)
+    || (exact?.length ?? 0) > 1;
+  return { held, operation };
+}
+
 async function serviceRefundBalance(
   tx: WebhookTx, stripe: Stripe, booking: Booking, organization: Organization, cancellation: Cancellation | null,
   requested: number, method: RefundMethod, currency?: string,
@@ -198,54 +255,12 @@ async function serviceRefundBalance(
   let paymentTarget: Payment | undefined;
   let targetCapacity = 0;
   for (const payment of credits) {
-    if (!payment.stripePaymentIntentId && !payment.stripeChargeId) {
-      if (['online', 'stripe', 'stripe_checkout'].includes(payment.paymentMethod ?? '')
-        || payment.raw.stripe_event_id) return rejected(holdReason);
-      continue;
-    }
-    const account = paymentAccount(payment);
-    if (account === undefined || !payment.stripePaymentIntentId || !payment.stripeChargeId) return rejected(holdReason);
     const tied = active.filter(operation => operation.paymentId === payment.id);
-    const processed = tied.filter(operation => operation.status === 'processed');
-    const accounted = processed.reduce((sum, operation) => sum + operation.amountMinor, 0);
     // A definitive failure resolves its observed identity only. The current
     // charge must still agree with the processed total before releasing funds.
-    if (hasUnmatchedRefundObservation(payment, history)) return rejected(holdReason);
-
-    const completeRetrieval = async (snapshot: ChargeRefundSnapshot, cutoff: number) => {
-      try {
-        // Stripe timestamps have second precision. At the boundary, require an
-        // embedded identity or a match to an operation already reserved then.
-        return await completeServiceChargeRefundList(stripe, snapshot, account, cutoff,
-          refund => tied.some(operation => operation.createdAt.getTime() < (cutoff + 1) * 1000
-            && matchesServiceRefund(operation, refund, account)));
-      } catch {
-        return snapshot;
-      }
-    };
-
-    // Corroborate even manual refunds so out-of-band activity cannot consume
-    // part of the opening balance without being detected.
-    let charge: Stripe.Charge;
-    try {
-      charge = await stripe.charges.retrieve(payment.stripeChargeId, { expand: ['refunds'] }, account ? { stripeAccount: account } : {});
-    } catch {
-      return rejected(holdReason);
-    }
-    const cutoff = Math.floor(Date.now() / 1000);
-    if (charge.id !== payment.stripeChargeId || objectId(charge.payment_intent) !== payment.stripePaymentIntentId
-      || charge.currency?.toUpperCase() !== paymentCurrency || !charge.paid || !charge.captured
-      || charge.amount_captured !== payment.amountMinor
-      || charge.disputed || (typeof payment.raw.livemode === 'boolean' && charge.livemode !== payment.raw.livemode)) {
-      return rejected(holdReason);
-    }
-
-    const snapshot = { id: charge.id, amount_refunded: charge.amount_refunded, refunds: charge.refunds };
-    const retrieval = charge.refunds?.has_more !== false && charge.amount_refunded > accounted;
-    if (await observeServiceChargeRefunds(tx, payment, retrieval ? await completeRetrieval(snapshot, cutoff) : snapshot,
-      processed, retrieval, retrieval ? { cutoff, snapshot } : undefined) || charge.amount_refunded !== accounted) {
-      return rejected(holdReason);
-    }
+    if (hasUnmatchedRefundObservation(payment, history)
+      || (await corroborateServiceRefundPayment(tx, stripe, payment, tied)).held) return rejected(holdReason);
+    if (!payment.stripeChargeId) continue;
 
     const capacity = payment.amountMinor - tied.reduce((sum, operation) => sum + operation.amountMinor, 0);
     if (!reversed.has(payment.id) && capacity > targetCapacity) {
@@ -393,6 +408,23 @@ export async function dispatchServiceRefund(stripe: Stripe, reserved: Operation)
       && payment.raw.source === 'payment_reversal'
       && active.some(row => row.paymentId === payment.raw.reversed_payment_id));
     if (netPaid < reservedMinor || reversedTargets) return { operation };
+
+    const credits = settled.filter(payment => payment.amountMinor > 0);
+    const target = credits.find(payment => payment.id === operation.paymentId);
+    if (!target || target.stripeChargeId !== charge || target.stripePaymentIntentId !== operation.stripePaymentIntentId
+      || paymentAccount(target) !== operation.stripeAccount || target.currency?.toUpperCase() !== operation.currency) {
+      return { operation };
+    }
+
+    let held = false;
+    let recovered: Operation | undefined;
+    for (const payment of credits) {
+      const tied = active.filter(row => row.paymentId === payment.id);
+      const result = await corroborateServiceRefundPayment(tx, stripe, payment, tied, operation);
+      held ||= result.held;
+      recovered ??= result.operation;
+    }
+    if (held || recovered) return { operation: recovered ?? operation };
 
     // Stripe retains keys for at least 24 hours. Reserve margin for transport.
     const age = Date.now() - operation.createdAt.getTime();
