@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, getBookingPayments, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, checkOutBooking, getBookingPayments, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
@@ -362,6 +362,28 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       expect.objectContaining({ amount: '15.00', reference: competingReference }),
       expect.objectContaining({ amount: '10.00', createdBy: actor, raw: { source: 'manual_booking' } }),
     ]);
+  });
+
+  it('blocks manual credit and completion while an online operation is unresolved', async () => {
+    const { booking } = await reviewedBooking();
+    await db.update(bookingsSchema).set({ meta: checkoutEvidence }).where(eq(bookingsSchema.id, booking.id));
+    await db.update(bookingsSchema).set({ status: 'checked_in' }).where(eq(bookingsSchema.id, booking.id));
+    const before = await records(booking);
+    await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: false });
+    await expect(checkOutBooking(booking.id, { damageFees: 0, balanceCollected: 10 })).resolves.toMatchObject({ success: false });
+    expect(await records(booking)).toEqual(before);
+
+    await db.update(bookingsSchema).set({
+      status: 'checked_in', paidAmount: '5.00', balanceDue: '55.00',
+      meta: { ...checkoutEvidence, last_payment_event: { status: 'succeeded', intent_id: 'pi_verified', currency: 'GBP', checkout_session_id: 'cs_fixture', stripe_account: 'acct_fixture' } },
+    }).where(eq(bookingsSchema.id, booking.id));
+    await expect(recordCheckOutPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });
+    expect((await records(booking)).payments).toEqual([expect.objectContaining({ amount: '10.00', currency: 'GBP' })]);
+    const settled = await records(booking);
+    await expect(checkOutBooking(booking.id, { damageFees: 0, balanceCollected: 80 })).resolves.toMatchObject({ success: false });
+    expect(await records(booking)).toEqual(settled);
+    await expect(checkOutBooking(booking.id, { damageFees: 0, balanceCollected: 10 })).resolves.toMatchObject({ success: true });
+    expect((await records(booking)).booking!.updatedAt.getTime()).toBeGreaterThan(settled.booking!.updatedAt.getTime());
   });
 
   it('rejects a stale or unreviewed drawer payment and validates explicit manual amounts', async () => {

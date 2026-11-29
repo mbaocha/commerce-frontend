@@ -105,6 +105,7 @@ type BookingRow = {
   customerPhone: string | null;
   itemName: string;
   itemConfig: Record<string, unknown> | null;
+  organizationCountry?: string | null;
   staffId: number | null;
   staffName: string | null;
 };
@@ -1225,10 +1226,12 @@ export async function fetchBookingWithRelations(
       customerPhone: customersSchema.phone,
       itemName: catalogItemsSchema.name,
       itemConfig: catalogItemsSchema.config,
+      organizationCountry: organizationsSchema.country,
       staffId: bookingsSchema.staffId,
       staffName: staffSchema.name,
     })
     .from(bookingsSchema)
+    .innerJoin(organizationsSchema, eq(bookingsSchema.organizationId, organizationsSchema.id))
     .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
     .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
     .leftJoin(staffSchema, eq(bookingsSchema.staffId, staffSchema.id))
@@ -1273,6 +1276,7 @@ export async function fetchBookingWithRelations(
     customerEmail: result.customerEmail ?? null,
     customerPhone: result.customerPhone ?? null,
     itemName: result.itemName,
+    organizationCountry: result.organizationCountry,
     itemConfig: (result.itemConfig ?? {}) as Record<string, unknown>,
     staffId: result.staffId ?? null,
     staffName: result.staffName ?? null,

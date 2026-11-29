@@ -128,7 +128,7 @@ describe('Commerce payment status', () => {
     const response = await readStatus();
     expect(await response.json()).toMatchObject({ data: {
       status: 'pending', lifecycle_status: 'pending', payment_required: false,
-      payment_summary: { currency: null, payment_status: 'no-payment' },
+      payment_summary: { currency: 'GBP', payment_status: 'no-payment' },
     } });
   });
 
@@ -170,6 +170,37 @@ describe('Commerce payment status', () => {
     } as NonNullable<Awaited<ReturnType<typeof fetchBookingWithRelations>>>);
     const response = await readStatus();
     expect(await response.json()).toMatchObject({ data: { confirmation_payment_satisfied: satisfied } });
+  });
+
+  it('does not relabel credited GBP from a failed or reconciled USD row or a catalog change', async () => {
+    vi.mocked(fetchBookingWithRelations).mockResolvedValue({
+      ...booking, status: 'confirmed', paidAmount: '5.00', balanceDue: '80.00',
+      itemConfig: { currency: 'EUR' },
+    } as NonNullable<Awaited<ReturnType<typeof fetchBookingWithRelations>>>);
+    auditRows.mockResolvedValue([
+      { amount: '5.00', status: 'succeeded', currency: 'GBP' },
+      { amount: '5.00', status: 'failed', currency: 'USD' },
+      { amount: '5.00', status: 'succeeded', currency: 'USD', raw: { reconciliation_required: true } },
+      { amount: '5.00', status: 'succeeded', currency: 'USD', raw: { service_refund_unattributed: true } },
+    ]);
+    expect(await (await readStatus()).json()).toMatchObject({ data: {
+      payment_summary: { currency: 'GBP' },
+    } });
+  });
+
+  it('uses frozen currency or the issuing country when known and fails closed on a conflict', async () => {
+    type Booking = NonNullable<Awaited<ReturnType<typeof fetchBookingWithRelations>>>;
+    vi.mocked(fetchBookingWithRelations).mockResolvedValue({
+      ...booking, itemConfig: {}, organizationCountry: 'GB',
+    } as Booking);
+    expect(await (await readStatus()).json()).toMatchObject({ data: { payment_summary: { currency: 'GBP' } } });
+    vi.mocked(fetchBookingWithRelations).mockResolvedValue({
+      ...booking, meta: { ...booking.meta, checkout_issuance: { version: 1, currency: 'GBP' } },
+      itemConfig: { currency: 'EUR' },
+    } as Booking);
+    expect(await (await readStatus()).json()).toMatchObject({ data: { payment_summary: { currency: 'GBP' } } });
+    auditRows.mockResolvedValue([{ amount: '5.00', status: 'succeeded', currency: 'USD' }]);
+    expect(await (await readStatus()).json()).toMatchObject({ data: { payment_summary: { currency: null } } });
   });
 
   it('rejects missing or invalid service auth before lookup and respects tenant scope', async () => {

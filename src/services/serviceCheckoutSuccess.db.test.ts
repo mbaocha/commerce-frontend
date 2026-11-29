@@ -474,6 +474,20 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     expect(stripe.refund).not.toHaveBeenCalled();
   });
 
+  it('retains a conflicting signed capture without adding to earlier manual credit', async () => {
+    const f = await fixture();
+    const before = { paidAmount: '5.00', balanceDue: '55.00' };
+    await db.update(bookingsSchema).set(before).where(eq(bookingsSchema.id, f.booking.id));
+    expect((await f.webhook()).status).toBe(200);
+    const [booking] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, f.booking.id));
+    expect(booking).toMatchObject({ ...before, status: 'pending' });
+    const [payment] = await db.select().from(paymentsSchema).where(eq(paymentsSchema.bookingId, f.booking.id));
+    expect(payment).toMatchObject({
+      stripePaymentIntentId: f.event.data.object.id, raw: { reconciliation_required: true },
+    });
+    expect((await (await f.webhook()).json()).data).toMatchObject({ duplicate: true });
+  });
+
   it('retains verified evidence when cancellation wins during provider discovery', async () => {
     const f = await fixture();
     stripe.list.mockImplementationOnce(async () => {

@@ -346,7 +346,7 @@ export async function cancelAppointmentByCode(
 
       const terms = quote.financial_evidence!;
       const reference = locked.meta?.payment_reference;
-      const checkoutPending = locked.meta?.checkout_issuance_started === true
+      const checkoutPending = Object.hasOwn(locked.meta ?? {}, 'checkout_issuance_started')
         || (reference && typeof reference === 'object' && 'checkout_session_id' in reference);
       const updated = await tx
         .update(bookingsSchema)

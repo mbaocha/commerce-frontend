@@ -34,6 +34,7 @@ import {
   resolveBookedForColumnUpdate,
   resolveBookedForCreate,
 } from '@/services/serviceRecipient';
+import { extractCatalogCurrency } from '@/services/serviceBookingLifecycle';
 import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
@@ -480,6 +481,10 @@ export async function collectBalance(bookingId: number, amount: number, paymentM
       throw new Error('Booking not found');
     }
 
+    if (booking.bookingType === 'service') {
+      return recordDashboardPayment('check-in', bookingId, amount, paymentMethod, null, 'collect_balance');
+    }
+
     const currentPaid = parseNumeric(booking.paidAmount);
     const newPaidAmount = currentPaid + amount;
     const totalAmount = parseNumeric(booking.totalAmount);
@@ -796,6 +801,33 @@ export async function recordCheckInPayment(bookingId: number, amount: number, pa
   return recordDashboardPayment('check-in', bookingId, amount, paymentMethod, notes, source, expectedRevision);
 }
 
+function checkoutBlocksManualPayment(meta: Record<string, unknown> | null, paidAmount: string) {
+  if (!meta || (!Object.hasOwn(meta, 'checkout_issuance_started') && meta.payment_reference == null)) return false;
+  const last = meta.last_payment_event;
+  const reference = meta.payment_reference;
+  return !(Number(paidAmount) > 0 && last && typeof last === 'object' && reference && typeof reference === 'object'
+    && 'status' in last && last.status === 'succeeded' && 'intent_id' in last && typeof last.intent_id === 'string'
+    && 'checkout_session_id' in last && 'checkout_session_id' in reference
+    && typeof reference.checkout_session_id === 'string' && last.checkout_session_id === reference.checkout_session_id
+    && 'stripe_account' in last && 'stripe_account' in reference && last.stripe_account === reference.stripe_account);
+}
+
+function serviceManualPaymentCurrency(
+  meta: Record<string, unknown> | null, config: Record<string, unknown> | null, country: string | null,
+) {
+  const snapshot = meta?.checkout_issuance;
+  const settled = meta?.last_payment_event;
+  for (const evidence of [settled, snapshot]) {
+    if (evidence && typeof evidence === 'object' && 'currency' in evidence
+      && typeof evidence.currency === 'string' && /^[A-Z]{3}$/i.test(evidence.currency)) {
+      return evidence.currency.toUpperCase();
+    }
+  }
+  const fallback = country?.toUpperCase();
+  return extractCatalogCurrency(config ?? {})
+    ?? ({ US: 'USD', NG: 'NGN', EU: 'EUR' } as Record<string,string>)[fallback ?? ''] ?? 'GBP';
+}
+
 async function recordDashboardPayment(
   kind: 'check-in' | 'checkout',
   bookingId: number,
@@ -825,8 +857,11 @@ async function recordDashboardPayment(
         balanceDue: bookingsSchema.balanceDue,
         status: bookingsSchema.status,
         updatedAt: bookingsSchema.updatedAt,
+        meta: bookingsSchema.meta,
+        itemConfig: catalogItemsSchema.config,
       })
       .from(bookingsSchema)
+      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
       .where(
         and(
           eq(bookingsSchema.id, bookingId),
@@ -857,6 +892,10 @@ async function recordDashboardPayment(
         return { success: false, error: kind === 'check-in'
           ? 'Payment can only be recorded for upcoming or checked-in bookings'
           : 'Payment can only be recorded for checked-in bookings' };
+      }
+
+      if (booking.bookingType === 'service' && checkoutBlocksManualPayment(booking.meta, booking.paidAmount)) {
+        return { success: false, error: 'Resolve the online checkout before recording a manual payment.' };
       }
 
       // Validate amount
@@ -903,7 +942,8 @@ async function recordDashboardPayment(
         bookingId,
         amount: paymentAmount.toFixed(2),
         amountMinor: Math.round(paymentAmount * 100),
-        currency: 'USD',
+        currency: booking.bookingType === 'service'
+          ? serviceManualPaymentCurrency(booking.meta, booking.itemConfig, organization.country) : 'USD',
         paymentMethod: paymentMethod || 'offline',
         paymentDate: now,
         reference: `${kind === 'check-in' ? 'CHECKIN' : 'CHECKOUT'}-${bookingId}-${Date.now()}`,
@@ -1187,127 +1227,143 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
       return { success: false, error: 'Organization not found' };
     }
 
-    const [booking] = await db
-      .select({
-        id: bookingsSchema.id,
-        bookingType: bookingsSchema.bookingType,
-        totalAmount: bookingsSchema.totalAmount,
-        paidAmount: bookingsSchema.paidAmount,
-        balanceDue: bookingsSchema.balanceDue,
-        meta: bookingsSchema.meta,
-        endsAt: bookingsSchema.endsAt,
-      })
-      .from(bookingsSchema)
-      .where(
-        and(
-          eq(bookingsSchema.id, bookingId),
-          eq(bookingsSchema.organizationId, organization.id),
-          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-        ),
-      )
-      .limit(1);
+    return await db.transaction(async (tx) => {
+      await lockBookingRowForUpdate(tx, bookingId, organization.id);
+      const [booking] = await tx
+        .select({
+          id: bookingsSchema.id,
+          bookingType: bookingsSchema.bookingType,
+          totalAmount: bookingsSchema.totalAmount,
+          paidAmount: bookingsSchema.paidAmount,
+          balanceDue: bookingsSchema.balanceDue,
+          meta: bookingsSchema.meta,
+          endsAt: bookingsSchema.endsAt,
+          status: bookingsSchema.status,
+          updatedAt: bookingsSchema.updatedAt,
+          itemConfig: catalogItemsSchema.config,
+        })
+        .from(bookingsSchema)
+        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+        .where(
+          and(
+            eq(bookingsSchema.id, bookingId),
+            eq(bookingsSchema.organizationId, organization.id),
+            inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+          ),
+        )
+        .limit(1);
 
-    if (!booking) {
-      throw new Error('Booking not found');
-    }
+      if (!booking) {
+        throw new Error('Booking not found');
+      }
 
-    const now = new Date();
-    const originalTotal = parseNumeric(booking.totalAmount);
-    const originalPaid = parseNumeric(booking.paidAmount);
-    const originalBalance = parseNumeric(booking.balanceDue);
+      if (booking.bookingType === 'service' && (booking.status !== 'checked_in'
+        || checkoutBlocksManualPayment(booking.meta, booking.paidAmount))) {
+        return { success: false, error: 'This appointment is not ready for manual checkout.' };
+      }
+      const now = new Date();
+      const originalTotal = parseNumeric(booking.totalAmount);
+      const originalPaid = parseNumeric(booking.paidAmount);
+      const originalBalance = parseNumeric(booking.balanceDue);
 
-    const damageFees = Number.isFinite(payload.damageFees) ? Math.max(0, Number(payload.damageFees)) : 0;
-    const balanceCollected = Number.isFinite(payload.balanceCollected)
-      ? Math.max(0, Number(payload.balanceCollected))
-      : 0;
+      const damageFees = Number.isFinite(payload.damageFees) ? Math.max(0, Number(payload.damageFees)) : 0;
+      const balanceCollected = Number.isFinite(payload.balanceCollected)
+        ? Math.max(0, Number(payload.balanceCollected))
+        : 0;
 
-    const damageDescription = payload.damageDescription?.trim() || null;
-    const finalNotes = payload.finalNotes?.trim() || null;
+      const damageDescription = payload.damageDescription?.trim() || null;
+      const finalNotes = payload.finalNotes?.trim() || null;
 
-    const adjustedTotal = originalTotal + damageFees;
-    let adjustedPaid = originalPaid;
-    let adjustedBalance = Math.max(0, originalBalance + damageFees);
+      const adjustedTotal = originalTotal + damageFees;
+      if (booking.bookingType === 'service' && balanceCollected > originalBalance + damageFees) {
+        return { success: false, error: 'Payment amount exceeds the service balance.' };
+      }
+      let adjustedPaid = originalPaid;
+      let adjustedBalance = Math.max(0, originalBalance + damageFees);
 
-    if (balanceCollected > 0) {
-      adjustedPaid += balanceCollected;
-      adjustedBalance = Math.max(0, adjustedTotal - adjustedPaid);
-    } else {
-      adjustedBalance = Math.max(0, adjustedBalance);
-    }
+      if (balanceCollected > 0) {
+        adjustedPaid += balanceCollected;
+        adjustedBalance = Math.max(0, adjustedTotal - adjustedPaid);
+      } else {
+        adjustedBalance = Math.max(0, adjustedBalance);
+      }
 
-    const meta = (booking.meta ?? {}) as Record<string, unknown>;
-    // Preserve checkout_adjustments if they exist (charges/discounts added during checkout)
-    const checkoutAdjustments = Array.isArray(meta.checkout_adjustments) ? meta.checkout_adjustments : [];
-    const nextMeta = {
-      ...meta,
-      checkout_adjustments: checkoutAdjustments, // Preserve adjustments
-      checkOut: {
-        balanceCollected,
-        damageFees,
-        damageDescription,
-        finalNotes,
-        timestamp: now.toISOString(),
-        // Include summary of adjustments for audit
-        adjustmentsCount: checkoutAdjustments.length,
-        adjustmentsTotal: checkoutAdjustments.reduce((sum: number, adj: any) => {
-          const adjAmount = Number.isFinite(adj.amount) ? Number(adj.amount) : 0;
-          return sum + (adj.type === 'charge' ? adjAmount : -adjAmount);
-        }, 0),
-      },
-    };
+      const meta = (booking.meta ?? {}) as Record<string, unknown>;
+      // Preserve checkout_adjustments if they exist (charges/discounts added during checkout)
+      const checkoutAdjustments = Array.isArray(meta.checkout_adjustments) ? meta.checkout_adjustments : [];
+      const nextMeta = {
+        ...meta,
+        checkout_adjustments: checkoutAdjustments, // Preserve adjustments
+        checkOut: {
+          balanceCollected,
+          damageFees,
+          damageDescription,
+          finalNotes,
+          timestamp: now.toISOString(),
+          // Include summary of adjustments for audit
+          adjustmentsCount: checkoutAdjustments.length,
+          adjustmentsTotal: checkoutAdjustments.reduce((sum: number, adj: any) => {
+            const adjAmount = Number.isFinite(adj.amount) ? Number(adj.amount) : 0;
+            return sum + (adj.type === 'charge' ? adjAmount : -adjAmount);
+          }, 0),
+        },
+      };
 
-    // Derive a concrete checkout date so dashboards can reliably show when the guest departed.
-    // For room bookings, we treat the checkout date as "now" by default, even if the original
-    // reservation had a different planned end date or none at all.
-    const checkoutEndsAt
-      = booking.bookingType === 'room'
-        ? now
-        : (booking.endsAt as Date | null | undefined) ?? now;
+      // Derive a concrete checkout date so dashboards can reliably show when the guest departed.
+      // For room bookings, we treat the checkout date as "now" by default, even if the original
+      // reservation had a different planned end date or none at all.
+      const checkoutEndsAt
+        = booking.bookingType === 'room'
+          ? now
+          : (booking.endsAt as Date | null | undefined) ?? now;
 
-    await db
-      .update(bookingsSchema)
-      .set({
-        status: 'completed',
-        totalAmount: adjustedTotal.toFixed(2),
-        paidAmount: adjustedPaid.toFixed(2),
-        balanceDue: adjustedBalance.toFixed(2),
-        meta: nextMeta,
-        updatedBy: userId,
-        updatedAt: now,
-        endsAt: checkoutEndsAt,
-      })
-      .where(
-        and(
-          eq(bookingsSchema.id, bookingId),
-          eq(bookingsSchema.organizationId, organization.id),
-        ),
-      );
+      await tx
+        .update(bookingsSchema)
+        .set({
+          status: 'completed',
+          totalAmount: adjustedTotal.toFixed(2),
+          paidAmount: adjustedPaid.toFixed(2),
+          balanceDue: adjustedBalance.toFixed(2),
+          meta: nextMeta,
+          updatedBy: userId,
+          updatedAt: booking.bookingType === 'service' ? new Date(Math.max(now.getTime(), booking.updatedAt.getTime() + 1)) : now,
+          endsAt: checkoutEndsAt,
+        })
+        .where(
+          and(
+            eq(bookingsSchema.id, bookingId),
+            eq(bookingsSchema.organizationId, organization.id),
+          ),
+        );
 
-    if (balanceCollected > 0) {
-      await db.insert(paymentsSchema).values({
-        organizationId: organization.id,
-        bookingType: booking.bookingType,
-        bookingId,
-        amount: balanceCollected.toFixed(2),
-        amountMinor: Math.round(balanceCollected * 100),
-        paymentMethod: payload.paymentMethod ?? 'cash',
-        paymentDate: now,
-        notes: 'Balance collected at checkout',
-        createdBy: userId,
-        updatedBy: userId,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
+      if (balanceCollected > 0) {
+        await tx.insert(paymentsSchema).values({
+          organizationId: organization.id,
+          bookingType: booking.bookingType,
+          bookingId,
+          amount: balanceCollected.toFixed(2),
+          amountMinor: Math.round(balanceCollected * 100),
+          ...(booking.bookingType === 'service'
+            ? { currency: serviceManualPaymentCurrency(booking.meta, booking.itemConfig, organization.country) } : {}),
+          paymentMethod: payload.paymentMethod ?? 'cash',
+          paymentDate: now,
+          notes: 'Balance collected at checkout',
+          createdBy: userId,
+          updatedBy: userId,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
 
-    return {
-      success: true,
-      data: {
-        checkOutAt: now,
-        paidAmount: adjustedPaid,
-        balanceDue: adjustedBalance,
-      },
-    };
+      return {
+        success: true,
+        data: {
+          checkOutAt: now,
+          paidAmount: adjustedPaid,
+          balanceDue: adjustedBalance,
+        },
+      };
+    });
   } catch (error) {
     console.error('Error checking out booking:', error);
     return { success: false, error: 'Failed to check out booking' };

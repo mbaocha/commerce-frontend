@@ -78,6 +78,31 @@ export function extractCatalogCurrency(serviceConfig: Record<string, unknown>): 
   return null;
 }
 
+export function defaultCurrencyForCountry(country: string | null | undefined) {
+  switch (country?.toUpperCase()) {
+    case 'US': return 'USD';
+    case 'NG': return 'NGN';
+    case 'EU': return 'EUR';
+    default: return 'GBP';
+  }
+}
+
+export function resolveServicePaymentCurrency(
+  meta: Record<string, unknown>, creditedCurrencies: Array<string | null>, paidAmount: string,
+  config: Record<string, unknown> | null, country: string | null,
+): string | null {
+  const issuance = meta.checkout_issuance;
+  const stored = issuance && typeof issuance === 'object' && 'version' in issuance && issuance.version === 1
+    && 'currency' in issuance && typeof issuance.currency === 'string' && /^[a-z]{3}$/i.test(issuance.currency)
+    ? issuance.currency.toUpperCase() : null;
+  const currencies = new Set(creditedCurrencies.map(code => code?.toUpperCase() ?? null));
+  if (stored) currencies.add(stored);
+  if (currencies.size > 1) return null;
+  if (currencies.size === 1) return currencies.values().next().value ?? null;
+  if (Number(paidAmount) !== 0 || meta.payment_reference != null || Object.hasOwn(meta, 'checkout_issuance_started')) return null;
+  return extractCatalogCurrency(config ?? {}) ?? defaultCurrencyForCountry(country);
+}
+
 export function parseServiceHoldExpiresAt(meta: Record<string, unknown>): Date | null {
   const raw = meta?.hold_expires_at;
   if (typeof raw === 'string') {

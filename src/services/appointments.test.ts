@@ -60,7 +60,7 @@ describe('getCanonicalAppointment financial evidence', () => {
   });
 
   it('uses configured currency when no payment exists and preserves unknown payment requirements', async () => {
-    setRows([{ ...row, meta: {} as typeof row.meta }], []);
+    setRows([{ ...row, paidAmount: '0.00', meta: {} as typeof row.meta }], []);
     expect(await getCanonicalAppointment(query)).toMatchObject({
       currency: 'EUR',
       payment_required_before_confirmation: undefined,

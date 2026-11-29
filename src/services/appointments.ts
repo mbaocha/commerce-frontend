@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { parseStoredBookingSubject } from '@/libs/validation/bookedFor';
@@ -14,6 +14,7 @@ import {
   extractCatalogCurrency,
   parseServiceHoldExpiresAt,
   readStoredConfirmationReservationFee,
+  resolveServicePaymentCurrency,
 } from '@/services/serviceBookingLifecycle';
 import type { CanonicalAppointment, RescheduleStaffConstraint } from '@/types/appointment';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
@@ -155,13 +156,20 @@ export async function getCanonicalAppointment(params: {
       eq(paymentsSchema.organizationId, row.organizationId),
       eq(paymentsSchema.bookingId, row.id),
       inArray(paymentsSchema.bookingType, paymentTypes),
-      isNotNull(paymentsSchema.currency),
+      ...(row.bookingType === 'service' ? [
+        eq(paymentsSchema.status, 'succeeded'), gt(paymentsSchema.amount, '0'),
+        sql`coalesce(${paymentsSchema.raw}->>'reconciliation_required', 'false') <> 'true'`,
+        sql`coalesce(${paymentsSchema.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
+      ] : [isNotNull(paymentsSchema.currency)]),
     ))
     .limit(2);
-  const currency = paymentCurrencies.length === 0
+  const meta = row.meta ?? {};
+  const currency = row.bookingType === 'service' ? resolveServicePaymentCurrency(
+    meta, paymentCurrencies.map(payment => payment.currency),
+    row.paidAmount, row.itemConfig ?? null, row.organizationCountry,
+  ) : paymentCurrencies.length === 0
     ? extractCatalogCurrency(row.itemConfig ?? {})
     : paymentCurrencies.length === 1 ? paymentCurrencies[0]?.currency ?? null : null;
-  const meta = row.meta ?? {};
   const fee = readStoredConfirmationReservationFee(meta);
   const required = meta.payment_required_before_confirmation;
   let bookingSubject = parseStoredBookingSubject(row.bookingSubject);

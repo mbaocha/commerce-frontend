@@ -184,9 +184,17 @@ async function applyBookingPayment(
     const holdDeadline = parseServiceHoldExpiresAt(meta);
     const sessionId = reference.checkout_session_id;
     const account = reference.stripe_account;
+    const issuance = normalizeMeta(meta.checkout_issuance);
+    const frozenMatches = meta.checkout_issuance === undefined || (
+      issuance.version === 1 && issuance.account === account
+      && issuance.amount === amountMinor && issuance.currency === currency
+      && issuance.fingerprint === fingerprintPaymentIntentRequest({
+        organizationId: booking.organizationId, bookingId, bookingType, amountInMinor: amountMinor, currency,
+      })
+    );
     // A signed success event created before the cutoff proves payment by then.
     // Its second precision cannot establish the order within the cutoff second.
-    if ((recovery ? booking.status === 'pending' : canConfirm) && event && intent.status === 'succeeded' && intent.id
+    if (booking.status === 'pending' && currentPaid === 0 && frozenMatches && event && intent.status === 'succeeded' && intent.id
       && Number.isSafeInteger(intent.amount_received) && intent.amount_received > 0
       && typeof intent.currency === 'string'
       && holdDeadline && Number.isSafeInteger(event.created) && event.created > 0
@@ -263,6 +271,7 @@ async function applyBookingPayment(
     intent_id: intent.id ?? null,
     charge_id: chargeId,
     status: intent.status,
+    ...(traceableCheckout ? { checkout_session_id: reference.checkout_session_id, stripe_account: reference.stripe_account } : {}),
   };
 
   const updatedMeta = {

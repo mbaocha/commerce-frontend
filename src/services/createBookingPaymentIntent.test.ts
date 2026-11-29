@@ -67,6 +67,8 @@ const baseBooking = {
   bookingType: 'service',
   status: 'pending',
   createdAt: new Date('2026-08-31T09:00:00.000Z'),
+  startsAt: new Date('2026-08-31T15:00:00.000Z'),
+  paidAmount: '0.00',
   meta: {
     hold_expires_at: '2026-08-31T09:15:00.000Z',
     confirmation_reservation_fee: 25,
@@ -361,6 +363,16 @@ describe('createBookingPaymentIntent', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('does not dispatch online Checkout after a manual credit', async () => {
+    mockOrganizationSelect({ id: 1, country: 'GB', stripeConnectAccountId: null });
+    mockBookingSelect({ ...baseBooking, paidAmount: '5.00', meta: { ...baseBooking.meta, service_checkout: true } });
+    expect(await createBookingPaymentIntent({
+      organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe',
+    })).toMatchObject({ ok: false, code: 'checkout_unavailable' });
+    expect(stripeMocks.checkoutCreate).not.toHaveBeenCalled();
+    expect(idempotencyMocks.claimIdempotencyKey).not.toHaveBeenCalled();
   });
 
   it.each([true, false, null])('preserves unresolved strict issuance marker %s', async marker => {

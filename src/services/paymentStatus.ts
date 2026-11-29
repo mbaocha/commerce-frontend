@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { paymentsSchema } from '@/models/Schema';
@@ -6,6 +6,7 @@ import { paymentsSchema } from '@/models/Schema';
 import { fetchBookingWithRelations } from './bookings';
 import {
   extractCatalogCurrency,
+  resolveServicePaymentCurrency,
   isServicePendingHoldExpired,
   parseServiceHoldExpiresAt,
   extractServiceReservationFee,
@@ -64,6 +65,7 @@ export async function getPaymentStatus(
       paymentMethod: paymentsSchema.paymentMethod,
       paymentDate: paymentsSchema.paymentDate,
       status: paymentsSchema.status,
+      raw: paymentsSchema.raw,
       reference: paymentsSchema.reference,
       stripePaymentIntentId: paymentsSchema.stripePaymentIntentId,
     })
@@ -72,7 +74,8 @@ export async function getPaymentStatus(
       and(
         eq(paymentsSchema.organizationId, organizationId),
         eq(paymentsSchema.bookingId, booking.id),
-        eq(paymentsSchema.bookingType, booking.bookingType),
+        inArray(paymentsSchema.bookingType, booking.bookingType === 'service'
+          ? ['service'] : ['room', 'reservation']),
       ),
     )
     .orderBy(paymentsSchema.paymentDate);
@@ -81,8 +84,14 @@ export async function getPaymentStatus(
   const totalAmount = Number(booking.totalAmount);
   const paidAmount = Number(booking.paidAmount);
   const balanceDue = Number(booking.balanceDue);
-  const currency = extractCatalogCurrency(booking.itemConfig ?? {});
   const service = booking.bookingType === 'service';
+  const credited = payments.filter(payment => payment.status === 'succeeded' && Number(payment.amount) > 0
+    && String(payment.raw?.reconciliation_required) !== 'true'
+    && String(payment.raw?.service_refund_unattributed) !== 'true');
+  const currency = service ? resolveServicePaymentCurrency(
+    booking.meta, credited.map(payment => payment.currency), booking.paidAmount,
+    booking.itemConfig, booking.organizationCountry ?? null,
+  ) : extractCatalogCurrency(booking.itemConfig ?? {}) ?? payments[0]?.currency ?? null;
   const storedFee = readStoredConfirmationReservationFee(booking.meta);
   const storedRequirement = booking.meta.payment_required_before_confirmation;
   const reservationFee = storedRequirement === false ? 0 : storedFee

@@ -22,6 +22,7 @@ import {
   readIdempotencyReceipt,
 } from '@/services/idempotency';
 import {
+  defaultCurrencyForCountry,
   extractCatalogCurrency,
   isServicePendingHoldExpired,
   parseServiceHoldExpiresAt,
@@ -191,22 +192,6 @@ function toMinorUnits(amount: number) {
   return Math.round(amount * 100);
 }
 
-function defaultCurrencyForCountry(country: string) {
-  switch (country.toUpperCase()) {
-    case 'US':
-      return 'usd';
-    case 'NG':
-      return 'ngn';
-    case 'GB':
-    case 'UK':
-      return 'gbp';
-    case 'EU':
-      return 'eur';
-    default:
-      return 'gbp';
-  }
-}
-
 async function loadOrganization(id: number, executor: Pick<Tx, 'select'> = db) {
   const [organization] = await executor
     .select({
@@ -297,7 +282,7 @@ function resolveChargeContext(
     chargeAmount = requiredAmount;
   }
 
-  const countryCurrency = organizationCountry ? defaultCurrencyForCountry(organizationCountry) : 'gbp';
+  const countryCurrency = defaultCurrencyForCountry(organizationCountry).toLowerCase();
   const currency = freshServiceCheckout
     ? extractCatalogCurrency(itemConfig)?.toLowerCase() ?? countryCurrency
     : input.overrideCurrency?.toLowerCase() ?? booking.currency?.toLowerCase() ?? countryCurrency;
@@ -647,7 +632,7 @@ export async function createBookingPaymentIntent(
       }
 
       const serviceCheckout = provisionalBooking.type === 'service' && provisionalBooking.meta.service_checkout === true;
-      if (input.recoveryCustomerId !== undefined
+      if (serviceCheckout
         && (!provisionalBooking.startsAt || provisionalBooking.startsAt.getTime() <= Date.now()
           || !provisionalBooking.holdExpiresAt || provisionalBooking.holdExpiresAt.getTime() <= Date.now()
           || Number(provisionalBooking.paidAmount) !== 0)) return unavailableCheckout;
@@ -924,11 +909,11 @@ export async function createBookingPaymentIntent(
           || receipt.requestFingerprint !== fingerprint) return pendingCheckout;
         await persistPaymentReference(tx, lockedBooking.id, lockedBooking.meta, stripeResult);
       }
-      const closedRecovery = input.recoveryCustomerId !== undefined
+      const closedServiceCheckout = serviceCheckout
         && (!lockedBooking.holdExpiresAt || lockedBooking.holdExpiresAt.getTime() <= Date.now()
           || !lockedBooking.startsAt || lockedBooking.startsAt.getTime() <= Date.now()
           || Number(lockedBooking.paidAmount) !== 0);
-      const eligibility = validateBookingEligibility(lockedBooking) ?? (closedRecovery ? unavailableCheckout : null);
+      const eligibility = validateBookingEligibility(lockedBooking) ?? (closedServiceCheckout ? unavailableCheckout : null);
       if (eligibility) {
         await failIdempotencyKey(tx, recordId, eligibility);
         return eligibility;
