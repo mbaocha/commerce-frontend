@@ -16,9 +16,16 @@ import '@/services/policy/plugins';
 import { createAuditLog } from '@/services/audit/AuditService';
 import { sendRefundNotification } from '@/services/notifications/WhatsAppNotificationService';
 import type { RefundMethod, RefundContext } from '@/types/policy';
+import { dispatchServiceRefund, quoteServiceRefund, reserveServiceRefund } from './ServiceRefund';
+export { ServiceRefundError } from './ServiceRefund';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || '', {
-  apiVersion: '2024-12-18.acacia',
+  apiVersion: '2024-12-18.acacia' as Stripe.LatestApiVersion,
+});
+
+const serviceStripe = new Stripe(process.env.STRIPE_SECRET_KEY || '', {
+  timeout: 5000,
+  maxNetworkRetries: 0,
 });
 
 export interface ProcessRefundInput {
@@ -26,16 +33,19 @@ export interface ProcessRefundInput {
   cancellationId?: number | null; // Optional: refunds can work without cancellation record
   bookingId?: number; // Required if cancellationId is missing
   refundAmount: number;
+  invalidServiceAmountType?: boolean;
   refundCurrency: string;
   refundMethod: RefundMethod;
   notes?: string | null;
   userId?: string;
+  idempotencyKey?: string;
   skipBookingStatusCheck?: boolean; // Allow refunds for completed/checked_out/no_show if true (staff override)
 }
 
 export interface ProcessRefundResult {
   success: boolean;
   refundId?: string;
+  operationId?: number;
   refundStatus: 'pending' | 'processed' | 'failed';
   error?: string;
 }
@@ -62,7 +72,7 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
   });
 
   try {
-    return await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       // Set timeouts to fail fast instead of hanging forever
       await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
       await tx.execute(sql`SET LOCAL statement_timeout = '15s'`);
@@ -99,6 +109,7 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
           and(
             eq(bookingsSchema.id, cancellationsSchema.bookingId),
             eq(bookingsSchema.bookingType, cancellationsSchema.bookingType),
+            eq(bookingsSchema.organizationId, cancellationsSchema.organizationId),
           )
         )
         .innerJoin(organizationsSchema, eq(cancellationsSchema.organizationId, organizationsSchema.id))
@@ -169,6 +180,10 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
       organization = bookingRow.organization;
       bookingId = input.bookingId;
 
+      if (booking.bookingType === 'service') {
+        return reserveServiceRefund(tx, serviceStripe, input, bookingId, organization, null);
+      }
+
       // Auto-create cancellation record if booking is cancelled/no-show but no cancellation record exists
       const normalizedStatus = booking.status.toLowerCase();
       if (['cancelled', 'no-show', 'no_show'].includes(normalizedStatus)) {
@@ -224,6 +239,10 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
       }
     }
 
+    if (booking.bookingType === 'service') {
+      return reserveServiceRefund(tx, serviceStripe, input, bookingId, organization, cancellation);
+    }
+
     // Fetch all payments for this booking
     console.log('[RefundService] Fetching payments', {
       bookingId,
@@ -250,10 +269,6 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
 
     if (payments.length === 0) {
       throw new Error('No payments found for this booking');
-    }
-
-    if (booking.bookingType === 'service' && payments.some(payment => payment.raw?.reconciliation_required === true)) {
-      throw new Error('Payment requires operator reconciliation before a refund can be processed');
     }
 
     // Evaluate refund policy
@@ -413,15 +428,15 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
         refundId: processorRef || undefined,
         refundStatus,
         error,
-        bookingId, // Include for post-transaction operations
+        bookingId,
         cancellationId: cancellation?.id,
-        booking, // Include for post-transaction operations
+        booking,
+        policyResult,
       };
     });
-    
-    // Post-transaction operations (non-blocking - moved outside transaction)
-    console.log('[RefundService] Transaction committed, starting post-transaction operations');
-    
+
+    if (result.serviceError) throw result.serviceError;
+    if (result.serviceOperation) return dispatchServiceRefund(serviceStripe, result.serviceOperation);
     // Create audit log (non-blocking - outside transaction to avoid blocking)
     const auditMetadata: Record<string, unknown> = {
       refundAmount: input.refundAmount,
@@ -429,7 +444,7 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
       refundMethod: input.refundMethod,
       refundStatus: result.refundStatus,
       processorRef: result.refundId,
-      policyResult,
+      policyResult: result.policyResult,
     };
 
     // Label refunds without cancellation explicitly
@@ -503,90 +518,6 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
       }
     }
 
-    // Post-transaction operations (non-blocking)
-    if (result.success) {
-      // Create audit log (non-blocking - outside transaction)
-      const auditMetadata: Record<string, unknown> = {
-        refundAmount: input.refundAmount,
-        refundCurrency: input.refundCurrency,
-        refundMethod: input.refundMethod,
-        refundStatus: result.refundStatus,
-        processorRef: result.refundId,
-        policyResult,
-      };
-
-      // Label refunds without cancellation explicitly
-      if (!result.cancellationId) {
-        auditMetadata.refundReason = 'manual_refund_without_cancellation';
-        auditMetadata.refundContext = 'booking_refund';
-        auditMetadata.bookingId = result.bookingId;
-      } else {
-        auditMetadata.cancellationId = result.cancellationId;
-      }
-
-      createAuditLog({
-        organizationId: input.organizationId,
-        action: result.refundStatus === 'processed' ? 'refund_processed' : result.refundStatus === 'failed' ? 'refund_failed' : 'booking_refunded',
-        entityType: result.cancellationId ? 'refund' : 'booking',
-        entityId: result.cancellationId || result.bookingId,
-        userId: input.userId,
-        metadata: auditMetadata,
-        description: result.cancellationId
-          ? `Refund ${result.refundStatus} for cancellation ${result.cancellationId}: ${input.refundAmount.toFixed(2)} ${input.refundCurrency}`
-          : `Manual refund ${result.refundStatus} for booking ${result.bookingId} (no cancellation record): ${input.refundAmount.toFixed(2)} ${input.refundCurrency}`,
-      }).catch(err => {
-        console.error('[RefundService] Failed to create audit log:', err);
-      });
-
-      // Send WhatsApp notification (non-blocking - outside transaction)
-      if (result.refundStatus !== 'failed' && result.booking) {
-        // Fetch customer and service details for notification (outside transaction)
-        const [customerRow] = await db
-          .select({
-            customer: customersSchema,
-            service: catalogItemsSchema,
-          })
-          .from(bookingsSchema)
-          .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-          .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-          .where(eq(bookingsSchema.id, result.bookingId))
-          .limit(1);
-
-        if (customerRow) {
-          sendRefundNotification(input.organizationId, {
-            booking: {
-              id: result.booking.id,
-              bookingId: result.booking.id,
-              organizationId: result.booking.organizationId,
-              customerId: result.booking.customerId,
-              serviceId: result.booking.catalogItemId,
-              bookingType: result.booking.bookingType,
-              status: result.booking.status as any,
-              scheduledStart: result.booking.startsAt,
-              scheduledEnd: result.booking.endsAt,
-              totalAmount: parseFloat(result.booking.totalAmount || '0'),
-              paidAmount: parseFloat(result.booking.paidAmount || '0'),
-              balanceDue: parseFloat(result.booking.balanceDue || '0'),
-              currency: input.refundCurrency,
-              metadata: result.booking.meta as Record<string, unknown>,
-              bookingCode: result.booking.bookingCode || undefined,
-              createdAt: result.booking.createdAt,
-              updatedAt: result.booking.updatedAt,
-            },
-            customerName: customerRow.customer.name,
-            customerPhone: customerRow.customer.phone,
-            serviceName: customerRow.service.name,
-            refundAmount: input.refundAmount,
-            refundCurrency: input.refundCurrency,
-            refundMethod: input.refundMethod,
-            refundStatus: result.refundStatus,
-          }).catch(err => {
-            console.error('[RefundService] Failed to send WhatsApp notification:', err);
-          });
-        }
-      }
-    }
-
     return {
       success: result.success,
       refundId: result.refundId,
@@ -640,6 +571,7 @@ export async function getRefundQuote(
   requestedAmount: number,
   refundMethod: RefundMethod,
   bookingId?: number,
+  currency?: string,
 ): Promise<{
   canRefund: boolean;
   reason?: string;
@@ -673,6 +605,7 @@ export async function getRefundQuote(
         and(
           eq(bookingsSchema.id, cancellationsSchema.bookingId),
           eq(bookingsSchema.bookingType, cancellationsSchema.bookingType),
+          eq(bookingsSchema.organizationId, cancellationsSchema.organizationId),
         )
       )
       .innerJoin(organizationsSchema, eq(cancellationsSchema.organizationId, organizationsSchema.id))
@@ -720,6 +653,10 @@ export async function getRefundQuote(
     booking = bookingRow.booking;
     organization = bookingRow.organization;
     resolvedBookingId = bookingId;
+  }
+
+  if (booking.bookingType === 'service') {
+    return quoteServiceRefund(serviceStripe, booking, organization, cancellation, requestedAmount, refundMethod, currency?.toUpperCase());
   }
 
   // Fetch payments

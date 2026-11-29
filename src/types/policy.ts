@@ -64,7 +64,7 @@ export interface PolicyContext {
 export interface RefundContext {
   organizationId: number;
   businessCategory?: string | null;
-  bookingType: 'service' | 'room';
+  bookingType: 'service' | 'room' | 'reservation';
   payments: Array<{
     id: number;
     amount: number;
@@ -75,7 +75,7 @@ export interface RefundContext {
     stripeChargeId?: string | null;
     status: string;
   }>;
-  cancellationDate: Date;
+  cancellationDate: Date | null;
   requestedRefundAmount: number;
   refundMethod: RefundMethod;
 }

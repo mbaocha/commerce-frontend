@@ -9,6 +9,7 @@ import {
   cancellationsSchema,
   catalogItemsSchema,
   customersSchema,
+  dashboardRefundRecords,
   paymentsSchema,
   webhookEventsSchema,
 } from '@/models/Schema';
@@ -148,49 +149,54 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
 
     const cancellationRows = await db
       .select({
-        id: cancellationsSchema.id,
-        bookingType: cancellationsSchema.bookingType,
-        bookingId: cancellationsSchema.bookingId,
-        refundStatus: cancellationsSchema.refundStatus,
-        refundAmount: cancellationsSchema.refundAmount,
-        refundAmountMinor: cancellationsSchema.refundAmountMinor,
-        refundCurrency: cancellationsSchema.refundCurrency,
-        processorRef: cancellationsSchema.processorRef,
-        cancelledAt: cancellationsSchema.cancelledAt,
-        processedAt: cancellationsSchema.processedAt,
+        id: dashboardRefundRecords.id,
+        bookingType: dashboardRefundRecords.bookingType,
+        bookingId: dashboardRefundRecords.bookingId,
+        refundStatus: dashboardRefundRecords.refundStatus,
+        refundAmount: dashboardRefundRecords.refundAmount,
+        refundAmountMinor: dashboardRefundRecords.refundAmountMinor,
+        refundCurrency: dashboardRefundRecords.refundCurrency,
+        processorRef: dashboardRefundRecords.processorRef,
+        cancelledAt: dashboardRefundRecords.submittedAt,
+        processedAt: dashboardRefundRecords.processedAt,
         paidTotal: sql<string>`COALESCE(SUM(${paymentsSchema.amount}), '0')`.as('paid_total'),
         paymentCurrency: sql<string>`MAX(${paymentsSchema.currency})`.as('payment_currency'),
-        notes: cancellationsSchema.notes,
+        notes: dashboardRefundRecords.notes,
       })
-      .from(cancellationsSchema)
+      .from(dashboardRefundRecords)
+      .innerJoin(bookingsSchema, and(
+        eq(dashboardRefundRecords.bookingId, bookingsSchema.id),
+        eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
+        eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
+      ))
       .leftJoin(
         paymentsSchema,
         and(
           eq(paymentsSchema.organizationId, organization.id),
-          eq(paymentsSchema.bookingType, cancellationsSchema.bookingType),
-          eq(paymentsSchema.bookingId, cancellationsSchema.bookingId),
+          eq(paymentsSchema.bookingType, dashboardRefundRecords.bookingType),
+          eq(paymentsSchema.bookingId, dashboardRefundRecords.bookingId),
         ),
       )
       .where(
         and(
-          eq(cancellationsSchema.organizationId, organization.id),
-          inArray(cancellationsSchema.refundStatus, statusFilter),
+          eq(dashboardRefundRecords.organizationId, organization.id),
+          inArray(dashboardRefundRecords.refundStatus, statusFilter),
         ),
       )
       .groupBy(
-        cancellationsSchema.id,
-        cancellationsSchema.bookingType,
-        cancellationsSchema.bookingId,
-        cancellationsSchema.refundStatus,
-        cancellationsSchema.refundAmount,
-        cancellationsSchema.refundAmountMinor,
-        cancellationsSchema.refundCurrency,
-        cancellationsSchema.processorRef,
-        cancellationsSchema.cancelledAt,
-        cancellationsSchema.processedAt,
-        cancellationsSchema.notes,
+        dashboardRefundRecords.id,
+        dashboardRefundRecords.bookingType,
+        dashboardRefundRecords.bookingId,
+        dashboardRefundRecords.refundStatus,
+        dashboardRefundRecords.refundAmount,
+        dashboardRefundRecords.refundAmountMinor,
+        dashboardRefundRecords.refundCurrency,
+        dashboardRefundRecords.processorRef,
+        dashboardRefundRecords.submittedAt,
+        dashboardRefundRecords.processedAt,
+        dashboardRefundRecords.notes,
       )
-      .orderBy(desc(cancellationsSchema.cancelledAt));
+      .orderBy(desc(dashboardRefundRecords.submittedAt));
 
     const bookingIds = cancellationRows.map(row => row.bookingId);
     const bookingDetails = bookingIds.length
@@ -303,6 +309,7 @@ export async function markRefundProcessedAction(payload: MarkRefundProcessedPayl
       const [cancellation] = await tx
         .select({
           id: cancellationsSchema.id,
+          bookingType: cancellationsSchema.bookingType,
           organizationId: cancellationsSchema.organizationId,
           refundStatus: cancellationsSchema.refundStatus,
           notes: cancellationsSchema.notes,
@@ -318,6 +325,9 @@ export async function markRefundProcessedAction(payload: MarkRefundProcessedPayl
 
       if (!cancellation) {
         throw new Error('Cancellation not found');
+      }
+      if (cancellation.bookingType === 'service') {
+        return { error: 'Service refunds are recorded through the booking refund processor.' };
       }
 
       const existingNotes = parseNotes(cancellation.notes);
@@ -356,6 +366,7 @@ export async function markRefundProcessedAction(payload: MarkRefundProcessedPayl
       return { notes: updatedNotes };
     });
 
+    if (result.error) return { success: false, error: result.error };
     return { success: true, data: { notes: result.notes } };
   } catch (error) {
     console.error('[payments-dashboard] markRefundProcessedAction error', error);

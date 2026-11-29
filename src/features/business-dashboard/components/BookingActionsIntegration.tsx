@@ -149,7 +149,10 @@ export function useBookingActions(organizationId: number, onRefresh?: () => void
   const RefundModalComponent = selectedBooking ? (
     <RefundModal
       isOpen={refundModalOpen}
-      cancellationId={selectedCancellationId || 0} // TODO: Get actual cancellation ID
+      cancellationId={selectedCancellationId}
+      bookingId={selectedBooking.bookingId}
+      bookingType={selectedBooking.bookingType}
+      organizationId={organizationId}
       bookingCode={selectedBooking.bookingReference || selectedBooking.bookingCode || undefined}
       payments={refundPayments}
       onClose={() => {

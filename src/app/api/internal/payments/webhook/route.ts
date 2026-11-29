@@ -1,6 +1,8 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
+import { commitServiceRefundEvent } from '@/services/refund/serviceRefundWebhook';
+
 import { db } from '@/libs/DB';
 import { fail, ok } from '@/libs/http/responses';
 import {
@@ -60,13 +62,22 @@ export async function POST(request: Request) {
     }
   }
 
+  const eventType = event.type as string;
+  if (['charge.refunded', 'refund.created', 'refund.updated', 'refund.failed', 'refund.succeeded', 'charge.refund.updated'].includes(eventType)) {
+    try {
+      const result = await commitServiceRefundEvent(stripe, event);
+      if (result) return ok({ received: true, duplicate: result.duplicate });
+    } catch {
+      return fail('Service refund processing could not be committed.', 503);
+    }
+  }
+
   const isDuplicate = await recordEvent(event);
   if (isDuplicate) {
     return ok({ received: true, duplicate: true });
   }
 
   try {
-    const eventType = event.type as string;
     if (eventType === 'payment_intent.succeeded') {
       const intent = event.data.object as Stripe.PaymentIntent;
       await handlePaymentIntentSucceeded(intent);
@@ -366,7 +377,7 @@ async function handleRefund(event: Stripe.Event) {
 
   const payment = paymentRows[0]!;
   const bookingType = payment.bookingType;
-  if (bookingType !== 'room' && bookingType !== 'service') {
+  if (bookingType !== 'room') {
     return;
   }
 

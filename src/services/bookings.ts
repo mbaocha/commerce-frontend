@@ -617,6 +617,7 @@ async function placeServiceBooking(
       customerId: payload.customerId,
       catalogItemId: payload.itemId,
       bookingType: 'service',
+      refundBalanceVerified: true,
       status: initialStatus,
       startsAt: slot.start,
       endsAt: slot.end,

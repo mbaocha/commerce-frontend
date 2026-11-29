@@ -28,7 +28,7 @@ export async function GET(request: Request, context: RouteContext) {
     }
 
     const url = new URL(request.url);
-    const requestedAmount = parseFloat(url.searchParams.get('amount') || '0');
+    const requestedAmount = Number(url.searchParams.get('amount') || '0');
     const refundMethod = url.searchParams.get('method') || 'stripe_automatic';
 
     if (requestedAmount <= 0) {
@@ -41,6 +41,7 @@ export async function GET(request: Request, context: RouteContext) {
       requestedAmount, // requestedAmount (3rd parameter)
       refundMethod as any, // refundMethod (4th parameter)
       undefined, // bookingId not needed when cancellationId is provided
+      url.searchParams.get('currency') ?? undefined,
     );
 
     return ok({

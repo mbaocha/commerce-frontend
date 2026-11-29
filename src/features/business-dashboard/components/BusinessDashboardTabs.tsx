@@ -270,7 +270,7 @@ export function BusinessDashboardTabs(props: {
       : 'Not yet checked';
 
   const handleMarkProcessedClick = (item: RefundItem) => {
-    if (item.refundStatus !== 'pending') {
+    if (item.bookingType === 'service' || item.refundStatus !== 'pending') {
       return;
     }
     const confirmUpdate = window.confirm('Mark this refund as processed? This updates your records only.');
@@ -1165,20 +1165,22 @@ export function BusinessDashboardTabs(props: {
                                       >
                                         View details
                                       </button>
-                                      <button
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleMarkProcessedClick(item);
-                                        }}
-                                        disabled={item.refundStatus !== 'pending'}
-                                        className={`rounded-md px-2 py-1 text-xs transition-colors ${
-                                          item.refundStatus === 'pending'
-                                            ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-                                            : 'cursor-not-allowed bg-muted text-muted-foreground'
-                                        }`}
-                                      >
-                                        Mark processed
-                                      </button>
+                                      {item.bookingType !== 'service' && (
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleMarkProcessedClick(item);
+                                          }}
+                                          disabled={item.refundStatus !== 'pending'}
+                                          className={`rounded-md px-2 py-1 text-xs transition-colors ${
+                                            item.refundStatus === 'pending'
+                                              ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                                              : 'cursor-not-allowed bg-muted text-muted-foreground'
+                                          }`}
+                                        >
+                                          Mark processed
+                                        </button>
+                                      )}
                                       <button
                                         onClick={(e) => {
                                           e.stopPropagation();
@@ -1324,7 +1326,7 @@ export function BusinessDashboardTabs(props: {
                     <dd className="font-medium text-foreground">{drawerItem.processorRef || '—'}</dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">Cancelled at</dt>
+                    <dt className="text-muted-foreground">{drawerItem.cancellationId < 0 ? 'Refund submitted at' : 'Cancelled at'}</dt>
                     <dd className="font-medium text-foreground">{formatDateTime(drawerItem.cancelledAt)}</dd>
                   </div>
                   <div>
@@ -1358,7 +1360,7 @@ export function BusinessDashboardTabs(props: {
                 </button>
               </div>
               <div className="flex flex-wrap gap-2">
-                {drawerItem.refundStatus === 'pending' && (
+                {drawerItem.bookingType !== 'service' && drawerItem.refundStatus === 'pending' && (
                   <button
                     onClick={() => handleMarkProcessedClick(drawerItem)}
                     className="rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground hover:bg-primary/90"

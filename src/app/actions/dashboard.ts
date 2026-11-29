@@ -14,6 +14,7 @@ import {
   cancellationsSchema,
   catalogItemsSchema,
   customersSchema,
+  dashboardRefundRecords,
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
@@ -1507,43 +1508,38 @@ export async function getPaymentStatistics() {
     const pendingPayments = parseNumeric(pendingPaymentsRow?.total ?? 0);
     const pendingPaymentsCount = Number(pendingPaymentsRow?.count ?? 0);
 
-    const todayRefundsData = await db
-      .select({
-        total: sql<number>`COALESCE(SUM((${bookingsSchema.paidAmount})::numeric), 0)`,
-        count: sql<number>`COUNT(*)`,
-      })
-      .from(cancellationsSchema)
-      .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
-      .where(
-        and(
-          eq(cancellationsSchema.organizationId, organization.id),
-          inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-          eq(cancellationsSchema.cancellationType, 'cancelled'),
-          gte(cancellationsSchema.cancelledAt, today),
-          lt(cancellationsSchema.cancelledAt, tomorrow),
-        ),
-      );
-
-    const todayRefundsRow = todayRefundsData[0];
+    const refundAmount = sql`CASE WHEN ${dashboardRefundRecords.bookingType} = 'service'
+      THEN ${dashboardRefundRecords.refundAmount} ELSE ${bookingsSchema.paidAmount} END`;
+    const refundBookingScope = and(
+      eq(dashboardRefundRecords.bookingId, bookingsSchema.id),
+      eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
+      eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
+    );
+    const [todayRefundsRow] = await db.select({
+      total: sql<number>`COALESCE(SUM(${refundAmount}), 0)`,
+      count: sql<number>`COUNT(*)`,
+    }).from(dashboardRefundRecords).innerJoin(bookingsSchema, refundBookingScope).where(and(
+      eq(dashboardRefundRecords.organizationId, organization.id),
+      or(
+        and(eq(dashboardRefundRecords.bookingType, 'service'), eq(dashboardRefundRecords.refundStatus, 'processed')),
+        and(eq(dashboardRefundRecords.bookingType, 'room'), eq(dashboardRefundRecords.cancellationType, 'cancelled')),
+      ),
+      gte(dashboardRefundRecords.transactionAt, today),
+      lt(dashboardRefundRecords.transactionAt, tomorrow),
+    ));
     const todayRefunds = parseNumeric(todayRefundsRow?.total ?? 0);
     const todayRefundsCount = Number(todayRefundsRow?.count ?? 0);
 
-    const pendingRefundsData = await db
-      .select({
-        total: sql<number>`COALESCE(SUM((${bookingsSchema.paidAmount})::numeric), 0)`,
-        count: sql<number>`COUNT(*)`,
-      })
-      .from(cancellationsSchema)
-      .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
-      .where(
-        and(
-          eq(cancellationsSchema.organizationId, organization.id),
-          inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-          sql`(${bookingsSchema.paidAmount})::numeric > 0`,
-        ),
-      );
-
-    const pendingRefundsRow = pendingRefundsData[0];
+    const [pendingRefundsRow] = await db.select({
+      total: sql<number>`COALESCE(SUM(${refundAmount}), 0)`,
+      count: sql<number>`COUNT(*)`,
+    }).from(dashboardRefundRecords).innerJoin(bookingsSchema, refundBookingScope).where(and(
+      eq(dashboardRefundRecords.organizationId, organization.id),
+      or(
+        and(eq(dashboardRefundRecords.bookingType, 'service'), eq(dashboardRefundRecords.refundStatus, 'pending')),
+        and(eq(dashboardRefundRecords.bookingType, 'room'), sql`(${bookingsSchema.paidAmount})::numeric > 0`),
+      ),
+    ));
     const pendingRefunds = parseNumeric(pendingRefundsRow?.total ?? 0);
     const pendingRefundsCount = Number(pendingRefundsRow?.count ?? 0);
 
@@ -1812,11 +1808,14 @@ export async function getReportsData(
 
     // Handle refunds if status filter includes refunded
     const refundWhereConditions = [
-      eq(cancellationsSchema.organizationId, organization.id),
-      inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-      gte(cancellationsSchema.cancelledAt, startDate),
-      lt(cancellationsSchema.cancelledAt, endDate),
-      sql`(${bookingsSchema.paidAmount})::numeric > 0`,
+      eq(dashboardRefundRecords.organizationId, organization.id),
+      inArray(dashboardRefundRecords.bookingType, DASHBOARD_BOOKING_TYPES),
+      gte(dashboardRefundRecords.transactionAt, startDate),
+      lt(dashboardRefundRecords.transactionAt, endDate),
+      or(
+        and(eq(dashboardRefundRecords.bookingType, 'service'), eq(dashboardRefundRecords.refundStatus, 'processed')),
+        and(eq(dashboardRefundRecords.bookingType, 'room'), sql`(${bookingsSchema.paidAmount})::numeric > 0`),
+      ),
     ].filter(Boolean);
 
     // Get refund count for pagination
@@ -1825,8 +1824,12 @@ export async function getReportsData(
         (
           await db
             .select({ count: sql<number>`COUNT(*)` })
-            .from(cancellationsSchema)
-            .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
+            .from(dashboardRefundRecords)
+            .innerJoin(bookingsSchema, and(
+              eq(dashboardRefundRecords.bookingId, bookingsSchema.id),
+              eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
+              eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
+            ))
             .where(and(...refundWhereConditions))
         )[0]?.count ?? 0,
       )
@@ -1923,9 +1926,12 @@ export async function getReportsData(
     if (!filters?.status || filters.status === 'refunded') {
       const cancellationRows = await db
         .select({
-          cancellationId: cancellationsSchema.id,
-          cancelledAt: cancellationsSchema.cancelledAt,
-          paidAmount: bookingsSchema.paidAmount,
+          cancellationId: dashboardRefundRecords.id,
+          cancelledAt: dashboardRefundRecords.transactionAt,
+          paidAmount: sql<string>`CASE WHEN ${dashboardRefundRecords.bookingType} = 'service'
+            THEN ${dashboardRefundRecords.refundAmount} ELSE ${bookingsSchema.paidAmount} END`,
+          bookingType: dashboardRefundRecords.bookingType,
+          refundMethod: dashboardRefundRecords.refundMethod,
           serviceName: catalogItemsSchema.name,
           bookingId: bookingsSchema.id,
           customerName: customersSchema.name,
@@ -1933,17 +1939,21 @@ export async function getReportsData(
           customerPhone: customersSchema.phone,
           bookingCode: bookingsSchema.bookingCode,
         })
-        .from(cancellationsSchema)
-        .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
+        .from(dashboardRefundRecords)
+        .innerJoin(bookingsSchema, and(
+          eq(dashboardRefundRecords.bookingId, bookingsSchema.id),
+          eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
+          eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
+        ))
         .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
         .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
         .where(and(...refundWhereConditions))
-        .orderBy(desc(cancellationsSchema.cancelledAt))
+        .orderBy(desc(dashboardRefundRecords.transactionAt), desc(dashboardRefundRecords.id))
         .limit(pageSize)
         .offset(offset);
 
       for (const cancellation of cancellationRows) {
-        const [paymentMethodRow] = await db
+        const [paymentMethodRow] = cancellation.bookingType === 'service' ? [] : await db
           .select({ paymentMethod: paymentsSchema.paymentMethod })
           .from(paymentsSchema)
           .where(
@@ -1960,11 +1970,14 @@ export async function getReportsData(
           : new Date(cancellation.cancelledAt ?? Date.now());
         const [cancelledDateStr] = cancelledDate.toISOString().split('T');
 
+        const refundMethod = cancellation.refundMethod?.startsWith('stripe_') ? 'stripe' : cancellation.refundMethod;
         transactions.push({
           id: cancellation.cancellationId,
           date: cancelledDateStr ?? '',
           service: cancellation.serviceName ?? 'Unknown',
-          method: mapPaymentMethod(paymentMethodRow?.paymentMethod ?? null),
+          method: mapPaymentMethod(cancellation.bookingType === 'service'
+            ? refundMethod
+            : paymentMethodRow?.paymentMethod ?? null),
           amount: parseNumeric(cancellation.paidAmount),
           type: 'Refund',
           customer: cancellation.customerName ?? 'Unknown',
@@ -2151,18 +2164,24 @@ export async function exportReportsData(
     // Include refunds if status filter is 'refunded' or no status filter (show all)
     if (!filters?.status || filters.status === 'refunded') {
       const refundWhereConditions = [
-        eq(cancellationsSchema.organizationId, organization.id),
-        inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-        gte(cancellationsSchema.cancelledAt, startDate),
-        lt(cancellationsSchema.cancelledAt, endDate),
-        sql`(${bookingsSchema.paidAmount})::numeric > 0`,
+        eq(dashboardRefundRecords.organizationId, organization.id),
+        inArray(dashboardRefundRecords.bookingType, DASHBOARD_BOOKING_TYPES),
+        gte(dashboardRefundRecords.transactionAt, startDate),
+        lt(dashboardRefundRecords.transactionAt, endDate),
+        or(
+          and(eq(dashboardRefundRecords.bookingType, 'service'), eq(dashboardRefundRecords.refundStatus, 'processed')),
+          and(eq(dashboardRefundRecords.bookingType, 'room'), sql`(${bookingsSchema.paidAmount})::numeric > 0`),
+        ),
       ].filter(Boolean);
 
       const cancellationRows = await db
         .select({
-          cancellationId: cancellationsSchema.id,
-          cancelledAt: cancellationsSchema.cancelledAt,
-          paidAmount: bookingsSchema.paidAmount,
+          cancellationId: dashboardRefundRecords.id,
+          cancelledAt: dashboardRefundRecords.transactionAt,
+          paidAmount: sql<string>`CASE WHEN ${dashboardRefundRecords.bookingType} = 'service'
+            THEN ${dashboardRefundRecords.refundAmount} ELSE ${bookingsSchema.paidAmount} END`,
+          bookingType: dashboardRefundRecords.bookingType,
+          refundMethod: dashboardRefundRecords.refundMethod,
           serviceName: catalogItemsSchema.name,
           bookingId: bookingsSchema.id,
           customerName: customersSchema.name,
@@ -2170,15 +2189,19 @@ export async function exportReportsData(
           customerPhone: customersSchema.phone,
           bookingCode: bookingsSchema.bookingCode,
         })
-        .from(cancellationsSchema)
-        .innerJoin(bookingsSchema, eq(cancellationsSchema.bookingId, bookingsSchema.id))
+        .from(dashboardRefundRecords)
+        .innerJoin(bookingsSchema, and(
+          eq(dashboardRefundRecords.bookingId, bookingsSchema.id),
+          eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
+          eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
+        ))
         .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
         .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
         .where(and(...refundWhereConditions))
-        .orderBy(desc(cancellationsSchema.cancelledAt));
+        .orderBy(desc(dashboardRefundRecords.transactionAt), desc(dashboardRefundRecords.id));
 
       for (const cancellation of cancellationRows) {
-        const [paymentMethodRow] = await db
+        const [paymentMethodRow] = cancellation.bookingType === 'service' ? [] : await db
           .select({ paymentMethod: paymentsSchema.paymentMethod })
           .from(paymentsSchema)
           .where(
@@ -2195,11 +2218,14 @@ export async function exportReportsData(
           : new Date(cancellation.cancelledAt ?? Date.now());
         const [cancelledDateStr] = cancelledDate.toISOString().split('T');
 
+        const refundMethod = cancellation.refundMethod?.startsWith('stripe_') ? 'stripe' : cancellation.refundMethod;
         transactions.push({
           id: cancellation.cancellationId,
           date: cancelledDateStr ?? '',
           service: cancellation.serviceName ?? 'Unknown',
-          method: mapPaymentMethod(paymentMethodRow?.paymentMethod ?? null),
+          method: mapPaymentMethod(cancellation.bookingType === 'service'
+            ? refundMethod
+            : paymentMethodRow?.paymentMethod ?? null),
           amount: parseNumeric(cancellation.paidAmount),
           type: 'Refund',
           customer: cancellation.customerName ?? 'Unknown',
@@ -4114,6 +4140,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         customerId: customer.id,
         catalogItemId,
         bookingType: payload.bookingType,
+        refundBalanceVerified: payload.bookingType === 'service',
         status,
         startsAt,
         endsAt,
@@ -4824,7 +4851,7 @@ export async function getActivityFeed(limit = 25) {
 }
 
 /**
- * Get refund totals for a booking from cancellation records
+ * Get refund totals for a booking from refund records
  * Returns total refunded amount across all processed refunds for this booking
  */
 export async function getBookingRefundTotals(bookingId: number) {
@@ -4853,29 +4880,29 @@ export async function getBookingRefundTotals(bookingId: number) {
       return { success: false, error: 'Booking not found' };
     }
 
-    // Fetch all cancellation records with processed refunds for this booking
+    // Fetch all processed refund records for this booking
     const refunds = await db
       .select({
-        refundAmount: cancellationsSchema.refundAmount,
-        refundStatus: cancellationsSchema.refundStatus,
-        refundCurrency: cancellationsSchema.refundCurrency,
-        processedAt: cancellationsSchema.processedAt,
+        refundAmount: dashboardRefundRecords.refundAmount,
+        refundStatus: dashboardRefundRecords.refundStatus,
+        refundCurrency: dashboardRefundRecords.refundCurrency,
+        processedAt: dashboardRefundRecords.processedAt,
       })
-      .from(cancellationsSchema)
+      .from(dashboardRefundRecords)
       .where(
         and(
-          eq(cancellationsSchema.organizationId, organization.id),
-          eq(cancellationsSchema.bookingType, booking.bookingType),
-          eq(cancellationsSchema.bookingId, bookingId),
+          eq(dashboardRefundRecords.organizationId, organization.id),
+          eq(dashboardRefundRecords.bookingType, booking.bookingType),
+          eq(dashboardRefundRecords.bookingId, bookingId),
           // Only count processed refunds
-          eq(cancellationsSchema.refundStatus, 'processed'),
+          eq(dashboardRefundRecords.refundStatus, 'processed'),
         ),
       );
 
     // Sum all processed refund amounts
-    const totalRefunded = refunds.reduce((sum, refund) => {
-      return sum + Number.parseFloat(refund.refundAmount || '0');
-    }, 0);
+    const totalRefunded = refunds.reduce((minor, refund) => {
+      return minor + Math.round(Number(refund.refundAmount) * 100);
+    }, 0) / 100;
 
     const currency = refunds[0]?.refundCurrency || 'USD';
 
@@ -4923,28 +4950,28 @@ export async function getBookingRefundRecords(bookingId: number) {
       return { success: false, error: 'Booking not found' };
     }
 
-    // Fetch all cancellation records with processed refunds for this booking
+    // Fetch all processed refund records for this booking
     const refunds = await db
       .select({
-        id: cancellationsSchema.id,
-        refundAmount: cancellationsSchema.refundAmount,
-        refundStatus: cancellationsSchema.refundStatus,
-        refundCurrency: cancellationsSchema.refundCurrency,
-        processedAt: cancellationsSchema.processedAt,
-        refundMethod: sql<string>`COALESCE(${cancellationsSchema.processorRef}, 'manual')`.as('refund_method'),
-        updatedBy: cancellationsSchema.updatedBy,
+        id: dashboardRefundRecords.id,
+        refundAmount: dashboardRefundRecords.refundAmount,
+        refundStatus: dashboardRefundRecords.refundStatus,
+        refundCurrency: dashboardRefundRecords.refundCurrency,
+        processedAt: dashboardRefundRecords.processedAt,
+        refundMethod: sql<string>`COALESCE(${dashboardRefundRecords.refundMethod}, 'manual')`.as('refund_method'),
+        updatedBy: dashboardRefundRecords.updatedBy,
       })
-      .from(cancellationsSchema)
+      .from(dashboardRefundRecords)
       .where(
         and(
-          eq(cancellationsSchema.organizationId, organization.id),
-          eq(cancellationsSchema.bookingType, booking.bookingType),
-          eq(cancellationsSchema.bookingId, bookingId),
+          eq(dashboardRefundRecords.organizationId, organization.id),
+          eq(dashboardRefundRecords.bookingType, booking.bookingType),
+          eq(dashboardRefundRecords.bookingId, bookingId),
           // Only count processed refunds
-          eq(cancellationsSchema.refundStatus, 'processed'),
+          eq(dashboardRefundRecords.refundStatus, 'processed'),
         ),
       )
-      .orderBy(desc(cancellationsSchema.processedAt));
+      .orderBy(desc(dashboardRefundRecords.processedAt));
 
     return {
       success: true,

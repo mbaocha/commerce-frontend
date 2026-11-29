@@ -477,7 +477,10 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       ...slot,
       bookingCode: `TO-${randomUUID().slice(0, 6)}`,
     });
-    const target = futureSlot(160);
+    // Keep the replacement within staff hours regardless of the host run time.
+    const { startsAt } = futureSlot(163);
+    startsAt.setUTCHours(12, 0, 0, 0);
+    const target = { startsAt, endsAt: new Date(startsAt.getTime() + 60 * 60 * 1000) };
     const key = `timeout-${randomUUID()}`;
 
     const committed = await rescheduleAppointmentByCode({
@@ -807,21 +810,26 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
   });
 
   it('two concurrent reschedules of same appointment to different windows: exactly one wins', async () => {
-    const slot = futureSlot(500);
+    // Keep all three windows distinct and within staffed hours at any host run time.
+    const { startsAt } = futureSlot(500);
+    startsAt.setUTCHours(10, 0, 0, 0);
+    const slot = { startsAt, endsAt: new Date(startsAt.getTime() + 60 * 60 * 1000) };
     const booking = await insertAppointment({
       ...fixture,
       ...slot,
       bookingCode: `SM-${randomUUID().slice(0, 6)}`,
     });
-    const t1 = futureSlot(510);
-    const t2 = futureSlot(520);
+    const t1 = new Date(startsAt);
+    t1.setUTCHours(12);
+    const t2 = new Date(startsAt);
+    t2.setUTCHours(14);
 
     const [r1, r2] = await Promise.all([
       rescheduleAppointmentByCode({
         organizationId: fixture.organizationId,
         customerId: fixture.customerId,
         bookingCode: booking.bookingCode!,
-        newStartsAt: t1.startsAt,
+        newStartsAt: t1,
         expectedRevision: toProviderRevision(booking.updatedAt),
         idempotencyKey: `sm1-${randomUUID()}`,
       }),
@@ -829,7 +837,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
         organizationId: fixture.organizationId,
         customerId: fixture.customerId,
         bookingCode: booking.bookingCode!,
-        newStartsAt: t2.startsAt,
+        newStartsAt: t2,
         expectedRevision: toProviderRevision(booking.updatedAt),
         idempotencyKey: `sm2-${randomUUID()}`,
       }),
@@ -847,7 +855,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
 
     const [row] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
     const startIso = row!.startsAt.toISOString();
-    expect([t1.startsAt.toISOString(), t2.startsAt.toISOString()]).toContain(startIso);
+    expect([t1.toISOString(), t2.toISOString()]).toContain(startIso);
   });
 
   it('marks Core POST reschedule as safe after concurrency coverage', () => {

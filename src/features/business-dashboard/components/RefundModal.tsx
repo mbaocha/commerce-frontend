@@ -24,6 +24,17 @@ import { Textarea } from '@/components/ui/textarea';
 import { getDefaultPaymentMethods } from '@/config/defaults';
 import type { RefundMethod } from '@/types/policy';
 
+type RefundSubmission = {
+  key: string;
+  cancellationId: number | null;
+  body: {
+    refund_amount: number;
+    refund_currency: string;
+    refund_method: RefundMethod;
+    notes: string | null;
+  };
+};
+
 type PaymentMethodOption = {
   id: string;
   enabled: boolean;
@@ -34,6 +45,7 @@ type PaymentMethodOption = {
 export type RefundModalProps = {
   isOpen: boolean;
   cancellationId: number | null;
+  bookingType: 'service' | 'room' | 'reservation';
   bookingId: number; // Required - modal will fetch payments if not provided
   organizationId: number; // Required - organization must be resolved at request boundary
   bookingCode?: string;
@@ -57,6 +69,7 @@ export function RefundModal({
   isOpen,
   cancellationId: initialCancellationId,
   bookingId,
+  bookingType,
   organizationId,
   bookingCode,
   payments: initialPayments,
@@ -71,6 +84,20 @@ export function RefundModal({
   const [isLoading, setIsLoading] = useState(false);
   const [isInitializing, setIsInitializing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const service = bookingType === 'service';
+  const storageKey = `refund-submission:${organizationId}:${bookingId}`;
+  const [pending, setPending] = useState<RefundSubmission | null>(null);
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen || !service) return;
+    try {
+      const saved = sessionStorage.getItem(storageKey);
+      setPending(saved ? JSON.parse(saved) as RefundSubmission : null);
+    } catch {
+      setPending(null);
+    }
+  }, [isOpen, service, storageKey]);
   const [payments, setPayments] = useState<Array<{
     id: number;
     amount: number;
@@ -98,7 +125,7 @@ export function RefundModal({
   // Refs for request cancellation and debouncing
   const quoteAbortControllerRef = useRef<AbortController | null>(null);
   const quoteDebounceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const lastQuoteParamsRef = useRef<{ amount: number; method: RefundMethod; cancellationId: number | null; bookingId: number } | null>(null);
+  const lastQuoteParamsRef = useRef<{ amount: number; method: RefundMethod; cancellationId: number | null; bookingId: number; currency: string } | null>(null);
 
   // Map payment method IDs to refund methods
   const mapPaymentMethodToRefundMethod = (paymentMethodId: string, hasStripePayments: boolean): RefundMethod | null => {
@@ -218,13 +245,13 @@ export function RefundModal({
           console.log('[RefundModal] ⏱️ Parallel promises resolved', {
             timeSinceStart: parallelEnd - parallelStart,
             totalTime: parallelEnd - fetchStartTime,
-            paymentsStatus: paymentsResult.status,
-            cancellationStatus: cancellationResult.status,
+            paymentsStatus: paymentsResult?.status,
+            cancellationStatus: cancellationResult?.status,
             timestamp: parallelEnd,
           });
 
           // Process payments result
-          if (paymentsResult.status === 'fulfilled' && paymentsResult.value.success && paymentsResult.value.data) {
+          if (paymentsResult?.status === 'fulfilled' && paymentsResult.value.success && paymentsResult.value.data) {
             const paymentsData = Array.isArray(paymentsResult.value.data)
               ? paymentsResult.value.data.map((p: any) => ({
                 id: p.id,
@@ -242,7 +269,7 @@ export function RefundModal({
           }
 
           // Process cancellation ID result
-          if (cancellationResult.status === 'fulfilled') {
+          if (cancellationResult?.status === 'fulfilled') {
             const cancellationData = cancellationResult.value;
             if (cancellationData.success && cancellationData.data?.cancellation_id) {
               setCancellationId(cancellationData.data.cancellation_id);
@@ -446,7 +473,7 @@ export function RefundModal({
     if (payments.length > 0) {
       const totalPaid = payments.reduce((sum, p) => sum + p.amount, 0);
       setRefundAmount(totalPaid.toFixed(2));
-      setRefundCurrency(payments[0].currency || 'USD');
+      setRefundCurrency(payments[0]?.currency || 'USD');
     }
   }, [payments]);
 
@@ -466,7 +493,7 @@ export function RefundModal({
     try {
       const fetchStart = performance.now();
       const response = await fetch(
-        `/api/internal/cancellations/${cancellationId}/refund/quote?amount=${amount}&method=${method}`,
+        `/api/internal/cancellations/${cancellationId}/refund/quote?amount=${amount}&method=${method}&currency=${encodeURIComponent(refundCurrency)}`,
         {
           credentials: 'include',
           signal, // Add abort signal
@@ -509,7 +536,7 @@ export function RefundModal({
           policyResult: data.data.policy,
         });
       } else {
-        setError(data.error || 'Failed to fetch refund quote');
+        setError(data.message || 'Failed to fetch refund quote');
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
@@ -518,7 +545,7 @@ export function RefundModal({
       }
       console.error('Failed to fetch refund quote:', err);
     }
-  }, [cancellationId]);
+  }, [cancellationId, refundCurrency]);
 
   const fetchRefundQuoteByBooking = useCallback(async (amount: number, method: RefundMethod, signal?: AbortSignal) => {
     if (!bookingId) {
@@ -537,7 +564,7 @@ export function RefundModal({
       const fetchStart = performance.now();
       // Use bookingCode route (it handles numeric IDs)
       const response = await fetch(
-        `/api/internal/bookings/${bookingId}/refund/quote?amount=${amount}&method=${method}`,
+        `/api/internal/bookings/${bookingId}/refund/quote?amount=${amount}&method=${method}&currency=${encodeURIComponent(refundCurrency)}`,
         {
           credentials: 'include',
           signal, // Add abort signal
@@ -580,7 +607,7 @@ export function RefundModal({
           policyResult: data.data.policy,
         });
       } else {
-        setError(data.error || 'Failed to fetch refund quote');
+        setError(data.message || 'Failed to fetch refund quote');
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
@@ -589,7 +616,7 @@ export function RefundModal({
       }
       console.error('Failed to fetch refund quote:', err);
     }
-  }, [bookingId]);
+  }, [bookingId, refundCurrency]);
 
   // Optimized quote fetch effect with debouncing and request cancellation
   useEffect(() => {
@@ -611,17 +638,18 @@ export function RefundModal({
     }
 
     const amount = Number.parseFloat(refundAmount);
-    if (isNaN(amount) || amount <= 0) {
+    if (!pending && (!Number.isFinite(amount) || amount <= 0)) {
       return;
     }
 
     // Check if this is a duplicate request (same parameters)
-    const currentParams = { amount, method: refundMethod, cancellationId, bookingId };
+    const currentParams = { amount, method: refundMethod, cancellationId, bookingId, currency: refundCurrency };
     if (lastQuoteParamsRef.current
       && lastQuoteParamsRef.current.amount === currentParams.amount
       && lastQuoteParamsRef.current.method === currentParams.method
       && lastQuoteParamsRef.current.cancellationId === currentParams.cancellationId
-      && lastQuoteParamsRef.current.bookingId === currentParams.bookingId) {
+      && lastQuoteParamsRef.current.bookingId === currentParams.bookingId
+      && lastQuoteParamsRef.current.currency === currentParams.currency) {
       console.log('[RefundModal] ⏱️ Skipping duplicate quote request', currentParams);
       return;
     }
@@ -674,29 +702,40 @@ export function RefundModal({
         quoteAbortControllerRef.current = null;
       }
     };
-  }, [isOpen, cancellationId, bookingId, refundAmount, refundMethod, fetchRefundQuote, fetchRefundQuoteByBooking]);
+  }, [isOpen, cancellationId, bookingId, refundAmount, refundMethod, refundCurrency, fetchRefundQuote, fetchRefundQuoteByBooking]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!cancellationId && !bookingId) {
+    if (submitting.current) return;
+
+    if (!pending && !cancellationId && !bookingId) {
       setError('Cannot process refund: Booking information is missing.');
       return;
     }
 
     const amount = Number.parseFloat(refundAmount);
-    if (isNaN(amount) || amount <= 0) {
+    if (!pending && (isNaN(amount) || amount <= 0)) {
       setError('Refund amount must be greater than zero');
       return;
     }
 
+    submitting.current = true;
     setIsLoading(true);
     setError(null);
 
     try {
-      // Use cancellation-based route if cancellationId exists, otherwise use booking-based route
-      const apiUrl = cancellationId
-        ? `/api/internal/cancellations/${cancellationId}/refund`
+      const submission = pending ?? {
+        key: service ? crypto.randomUUID() : '',
+        cancellationId,
+        body: { refund_amount: amount, refund_currency: refundCurrency, refund_method: refundMethod, notes: notes || null },
+      };
+      if (service) {
+        sessionStorage.setItem(storageKey, JSON.stringify(submission));
+        setPending(submission);
+      }
+      const apiUrl = submission.cancellationId
+        ? `/api/internal/cancellations/${submission.cancellationId}/refund`
         : `/api/internal/bookings/${bookingId}/refund`;
 
       const response = await fetch(apiUrl, {
@@ -704,18 +743,22 @@ export function RefundModal({
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          ...(service ? { 'Idempotency-Key': submission.key } : {}),
         },
-        body: JSON.stringify({
-          refund_amount: amount,
-          refund_currency: refundCurrency,
-          refund_method: refundMethod,
-          notes: notes || null,
-        }),
+        body: JSON.stringify(submission.body),
       });
 
       const data = await response.json();
-
-      if (response.ok) {
+      if (data.data?.refund?.operation_id && data.data.refund.status === 'pending') {
+        setError(data.data.message || 'Refund is pending confirmation.');
+        return;
+      }
+      if (service && ((response.ok && data.success === true && data.data?.refund)
+        || data.data?.retryable === false || data.data?.status === 'failed')) {
+        sessionStorage.removeItem(storageKey);
+        setPending(null);
+      }
+      if (response.ok && data.success === true && data.data?.refund) {
         onSuccess();
         onClose();
         // Reset form
@@ -726,12 +769,13 @@ export function RefundModal({
           setRefundMethod(enabledRefundMethods[0].refundMethod);
         }
       } else {
-        setError(data.error || 'Failed to process refund');
+        setError(data.message || 'Failed to process refund');
       }
     } catch (err) {
       console.error('Failed to process refund:', err);
       setError('Failed to process refund. Please try again.');
     } finally {
+      submitting.current = false;
       setIsLoading(false);
     }
   };
@@ -854,96 +898,104 @@ export function RefundModal({
             </div>
           )}
 
-          {/* Refund Amount */}
-          <div className="space-y-2">
-            <label htmlFor="refundAmount" className="text-sm font-medium">
-              Refund Amount
-            </label>
-            <div className="flex gap-2">
-              <Input
-                id="refundAmount"
-                type="number"
-                step="0.01"
-                min="0"
-                max={totalPaid}
-                value={refundAmount}
-                onChange={e => setRefundAmount(e.target.value)}
-                placeholder="0.00"
-                required
-                className="flex-1"
-              />
-              <Input
-                type="text"
-                value={refundCurrency}
-                onChange={e => setRefundCurrency(e.target.value.toUpperCase())}
-                className="w-20"
-                required
-                disabled={isInitializing || isLoading}
+          {pending && (
+            <p role="status">
+              Retry the saved refund for {pending.body.refund_currency} {pending.body.refund_amount.toFixed(2)}.
+            </p>
+          )}
+          <fieldset disabled={pending !== null || isLoading} className="space-y-4">
+            {/* Refund Amount */}
+            <div className="space-y-2">
+              <label htmlFor="refundAmount" className="text-sm font-medium">
+                Refund Amount
+              </label>
+              <div className="flex gap-2">
+                <Input
+                  id="refundAmount"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max={totalPaid}
+                  value={refundAmount}
+                  onChange={e => setRefundAmount(e.target.value)}
+                  placeholder="0.00"
+                  required
+                  className="flex-1"
+                />
+                <Input
+                  type="text"
+                  value={refundCurrency}
+                  onChange={e => setRefundCurrency(e.target.value.toUpperCase())}
+                  className="w-20"
+                  required
+                  disabled={isInitializing || isLoading}
+                />
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRefundAmount(totalPaid.toFixed(2))}
+                >
+                  Full Refund
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRefundAmount((totalPaid * 0.5).toFixed(2))}
+                >
+                  50%
+                </Button>
+              </div>
+            </div>
+
+            {/* Refund Method */}
+            <div className="space-y-2">
+              <Label className="text-sm font-medium">
+                Refund Method
+                {' '}
+                <span className="text-red-500">*</span>
+              </Label>
+              {enabledRefundMethods.length === 0
+                ? (
+                    <div className="flex h-10 w-full items-center rounded-md border border-input bg-muted px-3 py-2 text-sm text-muted-foreground">
+                      Loading payment methods...
+                    </div>
+                  )
+                : (
+                    <select
+                      value={refundMethod}
+                      onChange={e => setRefundMethod(e.target.value as RefundMethod)}
+                      disabled={isInitializing || isLoading}
+                      className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50"
+                      required
+                    >
+                      {enabledRefundMethods.map(method => (
+                        <option key={method.refundMethod} value={method.refundMethod}>
+                          {method.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+            </div>
+
+            {/* Notes */}
+            <div className="space-y-2">
+              <label htmlFor="notes" className="text-sm font-medium">
+                Notes (Optional)
+              </label>
+              <Textarea
+                id="notes"
+                value={notes}
+                onChange={e => setNotes(e.target.value)}
+                placeholder="Additional notes about this refund"
+                rows={3}
               />
             </div>
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setRefundAmount(totalPaid.toFixed(2))}
-              >
-                Full Refund
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setRefundAmount((totalPaid * 0.5).toFixed(2))}
-              >
-                50%
-              </Button>
-            </div>
-          </div>
 
-          {/* Refund Method */}
-          <div className="space-y-2">
-            <Label className="text-sm font-medium">
-              Refund Method
-              {' '}
-              <span className="text-red-500">*</span>
-            </Label>
-            {enabledRefundMethods.length === 0
-              ? (
-                  <div className="flex h-10 w-full items-center rounded-md border border-input bg-muted px-3 py-2 text-sm text-muted-foreground">
-                    Loading payment methods...
-                  </div>
-                )
-              : (
-                  <select
-                    value={refundMethod}
-                    onChange={e => setRefundMethod(e.target.value as RefundMethod)}
-                    disabled={isInitializing || isLoading}
-                    className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50"
-                    required
-                  >
-                    {enabledRefundMethods.map(method => (
-                      <option key={method.refundMethod} value={method.refundMethod}>
-                        {method.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-          </div>
-
-          {/* Notes */}
-          <div className="space-y-2">
-            <label htmlFor="notes" className="text-sm font-medium">
-              Notes (Optional)
-            </label>
-            <Textarea
-              id="notes"
-              value={notes}
-              onChange={e => setNotes(e.target.value)}
-              placeholder="Additional notes about this refund"
-              rows={3}
-            />
-          </div>
+          </fieldset>
 
           {/* Error Message */}
           {error && (
@@ -959,9 +1011,9 @@ export function RefundModal({
             <Button
               type="submit"
               variant="default"
-              disabled={isInitializing || isLoading || payments.length === 0 || (!cancellationId && !bookingId) || (quote !== null && !quote.canRefund)}
+              disabled={isLoading || (!pending && (isInitializing || payments.length === 0 || (!cancellationId && !bookingId) || (quote !== null && !quote.canRefund)))}
             >
-              {isLoading ? 'Processing...' : 'Issue Refund'}
+              {isLoading ? 'Processing...' : pending ? 'Retry Refund' : 'Issue Refund'}
             </Button>
           </DialogFooter>
         </form>

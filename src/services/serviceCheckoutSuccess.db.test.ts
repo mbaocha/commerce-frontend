@@ -318,20 +318,9 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     try {
       for (const target of [{ cancellationId: cancellation!.id }, { bookingId: f.booking.id }]) {
         for (const refundMethod of ['stripe_manual', 'cash'] as const) {
-          await expect(processRefund({ ...refund, ...target, refundMethod }))
-            .rejects.toThrow('Payment requires operator reconciliation');
+          await expect(processRefund({ ...refund, ...target, refundMethod, idempotencyKey: randomUUID() }))
+            .rejects.toThrow('Refund balance is on hold');
         }
-      }
-      expect(refundLog).toHaveBeenCalledWith('[RefundService] Payments fetched', {
-        paymentCount: 1,
-        totalAmount: 5,
-      });
-      expect(refundError).toHaveBeenCalledTimes(4);
-      for (const call of refundError.mock.calls) {
-        expect(call).toEqual([
-          '[RefundService] Error in processRefund:',
-          expect.objectContaining({ message: 'Payment requires operator reconciliation before a refund can be processed' }),
-        ]);
       }
     } finally {
       refundError.mockRestore();

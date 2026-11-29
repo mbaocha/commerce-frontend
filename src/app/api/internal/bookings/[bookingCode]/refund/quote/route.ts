@@ -27,7 +27,7 @@ export async function GET(request: Request, context: RouteContext) {
     }
 
     const url = new URL(request.url);
-    const requestedAmount = parseFloat(url.searchParams.get('amount') || '0');
+    const requestedAmount = Number(url.searchParams.get('amount') || '0');
     const refundMethod = url.searchParams.get('method') || 'cash';
 
     if (requestedAmount <= 0) {
@@ -51,6 +51,7 @@ export async function GET(request: Request, context: RouteContext) {
       requestedAmount,
       refundMethod as any,
       bookingId,
+      url.searchParams.get('currency') ?? undefined,
     );
 
     return ok({

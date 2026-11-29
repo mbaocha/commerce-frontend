@@ -6990,6 +6990,7 @@ export default function BusinessDashboard2() {
           isOpen={refundModalOpen}
           cancellationId={selectedCancellationId}
           bookingId={selectedBookingForAction.bookingId}
+          bookingType={selectedBookingForAction.bookingType}
           organizationId={dashboardData?.organization?.id || 0} // Organization resolved at request boundary
           bookingCode={selectedBookingForAction.bookingReference || selectedBookingForAction.bookingCode || undefined}
           payments={refundPayments.length > 0 ? refundPayments : undefined} // Optional - modal will fetch if not provided

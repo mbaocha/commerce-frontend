@@ -8,7 +8,7 @@
 
 import { auth } from '@clerk/nextjs/server';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
-import { processRefund } from '@/services/refund/RefundService';
+import { processRefund, ServiceRefundError } from '@/services/refund/RefundService';
 import { getOrganization } from '@/utils/organization';
 import { z } from 'zod';
 
@@ -86,21 +86,25 @@ export async function POST(request: Request, context: RouteContext) {
       cancellationId: null, // No cancellation record
       bookingId,
       refundAmount: parsed.data.refund_amount,
+      invalidServiceAmountType: typeof payload.refund_amount !== 'number' && typeof payload.refund_amount !== 'string',
       refundCurrency: parsed.data.refund_currency,
       refundMethod: parsed.data.refund_method,
       notes: parsed.data.notes || null,
       userId,
+      idempotencyKey: request.headers.get('Idempotency-Key') ?? undefined,
       skipBookingStatusCheck: parsed.data.skip_booking_status_check,
     });
 
     if (!result.success) {
-      return fail(result.error || 'Failed to process refund', 422);
+      return fail(result.error || 'Failed to process refund', 422,
+        result.operationId ? { operation_id: result.operationId, status: result.refundStatus } : null);
     }
 
     return ok({
-      message: 'Refund processed successfully',
+      message: result.error ?? 'Refund processed successfully',
       refund: {
         id: result.refundId,
+        ...(result.operationId ? { operation_id: result.operationId } : {}),
         booking_id: bookingId,
         amount: parsed.data.refund_amount,
         currency: parsed.data.refund_currency,
@@ -114,6 +118,8 @@ export async function POST(request: Request, context: RouteContext) {
     if (err instanceof SyntaxError) {
       return fail('Invalid JSON payload', 400);
     }
+
+    if (err instanceof ServiceRefundError) return fail(err.message, err.status, { retryable: false });
 
     if (err instanceof Error) {
       return fail(err.message, 422);
