@@ -242,40 +242,27 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
     expect(paymentValues).toHaveBeenCalledOnce();
   });
 
-  it('does not confirm service booking on payment failure webhook', async () => {
+  it('keeps an out-of-order failure from changing a confirmed appointment', async () => {
     stripeMocks.constructEvent.mockReturnValue({
-      id: 'evt_service_fail_1',
-      type: 'payment_intent.payment_failed',
-      data: {
-        object: {
-          ...intent,
-          id: 'pi_service_fail_1',
-          last_payment_error: { message: 'Card declined', code: 'card_declined' },
-        },
-      },
+      id: 'evt_service_fail_1', type: 'payment_intent.payment_failed',
+      created: 1000, livemode: false, data: { object: { ...intent, livemode: false } },
     });
-
-    const updateSet = vi.fn().mockReturnValue({
-      where: vi.fn().mockResolvedValue([]),
-    });
+    const update = vi.fn();
     const lock = vi.fn().mockReturnValue({
-      limit: vi.fn().mockResolvedValue([{ notes: null, meta: {}, bookingType: 'service' }]),
+      limit: vi.fn().mockResolvedValue([{ status: 'confirmed', paidAmount: '5.00', bookingType: 'service' }]),
     });
     dbMocks.transaction.mockImplementation(async cb => cb({
+      insert: () => ({ values: () => ({ onConflictDoNothing: () => ({ returning: async () => [{ id: 1 }] }) }) }),
+      execute: vi.fn(),
       select: () => ({ from: () => ({ where: () => ({ for: lock }) }) }),
-      update: () => ({ set: updateSet }),
+      update,
     }));
 
     const response = await POST(makeWebhookRequest('{}'));
-    const json = await response.json();
-
     expect(response.status).toBe(200);
-    expect(json.data.duplicate).toBe(false);
+    expect((await response.json()).data.duplicate).toBe(false);
     expect(lock).toHaveBeenCalledWith('update');
-    expect(updateSet.mock.calls).toEqual([[{
-      notes: expect.any(String),
-      meta: { last_payment_failure: expect.objectContaining({ failure_code: 'card_declined' }) },
-      updatedAt: expect.any(Date),
-    }]]);
+    expect(update).not.toHaveBeenCalled();
+    expect(stripeMocks.retrieveCheckout).not.toHaveBeenCalled();
   });
 });

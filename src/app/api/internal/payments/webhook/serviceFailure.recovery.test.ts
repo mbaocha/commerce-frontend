@@ -47,7 +47,8 @@ describe.skipIf(!isolatedDatabase)('service payment failure recovery in isolated
   it.each([
     { name: 'a linked checkout', reference: { checkout_session_id: 'cs_failure_race', stripe_account: 'acct_test' } },
     { name: 'a marker-only checkout', reference: undefined },
-  ])('merges a failure into notes and metadata committed for $name', async ({ reference }) => {
+    { name: 'a marker-only checkout with a null reference', reference: null },
+  ])('merges only an associated failure while retaining capacity for $name', async ({ reference }) => {
     stripeMocks.retrieveCheckout.mockClear();
     const { payload, staff, options } = await createServiceBookingDbFixture(organizations, 5);
     const strict = { ...payload, staffId: staff[0]!.id };
@@ -63,14 +64,23 @@ describe.skipIf(!isolatedDatabase)('service payment failure recovery in isolated
     stripeMocks.constructEvent.mockReturnValue({
       id: eventId,
       type: 'payment_intent.payment_failed',
+      account: 'acct_test',
+      livemode: false,
+      created: Math.floor(Date.now() / 1000),
       data: {
         object: {
+          id: 'pi_failure_race', amount: 500, currency: 'usd', livemode: false,
           metadata: { booking_id: String(booking.id), booking_type: 'service' },
           last_payment_error: { message: 'Card declined', code: 'card_declined' },
         },
       },
     });
 
+    stripeMocks.retrieveCheckout.mockResolvedValue({
+      id: 'cs_failure_race', mode: 'payment', livemode: false,
+      metadata: { booking_id: String(booking.id), booking_type: 'service' },
+      amount_total: 500, currency: 'usd', payment_status: 'unpaid', payment_intent: 'pi_failure_race',
+    });
     const elapsedMeta = {
       ...original!.meta,
       service_checkout: true,
@@ -81,7 +91,7 @@ describe.skipIf(!isolatedDatabase)('service payment failure recovery in isolated
     const committedMeta = {
       ...elapsedMeta,
       checkout_issuance_started: true,
-      ...(reference ? { payment_reference: reference } : {}),
+      ...(reference === undefined ? {} : { payment_reference: reference }),
     };
     const committedNotes = { operator_note: 'Checkout issuance in progress' };
     let webhook: Promise<Response> | undefined;
@@ -117,12 +127,27 @@ describe.skipIf(!isolatedDatabase)('service payment failure recovery in isolated
     }
 
     const response = await webhook!;
-    expect(response.status).toBe(200);
-    expect((await response.json()).data).toEqual({ received: true, duplicate: false });
+    expect(response.status).toBe(reference ? 200 : 503);
+    if (reference) expect((await response.json()).data).toEqual({ received: true, duplicate: false });
     const [updated] = await db.select().from(bookingsSchema).where(condition);
     const failure = expect.objectContaining({ failure_message: 'Card declined', failure_code: 'card_declined' });
-    expect(JSON.parse(updated!.notes!)).toEqual({ ...committedNotes, last_failure: failure });
-    expect(updated!.meta).toEqual({ ...committedMeta, last_payment_failure: failure });
+    expect(JSON.parse(updated!.notes!)).toEqual(reference ? { ...committedNotes, last_failure: failure } : committedNotes);
+    expect(updated!.meta).toEqual(reference ? { ...committedMeta, last_payment_failure: failure } : committedMeta);
+    const readReceipt = () => db.select().from(webhookEventsSchema).where(eq(webhookEventsSchema.stripeEventId, eventId));
+    expect(await readReceipt()).toHaveLength(reference ? 1 : 0);
+    if (!reference) {
+      await db.update(bookingsSchema).set({
+        meta: { ...committedMeta, payment_reference: { checkout_session_id: 'cs_failure_race', stripe_account: 'acct_test' } },
+      }).where(condition);
+      const retry = () => POST(new Request('http://localhost/api/internal/payments/webhook', {
+        method: 'POST', headers: { 'stripe-signature': 'sig_test' }, body: '{}',
+      }));
+      expect((await (await retry()).json()).data).toMatchObject({ duplicate: false });
+      expect((await (await retry()).json()).data).toMatchObject({ duplicate: true });
+      expect(await readReceipt()).toHaveLength(1);
+      await db.update(bookingsSchema).set({ meta: committedMeta }).where(condition);
+      stripeMocks.retrieveCheckout.mockClear();
+    }
     expect(updated).toMatchObject({
       status: original!.status,
       totalAmount: original!.totalAmount,

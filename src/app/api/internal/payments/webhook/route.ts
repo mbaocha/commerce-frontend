@@ -62,6 +62,16 @@ export async function POST(request: Request) {
     }
   }
 
+  if (event.type === 'payment_intent.payment_failed'
+    && event.data.object.metadata?.booking_type === 'service') {
+    try {
+      const duplicate = await commitServicePaymentFailure(event);
+      return ok({ received: true, duplicate });
+    } catch {
+      return fail('Service payment failure processing could not be committed.', 503);
+    }
+  }
+
   const eventType = event.type as string;
   if (['charge.refunded', 'refund.created', 'refund.updated', 'refund.failed', 'refund.succeeded', 'charge.refund.updated'].includes(eventType)) {
     try {
@@ -153,12 +163,70 @@ async function handlePaymentIntentSucceeded(intent: Stripe.PaymentIntent) {
   await confirmBooking(stripe, bookingId, bookingType, intent);
 }
 
+async function commitServicePaymentFailure(event: Stripe.PaymentIntentPaymentFailedEvent) {
+  const intent = event.data.object;
+  const bookingId = Number(intent.metadata?.booking_id);
+  return db.transaction(async (tx) => {
+    const [receipt] = await tx.insert(webhookEventsSchema).values({
+      stripeEventId: event.id, type: event.type, raw: serializeStripeObject(event),
+    }).onConflictDoNothing({ target: webhookEventsSchema.stripeEventId })
+      .returning({ id: webhookEventsSchema.id });
+    if (!receipt) return true;
+    if (!Number.isSafeInteger(bookingId) || bookingId <= 0
+      || !Number.isSafeInteger(event.created) || event.created <= 0
+      || typeof event.livemode !== 'boolean' || intent.livemode !== event.livemode
+      || !intent.id?.startsWith('pi_')) return false;
+    await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+    const [booking] = await tx.select({
+      notes: bookingsSchema.notes, meta: bookingsSchema.meta, status: bookingsSchema.status,
+      paidAmount: bookingsSchema.paidAmount, bookingType: bookingsSchema.bookingType,
+    }).from(bookingsSchema).where(eq(bookingsSchema.id, bookingId)).for('update').limit(1);
+    if (!booking || booking.bookingType !== 'service' || booking.status !== 'pending'
+      || Number(booking.paidAmount) !== 0) return false;
+    const meta = normalizeMeta(booking.meta);
+    const previous = normalizeMeta(meta.last_payment_failure);
+    if (Number(previous.event_created) >= event.created) return false;
+    const reference = normalizeMeta(meta.payment_reference);
+    if (meta.payment_reference == null && Object.hasOwn(meta, 'checkout_issuance_started')) {
+      throw new Error('Checkout reference is not available for failure processing.');
+    }
+    if (!Object.hasOwn(reference, 'stripe_account') || reference.stripe_account !== (event.account ?? null)) return false;
+    if (typeof reference.checkout_session_id === 'string') {
+      const id = reference.checkout_session_id;
+      const session = await stripe.checkout.sessions.retrieve(id, {}, {
+        ...(event.account ? { stripeAccount: event.account } : {}), timeout: 3000, maxNetworkRetries: 0,
+      });
+      if (session.id !== id || session.mode !== 'payment' || session.livemode !== event.livemode
+        || session.metadata?.booking_id !== String(bookingId) || session.metadata?.booking_type !== 'service'
+        || session.amount_total !== intent.amount || session.currency !== intent.currency
+        || session.payment_status !== 'unpaid') return false;
+      const associatedIntent = typeof session.payment_intent === 'string'
+        ? session.payment_intent : session.payment_intent?.id;
+      if (!associatedIntent && session.status === 'open') throw new Error('Checkout intent is not linked yet.');
+      if (associatedIntent !== intent.id) return false;
+    } else if (reference.payment_intent_id !== intent.id) {
+      return false;
+    }
+    const failure = {
+      ...parseNotes(buildFailureNotes(intent)),
+      occurred_at: new Date(event.created * 1000).toISOString(),
+      event_created: event.created,
+    };
+    await tx.update(bookingsSchema).set({
+      notes: mergeNotes(booking.notes, JSON.stringify(failure)),
+      meta: { ...meta, last_payment_failure: failure },
+      updatedAt: sql`greatest(${bookingsSchema.updatedAt} + interval '1 millisecond', now())`,
+    }).where(eq(bookingsSchema.id, bookingId));
+    return false;
+  });
+}
+
 async function handlePaymentFailed(intent: Stripe.PaymentIntent) {
   const metadata = intent.metadata ?? {};
   const bookingId = Number(metadata.booking_id);
   const bookingType = metadata.booking_type as BookingType;
 
-  if (!Number.isFinite(bookingId) || !['room', 'service'].includes(bookingType)) {
+  if (!Number.isFinite(bookingId) || bookingType !== 'room') {
     return;
   }
 
@@ -173,7 +241,7 @@ async function handlePaymentFailed(intent: Stripe.PaymentIntent) {
       })
       .from(bookingsSchema)
       .where(eq(bookingsSchema.id, bookingId));
-    const [booking] = await (bookingType === 'service' ? query.for('update') : query).limit(1);
+    const [booking] = await query.limit(1);
 
     if (!booking || booking.bookingType !== bookingType) {
       return;
@@ -196,11 +264,7 @@ async function handlePaymentFailed(intent: Stripe.PaymentIntent) {
       .where(eq(bookingsSchema.id, bookingId));
   };
 
-  if (bookingType === 'service') {
-    await db.transaction(updateFailure);
-  } else {
-    await updateFailure(db);
-  }
+  await updateFailure(db);
 }
 
 async function paymentAlreadyRecorded(intentId: string | null | undefined) {
