@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { exportReportsData, getBookingRefundRecords, getBookingRefundTotals, getPaymentStatistics, getReportsData } from '@/app/actions/dashboard';
+import { exportReportsData, getBookingRefundRecords, getBookingRefundTotals, getPaymentStatistics, getReportsData, reversePayment } from '@/app/actions/dashboard';
 import { getRefundQueue, markRefundProcessedAction } from '@/app/actions/payments-dashboard';
 import { GET as bookingQuote } from '@/app/api/internal/bookings/[bookingCode]/refund/quote/route';
 import { POST as bookingRefund } from '@/app/api/internal/bookings/[bookingCode]/refund/route';
@@ -16,6 +16,7 @@ import { connection, db } from '@/libs/DB';
 import {
   bookingsSchema, cancellationsSchema, catalogItemsSchema, customersSchema, organizationsSchema, paymentsSchema, serviceRefundOperationsSchema, webhookEventsSchema,
 } from '@/models/Schema';
+import { toProviderRevision } from '@/services/appointments';
 import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixture';
 
 const mocks = vi.hoisted(() => ({
@@ -394,6 +395,83 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
       .where(eq(operations.amountMinor, 4000));
     expect((await (await submit(target, 40, later)).json()).data.refund.status).toBe('pending');
     expect(mocks.refund).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    { paymentMethod: 'stripe', processed: 0, blocked: true },
+    { paymentMethod: 'cash', processed: 40, blocked: true },
+    { paymentMethod: 'cash', processed: 30, blocked: false },
+  ])('checks a $paymentMethod reversal after reservation with $processed already refunded', async ({ paymentMethod, processed, blocked }) => {
+    const f = await fixture({ stripeMinor: 5000 });
+    const target = { bookingId: f.bookingId };
+    if (processed) {
+      const response = await submit(target, processed);
+      expect(response.status).toBe(200);
+      expect((await response.json()).data.refund.status).toBe('processed');
+    }
+    mocks.refund.mockRejectedValueOnce(new Error('Timeout before Stripe received the request'));
+    const first = await submit(target, 20, { method: 'stripe_manual' });
+    expect(first.status).toBe(200);
+    expect((await first.json()).data.refund.status).toBe('pending');
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+
+    const bookingScope = eq(bookingsSchema.id, f.bookingId);
+    const paymentScope = eq(paymentsSchema.bookingId, f.bookingId);
+    const [before] = await db.select().from(bookingsSchema).where(bookingScope);
+    const payments = await db.select().from(paymentsSchema).where(paymentScope).orderBy(paymentsSchema.id);
+    const payment = payments.find(row => row.paymentMethod === paymentMethod)!;
+    const result = await reversePayment(f.bookingId, payment.id, toProviderRevision(before!.updatedAt));
+    if (blocked) {
+      expect(result).toMatchObject({ success: false, error: expect.stringContaining('existing refund') });
+      expect(await db.select().from(bookingsSchema).where(bookingScope)).toEqual([before]);
+      expect(await db.select().from(paymentsSchema).where(paymentScope).orderBy(paymentsSchema.id)).toEqual(payments);
+    } else {
+      expect(result).toMatchObject({ success: true, data: { paidAmount: 50, balanceDue: 50 } });
+      expect(await db.select().from(paymentsSchema).where(paymentScope).orderBy(paymentsSchema.id)).toEqual([
+        ...payments,
+        expect.objectContaining({ amountMinor: -5000, raw: { source: 'payment_reversal', reversed_payment_id: payment.id } }),
+      ]);
+    }
+  });
+
+  it.each([
+    { paymentMethod: 'stripe', processed: 0 },
+    { paymentMethod: 'cash', processed: 40 },
+  ])('holds same-key dispatch after a committed $paymentMethod reversal and reconciles exact evidence', async ({ paymentMethod, processed }) => {
+    const f = await fixture({ stripeMinor: 5000 });
+    const target = { bookingId: f.bookingId };
+    if (processed) expect((await submit(target, processed)).status).toBe(200);
+    const options = { method: 'stripe_manual', key: randomUUID() };
+    mocks.refund.mockRejectedValueOnce(new Error('Stripe create timed out'));
+    const first = await submit(target, 20, options);
+    expect(first.status).toBe(200);
+    const pending = (await first.json()).data.refund;
+    expect(pending.status).toBe('pending');
+    const scope = eq(operations.id, pending.operation_id);
+    const [before] = await db.select().from(operations).where(scope);
+    expect(before).toMatchObject({ amountMinor: 2000, providerRef: null });
+
+    const [payment] = await db.select().from(paymentsSchema).where(and(
+      eq(paymentsSchema.bookingId, f.bookingId), eq(paymentsSchema.paymentMethod, paymentMethod),
+    ));
+    await db.transaction(async (tx) => {
+      await tx.insert(paymentsSchema).values({
+        ...f.payment(-5000), paymentMethod: 'reversal', raw: { source: 'payment_reversal', reversed_payment_id: payment!.id },
+      });
+      await tx.update(bookingsSchema).set({ paidAmount: '50.00', balanceDue: '50.00' }).where(eq(bookingsSchema.id, f.bookingId));
+    });
+
+    const retry = await submit(target, 20, options);
+    expect(retry.status).toBe(200);
+    expect((await retry.json()).data.refund).toEqual(pending);
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(operations).where(scope)).toEqual([before]);
+
+    const success = await evidence(f, pending.operation_id, 'succeeded', 2000);
+    expect((await sendEvidence('refund.updated', success)).status).toBe(200);
+    expect(await db.select().from(operations).where(scope)).toEqual([expect.objectContaining({
+      id: before!.id, amountMinor: 2000, providerKey: before!.providerKey, status: 'processed', providerRef: success.id,
+    })]);
   });
 
   it('keeps a timed-out reservation pending after unmatched evidence on another payment', async () => {

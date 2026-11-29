@@ -385,6 +385,15 @@ export async function dispatchServiceRefund(stripe: Stripe, reserved: Operation)
     if (hasRecordedBalanceHold(booking, payments, cancellations)
       || payments.some(payment => hasUnmatchedRefundObservation(payment, history))) return { operation };
 
+    const active = history.filter(row => row.status !== 'failed');
+    const reservedMinor = active.reduce((sum, row) => sum + row.amountMinor, 0);
+    const settled = payments.filter(payment => payment.status === 'succeeded');
+    const netPaid = settled.reduce((sum, payment) => sum + payment.amountMinor, 0);
+    const reversedTargets = settled.some(payment => payment.amountMinor < 0
+      && payment.raw.source === 'payment_reversal'
+      && active.some(row => row.paymentId === payment.raw.reversed_payment_id));
+    if (netPaid < reservedMinor || reversedTargets) return { operation };
+
     // Stripe retains keys for at least 24 hours. Reserve margin for transport.
     const age = Date.now() - operation.createdAt.getTime();
     if (age < 0 || age >= 23 * 60 * 60 * 1000) return { operation };

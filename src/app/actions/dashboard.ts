@@ -16,6 +16,7 @@ import {
   customersSchema,
   dashboardRefundRecords,
   paymentsSchema,
+  serviceRefundOperationsSchema,
   staffSchema,
 } from '@/models/Schema';
 import { toProviderRevision } from '@/services/appointments';
@@ -4511,6 +4512,22 @@ export async function reversePayment(bookingId: number, paymentId: number, expec
           success: false,
           error: 'Cannot reverse this payment because it would produce an invalid balance.',
         };
+      }
+
+      if (isService) {
+        const operations = await executor.select({
+          amountMinor: serviceRefundOperationsSchema.amountMinor,
+          paymentId: serviceRefundOperationsSchema.paymentId,
+        }).from(serviceRefundOperationsSchema).where(and(
+          eq(serviceRefundOperationsSchema.organizationId, organization.id),
+          eq(serviceRefundOperationsSchema.bookingId, bookingId),
+          ne(serviceRefundOperationsSchema.status, 'failed'),
+        ));
+        const reservedMinor = operations.reduce((sum, operation) => sum + operation.amountMinor, 0);
+        if (Math.round(newPaidAmount * 100) < reservedMinor
+          || operations.some(operation => operation.paymentId === paymentId)) {
+          return { success: false, error: 'Cannot reverse this payment because it would invalidate an existing refund.' };
+        }
       }
 
       const now = new Date();
