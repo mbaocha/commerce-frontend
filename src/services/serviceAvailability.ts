@@ -29,6 +29,7 @@ import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 import {
   bookingHours, nextScheduleDate, scheduleDate, scheduleDayStart, scheduleInstants, scheduleIntervalFits, scheduleMinutes,
 } from './scheduleTime';
+import { extractCatalogCurrency } from './serviceBookingLifecycle';
 
 type AvailabilityConfig = typeof availabilitySettingsSchema.$inferSelect['config'];
 type CatalogConfig = Record<string, unknown>;
@@ -163,7 +164,7 @@ export async function findAvailableServiceSlots(
           name: serviceRecord.name,
           duration_minutes: effectiveServiceDuration,
           price: extractNumber(serviceConfig.price),
-          currency: extractCurrency(serviceConfig),
+          currency: extractCatalogCurrency(serviceConfig),
         },
         date: params.dateString,
         available_slots: [],
@@ -410,28 +411,11 @@ function buildServiceResponse(
       name: serviceRecord.name,
       duration_minutes: durationMinutes,
       price: extractNumber(serviceConfig.price),
-      currency: extractCurrency(serviceConfig),
+      currency: extractCatalogCurrency(serviceConfig),
     },
     date: dateString,
     available_slots: availableSlots,
   };
-}
-
-function extractCurrency(config: CatalogConfig): string | null {
-  const currencyCandidates = [
-    config.currency,
-    config.priceCurrency,
-    config.currencyCode,
-    config.currency_code,
-  ];
-
-  for (const candidate of currencyCandidates) {
-    if (typeof candidate === 'string' && candidate.trim().length > 0) {
-      return candidate.trim().toUpperCase();
-    }
-  }
-
-  return null;
 }
 
 function findBusinessHour(config: AvailabilityConfig, date: string) {

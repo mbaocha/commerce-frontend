@@ -4,14 +4,26 @@ const stripeMocks = vi.hoisted(() => ({
   paymentIntentsCreate: vi.fn(),
   paymentLinksCreate: vi.fn(),
   checkoutCreate: vi.fn(),
+  retrieveAccount: vi.fn(),
+  createFetchHttpClient: vi.fn(),
+  StripeInvalidRequestError: class extends Error {
+    statusCode = 400;
+    code = 'parameter_invalid_integer';
+    param = 'line_items[0][quantity]';
+    headers: Record<string, string> = {};
+  },
 }));
 
 vi.mock('stripe', () => ({
-  default: vi.fn().mockImplementation(() => ({
+  default: Object.assign(vi.fn().mockImplementation(() => ({
+    accounts: { retrieve: stripeMocks.retrieveAccount },
     paymentIntents: { create: stripeMocks.paymentIntentsCreate },
     paymentLinks: { create: stripeMocks.paymentLinksCreate },
     checkout: { sessions: { create: stripeMocks.checkoutCreate } },
-  })),
+  })), {
+    errors: { StripeInvalidRequestError: stripeMocks.StripeInvalidRequestError },
+    createFetchHttpClient: stripeMocks.createFetchHttpClient,
+  }),
 }));
 
 const dbMocks = vi.hoisted(() => ({
@@ -26,6 +38,7 @@ const idempotencyMocks = vi.hoisted(() => ({
   completeIdempotencyKey: vi.fn(),
   failIdempotencyKey: vi.fn(),
   lockBookingRowForUpdate: vi.fn(),
+  readIdempotencyReceipt: vi.fn(),
 }));
 
 vi.mock('@/libs/DB', () => ({
@@ -73,12 +86,12 @@ function mockOrganizationSelect(org: Record<string, unknown> | null) {
   }) as never);
 }
 
-function mockBookingSelect(booking: Record<string, unknown> | null) {
+function mockBookingSelect(booking: Record<string, unknown> | null | (() => Record<string, unknown>)) {
   vi.mocked(dbMocks.select).mockImplementationOnce(() => ({
     from: () => ({
       innerJoin: () => ({
         where: () => ({
-          limit: vi.fn().mockResolvedValue(booking ? [booking] : []),
+          limit: vi.fn().mockImplementation(async () => booking ? [typeof booking === 'function' ? booking() : booking] : []),
         }),
       }),
     }),
@@ -151,10 +164,15 @@ describe('createBookingPaymentIntent', () => {
     vi.setSystemTime(new Date('2026-08-31T09:05:00.000Z'));
     stripeMocks.paymentIntentsCreate.mockResolvedValue({ id: 'pi_test_123' });
     stripeMocks.paymentLinksCreate.mockResolvedValue({ url: 'https://pay.stripe.com/test' });
+    stripeMocks.retrieveAccount.mockResolvedValue({
+      id: 'acct_test', charges_enabled: true, capabilities: { card_payments: 'active' },
+      business_profile: { name: 'Synthetic test business' },
+    });
     wireTransaction();
     idempotencyMocks.lockBookingRowForUpdate.mockResolvedValue(undefined);
     idempotencyMocks.completeIdempotencyKey.mockResolvedValue(undefined);
     idempotencyMocks.failIdempotencyKey.mockResolvedValue(undefined);
+    idempotencyMocks.readIdempotencyReceipt.mockReset().mockResolvedValue(null);
     dbMocks.update.mockReturnValue({
       set: vi.fn().mockReturnValue({
         where: vi.fn().mockResolvedValue([]),
@@ -164,6 +182,227 @@ describe('createBookingPaymentIntent', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('rejects an unready Connect account before claiming or creating Checkout', async () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://commerce.test');
+    try {
+      const org = { id: 1, country: 'US', stripeConnectAccountId: 'acct_test' };
+      const booking = { ...baseBooking, meta: { ...baseBooking.meta, service_checkout: true } };
+      mockOrganizationSelect(org);
+      mockBookingSelect(booking);
+      mockBookingSelect(booking);
+      stripeMocks.retrieveAccount.mockResolvedValueOnce({
+        id: 'acct_test', charges_enabled: false, capabilities: { card_payments: 'inactive' },
+      });
+
+      expect(await createBookingPaymentIntent({
+        organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe',
+      })).toMatchObject({ ok: false, code: 'checkout_unavailable' });
+      expect(idempotencyMocks.claimIdempotencyKey).not.toHaveBeenCalled();
+      expect(dbMocks.update).not.toHaveBeenCalled();
+      expect(stripeMocks.checkoutCreate).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(['definitive', 'transport loss', 'replayed validation', 'stale rejection'])(
+    'clears only a proven no-session rejection (%s)',
+    async outcome => {
+      vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://commerce.test');
+      try {
+        const org = { id: 1, country: 'US', stripeConnectAccountId: 'acct_test' };
+        const booking = { ...baseBooking, meta: { ...baseBooking.meta, service_checkout: true } };
+        const marked = { ...booking, meta: { ...booking.meta, checkout_issuance_started: true } };
+        mockOrganizationSelect(org);
+        mockBookingSelect(booking);
+        mockBookingSelect(booking);
+        mockOrganizationSelect(org);
+        if (outcome === 'definitive' || outcome === 'stale rejection') {
+          mockBookingSelect(() => {
+            const meta = dbMocks.update.mock.results[0]!.value.set.mock.calls[0][0].meta;
+            return {
+              ...marked,
+              meta: outcome === 'stale rejection'
+                ? { ...meta, checkout_issuance: { ...meta.checkout_issuance, id: 'replaced-operation' } }
+                : meta,
+            };
+          });
+        }
+        const fingerprint = fingerprintPaymentIntentRequest({
+          organizationId: 1, bookingId: 51, bookingType: 'service', currency: 'usd', amountInMinor: 2500,
+        });
+        idempotencyMocks.claimIdempotencyKey.mockResolvedValue({ kind: 'claimed', record: { id: 10 } });
+        idempotencyMocks.readIdempotencyReceipt.mockResolvedValueOnce(null).mockResolvedValueOnce({
+          id: 10, requestFingerprint: fingerprint, status: 'processing',
+        });
+        let error: Error = new stripeMocks.StripeInvalidRequestError();
+        if (outcome === 'transport loss') error = new Error('Connection interrupted');
+        if (outcome === 'replayed validation') {
+          error = Object.assign(error, { headers: { 'idempotent-replayed': 'true' } });
+        }
+        stripeMocks.checkoutCreate.mockRejectedValueOnce(error);
+
+        expect(await createBookingPaymentIntent({
+          organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe',
+        })).toMatchObject({ ok: false, code: outcome === 'definitive' ? 'checkout_unavailable' : 'checkout_pending' });
+        if (outcome === 'definitive') {
+          expect(idempotencyMocks.failIdempotencyKey).toHaveBeenCalledWith(
+            expect.anything(), 10, expect.objectContaining({ no_session_created: true }),
+          );
+          const metadata = dbMocks.update.mock.results[1]!.value.set.mock.calls[1][0].meta;
+          expect(metadata).toMatchObject(booking.meta);
+          expect(metadata).not.toHaveProperty('checkout_issuance_started');
+          expect(metadata.checkout_issuance).toMatchObject({ account: 'acct_test', fingerprint });
+        } else {
+          expect(idempotencyMocks.failIdempotencyKey).not.toHaveBeenCalled();
+          expect(dbMocks.update).toHaveBeenCalledOnce();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it('reuses frozen provider request parameters after a definitive rejection', async () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://commerce.test/tenant?ignored=yes#ignored');
+    try {
+      const org = { id: 1, country: 'US', stripeConnectAccountId: 'acct_test' };
+      const booking = { ...baseBooking, meta: { ...baseBooking.meta, service_checkout: true } };
+      const input = { organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe' as const };
+      const fingerprint = fingerprintPaymentIntentRequest({
+        organizationId: 1, bookingId: 51, bookingType: 'service', currency: 'usd', amountInMinor: 2500,
+      });
+      mockOrganizationSelect(org);
+      mockBookingSelect(booking);
+      mockBookingSelect(booking);
+      mockOrganizationSelect(org);
+      mockBookingSelect(() => ({ ...booking, meta: dbMocks.update.mock.results[0]!.value.set.mock.calls[0][0].meta }));
+      idempotencyMocks.claimIdempotencyKey.mockResolvedValue({ kind: 'claimed', record: { id: 10 } });
+      idempotencyMocks.readIdempotencyReceipt.mockResolvedValueOnce(null).mockResolvedValueOnce({
+        id: 10, requestFingerprint: fingerprint, status: 'processing',
+      });
+      stripeMocks.checkoutCreate.mockRejectedValueOnce(new stripeMocks.StripeInvalidRequestError());
+      expect(await createBookingPaymentIntent(input)).toMatchObject({ code: 'checkout_unavailable' });
+
+      const meta = dbMocks.update.mock.results[1]!.value.set.mock.calls[1][0].meta;
+      const failed = idempotencyMocks.failIdempotencyKey.mock.calls[0]![2];
+      vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://changed.test');
+      const renamed = { ...booking, meta, itemName: 'Renamed service' };
+      mockOrganizationSelect(org);
+      mockBookingSelect(renamed);
+      mockBookingSelect(renamed);
+      mockOrganizationSelect(org);
+      mockBookingSelect(() => ({ ...renamed, meta: dbMocks.update.mock.results[2]!.value.set.mock.calls[2][0].meta }));
+      idempotencyMocks.readIdempotencyReceipt
+        .mockResolvedValueOnce({ id: 10, requestFingerprint: fingerprint, status: 'failed', response: failed })
+        .mockResolvedValueOnce({ id: 10, requestFingerprint: fingerprint, status: 'processing' });
+      stripeMocks.checkoutCreate.mockResolvedValueOnce({ id: 'cs_one', url: 'https://checkout.stripe.com/one' });
+      expect(await createBookingPaymentIntent(input)).toMatchObject({ ok: true });
+      expect(stripeMocks.checkoutCreate.mock.calls[1]).toEqual(stripeMocks.checkoutCreate.mock.calls[0]);
+      expect(stripeMocks.checkoutCreate.mock.calls[0]![0].success_url).toBe('https://commerce.test/tenant/checkout-return.html');
+
+      vi.setSystemTime(new Date('2026-08-31T09:16:00Z'));
+      mockOrganizationSelect(org);
+      mockBookingSelect(renamed);
+      mockBookingSelect(renamed);
+      expect(await createBookingPaymentIntent(input)).toMatchObject({ ok: false, status: 409 });
+      expect(stripeMocks.checkoutCreate).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([{}, { payment_url: '' }])('rejects present invalid strict references without provider creation', async reference => {
+    const org = { id: 1, country: 'US', stripeConnectAccountId: null };
+    mockOrganizationSelect(org);
+    mockBookingSelect({
+      ...baseBooking, meta: { ...baseBooking.meta, service_checkout: true, payment_reference: reference },
+    });
+    expect(await createBookingPaymentIntent({
+      organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe',
+    })).toMatchObject({ code: 'invalid_payment_reference' });
+    expect(stripeMocks.checkoutCreate).not.toHaveBeenCalled();
+    expect(idempotencyMocks.claimIdempotencyKey).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['GBP', 'USD', 'currency_mismatch'],
+    ['JPY', 'JPY', 'unsupported_currency_precision'],
+    ['ISK', 'ISK', 'unsupported_currency_precision'],
+    ['UGX', 'UGX', 'unsupported_currency_precision'],
+  ])('rejects service Checkout currency %s with request %s', async (currency, overrideCurrency, code) => {
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://commerce.test');
+    try {
+      const org = { id: 1, country: 'GB', stripeConnectAccountId: 'acct_test' };
+      const booking = {
+        ...baseBooking,
+        itemConfig: { ...baseBooking.itemConfig, currency },
+        meta: { ...baseBooking.meta, service_checkout: true },
+      };
+      mockOrganizationSelect(org);
+      mockBookingSelect(booking);
+      mockBookingSelect(booking);
+      mockOrganizationSelect(org);
+      expect(await createBookingPaymentIntent({
+        organizationId: 1, bookingId: 51, requestedAmount: 80, overrideCurrency, method: 'stripe',
+      })).toMatchObject({ code });
+      expect(stripeMocks.checkoutCreate).not.toHaveBeenCalled();
+      expect(idempotencyMocks.claimIdempotencyKey).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([true, false, null])('preserves unresolved strict issuance marker %s', async marker => {
+    const org = { id: 1, country: 'US', stripeConnectAccountId: null };
+    mockOrganizationSelect(org);
+    mockBookingSelect({
+      ...baseBooking, meta: { ...baseBooking.meta, service_checkout: true, checkout_issuance_started: marker },
+    });
+    expect(await createBookingPaymentIntent({
+      organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe',
+    })).toMatchObject({ code: 'checkout_pending' });
+    expect(stripeMocks.checkoutCreate).not.toHaveBeenCalled();
+    expect(idempotencyMocks.claimIdempotencyKey).not.toHaveBeenCalled();
+  });
+
+  it.each(['different reference', 'non-processing receipt'])('does not overwrite %s after provider success', async intervening => {
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://commerce.test');
+    try {
+      const org = { id: 1, country: 'US', stripeConnectAccountId: 'acct_test' };
+      const booking = { ...baseBooking, meta: { ...baseBooking.meta, service_checkout: true } };
+      mockOrganizationSelect(org);
+      mockBookingSelect(booking);
+      mockBookingSelect(booking);
+      mockOrganizationSelect(org);
+      mockBookingSelect(() => {
+        const meta = dbMocks.update.mock.results[0]!.value.set.mock.calls[0][0].meta;
+        return {
+          ...booking,
+          meta: intervening === 'different reference'
+            ? { ...meta, payment_reference: { checkout_session_id: 'cs_other', stripe_account: 'acct_test' } }
+            : meta,
+        };
+      });
+      idempotencyMocks.claimIdempotencyKey.mockResolvedValue({ kind: 'claimed', record: { id: 10 } });
+      const fingerprint = fingerprintPaymentIntentRequest({
+        organizationId: 1, bookingId: 51, bookingType: 'service', currency: 'usd', amountInMinor: 2500,
+      });
+      idempotencyMocks.readIdempotencyReceipt.mockResolvedValueOnce(null).mockResolvedValueOnce({
+        id: 10, requestFingerprint: fingerprint, status: intervening === 'non-processing receipt' ? 'completed' : 'processing',
+      });
+      stripeMocks.checkoutCreate.mockResolvedValueOnce({ id: 'cs_one', url: 'https://checkout.stripe.com/one' });
+
+      expect(await createBookingPaymentIntent({
+        organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe',
+      })).toMatchObject({ code: 'checkout_pending' });
+      expect(dbMocks.update).toHaveBeenCalledOnce();
+      expect(idempotencyMocks.completeIdempotencyKey).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([
@@ -176,10 +415,20 @@ describe('createBookingPaymentIntent', () => {
         ...baseBooking,
         meta: { ...baseBooking.meta, service_checkout: true, hold_expires_at: deadline },
       };
-      mockOrganizationSelect({ id: 1, country: 'US', stripeConnectAccountId: 'acct_test' });
+      const org = { id: 1, country: 'US', stripeConnectAccountId: 'acct_test' };
+      mockOrganizationSelect(org);
       mockBookingSelect(booking);
-      mockBookingSelect({ ...booking, meta: { ...booking.meta, checkout_issuance_started: true } });
+      mockBookingSelect(booking);
+      mockOrganizationSelect(org);
+      mockBookingSelect(() => ({
+        ...booking, meta: dbMocks.update.mock.results[0]!.value.set.mock.calls[0][0].meta,
+      }));
       idempotencyMocks.claimIdempotencyKey.mockResolvedValue({ kind: 'claimed', record: { id: 10 } });
+      idempotencyMocks.readIdempotencyReceipt.mockResolvedValueOnce(null).mockResolvedValueOnce({
+        id: 10, status: 'processing', requestFingerprint: fingerprintPaymentIntentRequest({
+          organizationId: 1, bookingId: 51, bookingType: 'service', currency: 'usd', amountInMinor: 2500,
+        }),
+      });
       stripeMocks.checkoutCreate.mockResolvedValue({ id: 'cs_test', url: 'https://checkout.stripe.com/test' });
       const input = { organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe' as const };
       expect(await createBookingPaymentIntent(input)).toMatchObject({
@@ -187,7 +436,7 @@ describe('createBookingPaymentIntent', () => {
       });
       expect(stripeMocks.checkoutCreate).toHaveBeenCalledOnce();
       expect(stripeMocks.checkoutCreate).toHaveBeenCalledWith(
-        expect.objectContaining({ mode: 'payment' }),
+        expect.objectContaining({ mode: 'payment', success_url: 'https://commerce.test/checkout-return.html' }),
         { stripeAccount: 'acct_test', idempotencyKey: 'service-checkout-1-51' },
       );
       expect(stripeMocks.checkoutCreate.mock.calls[0]?.[0].expires_at).toBe(
@@ -200,6 +449,7 @@ describe('createBookingPaymentIntent', () => {
       expect(stripeMocks.paymentIntentsCreate).not.toHaveBeenCalled();
       expect(stripeMocks.paymentLinksCreate).not.toHaveBeenCalled();
       mockOrganizationSelect({ id: 1, country: 'US', stripeConnectAccountId: 'acct_test' });
+      mockBookingSelect({ ...booking, status: 'expired' });
       mockBookingSelect({ ...booking, status: 'expired' });
       expect(await createBookingPaymentIntent(input)).toMatchObject({ ok: false, status: 409 });
       expect(stripeMocks.checkoutCreate).toHaveBeenCalledOnce();

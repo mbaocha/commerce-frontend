@@ -6,11 +6,11 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { POST } from '@/app/api/internal/payments/webhook/route';
 import { connection, db } from '@/libs/DB';
 import {
-  bookingsSchema, cancellationsSchema, organizationsSchema, paymentsSchema, staffSchema, webhookEventsSchema,
+  bookingsSchema, cancellationsSchema, idempotencyRecordsSchema, organizationsSchema, paymentsSchema, staffSchema, webhookEventsSchema,
 } from '@/models/Schema';
 import { createBooking } from './bookings';
 import { cancelAppointmentByCode, getCanonicalCancellationQuote } from './cancelAppointment';
-import { createBookingPaymentIntent } from './createBookingPaymentIntent';
+import { createBookingPaymentIntent, fingerprintPaymentIntentRequest, PAYMENT_INTENT_OPERATION, paymentIntentScopeKey } from './createBookingPaymentIntent';
 import { processRefund } from './refund/RefundService';
 import { findAvailableServiceSlots } from './serviceAvailability';
 import { createServiceBookingDbFixture } from './serviceBookingDbFixture';
@@ -18,16 +18,17 @@ import { reconcileCancelledCheckoutSessions, reconcileServiceCheckoutHolds } fro
 
 const stripe = vi.hoisted(() => ({
   constructEvent: vi.fn(), create: vi.fn(), retrieve: vi.fn(), list: vi.fn(), charge: vi.fn(),
-  refund: vi.fn(), expire: vi.fn(),
+  refund: vi.fn(), expire: vi.fn(), account: vi.fn(),
 }));
 vi.mock('stripe', () => ({
-  default: vi.fn().mockImplementation(() => ({
+  default: Object.assign(vi.fn().mockImplementation(() => ({
+    accounts: { retrieve: stripe.account },
     webhooks: { constructEvent: stripe.constructEvent },
     checkout: { sessions: { create: stripe.create, retrieve: stripe.retrieve, expire: stripe.expire } },
     events: { list: stripe.list },
     charges: { retrieve: stripe.charge },
     refunds: { create: stripe.refund },
-  })),
+  })), { createFetchHttpClient: vi.fn() }),
 }));
 
 const isolatedDatabase = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
@@ -40,6 +41,10 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
 
   beforeEach(() => {
     Object.values(stripe).forEach(mock => mock.mockReset());
+    stripe.account.mockImplementation(async id => ({
+      id, charges_enabled: true, capabilities: { card_payments: 'active' },
+      business_profile: { name: 'Checkout test fixture' },
+    }));
     vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://fixture.invalid');
   });
   afterEach(() => vi.unstubAllEnvs());
@@ -61,7 +66,7 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
   async function fixture({ late = false, account = 'acct_fixture' as string | null } = {}) {
     const { payload, staff, options } = await createServiceBookingDbFixture(organizations, 5);
     const { organizationId } = payload;
-    await db.update(organizationsSchema).set({ stripeConnectAccountId: account })
+    await db.update(organizationsSchema).set({ stripeConnectAccountId: account, country: 'US', timezone: 'UTC' })
       .where(eq(organizationsSchema.id, organizationId));
     const { booking } = await createBooking({ ...payload, staffId: staff[0]!.id }, options);
     const condition = eq(bookingsSchema.id, booking.id);
@@ -83,10 +88,31 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
       status: 'complete', payment_status: 'paid', payment_intent: intent.id,
       amount_total: 500, currency: 'usd',
     };
-    stripe.create.mockResolvedValue({ id: session.id, url: 'https://checkout.fixture.invalid' });
-    expect(await createBookingPaymentIntent({
-      organizationId, bookingId: booking.id, requestedAmount: 5, overrideCurrency: 'usd', method: 'stripe',
-    })).toMatchObject({ ok: true });
+    const url = 'https://checkout.fixture.invalid';
+    if (account) {
+      stripe.create.mockResolvedValue({ id: session.id, url });
+      expect(await createBookingPaymentIntent({
+        organizationId, bookingId: booking.id, requestedAmount: 5, overrideCurrency: 'usd', method: 'stripe',
+      })).toMatchObject({ ok: true });
+    } else {
+      // Historical platform Checkout already issued before strict Connect readiness.
+      const [legacy] = await db.select().from(bookingsSchema).where(condition);
+      await db.transaction(async tx => {
+        await tx.update(bookingsSchema).set({
+          meta: { ...legacy!.meta, checkout_issuance_started: true,
+            payment_reference: { checkout_session_id: session.id, stripe_account: null, payment_url: url } },
+        }).where(condition);
+        await tx.insert(idempotencyRecordsSchema).values({
+          organizationId, operation: PAYMENT_INTENT_OPERATION,
+          idempotencyKey: paymentIntentScopeKey(organizationId, booking.id),
+          requestFingerprint: fingerprintPaymentIntentRequest({
+            organizationId, bookingId: booking.id, amountInMinor: 500, currency: 'usd', bookingType: 'service',
+          }),
+          status: 'completed', response: { payment_url: url },
+        });
+      });
+      expect(stripe.create).not.toHaveBeenCalled();
+    }
     const [original] = await db.select().from(bookingsSchema).where(condition);
     await db.update(bookingsSchema).set({
       meta: { ...original!.meta, hold_expires_at: new Date((created + 60) * 1000).toISOString() },
@@ -342,6 +368,8 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_fixture');
     const { payload, staff, options } = await createServiceBookingDbFixture(organizations, 5);
     const { organizationId } = payload;
+    await db.update(organizationsSchema).set({ stripeConnectAccountId: 'acct_fixture', country: 'US', timezone: 'UTC' })
+      .where(eq(organizationsSchema.id, organizationId));
     const { booking } = await createBooking({ ...payload, staffId: staff[0]!.id }, options);
     const condition = eq(bookingsSchema.id, booking.id);
     const session = {
