@@ -44,10 +44,17 @@ export async function expireServiceCheckoutHold(hold: {
     if (!key) return skip('stripe_not_configured');
     const stripe = new Stripe(key, { timeout: 3000, maxNetworkRetries: 0 });
     const options = reference.stripe_account ? { stripeAccount: reference.stripe_account } : {};
+    const sessionId = reference.checkout_session_id;
+    const matchesHold = (session: Stripe.Checkout.Session) =>
+      session.id === sessionId
+      && session.metadata?.booking_id === String(id)
+      && session.metadata?.booking_type === 'service';
     try {
-      let session = await stripe.checkout.sessions.retrieve(reference.checkout_session_id, {}, options);
+      let session = await stripe.checkout.sessions.retrieve(sessionId, {}, options);
+      if (!matchesHold(session)) return skip('checkout_reference_invalid');
       if (session.status === 'open') {
-        session = await stripe.checkout.sessions.expire(session.id, {}, options);
+        session = await stripe.checkout.sessions.expire(sessionId, {}, options);
+        if (!matchesHold(session)) return skip('checkout_reference_invalid');
       }
       if (session.payment_status !== 'unpaid') return skip('checkout_not_unpaid');
       if (session.status !== 'expired' && session.status !== 'complete') return skip('checkout_not_terminal');
