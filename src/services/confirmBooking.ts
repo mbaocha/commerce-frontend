@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { bookingsSchema } from '@/models/Schema';
@@ -32,6 +32,16 @@ export async function confirmBooking(
 
   if (!booking) {
     return { success: false, error: { type: 'booking_not_found' } };
+  }
+
+  if (booking.booking_type === 'service') {
+    return {
+      success: false,
+      error: {
+        type: 'booking_cannot_be_confirmed',
+        message: 'Service appointments cannot be confirmed manually.',
+      },
+    };
   }
 
   const normalizedStatus = booking.status.toLowerCase();
@@ -70,8 +80,8 @@ export async function confirmBooking(
     .where(
       and(
         eq(bookingsSchema.organizationId, organizationId),
-        booking.booking_type === 'service' ? eq(bookingsSchema.status, previousStatus) : undefined,
-        sql`(bookings.booking_code = ${bookingCode} OR bookings.meta ->> 'booking_code' = ${bookingCode})`,
+        eq(bookingsSchema.id, booking.id),
+        ne(bookingsSchema.bookingType, 'service'),
       ),
     )
     .returning();
