@@ -1,15 +1,15 @@
 import globalConfigJson from './global.v3.json';
 
 type GlobalConfig = typeof globalConfigJson;
-type BusinessCategoryEntry =
-  GlobalConfig['business_categories'][string];
+type BusinessCategories = GlobalConfig['business_categories'];
+type BusinessCategoryEntry = Exclude<BusinessCategories[keyof BusinessCategories], string>;
 
 // Allow selecting a different global config file via environment variable.
 // Supported values (case-insensitive): "global.v3.json", "v3", "default".
-const GLOBAL_CONFIG_VARIANTS: Record<string, GlobalConfig> = {
-  default: globalConfigJson,
+const GLOBAL_CONFIG_VARIANTS: Record<string, GlobalConfig> & { default: GlobalConfig } = {
+  'default': globalConfigJson,
   'global.v3.json': globalConfigJson,
-  v3: globalConfigJson,
+  'v3': globalConfigJson,
 };
 
 let cachedConfig: Readonly<GlobalConfig> | null = null;
@@ -60,6 +60,13 @@ export const getGlobalConfig = (): Readonly<GlobalConfig> => loadGlobalConfig();
 export const ensureGlobalConfigLoaded = (): Readonly<GlobalConfig> =>
   loadGlobalConfig();
 
+function getBusinessCategory(categoryId: string): BusinessCategoryEntry | undefined {
+  const categories: Record<string, BusinessCategoryEntry | string>
+    = loadGlobalConfig().business_categories;
+  const category = categories[categoryId];
+  return typeof category === 'object' ? category : undefined;
+}
+
 export type BusinessCategorySummary = {
   id: string;
   display_name: string;
@@ -68,7 +75,7 @@ export type BusinessCategorySummary = {
 
 export function listBusinessCategories(): BusinessCategorySummary[] {
   const config = loadGlobalConfig();
-  const categories = config.business_categories ?? {};
+  const { _comment, ...categories } = config.business_categories;
   return Object.entries(categories).map(([id, category]) => ({
     id,
     display_name: category.display_name,
@@ -82,8 +89,7 @@ export function getBusinessTypeForCategory(
   if (!categoryId) {
     return null;
   }
-  const category: BusinessCategoryEntry | undefined =
-    loadGlobalConfig().business_categories?.[categoryId];
+  const category = getBusinessCategory(categoryId);
   return category?.business_type ?? null;
 }
 
@@ -93,8 +99,7 @@ export function getBusinessCategoryDisplayName(
   if (!categoryId) {
     return null;
   }
-  const category: BusinessCategoryEntry | undefined =
-    loadGlobalConfig().business_categories?.[categoryId];
+  const category = getBusinessCategory(categoryId);
   return category?.display_name ?? null;
 }
 
@@ -105,7 +110,7 @@ export function findBusinessCategoryIdByDisplayName(
     return null;
   }
   const normalized = displayName.trim().toLowerCase();
-  const categories = loadGlobalConfig().business_categories ?? {};
+  const { _comment, ...categories } = loadGlobalConfig().business_categories;
   for (const [id, category] of Object.entries(categories)) {
     if (category.display_name.toLowerCase() === normalized) {
       return id;
@@ -125,7 +130,7 @@ export function listFamiliesForBusinessCategory(
   if (!categoryId) {
     return [];
   }
-  const category = loadGlobalConfig().business_categories?.[categoryId];
+  const category = getBusinessCategory(categoryId);
   if (!category?.families) {
     return [];
   }
@@ -134,4 +139,3 @@ export function listFamiliesForBusinessCategory(
     display_name: family.display_name,
   }));
 }
-

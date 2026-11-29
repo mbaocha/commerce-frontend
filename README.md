@@ -61,12 +61,62 @@ npm run db:generate
 npm run db:migrate
 ```
 
+#### Existing databases — organization timezone (0044)
+
+Apply [0044](migrations/0044_add_organization_timezone.sql) to each approved target before releasing Commerce code that reads or writes `organizations.timezone`. Run from the Commerce repository root with the verified target connection supplied through PostgreSQL client settings:
+
+```bash
+psql -X --dbname="$COMMERCE_DB_NAME" --set=ON_ERROR_STOP=1 --single-transaction \
+  --file=migrations/0044_add_organization_timezone.sql
+```
+
+- Confirm the server, database, schema and deployment role before applying. Confirm that `public.organizations` exists and that the connection's search path resolves the SQL's unqualified `organizations` to that table. Take a recoverable backup and use the approved migration window. PostgreSQL needs a table lock for the change.
+- Inspect `information_schema.columns` before and after. The expected column is `public.organizations.timezone`, nullable `character varying(100)`, with no default. Stop before applying if a column already exists with a different definition. The SQL skips an existing column without validating its definition.
+- On the pre-change rehearsal database, the first application left existing organization fields and appointment rows unchanged. A second application preserved all rows and a timezone saved through Commerce. Existing organizations retain a null timezone until configured and use the country-based resolution. Verify an organization read on each upgraded target and use an approved test organization for any write smoke test.
+- Track the standalone application in the release record. Confirm any separate release migrations, including `0042` and `0043` if required for the target release, independently. The Drizzle migration command is blocked by incomplete migration history. See the [infrastructure TODO](Todo.md) before attempting to use it for an upgrade.
+
 5. Run the development server:
 ```bash
 npm run dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
+
+Webpack uses native filesystem watching by default. If file changes are missed on a mounted filesystem, start development with `COMMERCE_WEBPACK_POLL=1 npm run dev` to opt into one-second polling.
+
+### Local performance testing with a production build
+
+Stop the development server with `Ctrl+C`. From `commerce-frontend`, build and start Commerce with the existing local environment and database settings:
+
+```bash
+npm run build
+npm run start -- -H localhost -p 3000
+```
+
+After Next.js reports `Ready`, make an untimed authenticated warm-up request to each endpoint you plan to measure. Wait for that pass to finish before recording warm timings. Use the configured internal service key for internal API requests and Clerk sign-in for browser requests.
+
+To return to development mode, stop the production server with `Ctrl+C` and run `npm run dev`.
+
+## Checkout hold reconciliation
+
+Run the Commerce maintenance command from the application directory with the deployment's usual database and Stripe environment variables. The scheduled runner needs the existing `tsx` development dependency. The command processes one page of at most 25 holds by default. Choose a limit from 1 to 50 with `--limit`.
+
+```sh
+npm run --silent bookings:reconcile-holds -- --limit 25
+```
+
+Schedule a periodic sweep on the deployment scheduler. Start at cursor zero and pass the returned `nextAfterId` to the next page until it is null. Continuing past skipped and failed rows prevents unresolved holds from blocking the rest of a sweep. This example uses `jq` to read each page's JSON summary.
+
+```sh
+cursor=0
+while [ -n "$cursor" ]; do
+  result=$(npm run --silent bookings:reconcile-holds -- --limit 25 --after-id "$cursor") || exit 1
+  printf '%s\n' "$result"
+  cursor=$(printf '%s\n' "$result" | jq -r '.nextAfterId // empty') || exit 1
+done
+```
+
+Set the scheduler cadence and runtime budget for the hold volume and Stripe request timeout. Use the scheduler's overlap prevention if available to avoid redundant provider requests. Monitor nonzero `failed` counts and command failures. Each sweep retries eligible failures from the previous sweep. Paid or uncertain holds retain capacity, and a conditional update protects against concurrent booking confirmation.
 
 ## Available Scripts
 
