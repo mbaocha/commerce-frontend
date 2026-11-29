@@ -10,12 +10,13 @@ import { POST as cancelById } from '@/app/api/internal/bookings/id/[bookingId]/c
 import { GET as quoteById } from '@/app/api/internal/bookings/id/[bookingId]/cancel/quote/route';
 import { db } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER, resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
-import { availabilitySettingsSchema, bookingsSchema, cancellationsSchema, idempotencyRecordsSchema, organizationsSchema, paymentsSchema } from '@/models/Schema';
+import { availabilitySettingsSchema, bookingsSchema, cancellationsSchema, idempotencyRecordsSchema, organizationsSchema, paymentsSchema, serviceRefundOperationsSchema } from '@/models/Schema';
 import type { CancellationRules } from '@/types/AvailabilitySettings';
 
 import { fingerprintCancelRequest, getCanonicalAppointment } from './appointments';
 import * as idempotency from './idempotency';
 import { buildDefaultAvailabilityConfig } from './availabilitySettings';
+import { cancelAppointmentByCode, getCanonicalCancellationQuote } from './cancelAppointment';
 import { createServiceBookingDbFixture } from './serviceBookingDbFixture';
 
 const { auth, createRefund, createAuditLog, sendCancellationNotification } = vi.hoisted(() => ({
@@ -86,14 +87,14 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
       organization_id: organizationId, customer_id: customerId,
       cancellation_type: 'user_initiated', expected_revision: expectedRevision, reason: 'fixture',
     };
-    const request = (payload = body, idempotencyKey = key, code = alias) =>
+    const request = (payload: object = body, idempotencyKey: string = key, code: string = alias) =>
       new Request(`http://localhost/api/internal/bookings/${code}/cancel`, {
         method: 'POST',
         headers: { [INTERNAL_SERVICE_KEY_HEADER]: 'cancellation-policy-fixture', 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify(payload),
       });
-    const context = (code = alias) => ({ params: Promise.resolve({ bookingCode: code }) });
-    async function lookup(payload = body, idempotencyKey = key, code = alias) {
+    const context = (code: string = alias) => ({ params: Promise.resolve({ bookingCode: code }) });
+    async function lookup(payload: object = body, idempotencyKey: string = key, code: string = alias) {
       return (await lookupByCode(request(payload, idempotencyKey, code), context(code))).json();
     }
     const fingerprint = fingerprintCancelRequest({
@@ -139,10 +140,16 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
       entered();
       await release;
     });
-    const original = cancelByCode(request(), context());
+    const quote = await quoteByCode(new Request(
+      `http://localhost/api/internal/bookings/${alias}/cancellation-quote?organization_id=${organizationId}&customer_id=${customerId}`,
+      { headers: { [INTERNAL_SERVICE_KEY_HEADER]: 'cancellation-policy-fixture' } },
+    ), context());
+    const { data: { quote: approved } } = await quote.json();
+    const approvedBody = { ...body, approved_terms: approved.quote_id, quote_expires_at: approved.expires_at };
+    const original = cancelByCode(request(approvedBody), context());
     try {
       await Promise.race([reached, original.then(() => { throw new Error('Cancellation exited before receipt completion'); })]);
-      expect(await lookup()).toMatchObject({ data: { status: 'unknown' } });
+      expect(await lookup(approvedBody)).toMatchObject({ data: { status: 'unknown' } });
     } finally {
       resume();
       delayed.mockRestore();
@@ -150,12 +157,21 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
     }
 
     const [committed] = await db.select().from(records).where(receiptScope);
+    const legacyKey = randomUUID();
+    await db.insert(records).values({
+      organizationId, operation: 'booking.cancel', idempotencyKey: legacyKey,
+      requestFingerprint: fingerprint, status: 'completed', response: committed!.response,
+    });
+    expect(await lookup(body, legacyKey)).toMatchObject({ data: { status: 'completed' } });
+    const legacyReplay = await cancelByCode(request(body, legacyKey), context());
+    expect(legacyReplay.status).toBe(200);
+    expect(await legacyReplay.json()).toMatchObject({ data: { replayed: true } });
     const cancellation = committed!.response as Record<string, unknown>;
     const history = () => db.select().from(cancellationsSchema).where(eq(cancellationsSchema.organizationId, organizationId));
     const payments = () => db.select().from(paymentsSchema).where(eq(paymentsSchema.organizationId, organizationId));
     const historyBefore = await history();
     const paymentsBefore = await payments();
-    expect(await lookup({ ...body, cancellation_type: 'cancelled' })).toMatchObject({
+    expect(await lookup({ ...approvedBody, cancellation_type: 'cancelled' })).toMatchObject({
       data: {
         status: 'completed', replayed: true, cancellation: {
           ...cancellation, appointment_id: booking!.id, booking_code: bookingCode, cancellation_type: 'cancelled',
@@ -178,7 +194,7 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
         { ...cancellation, side_effects: { refund_executed: false, notification_dispatched: false, audit_recorded: true } },
       ]) {
         await db.update(records).set({ response }).where(receiptScope);
-        expect(await lookup()).toMatchObject({ data: { status: 'conflict' } });
+        expect(await lookup(approvedBody)).toMatchObject({ data: { status: 'conflict' } });
       }
     } finally {
       await db.update(records).set({ response: cancellation }).where(receiptScope);
@@ -186,7 +202,7 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
     const revision = new Date(Date.now() + 1000);
     await db.update(bookingsSchema).set({ status: 'no_show', updatedAt: revision })
       .where(eq(bookingsSchema.id, booking!.id));
-    const recovered = await lookup();
+    const recovered = await lookup(approvedBody);
     expect(recovered).toMatchObject({
       data: {
         status: 'completed', cancellation,
@@ -203,16 +219,153 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
     expect(sendCancellationNotification).not.toHaveBeenCalled();
   });
 
+  it('admits only scoped future active service bookings and rejects expired or changed approval', async () => {
+    const { payload } = await seedTenant();
+    const { organizationId, customerId, itemId } = payload;
+    const bookingCode = randomUUID();
+    const [booking] = await db.insert(bookingsSchema).values({
+      organizationId, customerId, catalogItemId: itemId, bookingType: 'service', status: 'pending',
+      bookingCode, startsAt, endsAt, paidAmount: '0', refundBalanceVerified: true,
+    }).returning();
+    const condition = eq(bookingsSchema.id, booking!.id);
+    const scope = { organizationId, customerId, bookingCode };
+    const now = startsAt.getTime() - 48 * HOUR;
+    vi.setSystemTime(now);
+    const quote = async () => {
+      const result = await getCanonicalCancellationQuote(scope);
+      if (!result.ok) throw new Error(result.message);
+      return result.quote;
+    };
+    const cancel = (approved: Awaited<ReturnType<typeof quote>>) => cancelAppointmentByCode({
+      ...scope, cancellationType: 'cancelled', idempotencyKey: randomUUID(),
+      expectedRevision: approved.provider_revision, approvedTerms: approved.quote_id,
+      quoteExpiresAt: approved.expires_at,
+    });
+    const first = await quote();
+    vi.setSystemTime(now + 1);
+    const refreshed = await quote();
+    expect(refreshed.quote_id).toBe(first.quote_id);
+    expect(refreshed.expires_at).not.toBe(first.expires_at);
+    expect(first).toMatchObject({
+      eligible: true,
+      financial_evidence: { paid_amount: 0, refundable_amount: 0, retained_amount: 0 },
+    });
+    expect(await getCanonicalCancellationQuote({ ...scope, customerId: customerId + 1 }))
+      .toEqual({ ok: false, status: 404, message: 'Booking not found.' });
+    expect(await getCanonicalCancellationQuote({ ...scope, organizationId: organizationId + 1 }))
+      .toEqual({ ok: false, status: 404, message: 'Booking not found.' });
+    expect(await cancel({ ...first, quote_id: undefined })).toMatchObject({ ok: false, code: 'fresh_quote_required' });
+    vi.setSystemTime(new Date(first.expires_at));
+    expect(await cancel(first)).toMatchObject({ ok: false, code: 'fresh_quote_required' });
+    vi.setSystemTime(now);
+    expect(await cancel({ ...first, provider_revision: 'stale' }))
+      .toMatchObject({ ok: false, code: 'stale_revision' });
+    await db.update(availabilitySettingsSchema).set({
+      config: { ...buildDefaultAvailabilityConfig(), cancellation_rules: partial },
+    }).where(eq(availabilitySettingsSchema.organizationId, organizationId));
+    expect(await cancel(first)).toMatchObject({ ok: false, code: 'changed_terms' });
+    const beforePayment = await quote();
+    await db.insert(paymentsSchema).values({
+      organizationId, bookingType: 'service', bookingId: booking!.id,
+      amount: '10', amountMinor: 1000, currency: 'GBP', paymentDate: new Date(now), paymentMethod: 'card',
+    });
+    await db.update(bookingsSchema).set({ paidAmount: '10' }).where(condition);
+    expect(await quote()).toMatchObject({
+      eligible: true,
+      financial_evidence: { currency: 'GBP', paid_amount: 10, refundable_amount: 3, retained_amount: 7 },
+    });
+    expect(await cancel(beforePayment)).toMatchObject({ ok: false, code: 'changed_terms' });
+    await db.update(bookingsSchema).set({ refundBalanceVerified: false }).where(condition);
+    expect(await quote()).toMatchObject({
+      eligible: true, financial_evidence: { balance_status: 'reconciliation_hold', paid_amount: null, refundable_amount: 0 },
+    });
+    const held = await quote();
+    for (const status of ['confirmed', 'upcoming', 'pending']) {
+      await db.update(bookingsSchema).set({ status }).where(condition);
+      expect(await quote()).toMatchObject({ eligible: true });
+    }
+    for (const status of ['cancelled', 'completed', 'checked_out', 'no_show']) {
+      await db.update(bookingsSchema).set({ status }).where(condition);
+      expect(await quote()).toMatchObject({ eligible: false });
+      expect(await cancel(held)).toMatchObject({ ok: false });
+    }
+    await db.update(bookingsSchema).set({ status: 'confirmed', bookingType: 'room' }).where(condition);
+    expect(await quote()).toMatchObject({ eligible: false, reason_code: 'not_service' });
+    expect(await cancel(held)).toMatchObject({ ok: false, code: 'not_service' });
+    await db.update(bookingsSchema).set({ bookingType: 'service' }).where(condition);
+    vi.setSystemTime(startsAt);
+    expect(await quote()).toMatchObject({ eligible: false, reason_code: 'appointment_started' });
+    expect(await cancel({ ...held, expires_at: new Date(startsAt.getTime() + 1000).toISOString() }))
+      .toMatchObject({ ok: false, code: 'appointment_started' });
+    expect(await db.select().from(cancellationsSchema).where(eq(cancellationsSchema.bookingId, booking!.id)))
+      .toHaveLength(0);
+  });
+
+  it('caps refund eligibility by recorded obligations and holds inconsistent ledger evidence', async () => {
+    const { payload } = await seedTenant();
+    const { organizationId, customerId, itemId } = payload;
+    const bookingCode = randomUUID();
+    const scope = { organizationId, customerId, bookingCode };
+    vi.setSystemTime(new Date(startsAt.getTime() - 48 * HOUR));
+    const [booking] = await db.insert(bookingsSchema).values({
+      organizationId, customerId, catalogItemId: itemId, bookingType: 'service', status: 'confirmed',
+      bookingCode, startsAt, endsAt, paidAmount: '60', refundBalanceVerified: true,
+    }).returning();
+    const payment = {
+      organizationId, bookingId: booking!.id, bookingType: 'service',
+      currency: 'GBP', paymentMethod: 'cash', paymentDate: new Date(), status: 'succeeded',
+    };
+    await db.insert(paymentsSchema).values({ ...payment, amount: '60', amountMinor: 6000 });
+    await db.update(availabilitySettingsSchema).set({
+      config: { ...buildDefaultAvailabilityConfig(), cancellation_rules: { ...partial, refundPercent: 50 } },
+    }).where(eq(availabilitySettingsSchema.organizationId, organizationId));
+
+    const money = async () => {
+      const result = await getCanonicalCancellationQuote(scope);
+      if (!result.ok) throw new Error(result.message);
+      expect(result.quote.eligible).toBe(true);
+      return result.quote.financial_evidence;
+    };
+    const addRefund = async (status: 'pending' | 'processed' | 'failed', amountMinor: number, method = 'cash') => {
+      const [receipt] = await db.insert(idempotencyRecordsSchema).values({
+        organizationId, operation: 'booking.service_refund', status: 'completed',
+        idempotencyKey: randomUUID(), requestFingerprint: randomUUID(),
+      }).returning();
+      const [operation] = await db.insert(serviceRefundOperationsSchema).values({
+        organizationId, bookingId: booking!.id, receiptId: receipt!.id, amountMinor, method, status, currency: 'GBP',
+      }).returning();
+      return operation!;
+    };
+    expect(await money()).toMatchObject({ paid_amount: 60, refundable_amount: 30, retained_amount: 30 });
+    await addRefund('processed', 1200);
+    await addRefund('pending', 800);
+    await addRefund('failed', 3000);
+    expect(await money()).toMatchObject({ paid_amount: 60, refundable_amount: 10, retained_amount: 30 });
+    const uncoupled = await addRefund('pending', 100, 'stripe_manual');
+    expect(await money()).toMatchObject({ balance_status: 'reconciliation_hold', paid_amount: null, refundable_amount: 0 });
+    await db.update(serviceRefundOperationsSchema).set({ status: 'failed' }).where(eq(serviceRefundOperationsSchema.id, uncoupled.id));
+
+    const [extra] = await db.insert(paymentsSchema).values({ ...payment, amount: '10', amountMinor: 1000 }).returning();
+    const [reversal] = await db.insert(paymentsSchema).values({
+      ...payment, amount: '-10', amountMinor: -1000,
+      raw: { source: 'payment_reversal', reversed_payment_id: extra!.id },
+    }).returning();
+    expect(await money()).toMatchObject({ balance_status: 'verified', paid_amount: 60, refundable_amount: 10 });
+    await db.update(paymentsSchema).set({ currency: 'EUR' }).where(eq(paymentsSchema.id, reversal!.id));
+    expect(await money()).toMatchObject({ balance_status: 'reconciliation_hold', paid_amount: null, refundable_amount: 0 });
+    expect(createRefund).not.toHaveBeenCalled();
+  });
+
   it.each([
     { scenario: 'saved 30% at exactly 24 hours', rule: partial, notice: 24 * HOUR, percent: 30, type: 'partial' },
     { scenario: 'one millisecond late', rule: partial, notice: 24 * HOUR - 1, percent: 0, type: 'none' },
-    { scenario: 'saved zero cutoff', rule: { ...partial, cancelBeforeHours: 0 }, notice: 0, percent: 30, type: 'partial' },
+    { scenario: 'saved zero cutoff', rule: { ...partial, cancelBeforeHours: 0 }, notice: 1, percent: 30, type: 'partial' },
     { scenario: 'saved zero percentage', rule: { ...partial, refundPercent: 0 }, notice: 24 * HOUR, percent: 0, type: 'none' },
     { scenario: 'free at the cutoff', rule: { ...partial, refundType: 'free' }, notice: 24 * HOUR, percent: 100, type: 'free' },
     { scenario: 'no refund before the cutoff', rule: { ...partial, refundType: 'none' }, notice: 48 * HOUR, percent: 0, type: 'none' },
     { scenario: 'missing settings', rule: null, notice: 24 * HOUR, percent: 100, type: 'free', fallback: true },
     { scenario: 'unusable partial percentage', rule: { ...partial, refundPercent: 101 }, notice: 24 * HOUR, percent: 100, type: 'free', fallback: true },
-  ] as const)('$scenario agrees across both channels and leaves payment untouched', async ({ rule, notice, percent, type, ...options }) => {
+  ] as const)('$scenario agrees across both channels and leaves payment untouched', async ({ rule, notice, percent, type }) => {
     const { payload, staff } = await seedTenant();
     const { organizationId, customerId, itemId } = payload;
     const settingsTenant = eq(availabilitySettingsSchema.organizationId, organizationId);
@@ -236,6 +389,7 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
       endsAt,
       totalAmount: '60.00',
       paidAmount: '60.00',
+      refundBalanceVerified: true,
       balanceDue: '0.00',
     }))).returning();
     const payments = await db.insert(paymentsSchema).values([canonical!, dashboard!].map(booking => ({
@@ -269,6 +423,8 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
           booking_code: bookingCode,
           provider_revision: canonical!.updatedAt.toISOString(),
           eligible: true,
+          financial_evidence: { currency: 'USD', paid_amount: 60, refundable_amount: 60 * percent / 100,
+            retained_amount: 60 - 60 * percent / 100, balance_status: 'verified' },
           policy_summary: { refund_policy_type: type, refund_policy_percent: percent, automatic_refund: false },
         },
       },
@@ -282,6 +438,8 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
         customer_id: customerId,
         cancellation_type: 'cancelled',
         expected_revision: quote.data.quote.provider_revision,
+        approved_terms: quote.data.quote.quote_id,
+        quote_expires_at: quote.data.quote.expires_at,
       }),
     }), codeContext);
     const committedResponse = await postCancellation();
@@ -346,12 +504,11 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
 
     const records = await db.select().from(cancellationsSchema)
       .where(eq(cancellationsSchema.organizationId, organizationId));
-    const fallback = 'fallback' in options && options.fallback;
     expect(records).toHaveLength(2);
     expect(records).toEqual(expect.arrayContaining([
       expect.objectContaining({
         bookingId: canonical!.id,
-        refundStatus: percent > 0 && !fallback ? 'pending' : 'not_applicable',
+        refundStatus: percent > 0 ? 'pending' : 'not_applicable',
       }),
       expect.objectContaining({ bookingId: dashboard!.id, refundStatus: percent > 0 ? 'pending' : 'not_applicable' }),
     ]));

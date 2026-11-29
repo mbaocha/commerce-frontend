@@ -18,7 +18,7 @@ import {
 } from '@/models/Schema';
 import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
 import { createBooking, lookupExactServiceCreate, resolveExactServiceCreate } from '@/services/bookings';
-import { cancelAppointmentByCode, lookupCancellationOutcome } from '@/services/cancelAppointment';
+import { cancelAppointmentByCode, getCanonicalCancellationQuote, lookupCancellationOutcome } from '@/services/cancelAppointment';
 import { expireServiceCheckoutHold, reconcileServiceCheckoutHolds } from '@/services/serviceCheckoutExpiry';
 import { getOrganizationDetails } from '@/services/organizationDetails';
 import { bindReservationDates } from '@/services/reservationAvailability';
@@ -735,13 +735,17 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
       provider_revision: moved.data.provider_revision,
     });
 
+    const cancellationScope = { organizationId, customerId, bookingCode: booking.booking_code };
+    const cancellationQuote = await getCanonicalCancellationQuote(cancellationScope);
+    if (!cancellationQuote.ok) throw new Error(cancellationQuote.message);
     const cancelRequest = {
-      organizationId, customerId, bookingCode: booking.booking_code,
+      ...cancellationScope,
+      approvedTerms: cancellationQuote.quote.quote_id, quoteExpiresAt: cancellationQuote.quote.expires_at,
       cancellationType: 'user_initiated' as const, reason: 'Fixture cancellation after move',
       expectedRevision: moved.data.provider_revision,
       idempotencyKey: randomUUID(),
     };
-    await cancelAppointmentByCode(cancelRequest);
+    expect(await cancelAppointmentByCode(cancelRequest)).toMatchObject({ ok: true });
 
     const receipts = () => db.select().from(idempotencyRecordsSchema)
       .where(eq(idempotencyRecordsSchema.organizationId, organizationId))

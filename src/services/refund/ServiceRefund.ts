@@ -13,6 +13,7 @@ import type { RefundMethod } from '@/types/policy';
 import type { ProcessRefundInput, ProcessRefundResult } from './RefundService';
 
 type Booking = typeof bookingsSchema.$inferSelect;
+type RefundLedgerBooking = Pick<Booking, 'id' | 'organizationId' | 'paidAmount' | 'refundBalanceVerified'>;
 type Cancellation = typeof cancellationsSchema.$inferSelect;
 type Organization = typeof organizationsSchema.$inferSelect;
 type Payment = typeof paymentsSchema.$inferSelect;
@@ -126,7 +127,7 @@ export async function quoteServiceRefund(
   });
 }
 
-async function serviceRefundBalanceRecords(tx: WebhookTx, booking: Booking) {
+async function serviceRefundBalanceRecords(tx: WebhookTx, booking: RefundLedgerBooking) {
   const scope = (table: typeof paymentsSchema | typeof cancellationsSchema) => and(
     eq(table.organizationId, booking.organizationId), eq(table.bookingType, 'service'), eq(table.bookingId, booking.id),
   );
@@ -135,9 +136,8 @@ async function serviceRefundBalanceRecords(tx: WebhookTx, booking: Booking) {
   return { payments, cancellations };
 }
 
-function hasRecordedBalanceHold(booking: Booking, payments: Payment[], cancellations: Cancellation[]) {
-  return !booking.refundBalanceVerified
-    || payments.some(payment => payment.raw.reconciliation_required === true || payment.raw.service_refund_unattributed === true
+function hasRecordedBalanceHold(payments: Payment[], cancellations: Cancellation[]) {
+  return payments.some(payment => payment.raw.reconciliation_required === true || payment.raw.service_refund_unattributed === true
       || payment.raw.service_refund_retrieval
       || Object.keys(payment.raw.service_refund_pending_events ?? {}).length > 0)
     || cancellations.some(row => row.processorRef || row.processedAt || Number(row.refundAmount) !== 0
@@ -207,6 +207,71 @@ async function corroborateServiceRefundPayment(
   return { held, operation };
 }
 
+async function readRefundLedger(
+  tx: WebhookTx, booking: RefundLedgerBooking,
+  { payments, cancellations }: { payments: Payment[]; cancellations: Cancellation[] },
+) {
+  const rejected = (reason: string) => ({ kind: 'held' as const, reason });
+  if (hasRecordedBalanceHold(payments, cancellations)) return rejected(holdReason);
+
+  const history = await tx.select().from(operations).where(and(
+    eq(operations.organizationId, booking.organizationId), eq(operations.bookingId, booking.id),
+  ));
+  const settled = payments.filter(payment => payment.status === 'succeeded');
+  const credits = settled.filter(payment => payment.amountMinor > 0);
+  const paymentCurrency = credits[0]?.currency?.toUpperCase();
+  if (!settled.length && Number(booking.paidAmount) === 0 && !history.some(row => row.status !== 'failed')) {
+    return { kind: 'empty' as const, reason: booking.refundBalanceVerified
+      ? 'No refundable payment evidence is available.' : holdReason };
+  }
+  if (!booking.refundBalanceVerified || !paymentCurrency) return rejected(holdReason);
+  if (!validCurrency(paymentCurrency)) {
+    return rejected('Refund currency or currency precision does not match the supported payment currency.');
+  }
+
+  const reversed = new Set<number>();
+  for (const payment of settled) {
+    if (minorUnits(Number(payment.amount)) !== payment.amountMinor) return rejected(holdReason);
+    if (payment.amountMinor > 0) {
+      if (payment.currency?.toUpperCase() !== paymentCurrency) return rejected(holdReason);
+      continue;
+    }
+    const original = credits.find(credit => credit.id === payment.raw.reversed_payment_id);
+    if (payment.raw.source !== 'payment_reversal' || !original
+      || payment.currency?.toUpperCase() !== paymentCurrency || original.amountMinor !== -payment.amountMinor || reversed.has(original.id)) return rejected(holdReason);
+    reversed.add(original.id);
+  }
+  const netPaid = settled.reduce((sum, payment) => sum + payment.amountMinor, 0);
+  if (netPaid !== minorUnits(Number(booking.paidAmount))) return rejected(holdReason);
+
+  const active = history.filter(operation => operation.status !== 'failed');
+  if (active.some(operation => operation.currency !== paymentCurrency)) return rejected(holdReason);
+  const reserved = active.reduce((sum, operation) => sum + operation.amountMinor, 0);
+
+  return { kind: 'verified' as const, credits, paymentCurrency, reversed, netPaid, history, active, reserved };
+}
+
+export async function readCancellationPaymentBalance(tx: WebhookTx, booking: RefundLedgerBooking) {
+  const ledger = await readRefundLedger(tx, booking, await serviceRefundBalanceRecords(tx, booking));
+  if (ledger.kind !== 'verified') return { kind: ledger.kind };
+  const { credits, history, active, reversed, netPaid, paymentCurrency, reserved } = ledger;
+  const invalidTarget = active.some(operation => operation.paymentId === null
+    ? operation.method === 'stripe_automatic' || operation.method === 'stripe_manual'
+    : !credits.some(credit => credit.id === operation.paymentId && !reversed.has(credit.id)));
+  const recordedHold = credits.some(payment => hasUnmatchedRefundObservation(payment, history)
+    || active.filter(operation => operation.paymentId === payment.id)
+      .reduce((sum, operation) => sum + operation.amountMinor, 0) > payment.amountMinor);
+  if (reserved > netPaid || invalidTarget || recordedHold) {
+    return { kind: 'held' as const };
+  }
+  return {
+    kind: 'verified' as const,
+    currency: paymentCurrency,
+    paidMinor: netPaid,
+    reservedMinor: reserved,
+  };
+}
+
 async function serviceRefundBalance(
   tx: WebhookTx, stripe: Stripe, booking: Booking, organization: Organization, cancellation: Cancellation | null,
   requested: number, method: RefundMethod, currency?: string,
@@ -220,37 +285,13 @@ async function serviceRefundBalance(
   const { payments, cancellations } = await serviceRefundBalanceRecords(tx, booking);
   const cancellationRecord = cancellation ? cancellations.find(row => row.id === cancellation.id) : undefined;
   if (cancellation && !cancellationRecord) return rejected('Cancellation not found.');
-  if (hasRecordedBalanceHold(booking, payments, cancellations)) return rejected(holdReason);
-
-  const settled = payments.filter(payment => payment.status === 'succeeded');
-  const credits = settled.filter(payment => payment.amountMinor > 0);
-  const paymentCurrency = credits[0]?.currency?.toUpperCase();
-  if (!paymentCurrency) return rejected('No refundable payment evidence is available.');
-  if (!validCurrency(paymentCurrency) || (currency !== undefined && currency !== paymentCurrency)) {
+  if (!booking.refundBalanceVerified) return rejected(holdReason);
+  const ledger = await readRefundLedger(tx, booking, { payments, cancellations });
+  if (ledger.kind !== 'verified') return rejected(ledger.reason);
+  const { credits, paymentCurrency, reversed, netPaid, history, active, reserved } = ledger;
+  if (currency !== undefined && currency !== paymentCurrency) {
     return rejected('Refund currency or currency precision does not match the supported payment currency.');
   }
-
-  const reversed = new Set<number>();
-  for (const payment of settled) {
-    if (minorUnits(Number(payment.amount)) !== payment.amountMinor) return rejected(holdReason);
-    if (payment.amountMinor > 0) {
-      if (payment.currency?.toUpperCase() !== paymentCurrency) return rejected(holdReason);
-      continue;
-    }
-    const original = credits.find(credit => credit.id === payment.raw.reversed_payment_id);
-    if (payment.raw.source !== 'payment_reversal' || !original
-      || original.amountMinor !== -payment.amountMinor || reversed.has(original.id)) return rejected(holdReason);
-    reversed.add(original.id);
-  }
-  const netPaid = settled.reduce((sum, payment) => sum + payment.amountMinor, 0);
-  if (netPaid !== minorUnits(Number(booking.paidAmount))) return rejected(holdReason);
-
-  const history = await tx.select().from(operations).where(and(
-    eq(operations.organizationId, booking.organizationId), eq(operations.bookingId, booking.id),
-  ));
-  const active = history.filter(operation => operation.status !== 'failed');
-  if (active.some(operation => operation.currency !== paymentCurrency)) return rejected(holdReason);
-  const reserved = active.reduce((sum, operation) => sum + operation.amountMinor, 0);
 
   let paymentTarget: Payment | undefined;
   let targetCapacity = 0;
@@ -397,7 +438,7 @@ export async function dispatchServiceRefund(stripe: Stripe, reserved: Operation)
     ));
     if (!booking) throw new Error('Missing booking for durable service refund operation.');
     const { payments, cancellations } = await serviceRefundBalanceRecords(tx, booking);
-    if (hasRecordedBalanceHold(booking, payments, cancellations)
+    if (!booking.refundBalanceVerified || hasRecordedBalanceHold(payments, cancellations)
       || payments.some(payment => hasUnmatchedRefundObservation(payment, history))) return { operation };
 
     const active = history.filter(row => row.status !== 'failed');

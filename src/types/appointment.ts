@@ -53,8 +53,11 @@ export type CanonicalCancellationQuote = {
   expires_at: string;
   quote_id?: string;
   financial_evidence: {
-    paid_amount: number;
-    currency: string;
+    paid_amount: number | null;
+    refundable_amount: number;
+    retained_amount: number | null;
+    currency: string | null;
+    balance_status: 'verified' | 'reconciliation_hold';
     /** Always false in Phase C — cancel does not execute Stripe refunds. */
     automatic_refund_available: false;
     note: string;

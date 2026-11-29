@@ -3,6 +3,8 @@
  * Phase C: no automatic refunds; no fire-and-forget notifications/audit claims.
  */
 
+import { createHash } from 'node:crypto';
+
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -13,12 +15,12 @@ import {
   organizationsSchema,
 } from '@/models/Schema';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
+import type { WebhookTx } from '@/services/bookingPaymentSuccess';
+import { readCancellationPaymentBalance } from '@/services/refund/ServiceRefund';
+import { extractCatalogCurrency } from '@/services/serviceBookingLifecycle';
 import { policyEngine } from '@/services/policy/PolicyEngine';
 import '@/services/policy/plugins';
-import type {
-  CanonicalCancelResult,
-  CanonicalCancellationQuote,
-} from '@/types/appointment';
+import { ACTIVE_CANCELLABLE_STATUSES, type CanonicalCancelResult, type CanonicalCancellationQuote } from '@/types/appointment';
 import type { CancellationType, PolicyContext } from '@/types/policy';
 
 import {
@@ -38,7 +40,7 @@ import {
 
 const CANCEL_OPERATION = 'booking.cancel';
 const QUOTE_TTL_MS = 5 * 60 * 1000;
-const NON_CANCELLABLE = new Set(['cancelled', 'completed', 'checked_out']);
+const CANCELLABLE_STATUSES = new Set<string>(ACTIVE_CANCELLABLE_STATUSES);
 
 export type CancelAppointmentInput = {
   organizationId: number;
@@ -48,6 +50,8 @@ export type CancelAppointmentInput = {
   reason?: string | null;
   notes?: string | null;
   expectedRevision?: string | null;
+  approvedTerms?: string;
+  quoteExpiresAt?: string;
   idempotencyKey: string;
 };
 
@@ -64,133 +68,117 @@ function normalizeCancellationType(
   return type;
 }
 
-async function loadOrgCategory(organizationId: number): Promise<string | null> {
-  const [org] = await db
-    .select({ businessCategoryId: organizationsSchema.businessCategoryId })
-    .from(organizationsSchema)
-    .where(eq(organizationsSchema.id, organizationId))
-    .limit(1);
-  return org?.businessCategoryId ?? null;
-}
-
-export async function getCanonicalCancellationQuote(params: {
+type CancellationQuoteScope = {
   organizationId: number;
   customerId: number;
   bookingCode: string;
-}): Promise<
+};
+
+async function lockOwnedBooking(tx: WebhookTx, scope: CancellationQuoteScope) {
+  const params = { ...scope, client: tx as unknown as typeof db };
+  const owned = await findOwnedBookingByCode(params);
+  if (!owned) return null;
+  await lockBookingRowForUpdate(tx, owned.id, scope.organizationId);
+  const current = await findOwnedBookingByCode(params);
+  return current?.id === owned.id ? current : null;
+}
+
+export async function getCanonicalCancellationQuote(params: CancellationQuoteScope): Promise<
   | { ok: true; quote: CanonicalCancellationQuote }
   | { ok: false; status: number; message: string }
 > {
-  const row = await findOwnedBookingByCode(params);
-  if (!row) {
-    return { ok: false, status: 404, message: 'Booking not found.' };
-  }
-
-  const appointment = await toCanonicalAppointment(row);
-  const category = await loadOrgCategory(params.organizationId);
-  const now = new Date();
-  const cancellationType: CancellationType = 'cancelled';
-
-  const statusLower = row.status.toLowerCase();
-  if (statusLower === 'cancelled') {
-    return {
-      ok: true,
-      quote: buildQuote(appointment, row, {
-        eligible: false,
-        reason_code: 'already_cancelled',
-        policy: null,
-        now,
-      }),
-    };
-  }
-
-  if (NON_CANCELLABLE.has(statusLower)) {
-    return {
-      ok: true,
-      quote: buildQuote(appointment, row, {
-        eligible: false,
-        reason_code: 'not_cancellable_status',
-        policy: null,
-        now,
-      }),
-    };
-  }
-
-  const policyContext: PolicyContext = {
-    organizationId: params.organizationId,
-    businessCategory: category,
-    bookingType: row.bookingType === 'reservation' ? 'room' : (row.bookingType as 'service' | 'room'),
-    scheduledStart: row.startsAt,
-    cancelledAt: now,
-    totalAmount: Number.parseFloat(row.totalAmount || '0'),
-    paidAmount: Number.parseFloat(row.paidAmount || '0'),
-    currency: 'USD',
-    cancellationType,
-    metadata: (row.meta ?? {}) as Record<string, unknown>,
-  };
-
-  const rules = row.bookingType === 'service'
-    ? (await getAvailabilitySettings(row.organizationId))?.config?.cancellation_rules
-    : undefined;
-  const policy = policyEngine.evaluateCancellationPolicy(policyContext, rules);
-
-  return {
-    ok: true,
-    quote: buildQuote(appointment, row, {
-      eligible: policy.canCancel,
-      reason_code: policy.canCancel ? 'eligible' : (policy.reason ?? 'policy_denied'),
-      policy,
-      now,
-    }),
-  };
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+    const row = await lockOwnedBooking(tx, params);
+    if (!row) return { ok: false, status: 404, message: 'Booking not found.' };
+    return { ok: true, quote: await evaluateCancellation(tx, row, params.bookingCode, new Date()) };
+  });
 }
 
-function buildQuote(
-  appointment: Awaited<ReturnType<typeof toCanonicalAppointment>>,
-  row: OwnedBookingRow,
-  opts: {
-    eligible: boolean;
-    reason_code: string;
-    policy: {
-      canCancel: boolean;
-      refundType: 'free' | 'partial' | 'none';
-      refundPercentage: number;
-      message?: string;
-    } | null;
-    now: Date;
-  },
-): CanonicalCancellationQuote {
-  const paid = Number.parseFloat(row.paidAmount || '0');
+function ineligibility(row: OwnedBookingRow, now: Date) {
+  if (row.bookingType !== 'service') return 'not_service';
+  if (row.status === 'cancelled') return 'already_cancelled';
+  if (!CANCELLABLE_STATUSES.has(row.status)) return 'not_cancellable_status';
+  if (row.startsAt <= now) return 'appointment_started';
+  return null;
+}
 
-  return {
-    appointment_id: appointment.appointment_id,
-    booking_code: appointment.booking_code,
-    organization_id: appointment.organization_id,
-    customer_id: appointment.customer_id,
-    status: appointment.status,
-    eligible: opts.eligible,
-    reason_code: opts.reason_code,
+async function evaluateCancellation(tx: WebhookTx, row: OwnedBookingRow, requestedCode: string, now: Date) {
+  const providerRevision = toProviderRevision(row.updatedAt);
+  const reason = ineligibility(row, now);
+  const quote: CanonicalCancellationQuote = {
+    appointment_id: row.id,
+    booking_code: row.bookingCode || requestedCode,
+    organization_id: row.organizationId,
+    customer_id: row.customerId,
+    status: row.status,
+    eligible: reason === null,
+    reason_code: reason ?? 'eligible',
+    provider_revision: providerRevision,
+    expires_at: new Date(now.getTime() + QUOTE_TTL_MS).toISOString(),
     policy_summary: {
-      can_cancel: opts.eligible,
-      refund_policy_type: opts.policy?.refundType ?? null,
-      refund_policy_percent: opts.policy?.refundPercentage ?? null,
-      message: opts.policy?.message
-        ?? (opts.eligible
-          ? 'Cancellation is allowed under current policy. Automatic refund is not performed by this API.'
-          : 'Cancellation is not allowed.'),
+      can_cancel: reason === null,
+      refund_policy_type: null,
+      refund_policy_percent: null,
+      message: reason ? 'Cancellation is not allowed.' : null,
       automatic_refund: false,
     },
-    provider_revision: appointment.provider_revision,
-    expires_at: new Date(opts.now.getTime() + QUOTE_TTL_MS).toISOString(),
-    financial_evidence: paid > 0
-      ? {
-          paid_amount: paid,
-          currency: 'USD',
-          automatic_refund_available: false,
-          note: 'Paid amount is informational only. Phase C cancellation does not execute refunds.',
-        }
-      : null,
+    financial_evidence: null,
   };
+  if (reason) return quote;
+
+  const [org] = await tx.select({ category: organizationsSchema.businessCategoryId })
+    .from(organizationsSchema).where(eq(organizationsSchema.id, row.organizationId));
+  const rules = (await getAvailabilitySettings(row.organizationId, tx))?.config?.cancellation_rules;
+  const balance = await readCancellationPaymentBalance(tx, row);
+  const paidMinor = balance.kind === 'verified' ? balance.paidMinor : balance.kind === 'empty' ? 0 : null;
+  const currency = balance.kind === 'verified' ? balance.currency : balance.kind === 'empty'
+    ? extractCatalogCurrency(row.itemConfig ?? {}) : null;
+  const policyContext: PolicyContext = {
+    organizationId: row.organizationId,
+    businessCategory: org?.category ?? null,
+    bookingType: 'service',
+    scheduledStart: row.startsAt,
+    cancelledAt: now,
+    totalAmount: Number(row.totalAmount),
+    paidAmount: (paidMinor ?? 0) / 100,
+    currency: currency || '',
+    cancellationType: 'cancelled',
+    metadata: row.meta ?? {},
+  };
+  const policy = policyEngine.evaluateCancellationPolicy(policyContext, rules);
+  const policyPercent = policy.canCancel ? policy.refundPercentage : 0;
+  const refundableMinor = balance.kind === 'verified'
+    ? Math.max(0, Math.min(balance.paidMinor, Math.floor(balance.paidMinor * policyPercent / 100)) - balance.reservedMinor)
+    : 0;
+  const retainedMinor = balance.kind === 'verified'
+    ? balance.paidMinor - balance.reservedMinor - refundableMinor : paidMinor;
+
+  quote.policy_summary = {
+    can_cancel: true,
+    refund_policy_type: policyPercent > 0 ? policy.refundType : 'none',
+    refund_policy_percent: policyPercent,
+    message: policyPercent > 0 ? policy.message ?? null : 'Cancellation is allowed with no refund eligibility under the cancellation policy.',
+    automatic_refund: false,
+  };
+  quote.financial_evidence = {
+    paid_amount: paidMinor === null ? null : paidMinor / 100,
+    refundable_amount: refundableMinor / 100,
+    retained_amount: retainedMinor === null ? null : retainedMinor / 100,
+    currency,
+    balance_status: balance.kind === 'held' ? 'reconciliation_hold' : 'verified',
+    automatic_refund_available: false,
+    note: balance.kind === 'held'
+      ? 'Payment and refund amounts require reconciliation.'
+      : 'Cancellation does not issue a refund.',
+  };
+  // Expiry is a separate freshness check. Refreshing unchanged terms preserves approval.
+  quote.quote_id = createHash('sha256').update(JSON.stringify([
+    row.organizationId, row.customerId, row.id, requestedCode, providerRevision,
+    rules ? [rules.refundType, rules.cancelBeforeHours, rules.refundPercent] : null,
+    quote.policy_summary.refund_policy_type, policyPercent, quote.financial_evidence,
+  ])).digest('hex');
+  return quote;
 }
 
 const cancellationReceiptSchema = z.object({
@@ -293,44 +281,7 @@ export async function cancelAppointmentByCode(
 
       const recordId = claim.record.id;
 
-      const row = await findOwnedBookingByCode({
-        organizationId: input.organizationId,
-        customerId: input.customerId,
-        bookingCode: input.bookingCode,
-        client: tx as unknown as typeof db,
-      });
-
-      if (!row) {
-        const failure = {
-          ok: false as const,
-          status: 404,
-          code: 'not_found',
-          message: 'Booking not found.',
-        };
-        await failIdempotencyKey(tx, recordId, failure);
-        return failure;
-      }
-
-      await lockBookingRowForUpdate(tx, row.id);
-
-      const [locked] = await tx
-        .select({
-          id: bookingsSchema.id,
-          status: bookingsSchema.status,
-          updatedAt: bookingsSchema.updatedAt,
-          startsAt: bookingsSchema.startsAt,
-          bookingType: bookingsSchema.bookingType,
-          totalAmount: bookingsSchema.totalAmount,
-          paidAmount: bookingsSchema.paidAmount,
-          meta: bookingsSchema.meta,
-          organizationId: bookingsSchema.organizationId,
-          customerId: bookingsSchema.customerId,
-          bookingCode: bookingsSchema.bookingCode,
-        })
-        .from(bookingsSchema)
-        .where(eq(bookingsSchema.id, row.id))
-        .limit(1);
-
+      const locked = await lockOwnedBooking(tx, input);
       if (!locked) {
         const failure = {
           ok: false as const,
@@ -342,72 +293,30 @@ export async function cancelAppointmentByCode(
         return failure;
       }
 
-      const currentRevision = toProviderRevision(locked.updatedAt);
-      if (input.expectedRevision && input.expectedRevision !== currentRevision) {
-        const failure = {
-          ok: false as const,
-          status: 409,
-          code: 'stale_revision',
-          message: 'Booking was modified since the quote; refresh and retry.',
-        };
-        await failIdempotencyKey(tx, recordId, failure);
-        return failure;
-      }
-
-      const statusLower = locked.status.toLowerCase();
-
-      if (statusLower === 'cancelled') {
-        const failure = {
-          ok: false as const,
-          status: 409,
-          code: 'already_cancelled',
-          message: 'Booking is already cancelled.',
-        };
-        await failIdempotencyKey(tx, recordId, failure);
-        return failure;
-      }
-
-      if (statusLower === 'completed' || statusLower === 'checked_out') {
-        const failure = {
-          ok: false as const,
-          status: 422,
-          code: 'not_cancellable_status',
-          message: `Cannot cancel a booking with status '${locked.status}'.`,
-        };
-        await failIdempotencyKey(tx, recordId, failure);
-        return failure;
-      }
-
-      const [org] = await tx
-        .select({ businessCategoryId: organizationsSchema.businessCategoryId })
-        .from(organizationsSchema)
-        .where(eq(organizationsSchema.id, input.organizationId))
-        .limit(1);
-
       const now = new Date();
-      const policyContext: PolicyContext = {
-        organizationId: input.organizationId,
-        businessCategory: org?.businessCategoryId ?? null,
-        bookingType: locked.bookingType === 'reservation' ? 'room' : (locked.bookingType as 'service' | 'room'),
-        scheduledStart: locked.startsAt,
-        cancelledAt: now,
-        totalAmount: Number.parseFloat(locked.totalAmount || '0'),
-        paidAmount: Number.parseFloat(locked.paidAmount || '0'),
-        currency: 'USD',
-        cancellationType,
-        metadata: (locked.meta ?? {}) as Record<string, unknown>,
-      };
-
-      const rules = locked.bookingType === 'service'
-        ? (await getAvailabilitySettings(locked.organizationId, tx))?.config?.cancellation_rules
-        : undefined;
-      const policyResult = policyEngine.evaluateCancellationPolicy(policyContext, rules);
-      if (!policyResult.canCancel) {
+      const expiry = Date.parse(input.quoteExpiresAt ?? '');
+      // The authenticated Core caller passes the expiry of the current Commerce quote.
+      // It is deliberately excluded from the terms and idempotency binding.
+      if (!input.approvedTerms || !input.expectedRevision || !Number.isFinite(expiry)
+        || expiry <= now.getTime() || expiry > now.getTime() + QUOTE_TTL_MS
+        || cancellationType !== 'cancelled') {
         const failure = {
-          ok: false as const,
-          status: 422,
-          code: 'policy_denied',
-          message: policyResult.reason || 'Cancellation is not allowed',
+          ok: false as const, status: 422, code: 'fresh_quote_required',
+          message: 'Cancellation requires a fresh quote and approved terms.',
+        };
+        await failIdempotencyKey(tx, recordId, failure);
+        return failure;
+      }
+
+      const quote = await evaluateCancellation(tx, locked, input.bookingCode, now);
+      const rejection = input.expectedRevision !== quote.provider_revision ? 'stale_revision'
+        : !quote.eligible ? quote.reason_code ?? 'not_cancellable_status'
+          : input.approvedTerms !== quote.quote_id ? 'changed_terms' : null;
+      if (rejection) {
+        const conflict = ['already_cancelled', 'stale_revision', 'changed_terms'].includes(rejection);
+        const failure = {
+          ok: false as const, status: conflict ? 409 : 422, code: rejection,
+          message: 'Cancellation details changed or the appointment is no longer eligible.',
         };
         await failIdempotencyKey(tx, recordId, failure);
         return failure;
@@ -454,9 +363,8 @@ export async function cancelAppointmentByCode(
         )
         .limit(1);
 
-      const refundStatus = policyResult.configured && policyResult.refundPercentage > 0
-        ? 'pending'
-        : 'not_applicable';
+      const refundStatus = (quote.financial_evidence?.refundable_amount ?? 0) > 0
+        ? 'pending' : 'not_applicable';
       let cancellationId: number;
 
       if (existingCancellation[0]) {

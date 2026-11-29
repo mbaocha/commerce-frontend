@@ -9,7 +9,7 @@ import {
   bookingsSchema, cancellationsSchema, organizationsSchema, paymentsSchema, staffSchema, webhookEventsSchema,
 } from '@/models/Schema';
 import { createBooking } from './bookings';
-import { cancelAppointmentByCode } from './cancelAppointment';
+import { cancelAppointmentByCode, getCanonicalCancellationQuote } from './cancelAppointment';
 import { createBookingPaymentIntent } from './createBookingPaymentIntent';
 import { processRefund } from './refund/RefundService';
 import { findAvailableServiceSlots } from './serviceAvailability';
@@ -283,13 +283,22 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     },
   );
 
+  async function cancelFixture(f: Awaited<ReturnType<typeof fixture>>) {
+    const scope = { organizationId: f.payload.organizationId, customerId: f.payload.customerId,
+      bookingCode: f.booking.booking_code };
+    const result = await getCanonicalCancellationQuote(scope);
+    if (!result.ok) throw new Error(result.message);
+    return cancelAppointmentByCode({
+      ...scope, cancellationType: 'user_initiated', idempotencyKey: randomUUID(),
+      approvedTerms: result.quote.quote_id, quoteExpiresAt: result.quote.expires_at,
+      expectedRevision: result.quote.provider_revision,
+    });
+  }
+
   it('retains verified evidence when cancellation wins during provider discovery', async () => {
     const f = await fixture();
     stripe.list.mockImplementationOnce(async () => {
-      expect(await cancelAppointmentByCode({
-        organizationId: f.payload.organizationId, customerId: f.payload.customerId,
-        bookingCode: f.booking.booking_code, cancellationType: 'user_initiated', idempotencyKey: randomUUID(),
-      })).toMatchObject({ ok: true });
+      expect(await cancelFixture(f)).toMatchObject({ ok: true });
       return { data: [f.event], has_more: false };
     });
     expect(await f.sweep()).toMatchObject({ recovered: 0, expired: 0, failed: 0 });
@@ -303,10 +312,7 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
   it('blocks provider and manual operator refunds while payment evidence requires reconciliation', async () => {
     const f = await fixture();
     const { organizationId, customerId } = f.payload;
-    expect(await cancelAppointmentByCode({
-      organizationId, customerId, bookingCode: f.booking.booking_code,
-      cancellationType: 'user_initiated', idempotencyKey: randomUUID(),
-    })).toMatchObject({ ok: true });
+    expect(await cancelFixture(f)).toMatchObject({ ok: true });
     expect((await f.webhook()).status).toBe(200);
     await f.assertState('cancelled', false, true);
 

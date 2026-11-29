@@ -31,6 +31,7 @@ export type OwnedBookingRow = {
   endsAt: Date;
   totalAmount: string;
   paidAmount: string;
+  refundBalanceVerified: boolean;
   balanceDue: string;
   bookingCode: string | null;
   bookingSubject?: unknown;
@@ -66,6 +67,7 @@ export async function findOwnedBookingByCode(params: {
       endsAt: bookingsSchema.endsAt,
       totalAmount: bookingsSchema.totalAmount,
       paidAmount: bookingsSchema.paidAmount,
+      refundBalanceVerified: bookingsSchema.refundBalanceVerified,
       balanceDue: bookingsSchema.balanceDue,
       bookingCode: bookingsSchema.bookingCode,
       bookingSubject: bookingsSchema.bookingSubject,
@@ -193,6 +195,7 @@ export function fingerprintCancelRequest(input: {
   reason?: string | null;
   notes?: string | null;
   expectedRevision?: string | null;
+  approvedTerms?: string | null;
 }): string {
   const payload = JSON.stringify({
     organization_id: input.organizationId,
@@ -202,6 +205,7 @@ export function fingerprintCancelRequest(input: {
     reason: input.reason ?? null,
     notes: input.notes ?? null,
     expected_revision: input.expectedRevision ?? null,
+    ...(input.approvedTerms ? { approved_terms: input.approvedTerms } : {}),
   });
   return createHash('sha256').update(payload).digest('hex');
 }

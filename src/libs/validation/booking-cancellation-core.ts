@@ -7,6 +7,8 @@ const coreCancelRequestSchema = z.object({
   reason: z.string().optional().nullable(),
   notes: z.string().optional().nullable(),
   expected_revision: z.string().min(1).optional().nullable(),
+  approved_terms: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  quote_expires_at: z.string().datetime({ precision: 3 }).optional(),
 });
 
 export function validateCoreBookingCancellation(payload: unknown) {
@@ -17,5 +19,7 @@ export function validateCoreBookingCancellation(payload: unknown) {
     reason: data.reason,
     notes: data.notes,
     expectedRevision: data.expected_revision,
+    approvedTerms: data.approved_terms,
+    quoteExpiresAt: data.quote_expires_at,
   })).safeParse(payload);
 }
