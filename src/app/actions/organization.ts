@@ -8,6 +8,7 @@ import { findBusinessCategoryIdByDisplayName } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { holidaysSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
+import { validateOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 // Function to initialize default data for a new organization
 async function initializeDefaultData(organizationId: number) {
@@ -74,6 +75,15 @@ export async function saveOrganization(formData: FormData) {
     const businessPhone = formData.get('businessPhone') as string;
     const businessAbout = formData.get('businessAbout') as string;
     const country = formData.get('country') as string | null;
+    const requestedTimezone = formData.get('timezone');
+    let timezone: string | undefined;
+    if (typeof requestedTimezone === 'string' && requestedTimezone.trim()) {
+      try {
+        timezone = validateOrganizationTimezone(requestedTimezone);
+      } catch {
+        return { success: false, error: 'Enter a valid IANA timezone such as America/New_York.' };
+      }
+    }
 
     // Debug logging for country field
     console.log('[saveOrganization] Country from formData:', country);
@@ -167,6 +177,7 @@ export async function saveOrganization(formData: FormData) {
           businessPhone,
           businessAbout,
           country: finalCountry,
+          timezone,
           updatedAt: new Date(),
         })
         .where(whereById);
@@ -214,6 +225,7 @@ export async function saveOrganization(formData: FormData) {
           businessPhone,
           businessAbout,
           country: finalCountry,
+          timezone,
         });
 
       // created org
@@ -263,6 +275,7 @@ export async function saveOrganization(formData: FormData) {
         businessPhone,
         businessAbout,
         country: finalCountry,
+        timezone: finalOrg?.timezone ?? null,
       },
     };
   } catch (error) {

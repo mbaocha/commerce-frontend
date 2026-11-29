@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { saveOnboardingStep } from '@/app/actions/organization';
+import { getBusinessTimezone } from '@/config/countries';
 import { defaultConfig } from '@/config/defaults';
 import { listBusinessCategories } from '@/config/globalConfig';
 import { formatPrice, getCurrencyFromCountry, getCurrencySymbol, getPlanPriceConfig } from '@/utils/currency';
@@ -18,6 +19,7 @@ type FormData = {
   businessPhone: string;
   businessAbout: string;
   country: string;
+  timezone?: string;
 };
 
 type Service = {
@@ -546,6 +548,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   businessPhone: d.organization.businessPhone || '',
                   businessAbout: d.organization.businessAbout || '',
                   country: d.organization.country || 'GB',
+                  timezone: d.organization.timezone || '',
                 });
                 setOrgStripeAccountId(d.organization.stripeConnectAccountId || null);
                 // If no explicit step is in the URL, adopt server-sourced onboarding step
@@ -650,6 +653,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             businessPhone: orgResult.data.businessPhone || '',
             businessAbout: orgResult.data.businessAbout || '',
             country: orgResult.data.country || 'GB',
+            timezone: orgResult.data.timezone || '',
           };
           console.log('New form data:', newFormData);
           setFormData(newFormData);
@@ -851,6 +855,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       formDataToSend.append('businessPhone', currentFormData.businessPhone);
       formDataToSend.append('businessAbout', currentFormData.businessAbout);
       formDataToSend.append('country', currentFormData.country || 'GB');
+      formDataToSend.append('timezone', getBusinessTimezone(currentFormData.country || 'GB', currentFormData.timezone));
 
       console.log('[saveOrganization] Sending businessCategoryId to server:', formDataToSend.get('businessCategoryId'));
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
@@ -867,6 +872,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             firstName: result.data.firstName || '',
             lastName: result.data.lastName || '',
             country: result.data.country || prev.country || 'GB',
+            timezone: result.data.timezone || prev.timezone || '',
           }));
         }
 
@@ -1121,6 +1127,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       formDataToSend.append('businessPhone', formData.businessPhone);
       formDataToSend.append('businessAbout', formData.businessAbout);
       formDataToSend.append('country', formData.country || 'GB');
+      const timezone = getBusinessTimezone(formData.country || 'GB', formData.timezone);
+      if (timezone) formDataToSend.append('timezone', timezone);
 
       const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
       await saveOrgAction(formDataToSend);
@@ -1562,6 +1570,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               businessPhone: formData.businessPhone,
               businessAbout: formData.businessAbout,
               country: formData.country,
+              timezone: formData.timezone,
             }}
             onChange={(data: any) => {
               // Update dashboard formData when ProfileForm changes
@@ -1575,6 +1584,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 businessPhone: data.businessPhone,
                 businessAbout: data.businessAbout,
                 country: data.country,
+                timezone: data.timezone,
               });
             }}
             onSubmit={async (data: any) => {
@@ -1590,6 +1600,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 fd.append('businessPhone', data.businessPhone || '');
                 fd.append('businessAbout', data.businessAbout || '');
                 fd.append('country', data.country || 'GB');
+                if (data.timezone) fd.append('timezone', data.timezone);
                 const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                 const result = await saveOrgAction(fd);
                 if (!result.success) {
@@ -1611,7 +1622,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           <div className="mt-6 flex items-center gap-3">
             <button
               onClick={saveOrganization}
-              disabled={isLoading}
+              disabled={isLoading || !getBusinessTimezone(formData.country || 'GB', formData.timezone)}
               className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
             >
               {isLoading ? 'Saving...' : 'Save & Continue'}

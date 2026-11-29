@@ -2,6 +2,8 @@
 
 'use client';
 
+import { formatInTimeZone } from 'date-fns-tz';
+import { nextScheduleDate, scheduleDate, scheduleDayStart } from '@/services/scheduleTime';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -71,7 +73,7 @@ import type {
   SettingsTab,
 } from './business-dashboard.types';
 import { CancellationModal } from './components/CancellationModal';
-import { EarlyCheckInModal } from './components/EarlyCheckInModal';
+import { EarlyCheckInModal, getEarlyCheckIn } from './components/EarlyCheckInModal';
 import { EditBookingDrawer } from './components/EditBookingDrawer';
 import { ManualBookingButton } from './components/ManualBookingButton';
 import { ManualBookingModal } from './components/ManualBookingModal';
@@ -608,13 +610,6 @@ const MS_IN_DAY = 86_400_000;
 type DashboardBooking = DashboardDataPayload extends { upcomingAppointments: Array<infer U> } ? U : never;
 type ManualBookingErrorMap = Partial<Record<keyof ManualBookingForm | 'form' | 'availability', string>>;
 
-const formatDateInput = (date: Date): string => {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
-
 const createServiceSlotList = () => {
   const slots: Array<{ value: string; label: string }> = [];
   const base = new Date();
@@ -685,10 +680,8 @@ const hasDateRangeOverlap = (startA: string, endA: string, startB: string, endB:
   return rangeAStart < rangeBEnd && rangeBStart < rangeAEnd;
 };
 
-const createInitialManualBookingForm = (type: ManualBookingType): ManualBookingForm => {
-  const today = new Date();
-  const tomorrow = new Date(today);
-  tomorrow.setDate(today.getDate() + 1);
+const createInitialManualBookingForm = (type: ManualBookingType, timezone: string): ManualBookingForm => {
+  const today = scheduleDate(new Date(), timezone);
   return {
     customerName: '',
     customerEmail: '',
@@ -700,8 +693,8 @@ const createInitialManualBookingForm = (type: ManualBookingType): ManualBookingF
     staffName: '',
     time: '',
     roomType: '',
-    checkIn: formatDateInput(today),
-    checkOut: formatDateInput(tomorrow),
+    checkIn: today,
+    checkOut: nextScheduleDate(today),
     totalPrice: '',
     amountPaid: '',
     status: 'upcoming',
@@ -2113,18 +2106,10 @@ function DashboardRightPanel({
 
       const start = toDate(booking.appointmentDatetime ?? booking.appointmentDate ?? null);
       const safeStart = Number.isNaN(start.getTime()) ? new Date() : start;
-      const timeLabel = booking.appointmentTime
-        ?? safeStart.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-      const dateKey = [
-        safeStart.getFullYear(),
-        String(safeStart.getMonth() + 1).padStart(2, '0'),
-        String(safeStart.getDate()).padStart(2, '0'),
-      ].join('-');
-      const dateLabel = safeStart.toLocaleDateString('en-US', {
-        weekday: 'short',
-        month: 'short',
-        day: 'numeric',
-      });
+      const timezone = dashboardData?.organization?.timezone ?? 'UTC';
+      const timeLabel = formatInTimeZone(safeStart, timezone, 'h:mm a');
+      const dateKey = formatInTimeZone(safeStart, timezone, 'yyyy-MM-dd');
+      const dateLabel = formatInTimeZone(safeStart, timezone, 'EEE, MMM d');
       const totalAmount = parseNumber(booking.totalAmount);
       const paidAmount = parseNumber(booking.paidAmount);
       const balanceSource = booking.balanceDue ?? totalAmount - paidAmount;
@@ -2262,13 +2247,7 @@ function DashboardRightPanel({
         dateKey,
         dateLabel,
         timeLabel,
-        groupKey: [
-          safeStart.getFullYear(),
-          safeStart.getMonth(),
-          safeStart.getDate(),
-          safeStart.getHours(),
-          safeStart.getMinutes(),
-        ].join('-'),
+        groupKey: formatInTimeZone(safeStart, timezone, "yyyy-MM-dd'T'HH:mmxxx"),
         status: resolvedStatus,
         bookingType,
         contactName: booking.customer?.name?.trim() || 'Unknown',
@@ -2377,28 +2356,14 @@ function DashboardRightPanel({
   // Helper function to get date range based on date filter
   const getDateRange = useCallback((filter: 'today' | 'tomorrow' | 'next24hours') => {
     const now = new Date();
-
-    if (filter === 'today') {
-      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const endOfToday = new Date(startOfToday);
-      endOfToday.setDate(endOfToday.getDate() + 1);
-      return { start: startOfToday, end: endOfToday };
+    if (filter === 'next24hours') {
+      return { start: now, end: new Date(now.getTime() + 86400000) };
     }
-
-    if (filter === 'tomorrow') {
-      const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
-      const endOfTomorrow = new Date(startOfTomorrow);
-      endOfTomorrow.setDate(endOfTomorrow.getDate() + 1);
-      return { start: startOfTomorrow, end: endOfTomorrow };
-    }
-
-    // next24hours: from now to now + 24 hours
-    const startOfNext24 = new Date(now);
-    const endOfNext24 = new Date(now);
-    endOfNext24.setHours(endOfNext24.getHours() + 24);
-    return { start: startOfNext24, end: endOfNext24 };
-  }, []);
+    const timezone = dashboardData?.organization?.timezone ?? 'UTC';
+    const today = formatInTimeZone(now, timezone, 'yyyy-MM-dd');
+    const date = filter === 'today' ? today : nextScheduleDate(today);
+    return { start: scheduleDayStart(date, timezone), end: scheduleDayStart(nextScheduleDate(date), timezone) };
+  }, [dashboardData?.organization?.timezone]);
 
   const hotelFiltered = useMemo<{
     buckets: Record<SchedulerFilter, SchedulerBooking[]>;
@@ -2433,9 +2398,8 @@ function DashboardRightPanel({
         return false;
       }
       return (
-        date1.getFullYear() === date2.getFullYear()
-        && date1.getMonth() === date2.getMonth()
-        && date1.getDate() === date2.getDate()
+        formatInTimeZone(date1, dashboardData?.organization?.timezone ?? 'UTC', 'yyyy-MM-dd')
+        === formatInTimeZone(date2, dashboardData?.organization?.timezone ?? 'UTC', 'yyyy-MM-dd')
       );
     };
 
@@ -4543,8 +4507,9 @@ export default function BusinessDashboard2() {
     return legacyHospitalityFallback;
   }, [derivedBusinessType, legacyHospitalityFallback]);
 
+  const bookingTimezone = organization?.timezone ?? 'UTC';
   const manualBookingBusinessType: ManualBookingType = isHospitality ? 'room' : 'service';
-  const [manualBookingForm, setManualBookingForm] = useState<ManualBookingForm>(() => createInitialManualBookingForm(manualBookingBusinessType));
+  const [manualBookingForm, setManualBookingForm] = useState<ManualBookingForm>(() => createInitialManualBookingForm(manualBookingBusinessType, bookingTimezone));
   const [manualBookingErrors, setManualBookingErrors] = useState<ManualBookingErrorMap>({});
   const [isSavingManualBooking, setIsSavingManualBooking] = useState(false);
   const [guestRequirements, setGuestRequirements] = useState<import('@/types/AvailabilitySettings').GuestRequirements | null>(null);
@@ -4633,13 +4598,6 @@ export default function BusinessDashboard2() {
     // Check if this is an early check-in
     if (booking.bookingType === 'room') {
       try {
-        // Load hotel settings to get check-in time
-        const { loadHotelAvailability } = await import('@/app/actions/hotel-availability');
-        const hotelSettings = await loadHotelAvailability();
-        const checkInTime = hotelSettings.success && hotelSettings.data?.check_in_time
-          ? hotelSettings.data.check_in_time
-          : '14:00'; // Default to 2:00 PM
-
         // Get scheduled check-in date - use checkInDate if available, otherwise use booking start date
         const scheduledCheckInDateRaw = booking.checkInDate || booking.start;
         if (!scheduledCheckInDateRaw) {
@@ -4648,23 +4606,9 @@ export default function BusinessDashboard2() {
           return;
         }
 
-        // Calculate scheduled check-in datetime
-        const scheduledCheckInDate = new Date(scheduledCheckInDateRaw);
-        const [hours, minutes] = checkInTime.split(':');
-        scheduledCheckInDate.setHours(Number.parseInt(hours || '14', 10), Number.parseInt(minutes || '0', 10), 0, 0);
-
-        // Check if current time is before scheduled check-in
-        const now = new Date();
-        const isEarlyCheckIn = now.getTime() < scheduledCheckInDate.getTime();
-
-        if (isEarlyCheckIn) {
-          // Show early check-in confirmation modal immediately
-          setEarlyCheckInModal({
-            open: true,
-            booking,
-            scheduledCheckInDate,
-            checkInTime,
-          });
+        const early = getEarlyCheckIn(new Date(scheduledCheckInDateRaw), Date.now(), bookingTimezone);
+        if (early) {
+          setEarlyCheckInModal({ open: true, booking, ...early });
           return;
         }
       } catch (error) {
@@ -4675,7 +4619,7 @@ export default function BusinessDashboard2() {
 
     // Normal check-in flow (not early or not a room booking)
     setCheckInState({ open: true, booking });
-  }, []); // ✅ FIX: Empty dependency array - use ref to access latest guestRequirements
+  }, [bookingTimezone]);
 
   const closeCheckInModal = useCallback(() => {
     setCheckInState({ open: false, booking: null });
@@ -4907,12 +4851,12 @@ export default function BusinessDashboard2() {
   }, [toast]);
 
   const resetManualBookingForm = useCallback(() => {
-    setManualBookingForm(createInitialManualBookingForm(manualBookingBusinessType));
+    setManualBookingForm(createInitialManualBookingForm(manualBookingBusinessType, bookingTimezone));
     setManualBookingErrors({});
-  }, [manualBookingBusinessType]);
+  }, [manualBookingBusinessType, bookingTimezone]);
 
   const openManualBooking = useCallback((customer?: SearchCustomersResult) => {
-    const initialForm = createInitialManualBookingForm(manualBookingBusinessType);
+    const initialForm = createInitialManualBookingForm(manualBookingBusinessType, bookingTimezone);
 
     // Pre-fill customer data if provided
     if (customer) {
@@ -4925,17 +4869,17 @@ export default function BusinessDashboard2() {
     setManualBookingForm(initialForm);
     setManualBookingErrors({});
     setManualBookingOpen(true);
-  }, [manualBookingBusinessType]);
+  }, [manualBookingBusinessType, bookingTimezone]);
 
   useEffect(() => {
     setManualBookingForm((prev) => {
       if (prev.bookingType === manualBookingBusinessType) {
         return prev;
       }
-      return createInitialManualBookingForm(manualBookingBusinessType);
+      return createInitialManualBookingForm(manualBookingBusinessType, bookingTimezone);
     });
     setManualBookingErrors({});
-  }, [manualBookingBusinessType]);
+  }, [manualBookingBusinessType, bookingTimezone]);
 
   // Removed auto-status update - bookings now always start as 'upcoming' and only change via manual check-in/out
 
@@ -5953,18 +5897,10 @@ export default function BusinessDashboard2() {
 
           const start = toDate(createdBooking.appointmentDatetime ?? createdBooking.appointmentDate ?? null);
           const safeStart = Number.isNaN(start.getTime()) ? new Date() : start;
-          const timeLabel = createdBooking.appointmentTime
-            ?? safeStart.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-          const dateKey = [
-            safeStart.getFullYear(),
-            String(safeStart.getMonth() + 1).padStart(2, '0'),
-            String(safeStart.getDate()).padStart(2, '0'),
-          ].join('-');
-          const dateLabel = safeStart.toLocaleDateString('en-US', {
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
-          });
+          const timezone = dashboardData?.organization?.timezone ?? 'UTC';
+          const timeLabel = formatInTimeZone(safeStart, timezone, 'h:mm a');
+          const dateKey = formatInTimeZone(safeStart, timezone, 'yyyy-MM-dd');
+          const dateLabel = formatInTimeZone(safeStart, timezone, 'EEE, MMM d');
           const totalAmount = parseNumber(createdBooking.totalAmount);
           const paidAmount = parseNumber(createdBooking.paidAmount);
           const balanceSource = createdBooking.balanceDue ?? totalAmount - paidAmount;
@@ -6017,13 +5953,7 @@ export default function BusinessDashboard2() {
             dateKey,
             dateLabel,
             timeLabel,
-            groupKey: [
-              safeStart.getFullYear(),
-              safeStart.getMonth(),
-              safeStart.getDate(),
-              safeStart.getHours(),
-              safeStart.getMinutes(),
-            ].join('-'),
+            groupKey: formatInTimeZone(safeStart, timezone, "yyyy-MM-dd'T'HH:mmxxx"),
             status: resolvedStatus,
             bookingType,
             contactName: createdBooking.customer?.name?.trim() || 'Unknown',
@@ -6752,6 +6682,7 @@ export default function BusinessDashboard2() {
         isOpen={earlyCheckInModal.open}
         checkInDate={earlyCheckInModal.scheduledCheckInDate || new Date()}
         checkInTime={earlyCheckInModal.checkInTime}
+        timezone={bookingTimezone}
         onConfirm={() => {
           if (earlyCheckInModal.booking) {
             const bookingToOpen = earlyCheckInModal.booking;
@@ -6817,6 +6748,7 @@ export default function BusinessDashboard2() {
       {/* PaymentsDrawer removed - "View All" redirects to Reports tab */}
 
       <EditBookingDrawer
+        timezone={dashboardData?.organization?.timezone}
         isOpen={editBookingState.open}
         booking={editBookingState.booking}
         organizationId={dashboardData?.organization?.id || 0} // Organization resolved at request boundary

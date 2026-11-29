@@ -1,5 +1,6 @@
 'use client';
 
+import { formatInTimeZone } from 'date-fns-tz';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { getBookingPayments, getBookingRefundRecords, getBookingRefundTotals, reversePayment } from '@/app/actions/dashboard';
@@ -92,6 +93,7 @@ export type SchedulerBooking = {
 };
 
 type EditBookingDrawerProps = {
+  timezone?: string;
   isOpen: boolean;
   booking: SchedulerBooking | null;
   organizationId: number; // Required - organization must be resolved at request boundary
@@ -138,6 +140,7 @@ type EditBookingDrawerProps = {
 };
 
 export function EditBookingDrawer({
+  timezone = 'UTC',
   isOpen,
   booking,
   organizationId,
@@ -457,18 +460,16 @@ export function EditBookingDrawer({
         // Extract time from booking start
         const startDate = booking.start;
         if (startDate) {
-          const hours = String(startDate.getHours()).padStart(2, '0');
-          const minutes = String(startDate.getMinutes()).padStart(2, '0');
-          setTime(`${hours}:${minutes}`);
+          setTime(formatInTimeZone(startDate, timezone, 'HH:mm'));
         }
       } else {
         setRoomType((booking.roomLabel || booking.serviceName || '').trim());
         // Extract dates
         if (booking.checkInDate) {
           const checkInDate = booking.checkInDate;
-          setCheckIn(checkInDate.toISOString().split('T')[0] || '');
+          setCheckIn(formatInTimeZone(checkInDate, timezone, 'yyyy-MM-dd'));
         } else if (booking.start) {
-          setCheckIn(booking.start.toISOString().split('T')[0] || '');
+          setCheckIn(formatInTimeZone(booking.start, timezone, 'yyyy-MM-dd'));
         }
 
         // Try to get checkout date from checkOutDate first, then endsAt as fallback
@@ -483,7 +484,7 @@ export function EditBookingDrawer({
         }
 
         if (checkOutDateToUse && !Number.isNaN(checkOutDateToUse.getTime())) {
-          const dateString = checkOutDateToUse.toISOString().split('T')[0] || '';
+          const dateString = formatInTimeZone(checkOutDateToUse, timezone, 'yyyy-MM-dd');
           setCheckOut(dateString);
         }
         setAdults(booking.adults || 1);
@@ -535,7 +536,7 @@ export function EditBookingDrawer({
       setHasPriceOverride(false);
       setSelectedExtras([]);
     }
-  }, [booking, isOpen]);
+  }, [booking, isOpen, timezone]);
 
   const handleAddExtra = () => {
     if (roomExtras.length === 0) {

@@ -130,6 +130,7 @@ export const organizationsSchema = pgTable('organizations', {
   businessPhone: varchar('business_phone', { length: 50 }),
   businessAbout: text('business_about'),
   country: varchar('country', { length: 2 }), // ISO 3166-1 alpha-2 country code
+  timezone: varchar('timezone', { length: 100 }),
   // Onboarding progress tracking
   currentOnboardingStep: varchar('current_onboarding_step', { length: 50 }),
   onboardingCompletedAt: timestamp('onboarding_completed_at', { mode: 'date' }),

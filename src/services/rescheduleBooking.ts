@@ -2,14 +2,15 @@ import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
-  availabilitySettingsSchema,
   bookingsSchema,
-  catalogItemsSchema,
   staffSchema,
+  staffServicesSchema,
 } from '@/models/Schema';
 import { getAvailabilitySettings } from './availabilitySettings';
-import { getBookingByCode } from './bookings';
-import { findAvailableServiceSlots } from './serviceAvailability';
+import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
+
+import { acquireServiceStaffSchedulingLocks } from './schedulingLock';
+import { validateServiceStaffInterval } from './serviceIntervalValidation';
 
 const MODIFIABLE_STATUSES = ['upcoming', 'confirmed', 'pending'];
 const DEFAULT_MIN_RESCHEDULE_NOTICE_MINUTES = 60;
@@ -51,7 +52,10 @@ export async function rescheduleBooking(
   },
 ): Promise<{ success: true; data: RescheduleBookingResult } | { success: false; error: RescheduleBookingError }> {
   // Get booking
-  const booking = await getBookingByCode(organizationId, bookingCode);
+  const [booking] = await db.select().from(bookingsSchema).where(and(
+    eq(bookingsSchema.organizationId, organizationId),
+    eq(bookingsSchema.bookingCode, bookingCode),
+  )).limit(1);
 
   if (!booking) {
     return { success: false, error: { type: 'booking_not_found' } };
@@ -100,85 +104,16 @@ export async function rescheduleBooking(
   const previousEndsAt = booking.endsAt;
   const previousStaffId = booking.staffId;
 
-  // Validate and check availability for service bookings
-  if (booking.bookingType === 'service') {
-    if (updates.startsAt || updates.endsAt || updates.staffId !== undefined) {
-      // Get service details
-      const [service] = await db
-        .select()
-        .from(catalogItemsSchema)
-        .where(eq(catalogItemsSchema.id, booking.catalogItemId))
-        .limit(1);
-
-      if (!service) {
-        return {
-          success: false,
-          error: { type: 'validation_error', message: 'Service not found' },
-        };
-      }
-
-      const newStartTime = updates.startsAt ?? booking.startsAt;
-      const newEndTime = updates.endsAt ?? booking.endsAt;
-      const newStaffId = updates.staffId ?? booking.staffId;
-
-      // Check availability
-      const availability = await findAvailableServiceSlots({
-        organizationId,
-        serviceId: service.id,
-        date: newStartTime,
-        dateString: newStartTime.toISOString().split('T')[0],
-      });
-
-      if ('violation' in availability) {
-        return {
-          success: false,
-          error: { type: 'conflict', message: availability.violation.message },
-        };
-      }
-
-      // Check if the specific slot is available
-      const slotAvailable = availability.data.slots.some(slot => {
-        const slotStart = new Date(slot.start_time);
-        const slotEnd = new Date(slot.end_time);
-        return (
-          slotStart <= newStartTime &&
-          slotEnd >= newEndTime &&
-          (!newStaffId || slot.staff_id === newStaffId)
-        );
-      });
-
-      if (!slotAvailable) {
-        return {
-          success: false,
-          error: {
-            type: 'conflict',
-            message: 'Requested time slot is not available',
-          },
-        };
-      }
-
-      // Verify staff is available if changed
-      if (updates.staffId && updates.staffId !== booking.staffId) {
-        const [staff] = await db
-          .select()
-          .from(staffSchema)
-          .where(
-            and(
-              eq(staffSchema.id, updates.staffId),
-              eq(staffSchema.organizationId, organizationId),
-              eq(staffSchema.isAvailable, true),
-            ),
-          )
-          .limit(1);
-
-        if (!staff) {
-          return {
-            success: false,
-            error: { type: 'validation_error', message: 'Selected staff is not available' },
-          };
-        }
-      }
-    }
+  const startsAt = updates.startsAt ?? booking.startsAt;
+  const endsAt = updates.endsAt ?? booking.endsAt;
+  const staffId = updates.staffId ?? booking.staffId;
+  const serviceIntervalChanged = booking.bookingType === 'service' && (
+    startsAt.getTime() !== booking.startsAt.getTime()
+    || endsAt.getTime() !== booking.endsAt.getTime()
+    || staffId !== booking.staffId
+  );
+  if (serviceIntervalChanged && !staffId) {
+    return { success: false, error: { type: 'validation_error', message: 'Assigned staff is required.' } };
   }
 
   // Build update object
@@ -221,17 +156,34 @@ export async function rescheduleBooking(
     updateData.notes = newNotes;
   }
 
-  // Update booking
-  const [updatedBooking] = await db
-    .update(bookingsSchema)
-    .set(updateData)
-    .where(eq(bookingsSchema.id, booking.id))
-    .returning();
+  const timezone = serviceIntervalChanged ? await getOrganizationTimezone(organizationId) : null;
+  const [updatedBooking] = await db.transaction(async (tx) => {
+    if (serviceIntervalChanged && staffId && timezone) {
+      await acquireServiceStaffSchedulingLocks(tx, organizationId, [staffId, ...(booking.staffId ? [booking.staffId] : [])]);
+      if (endsAt.getTime() - startsAt.getTime() !== booking.endsAt.getTime() - booking.startsAt.getTime()) return [];
+      const [assignment] = await tx.select({ staffId: staffServicesSchema.staffId }).from(staffServicesSchema)
+        .where(and(
+          eq(staffServicesSchema.staffId, staffId),
+          eq(staffServicesSchema.serviceId, booking.catalogItemId),
+        )).limit(1);
+      if (!assignment) return [];
+      const validation = await validateServiceStaffInterval(tx, {
+        organizationId, staffId, startsAt, endsAt, timezone,
+        excludeBookingId: booking.id, enforceReschedulePolicy: true,
+      });
+      if (!validation.ok) return [];
+    }
+    return tx.update(bookingsSchema).set(updateData).where(and(
+      eq(bookingsSchema.id, booking.id),
+      eq(bookingsSchema.organizationId, organizationId),
+      eq(bookingsSchema.updatedAt, booking.updatedAt),
+    )).returning();
+  });
 
   if (!updatedBooking) {
     return {
       success: false,
-      error: { type: 'validation_error', message: 'Failed to update booking' },
+      error: { type: 'conflict', message: 'The booking changed or the requested time is no longer available.' },
     };
   }
 

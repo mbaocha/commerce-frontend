@@ -14,20 +14,34 @@ import { Button } from '@/components/ui/button';
 type EarlyCheckInModalProps = {
   isOpen: boolean;
   checkInDate: Date;
+  timezone?: string;
   checkInTime: string; // HH:MM format
   onConfirm: () => void;
   onCancel: () => void;
 };
 
+export function getEarlyCheckIn(scheduled: Date, now: number, timezone: string) {
+  const instant = scheduled.getTime();
+  if (!Number.isFinite(instant) || now >= instant) return null;
+  return {
+    scheduledCheckInDate: scheduled,
+    checkInTime: new Intl.DateTimeFormat('en-GB', {
+      timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).format(scheduled),
+  };
+}
+
 export function EarlyCheckInModal({
   isOpen,
   checkInDate,
   checkInTime,
+  timezone = 'UTC',
   onConfirm,
   onCancel,
 }: EarlyCheckInModalProps) {
   // Format date and time for display
   const formattedDate = checkInDate.toLocaleDateString('en-US', {
+    timeZone: timezone,
     weekday: 'long',
     year: 'numeric',
     month: 'long',

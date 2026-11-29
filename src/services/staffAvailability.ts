@@ -1,17 +1,22 @@
-import { addDays, startOfDay } from 'date-fns';
+import { formatInTimeZone } from 'date-fns-tz';
 import { and, eq, gt, gte, inArray, isNotNull, lt, lte } from 'drizzle-orm';
 
+import { clock } from '@/libs/clock';
 import { db } from '@/libs/DB';
 import type { StaffAvailabilityQueryInput } from '@/libs/validation/staff-availability';
 import {
   bookingsSchema,
   catalogItemsSchema,
+  holidaysSchema,
   staffLeaveSchema,
   staffSchema,
   staffServicesSchema,
 } from '@/models/Schema';
 
+import { formatAvailabilitySlots, getOrganizationTimezone } from '@/utils/whatsapp-formatting';
+
 import { getAvailabilitySettings } from './availabilitySettings';
+import { bookingHours, nextScheduleDate, scheduleDayStart, scheduleInstants, scheduleIntervalFits, scheduleMinutes } from './scheduleTime';
 
 const ACTIVE_SERVICE_BOOKING_STATUSES = ['upcoming', 'confirmed', 'pending'];
 
@@ -36,6 +41,8 @@ type StaffAvailabilityResult = {
     id: number;
     name: string;
     role: string;
+    formatted?: string;
+    formatted_slots?: ReturnType<typeof formatAvailabilitySlots>['slots'];
     is_available: boolean;
     work_schedule: {
       work_start_time: string | null;
@@ -53,48 +60,13 @@ type StaffAvailabilityResult = {
   total_staff: number;
 };
 
-function formatTime(date: Date): string {
-  const hours = date.getHours().toString().padStart(2, '0');
-  const minutes = date.getMinutes().toString().padStart(2, '0');
-  return `${hours}:${minutes}`;
-}
-
 function calculateDurationMinutes(start: Date, end: Date): number {
-  return Math.round((end.getTime() - start.getTime()) / (1000 * 60));
-}
-
-function combineDateTime(date: Date, time: string | null): Date | null {
-  if (!time) {
-    return null;
-  }
-  const [hours, minutes] = time.split(':').map(Number);
-  const result = new Date(date);
-  result.setHours(hours, minutes, 0, 0);
-  return result;
-}
-
-function rangesOverlap(start1: Date, end1: Date, start2: Date, end2: Date): boolean {
-  return start1 < end2 && start2 < end1;
-}
-
-function buildBreakRanges(
-  date: Date,
-  breakStart: string | null,
-  breakEnd: string | null,
-): Array<{ start: Date; end: Date }> {
-  if (!breakStart || !breakEnd) {
-    return [];
-  }
-  const start = combineDateTime(date, breakStart);
-  const end = combineDateTime(date, breakEnd);
-  if (!start || !end || start >= end) {
-    return [];
-  }
-  return [{ start, end }];
+  return Math.round((end.getTime() - start.getTime()) / 60000);
 }
 
 export async function getStaffAvailability(
   input: StaffAvailabilityQueryInput,
+  formatWhatsApp = false,
 ): Promise<StaffAvailabilityResult> {
   // Get service duration if service_id provided
   let serviceDurationMinutes: number | null = null;
@@ -126,8 +98,18 @@ export async function getStaffAvailability(
   const availabilityConfig = settings?.config;
 
   // Get business hours for the date
-  const dayOfWeek = input.date.getDay();
+  const timezone = await getOrganizationTimezone(input.organizationId);
+  const date = input.dateString;
+  const dayOfWeek = new Date(`${date}T00:00:00Z`).getUTCDay();
   const businessHour = availabilityConfig?.business_hours?.find(bh => bh.dayOfWeek === dayOfWeek);
+  const [holiday] = await db.select({ date: holidaysSchema.date }).from(holidaysSchema)
+    .where(and(eq(holidaysSchema.organizationId, input.organizationId), eq(holidaysSchema.date, date))).limit(1);
+  const blackout = (availabilityConfig?.hotel_settings?.blackoutDates ?? []).some(
+    range => range?.dateFrom && range.dateFrom <= date && date <= (range.dateTo || range.dateFrom),
+  );
+  const now = clock.now().getTime();
+  const earliest = (bookingHours(availabilityConfig?.booking_rules?.earliestBookingHours) ?? 0) * 3600000;
+  const latest = (bookingHours(availabilityConfig?.booking_rules?.latestBookingHours) ?? 0) * 3600000;
   const businessStartTime = businessHour?.isOpen ? businessHour.startTime : null;
   const businessEndTime = businessHour?.isOpen ? businessHour.endTime : null;
 
@@ -178,8 +160,8 @@ export async function getStaffAvailability(
       .where(
         and(
           inArray(staffLeaveSchema.staffId, staffIds),
-          lte(staffLeaveSchema.startDate, input.date),
-          gte(staffLeaveSchema.endDate, input.date),
+          lte(staffLeaveSchema.startDate, date),
+          gte(staffLeaveSchema.endDate, date),
         ),
       )
     : [];
@@ -187,8 +169,8 @@ export async function getStaffAvailability(
   const staffOnLeave = new Set(leaveRecords.map(r => r.staffId));
 
   // Get bookings for the date
-  const dayStart = startOfDay(input.date);
-  const dayEnd = addDays(dayStart, 1);
+  const dayStart = scheduleDayStart(date, timezone);
+  const dayEnd = scheduleDayStart(nextScheduleDate(date), timezone);
 
   const bookings = staffIds.length
     ? await db
@@ -244,76 +226,61 @@ export async function getStaffAvailability(
 
   for (const staff of allStaff) {
     const isOnLeave = staffOnLeave.has(staff.id);
-    const staffBookings = bookingsByStaff.get(staff.id) ?? [];
+    const staffBookings = (bookingsByStaff.get(staff.id) ?? []).sort(
+      (a, b) => a.startsAt.getTime() - b.startsAt.getTime(),
+    );
 
     // Calculate available slots
     const availableSlots: TimeSlot[] = [];
     const bookedSlots: BookedSlot[] = staffBookings.map(booking => ({
-      start_time: formatTime(booking.startsAt),
-      end_time: formatTime(booking.endsAt),
+      start_time: formatInTimeZone(booking.startsAt, timezone, 'HH:mm'),
+      end_time: formatInTimeZone(booking.endsAt, timezone, 'HH:mm'),
       duration_minutes: calculateDurationMinutes(booking.startsAt, booking.endsAt),
       booking_code: booking.bookingCode ?? '',
       service_name: serviceNamesByItemId.get(booking.catalogItemId) ?? null,
     }));
 
-    if (!isOnLeave && businessStartTime && businessEndTime) {
-      const staffStart = combineDateTime(input.date, staff.workStartTime ?? null);
-      const staffEnd = combineDateTime(input.date, staff.workEndTime ?? null);
-      const businessStart = combineDateTime(input.date, businessStartTime);
-      const businessEnd = combineDateTime(input.date, businessEndTime);
-
-      if (staffStart && staffEnd && businessStart && businessEnd) {
-        const windowStart = staffStart > businessStart ? staffStart : businessStart;
-        const windowEnd = staffEnd < businessEnd ? staffEnd : businessEnd;
-
-        if (windowStart < windowEnd) {
-          const breaks = buildBreakRanges(input.date, staff.breakStartTime ?? null, staff.breakEndTime ?? null);
-          const conflicts = staffBookings.map(b => ({ start: b.startsAt, end: b.endsAt }));
-
-          let cursor = new Date(windowStart);
-
-          while (true) {
-            const slotStart = new Date(cursor);
-            const slotEnd = new Date(slotStart.getTime() + durationMinutes * 60 * 1000);
-
-            if (slotEnd > windowEnd) {
-              break;
-            }
-
-            // Check break overlap
-            const overlapsBreak = breaks.some(range =>
-              rangesOverlap(slotStart, slotEnd, range.start, range.end),
-            );
-
-            // Check booking conflict
-            const overlapsConflict = conflicts.some(range =>
-              rangesOverlap(slotStart, slotEnd, range.start, range.end),
-            );
-
-            // Apply time filters
-            const slotStartTime = formatTime(slotStart);
-            const slotEndTime = formatTime(slotEnd);
-            const withinTimeFilter
-              = (!input.timeFrom || slotStartTime >= input.timeFrom)
-              && (!input.timeTo || slotEndTime <= input.timeTo);
-
-            if (!overlapsBreak && !overlapsConflict && withinTimeFilter) {
-              availableSlots.push({
-                start_time: slotStartTime,
-                end_time: slotEndTime,
-                duration_minutes: durationMinutes,
-              });
-            }
-
-            cursor = new Date(slotStart.getTime() + 15 * 60 * 1000); // 15-minute increments
-          }
+    const offers: Array<{ start_time: string; end_time: string; staff: { id: number; name: string } }> = [];
+    const businessStart = scheduleMinutes(businessStartTime);
+    const businessEnd = scheduleMinutes(businessEndTime);
+    if (!isOnLeave && !holiday && !blackout && businessStart !== null && businessEnd !== null) {
+      const open = Math.max(businessStart, scheduleMinutes(staff.workStartTime) ?? businessStart);
+      const close = Math.min(businessEnd, scheduleMinutes(staff.workEndTime) ?? businessEnd);
+      const breakStart = scheduleMinutes(staff.breakStartTime);
+      const breakEnd = scheduleMinutes(staff.breakEndTime);
+      for (let minute = open; minute < close; minute += 15) {
+        const time = new Date(Math.round(minute * 60000)).toISOString().slice(11, 19);
+        for (const start of scheduleInstants(date, time, timezone)) {
+          const advance = start.getTime() - now;
+          if (advance < earliest || (latest > 0 && advance > latest)) continue;
+          const end = new Date(start.getTime() + durationMinutes * 60000);
+          if (!scheduleIntervalFits(start, end, date, timezone, open, close, breakStart, breakEnd)) continue;
+          if (staffBookings.some(booking => start < booking.endsAt && booking.startsAt < end)) continue;
+          const startLabel = formatInTimeZone(start, timezone, 'HH:mm');
+          const endLabel = formatInTimeZone(end, timezone, 'HH:mm');
+          if ((input.timeFrom && startLabel < input.timeFrom) || (input.timeTo && endLabel > input.timeTo)) continue;
+          offers.push({
+            start_time: start.toISOString(),
+            end_time: end.toISOString(),
+            staff: { id: staff.id, name: staff.name },
+          });
         }
       }
     }
+    offers.sort((a, b) => a.start_time.localeCompare(b.start_time));
+    for (const offer of offers) {
+      availableSlots.push({
+        start_time: formatInTimeZone(offer.start_time, timezone, 'HH:mm'),
+        end_time: formatInTimeZone(offer.end_time, timezone, 'HH:mm'),
+        duration_minutes: durationMinutes,
+      });
+    }
+    const formatted = formatWhatsApp ? formatAvailabilitySlots(offers, date, timezone, staff.name) : null;
 
     staffResults.push({
       id: staff.id,
       name: staff.name,
+      ...(formatted ? { formatted: formatted.formatted, formatted_slots: formatted.slots } : {}),
       role: staff.role || '', // Keep for backward compatibility but can be empty
       is_available: staff.isAvailable,
       work_schedule: {

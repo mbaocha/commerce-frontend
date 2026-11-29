@@ -32,7 +32,7 @@ export async function GET(request: Request) {
       const timezone = await getOrganizationTimezone(parsed.data.organizationId);
       const formatted = formatAvailabilitySlots(
         result.data.available_slots,
-        result.data.date,
+        result.data.date ?? result.data.available_slots[0]?.start_time ?? new Date().toISOString(),
         timezone,
         result.data.available_slots[0]?.staff?.name ?? null,
       );

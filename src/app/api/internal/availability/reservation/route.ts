@@ -2,14 +2,18 @@ import type { ZodError } from 'zod';
 
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { validateReservationAvailabilityParams } from '@/libs/validation/availability';
-import { findAvailableReservations } from '@/services/reservationAvailability';
+import { bindReservationDates, findAvailableReservations } from '@/services/reservationAvailability';
 
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const rawParams = Object.fromEntries(url.searchParams.entries());
 
-    const parsed = validateReservationAvailabilityParams(rawParams);
+    const parsed = validateReservationAvailabilityParams(await bindReservationDates({
+      ...rawParams,
+      check_in: rawParams.check_in ?? rawParams.startDate,
+      check_out: rawParams.check_out ?? rawParams.endDate,
+    }));
     if (!parsed.success) {
       const message = formatValidationMessage(parsed.error);
       return fail(message, 422, parsed.error.flatten());
@@ -22,7 +26,11 @@ export async function GET(request: Request) {
     }
 
     const { rooms, message } = result;
-    return ok({ rooms }, 200, message ?? null);
+    return ok({
+      rooms,
+      check_in: parsed.data.checkIn.toISOString(),
+      check_out: parsed.data.checkOut.toISOString(),
+    }, 200, message ?? null);
   } catch (err) {
     return errorResponse(err);
   }

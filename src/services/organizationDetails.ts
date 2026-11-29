@@ -6,6 +6,7 @@ import {
   catalogItemsSchema,
   organizationsSchema,
 } from '@/models/Schema';
+import { resolveOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 type CatalogGroup = {
   services: typeof catalogItemsSchema.$inferSelect[];
@@ -61,7 +62,7 @@ export async function getOrganizationDetails(organizationId: number) {
     : null;
 
   return {
-    organization,
+    organization: { ...organization, timezone: resolveOrganizationTimezone(organization) },
     catalog,
     availability,
   };

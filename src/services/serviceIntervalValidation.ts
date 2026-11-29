@@ -13,7 +13,6 @@ import {
   lte,
   ne,
 } from 'drizzle-orm';
-import { toZonedTime } from 'date-fns-tz';
 
 import type { db } from '@/libs/DB';
 import {
@@ -26,6 +25,8 @@ import {
 import { ACTIVE_SERVICE_SCHEDULE_STATUSES } from '@/services/schedulingLock';
 import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
 
+import { bookingHours, scheduleDate, scheduleIntervalFits, scheduleMinutes } from './scheduleTime';
+
 export type ScheduleTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type ScheduleClient = typeof db | ScheduleTx;
 
@@ -36,34 +37,6 @@ export type IntervalValidationFailure = {
     | 'min_reschedule_notice';
   message: string;
 };
-
-function timeToMinutes(value: unknown): number | null {
-  if (value == null) {
-    return null;
-  }
-  if (value instanceof Date) {
-    return value.getUTCHours() * 60 + value.getUTCMinutes();
-  }
-  if (typeof value === 'string') {
-    const [hRaw, mRaw = '0'] = value.split(':');
-    const h = Number(hRaw);
-    const m = Number(mRaw);
-    if (!Number.isFinite(h) || !Number.isFinite(m)) {
-      return null;
-    }
-    return h * 60 + m;
-  }
-  return null;
-}
-
-function localParts(instant: Date, timezone: string) {
-  const zoned = toZonedTime(instant, timezone);
-  return {
-    dayOfWeek: zoned.getDay(),
-    minutes: zoned.getHours() * 60 + zoned.getMinutes(),
-    dateOnly: new Date(Date.UTC(zoned.getFullYear(), zoned.getMonth(), zoned.getDate())),
-  };
-}
 
 function rangesOverlap(startA: Date, endA: Date, startB: Date, endB: Date) {
   return startA < endB && startB < endA;
@@ -174,78 +147,23 @@ export async function validateServiceStaffInterval(
     }
   }
 
-  const startLocal = localParts(startsAt, timezone);
-  const endLocal = localParts(endsAt, timezone);
-
-  // Multi-day intervals are not supported for service appointments.
-  if (startLocal.dateOnly.getTime() !== endLocal.dateOnly.getTime()) {
+  const date = scheduleDate(startsAt, timezone);
+  const dayOfWeek = new Date(`${date}T00:00:00Z`).getUTCDay();
+  const businessHour = config.business_hours?.find(h => h.dayOfWeek === dayOfWeek);
+  const open = scheduleMinutes(businessHour?.startTime);
+  const close = scheduleMinutes(businessHour?.endTime);
+  if (!businessHour?.isOpen || open === null || close === null
+    || !scheduleIntervalFits(
+      startsAt, endsAt, date, timezone,
+      Math.max(open, scheduleMinutes(staff.workStartTime) ?? open),
+      Math.min(close, scheduleMinutes(staff.workEndTime) ?? close),
+      scheduleMinutes(staff.breakStartTime), scheduleMinutes(staff.breakEndTime),
+    )) {
     return {
       ok: false,
       error: {
         code: 'replacement_unavailable',
-        message: 'Service appointments must start and end on the same local day.',
-      },
-    };
-  }
-
-  const businessHour = config.business_hours?.find(h => h.dayOfWeek === startLocal.dayOfWeek);
-  if (!businessHour || businessHour.isOpen === false) {
-    return {
-      ok: false,
-      error: {
-        code: 'replacement_unavailable',
-        message: 'Business is closed on the selected date.',
-      },
-    };
-  }
-
-  const bizStart = timeToMinutes(businessHour.startTime);
-  const bizEnd = timeToMinutes(businessHour.endTime);
-  if (bizStart == null || bizEnd == null || startLocal.minutes < bizStart || endLocal.minutes > bizEnd) {
-    return {
-      ok: false,
-      error: {
-        code: 'replacement_unavailable',
-        message: 'Requested time is outside business hours.',
-      },
-    };
-  }
-
-  const workStart = timeToMinutes(staff.workStartTime);
-  const workEnd = timeToMinutes(staff.workEndTime);
-  if (workStart != null && startLocal.minutes < workStart) {
-    return {
-      ok: false,
-      error: {
-        code: 'replacement_unavailable',
-        message: 'Requested time is outside staff working hours.',
-      },
-    };
-  }
-  if (workEnd != null && endLocal.minutes > workEnd) {
-    return {
-      ok: false,
-      error: {
-        code: 'replacement_unavailable',
-        message: 'Requested time is outside staff working hours.',
-      },
-    };
-  }
-
-  const breakStart = timeToMinutes(staff.breakStartTime);
-  const breakEnd = timeToMinutes(staff.breakEndTime);
-  if (
-    breakStart != null
-    && breakEnd != null
-    && breakStart < breakEnd
-    && startLocal.minutes < breakEnd
-    && endLocal.minutes > breakStart
-  ) {
-    return {
-      ok: false,
-      error: {
-        code: 'replacement_unavailable',
-        message: 'Requested time overlaps staff break.',
+        message: 'Requested interval is outside the available staff schedule.',
       },
     };
   }
@@ -256,12 +174,7 @@ export async function validateServiceStaffInterval(
       if (!range?.dateFrom) {
         return false;
       }
-      const rangeStart = new Date(`${range.dateFrom}T00:00:00.000Z`);
-      const rangeEnd = range.dateTo
-        ? new Date(`${range.dateTo}T00:00:00.000Z`)
-        : rangeStart;
-      const day = startLocal.dateOnly;
-      return day >= rangeStart && day <= rangeEnd;
+      return range.dateFrom <= date && date <= (range.dateTo || range.dateFrom);
     })
   ) {
     return {
@@ -273,16 +186,13 @@ export async function validateServiceStaffInterval(
     };
   }
 
-  const dayStart = startLocal.dateOnly;
-  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
   const holidays = await client
     .select({ date: holidaysSchema.date })
     .from(holidaysSchema)
     .where(
       and(
         eq(holidaysSchema.organizationId, organizationId),
-        gte(holidaysSchema.date, dayStart),
-        lt(holidaysSchema.date, dayEnd),
+        eq(holidaysSchema.date, date),
       ),
     )
     .limit(1);
@@ -302,8 +212,8 @@ export async function validateServiceStaffInterval(
     .where(
       and(
         eq(staffLeaveSchema.staffId, staffId),
-        lte(staffLeaveSchema.startDate, dayStart),
-        gte(staffLeaveSchema.endDate, dayStart),
+        lte(staffLeaveSchema.startDate, date),
+        gte(staffLeaveSchema.endDate, date),
       ),
     )
     .limit(1);
@@ -317,7 +227,7 @@ export async function validateServiceStaffInterval(
     };
   }
 
-  const earliestHours = config.booking_rules?.earliestBookingHours;
+  const earliestHours = bookingHours(config.booking_rules?.earliestBookingHours) ?? (params.forExactCreate ? 0 : undefined);
   if (typeof earliestHours === 'number' && Number.isFinite(earliestHours)) {
     const diffHours = (startsAt.getTime() - now.getTime()) / (1000 * 60 * 60);
     if (diffHours < earliestHours) {
@@ -332,7 +242,7 @@ export async function validateServiceStaffInterval(
   }
 
   if (params.forExactCreate) {
-    const latestHours = config.booking_rules?.latestBookingHours;
+    const latestHours = bookingHours(config.booking_rules?.latestBookingHours);
     if (typeof latestHours === 'number' && latestHours > 0
       && startsAt.getTime() - now.getTime() > latestHours * 3600000) {
       return {

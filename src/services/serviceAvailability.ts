@@ -9,6 +9,7 @@ import {
   lte,
 } from 'drizzle-orm';
 
+import { clock } from '@/libs/clock';
 import { db } from '@/libs/DB';
 import type { ServiceAvailabilityInput } from '@/libs/validation/availability';
 import {
@@ -20,10 +21,12 @@ import {
   staffSchema,
   staffServicesSchema,
 } from '@/models/Schema';
+import { expireServiceCheckoutHold } from '@/services/serviceCheckoutExpiry';
+import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
+
 import {
-  parseServiceHoldExpiresAt,
-  serviceBookingBlocksAvailability,
-} from '@/services/serviceBookingLifecycle';
+  bookingHours, nextScheduleDate, scheduleDate, scheduleDayStart, scheduleInstants, scheduleIntervalFits, scheduleMinutes,
+} from './scheduleTime';
 
 type AvailabilityConfig = typeof availabilitySettingsSchema.$inferSelect['config'];
 type CatalogConfig = Record<string, unknown>;
@@ -37,6 +40,7 @@ type ServiceInfo = {
 };
 
 type Slot = {
+  slot_interval_minutes: number;
   start_time: string;
   end_time: string;
   staff: {
@@ -73,7 +77,7 @@ export type ServiceAvailabilityResult =
 const ACTIVE_SERVICE_BOOKING_STATUSES = ['pending', 'confirmed', 'upcoming'] as const;
 const HOUR_IN_MS = 1000 * 60 * 60;
 const MAX_SCAN_DAYS = 60;
-const MULTI_DAY_SLOT_LIMIT = 20;
+const MAX_AVAILABLE_DATES = 3;
 
 export async function findAvailableServiceSlots(
   params: ServiceAvailabilityInput,
@@ -168,9 +172,11 @@ export async function findAvailableServiceSlots(
 
   const staffIds = staffMembers.map(s => s.id);
 
-  if (params.date) {
+  const timezone = await getOrganizationTimezone(params.organizationId);
+  const now = clock.now();
+  if (params.dateString) {
     // --- Single-day path ---
-    const date = params.date;
+    const date = params.dateString;
 
     const businessHour = findBusinessHour(availabilityConfig, date);
     if (!businessHour || businessHour.isOpen === false) {
@@ -191,8 +197,8 @@ export async function findAvailableServiceSlots(
     const leaveRecords = await fetchLeaveForRange(staffIds, date, date);
     const staffOnLeave = new Set(leaveRecords.map(r => r.staffId));
 
-    const dayStart = startOfDay(date);
-    const dayEnd = addDays(dayStart, 1);
+    const dayStart = scheduleDayStart(date, timezone);
+    const dayEnd = scheduleDayStart(nextScheduleDate(date), timezone);
     const conflicts = await fetchConflicts(params.organizationId, staffIds, dayStart, dayEnd);
 
     const availableSlots = computeSlotsForDay(
@@ -203,6 +209,8 @@ export async function findAvailableServiceSlots(
       availabilityConfig,
       effectiveServiceDuration,
       slotStepMinutes,
+      timezone,
+      now,
     );
 
     return {
@@ -211,27 +219,28 @@ export async function findAvailableServiceSlots(
     };
   }
 
-  // --- Multi-day path: scan forward up to MAX_SCAN_DAYS, return first MULTI_DAY_SLOT_LIMIT slots ---
-  const scanStart = startOfDay(new Date());
-  const scanEnd = addDays(scanStart, MAX_SCAN_DAYS);
+  // Scan whole days until enough dates have slots or the scan horizon is reached.
+  const scanStart = scheduleDate(now, timezone);
+  const scanEnd = nextScheduleDate(scanStart, MAX_SCAN_DAYS);
 
   const [leaveRecords, allConflicts] = await Promise.all([
     fetchLeaveForRange(staffIds, scanStart, scanEnd),
-    fetchConflicts(params.organizationId, staffIds, scanStart, scanEnd),
+    fetchConflicts(params.organizationId, staffIds, scheduleDayStart(scanStart, timezone), scheduleDayStart(scanEnd, timezone)),
   ]);
 
   const collected: Slot[] = [];
+  let availableDates = 0;
   let currentDay = scanStart;
 
-  while (collected.length < MULTI_DAY_SLOT_LIMIT && currentDay < scanEnd) {
+  while (availableDates < MAX_AVAILABLE_DATES && currentDay < scanEnd) {
     const businessHour = findBusinessHour(availabilityConfig, currentDay);
     const isOpen = businessHour && businessHour.isOpen !== false;
     const isBlackout = hasBlackoutConflict(availabilityConfig, currentDay);
     const isHol = isOpen && !isBlackout && await isHoliday(params.organizationId, currentDay);
 
     if (isOpen && !isBlackout && !isHol) {
-      const dayStart = startOfDay(currentDay);
-      const dayEnd = addDays(dayStart, 1);
+      const dayStart = scheduleDayStart(currentDay, timezone);
+      const dayEnd = scheduleDayStart(nextScheduleDate(currentDay), timezone);
 
       const staffOnLeaveToday = new Set(
         leaveRecords
@@ -250,17 +259,22 @@ export async function findAvailableServiceSlots(
         availabilityConfig,
         effectiveServiceDuration,
         slotStepMinutes,
+        timezone,
+        now,
       );
 
-      collected.push(...slots);
+      if (slots.length > 0) {
+        collected.push(...slots);
+        availableDates += 1;
+      }
     }
 
-    currentDay = addDays(currentDay, 1);
+    currentDay = nextScheduleDate(currentDay);
   }
 
-  const availableSlots = collected
-    .sort((a, b) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime())
-    .slice(0, MULTI_DAY_SLOT_LIMIT);
+  const availableSlots = collected.sort(
+    (a, b) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime(),
+  );
 
   return {
     data: buildServiceResponse(serviceRecord, effectiveServiceDuration, serviceConfig, null, availableSlots),
@@ -270,8 +284,8 @@ export async function findAvailableServiceSlots(
 
 async function fetchLeaveForRange(
   staffIds: number[],
-  from: Date,
-  to: Date,
+  from: string,
+  to: string,
 ) {
   if (staffIds.length === 0) return [];
   return db
@@ -299,6 +313,7 @@ async function fetchConflicts(
   if (staffIds.length === 0) return [];
   const rows = await db
     .select({
+      id: bookingsSchema.id,
       staffId: bookingsSchema.staffId,
       start: bookingsSchema.startsAt,
       end: bookingsSchema.endsAt,
@@ -313,29 +328,22 @@ async function fetchConflicts(
         eq(bookingsSchema.bookingType, 'service'),
         isNotNull(bookingsSchema.staffId),
         inArray(bookingsSchema.staffId, staffIds),
-        inArray(bookingsSchema.status, ACTIVE_SERVICE_BOOKING_STATUSES),
+        inArray(bookingsSchema.status, [...ACTIVE_SERVICE_BOOKING_STATUSES]),
         lt(bookingsSchema.startsAt, to),
         gt(bookingsSchema.endsAt, from),
       ),
     );
-  return rows
-    .filter((r) => {
-      if (!r.staffId || !r.start || !r.end) {
-        return false;
-      }
-      const meta = (r.meta ?? {}) as Record<string, unknown>;
-      const holdExpiresAt = parseServiceHoldExpiresAt(meta);
-      return serviceBookingBlocksAvailability(r.status, holdExpiresAt, r.createdAt);
-    })
-    .map(r => ({
-      staffId: r.staffId as number,
-      start: r.start as Date,
-      end: r.end as Date,
-    }));
+  const conflicts: Array<{ staffId: number; start: Date; end: Date }> = [];
+  for (const row of rows) {
+    if (!row.staffId || !row.start || !row.end) continue;
+    if (await expireServiceCheckoutHold({ ...row, meta: row.meta ?? {} })) continue;
+    conflicts.push({ staffId: row.staffId, start: row.start, end: row.end });
+  }
+  return conflicts;
 }
 
 function computeSlotsForDay(
-  date: Date,
+  date: string,
   staffMembers: Array<{
     id: number;
     name: string;
@@ -347,74 +355,45 @@ function computeSlotsForDay(
   staffOnLeave: Set<number>,
   conflicts: Array<{ staffId: number; start: Date; end: Date }>,
   availabilityConfig: AvailabilityConfig,
-  effectiveServiceDuration: number,
+  serviceDuration: number,
   slotStepMinutes: number,
+  timezone: string,
+  now: Date,
 ): Slot[] {
   const businessHour = findBusinessHour(availabilityConfig, date);
-  if (!businessHour) return [];
+  const open = scheduleMinutes(businessHour?.startTime);
+  const close = scheduleMinutes(businessHour?.endTime);
+  if (open === null || close === null || open >= close) return [];
 
-  const businessStart = combineDateTime(date, businessHour.startTime);
-  const businessEnd = combineDateTime(date, businessHour.endTime);
-
-  if (!businessStart || !businessEnd || businessStart >= businessEnd) return [];
-
-  const earliestBooking = extractNumber(availabilityConfig?.booking_rules?.earliestBookingHours);
-  const latestBooking = extractNumber(availabilityConfig?.booking_rules?.latestBookingHours);
-  const now = new Date();
+  const earliest = bookingHours(availabilityConfig.booking_rules?.earliestBookingHours);
+  const latest = bookingHours(availabilityConfig.booking_rules?.latestBookingHours);
   const slots: Slot[] = [];
-
-  const conflictMap = new Map<number, Array<{ start: Date; end: Date }>>();
-  for (const c of conflicts) {
-    const list = conflictMap.get(c.staffId) ?? [];
-    list.push({ start: c.start, end: c.end });
-    conflictMap.set(c.staffId, list);
-  }
-
   for (const staff of staffMembers) {
     if (staffOnLeave.has(staff.id)) continue;
-
-    const staffStart = combineDateTime(date, staff.workStartTime ?? null) ?? businessStart;
-    const staffEnd = combineDateTime(date, staff.workEndTime ?? null) ?? businessEnd;
-
-    const windowStart = maxDate(businessStart, staffStart);
-    const windowEnd = minDate(businessEnd, staffEnd);
-
-    if (windowStart >= windowEnd) continue;
-
-    const breaks = buildBreakRanges(date, staff.breakStartTime, staff.breakEndTime);
-    const staffConflicts = conflictMap.get(staff.id) ?? [];
-    let cursor = new Date(windowStart);
-
-    while (true) {
-      const slotStart = new Date(cursor);
-      const slotEnd = addMinutes(slotStart, effectiveServiceDuration);
-      if (slotEnd > windowEnd) break;
-
-      const diffHours = (slotStart.getTime() - now.getTime()) / HOUR_IN_MS;
-      if (earliestBooking !== null && diffHours < earliestBooking) {
-        cursor = addMinutes(cursor, slotStepMinutes);
-        continue;
-      }
-      if (latestBooking !== null && latestBooking > 0 && diffHours > latestBooking) {
-        cursor = addMinutes(cursor, slotStepMinutes);
-        continue;
-      }
-      if (breaks.some(r => rangesOverlap(slotStart, slotEnd, r.start, r.end))) {
-        cursor = addMinutes(cursor, slotStepMinutes);
-        continue;
-      }
-      if (!staffConflicts.some(r => rangesOverlap(slotStart, slotEnd, r.start, r.end))) {
+    const workStart = Math.max(open, scheduleMinutes(staff.workStartTime) ?? open);
+    const workEnd = Math.min(close, scheduleMinutes(staff.workEndTime) ?? close);
+    const breakStart = scheduleMinutes(staff.breakStartTime);
+    const breakEnd = scheduleMinutes(staff.breakEndTime);
+    const staffConflicts = conflicts.filter(conflict => conflict.staffId === staff.id);
+    for (let minute = workStart; minute < workEnd; minute += slotStepMinutes) {
+      const clock = new Date(Math.round(minute * 60000)).toISOString().slice(11, 19);
+      for (const start of scheduleInstants(date, clock, timezone)) {
+        const end = new Date(start.getTime() + serviceDuration * 60000);
+        const advanceHours = (start.getTime() - now.getTime()) / HOUR_IN_MS;
+        if ((advanceHours < (earliest ?? 0))
+          || (latest !== null && latest > 0 && advanceHours > latest)) continue;
+        if (!scheduleIntervalFits(start, end, date, timezone, workStart, workEnd, breakStart, breakEnd)) continue;
+        if (staffConflicts.some(conflict => rangesOverlap(start, end, conflict.start, conflict.end))) continue;
         slots.push({
-          start_time: slotStart.toISOString(),
-          end_time: slotEnd.toISOString(),
+          slot_interval_minutes: slotStepMinutes,
+          start_time: start.toISOString(),
+          end_time: end.toISOString(),
           staff: { id: staff.id, name: staff.name },
         });
       }
-      cursor = addMinutes(cursor, slotStepMinutes);
     }
   }
-
-  return slots;
+  return slots.sort((a, b) => a.start_time.localeCompare(b.start_time));
 }
 
 function buildServiceResponse(
@@ -454,63 +433,9 @@ function extractCurrency(config: CatalogConfig): string | null {
   return null;
 }
 
-function buildBreakRanges(date: Date, start: unknown, end: unknown) {
-  const startDate = combineDateTime(date, start);
-  const endDate = combineDateTime(date, end);
-
-  if (!startDate || !endDate || startDate >= endDate) {
-    return [];
-  }
-
-  return [{ start: startDate, end: endDate }];
-}
-
-function findBusinessHour(config: AvailabilityConfig, date: Date) {
-  const dayOfWeek = date.getUTCDay();
-  return config?.business_hours?.find?.(entry => entry?.dayOfWeek === dayOfWeek) ?? null;
-}
-
-function combineDateTime(baseDate: Date, time: unknown): Date | null {
-  if (!time) {
-    return null;
-  }
-
-  if (time instanceof Date) {
-    return new Date(
-      Date.UTC(
-        baseDate.getUTCFullYear(),
-        baseDate.getUTCMonth(),
-        baseDate.getUTCDate(),
-        time.getUTCHours(),
-        time.getUTCMinutes(),
-        time.getUTCSeconds(),
-      ),
-    );
-  }
-
-  if (typeof time === 'string') {
-    const [hoursStr, minutesStr = '0', secondsStr = '0'] = time.split(':');
-    const hours = Number(hoursStr);
-    const minutes = Number(minutesStr);
-    const seconds = Number(secondsStr);
-
-    if (Number.isNaN(hours) || Number.isNaN(minutes) || Number.isNaN(seconds)) {
-      return null;
-    }
-
-    return new Date(
-      Date.UTC(
-        baseDate.getUTCFullYear(),
-        baseDate.getUTCMonth(),
-        baseDate.getUTCDate(),
-        hours,
-        minutes,
-        seconds,
-      ),
-    );
-  }
-
-  return null;
+function findBusinessHour(config: AvailabilityConfig, date: string) {
+  const dayOfWeek = new Date(`${date}T00:00:00Z`).getUTCDay();
+  return config.business_hours?.find(entry => entry?.dayOfWeek === dayOfWeek);
 }
 
 function rangesOverlap(startA: Date, endA: Date, startB: Date, endB: Date) {
@@ -527,64 +452,16 @@ function extractNumber(value: unknown): number | null {
   return null;
 }
 
-function addMinutes(date: Date, minutes: number) {
-  return new Date(date.getTime() + minutes * 60 * 1000);
+function hasBlackoutConflict(config: AvailabilityConfig, date: string): boolean {
+  return (config.hotel_settings?.blackoutDates ?? []).some(
+    range => range?.dateFrom && range.dateFrom <= date && date <= (range.dateTo || range.dateFrom),
+  );
 }
 
-function addDays(date: Date, days: number) {
-  return new Date(date.getTime() + days * 24 * 60 * 60 * 1000);
-}
-
-function startOfDay(date: Date) {
-  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-}
-
-function maxDate(a: Date, b: Date) {
-  return a > b ? a : b;
-}
-
-function minDate(a: Date, b: Date) {
-  return a < b ? a : b;
-}
-
-function hasBlackoutConflict(config: AvailabilityConfig, date: Date) {
-  const blackoutDates = config?.hotel_settings?.blackoutDates ?? [];
-  if (!Array.isArray(blackoutDates) || blackoutDates.length === 0) {
-    return false;
-  }
-
-  const dayStart = startOfDay(date);
-  const dayEnd = addDays(dayStart, 1);
-
-  return blackoutDates.some((range) => {
-    if (!range?.dateFrom) {
-      return false;
-    }
-    const rangeStart = parseDate(range.dateFrom);
-    const rangeEnd = range.dateTo ? addDays(parseDate(range.dateTo), 1) : addDays(rangeStart, 1);
-
-    return rangesOverlap(dayStart, dayEnd, rangeStart, rangeEnd);
-  });
-}
-
-async function isHoliday(organizationId: number, date: Date) {
-  const dayStart = startOfDay(date);
-  const dayEnd = addDays(dayStart, 1);
-
+async function isHoliday(organizationId: number, date: string): Promise<boolean> {
   const result = await db
     .select({ date: holidaysSchema.date })
     .from(holidaysSchema)
-    .where(
-      and(
-        eq(holidaysSchema.organizationId, organizationId),
-        gte(holidaysSchema.date, dayStart),
-        lt(holidaysSchema.date, dayEnd),
-      ),
-    );
-
+    .where(and(eq(holidaysSchema.organizationId, organizationId), eq(holidaysSchema.date, date)));
   return result.length > 0;
-}
-
-function parseDate(value: string) {
-  return new Date(`${value}T00:00:00.000Z`);
 }

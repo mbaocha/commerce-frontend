@@ -3,8 +3,7 @@
  * Advisory only — POST /reschedule remains the mutation authority.
  */
 
-import { and, eq, gte, lt, lte } from 'drizzle-orm';
-import { fromZonedTime, toZonedTime } from 'date-fns-tz';
+import { and, eq, gte, lte } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import {
@@ -25,6 +24,7 @@ import {
   toCanonicalAppointment,
   toProviderRevision,
 } from './appointments';
+import { scheduleInstants, scheduleMinutes } from './scheduleTime';
 import { validateServiceStaffInterval } from './serviceIntervalValidation';
 
 const RESCHEDULABLE = new Set<string>(RESCHEDULABLE_STATUSES);
@@ -49,86 +49,32 @@ function durationMinutes(startsAt: Date, endsAt: Date): number {
   return Math.round((endsAt.getTime() - startsAt.getTime()) / (60 * 1000));
 }
 
-function localDayOfWeek(date: string, timezone: string): number {
-  const anchor = fromZonedTime(`${date}T12:00:00`, timezone);
-  return toZonedTime(anchor, timezone).getDay();
-}
-
-function localDayBounds(date: string, timezone: string): { dayStart: Date; dayEnd: Date } {
-  const dayStart = fromZonedTime(`${date}T00:00:00`, timezone);
-  const dayEnd = fromZonedTime(`${date}T23:59:59.999`, timezone);
-  return { dayStart, dayEnd };
-}
-
-function combineLocalDateTime(date: string, time: string, timezone: string): Date {
-  const normalized = time.length === 5 ? `${time}:00` : time;
-  return fromZonedTime(`${date}T${normalized}`, timezone);
-}
-
-function addMinutes(date: Date, minutes: number): Date {
-  return new Date(date.getTime() + minutes * 60 * 1000);
-}
-
-function formatStaffTime(value: unknown): string | null {
-  if (value instanceof Date) {
-    const h = value.getUTCHours();
-    const m = value.getUTCMinutes();
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  }
-  if (typeof value === 'string' && value.length >= 4) {
-    return value.slice(0, 5);
-  }
-  return null;
+function localDayOfWeek(date: string): number {
+  return new Date(`${date}T00:00:00Z`).getUTCDay();
 }
 
 function buildCandidateWindow(
   date: string,
-  timezone: string,
   config: AvailabilityConfig,
-  staff: {
-    workStartTime: unknown;
-    workEndTime: unknown;
-  },
-): { windowStart: Date; windowEnd: Date } | null {
-  const dayOfWeek = localDayOfWeek(date, timezone);
-  const businessHour = config.business_hours?.find(h => h.dayOfWeek === dayOfWeek);
-  if (!businessHour || businessHour.isOpen === false) {
-    return null;
-  }
-
-  const businessStart = combineLocalDateTime(date, businessHour.startTime, timezone);
-  const businessEnd = combineLocalDateTime(date, businessHour.endTime, timezone);
-  if (!(businessStart < businessEnd)) {
-    return null;
-  }
-
-  const staffStartTime = formatStaffTime(staff.workStartTime);
-  const staffEndTime = formatStaffTime(staff.workEndTime);
-  const staffStart = staffStartTime
-    ? combineLocalDateTime(date, staffStartTime, timezone)
-    : businessStart;
-  const staffEnd = staffEndTime
-    ? combineLocalDateTime(date, staffEndTime, timezone)
-    : businessEnd;
-
-  const windowStart = staffStart > businessStart ? staffStart : businessStart;
-  const windowEnd = staffEnd < businessEnd ? staffEnd : businessEnd;
-  if (!(windowStart < windowEnd)) {
-    return null;
-  }
-
-  return { windowStart, windowEnd };
+  staff: { workStartTime: unknown; workEndTime: unknown },
+): { open: number; close: number } | null {
+  const businessHour = config.business_hours?.find(h => h.dayOfWeek === localDayOfWeek(date));
+  const start = scheduleMinutes(businessHour?.startTime);
+  const end = scheduleMinutes(businessHour?.endTime);
+  if (!businessHour?.isOpen || start === null || end === null) return null;
+  const open = Math.max(start, scheduleMinutes(staff.workStartTime) ?? start);
+  const close = Math.min(end, scheduleMinutes(staff.workEndTime) ?? end);
+  return open < close ? { open, close } : null;
 }
 
 async function assertDaySearchable(params: {
   organizationId: number;
   staffId: number;
   date: string;
-  timezone: string;
   config: AvailabilityConfig;
 }): Promise<{ ok: true } | { ok: false; code: 'availability_unavailable'; message: string }> {
-  const { organizationId, staffId, date, timezone, config } = params;
-  const dayOfWeek = localDayOfWeek(date, timezone);
+  const { organizationId, staffId, date, config } = params;
+  const dayOfWeek = localDayOfWeek(date);
   const businessHour = config.business_hours?.find(h => h.dayOfWeek === dayOfWeek);
   if (!businessHour || businessHour.isOpen === false) {
     return {
@@ -138,17 +84,13 @@ async function assertDaySearchable(params: {
     };
   }
 
-  const { dayStart } = localDayBounds(date, timezone);
-  const dayEndExclusive = addMinutes(dayStart, 24 * 60);
-
   const holidays = await db
     .select({ date: holidaysSchema.date })
     .from(holidaysSchema)
     .where(
       and(
         eq(holidaysSchema.organizationId, organizationId),
-        gte(holidaysSchema.date, dayStart),
-        lt(holidaysSchema.date, dayEndExclusive),
+        eq(holidaysSchema.date, date),
       ),
     )
     .limit(1);
@@ -166,8 +108,8 @@ async function assertDaySearchable(params: {
     .where(
       and(
         eq(staffLeaveSchema.staffId, staffId),
-        lte(staffLeaveSchema.startDate, dayStart),
-        gte(staffLeaveSchema.endDate, dayStart),
+        lte(staffLeaveSchema.startDate, date),
+        gte(staffLeaveSchema.endDate, date),
       ),
     )
     .limit(1);
@@ -185,11 +127,7 @@ async function assertDaySearchable(params: {
       if (!range?.dateFrom) {
         return false;
       }
-      const rangeStart = new Date(`${range.dateFrom}T00:00:00.000Z`);
-      const rangeEnd = range.dateTo
-        ? new Date(`${range.dateTo}T00:00:00.000Z`)
-        : rangeStart;
-      return dayStart >= rangeStart && dayStart <= rangeEnd;
+      return range.dateFrom <= date && date <= (range.dateTo || range.dateFrom);
     })
   ) {
     return {
@@ -342,7 +280,6 @@ export async function getRescheduleAvailability(
     organizationId: input.organizationId,
     staffId: row.staffId,
     date: input.date,
-    timezone,
     config,
   });
   if (!dayCheck.ok) {
@@ -354,7 +291,7 @@ export async function getRescheduleAvailability(
     };
   }
 
-  const window = buildCandidateWindow(input.date, timezone, config, staff);
+  const window = buildCandidateWindow(input.date, config, staff);
   if (!window) {
     return {
       ok: false,
@@ -371,15 +308,15 @@ export async function getRescheduleAvailability(
     || (typeof row.meta?.booking_code === 'string' ? row.meta.booking_code : input.bookingCode);
 
   const availableSlots: CanonicalRescheduleAvailability['available_slots'] = [];
-  let cursor = new Date(window.windowStart);
-
-  while (true) {
-    const slotStart = new Date(cursor);
+  const now = new Date();
+  const candidates: Date[] = [];
+  for (let minute = window.open; minute < window.close; minute += slotStepMinutes) {
+    const clock = new Date(Math.round(minute * 60000)).toISOString().slice(11, 19);
+    candidates.push(...scheduleInstants(input.date, clock, timezone));
+  }
+  candidates.sort((a, b) => a.getTime() - b.getTime());
+  for (const slotStart of candidates) {
     const slotEnd = new Date(slotStart.getTime() + durationMs);
-    if (slotEnd > window.windowEnd) {
-      break;
-    }
-
     const validation = await validateServiceStaffInterval(db, {
       organizationId: input.organizationId,
       staffId: row.staffId,
@@ -388,6 +325,7 @@ export async function getRescheduleAvailability(
       timezone,
       excludeBookingId: row.id,
       enforceReschedulePolicy: true,
+      now,
     });
 
     if (validation.ok) {
@@ -423,10 +361,8 @@ export async function getRescheduleAvailability(
       };
     }
 
-    cursor = addMinutes(cursor, slotStepMinutes);
   }
 
-  const now = new Date();
   const slotFingerprints = availableSlots.map(s => s.availability_fingerprint);
   const providerFingerprint = fingerprintRescheduleAvailabilityResponse({
     organizationId: input.organizationId,

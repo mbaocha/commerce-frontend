@@ -2,8 +2,10 @@ import { eq } from 'drizzle-orm';
 import { format, parseISO } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
 
+import { getCountryTimezones, validateOrganizationTimezone } from '@/config/countries';
 import { db } from '@/libs/DB';
 import { organizationsSchema } from '@/models/Schema';
+import { nextScheduleDate } from '@/services/scheduleTime';
 
 /**
  * WhatsApp-friendly formatting utilities
@@ -83,28 +85,14 @@ export function formatWhatsAppWeekday(date: Date | string, timezone: string = 'U
  * Check if date is today, tomorrow, or later
  */
 export function getDateContext(date: Date | string, timezone: string = 'UTC'): 'today' | 'tomorrow' | 'later' {
-  const dateObj = typeof date === 'string' ? parseISO(date) : date;
   const now = new Date();
-  
-  try {
-    // Get dates in the specified timezone
-    const tzDate = formatInTimeZone(dateObj, timezone, 'yyyy-MM-dd');
-    const tzNow = formatInTimeZone(now, timezone, 'yyyy-MM-dd');
-    const tzTomorrow = formatInTimeZone(new Date(now.getTime() + 24 * 60 * 60 * 1000), timezone, 'yyyy-MM-dd');
-    
-    if (tzDate === tzNow) return 'today';
-    if (tzDate === tzTomorrow) return 'tomorrow';
-    return 'later';
-  } catch {
-    // Fallback comparison
-    const dateOnly = format(dateObj, 'yyyy-MM-dd');
-    const todayOnly = format(now, 'yyyy-MM-dd');
-    const tomorrowOnly = format(new Date(now.getTime() + 24 * 60 * 60 * 1000), 'yyyy-MM-dd');
-    
-    if (dateOnly === todayOnly) return 'today';
-    if (dateOnly === tomorrowOnly) return 'tomorrow';
-    return 'later';
-  }
+  const localDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
+    ? date
+    : formatInTimeZone(date, timezone, 'yyyy-MM-dd');
+  const today = formatInTimeZone(now, timezone, 'yyyy-MM-dd');
+  if (localDate === today) return 'today';
+  if (localDate === nextScheduleDate(today)) return 'tomorrow';
+  return 'later';
 }
 
 /**
@@ -152,14 +140,19 @@ export function formatAvailabilitySlots(
         slots: [],
       };
     }
-    const weekday = formatWhatsAppWeekday(date, timezone);
+    const weekday = /^\d{4}-\d{2}-\d{2}$/.test(date)
+      ? formatWhatsAppWeekday(`${date}T12:00:00Z`, 'UTC')
+      : formatWhatsAppWeekday(date, timezone);
     return {
       formatted: `No available slots for this service on ${weekday}.`,
       slots: [],
     };
   }
 
-  const times = slots.map(slot => formatWhatsAppTime(slot.start_time, timezone));
+  const labels = slots.map(slot => formatWhatsAppTime(slot.start_time, timezone));
+  const times = labels.map((label, index) => labels.some(
+    (candidate, other) => candidate === label && slots[other]?.start_time !== slots[index]?.start_time,
+  ) ? `${label} (${formatInTimeZone(slots[index]!.start_time, timezone, 'xxx')})` : label);
   const dateContext = getDateContext(date, timezone);
   
   let prefix: string;
@@ -168,7 +161,9 @@ export function formatAvailabilitySlots(
   } else if (dateContext === 'tomorrow') {
     prefix = 'Available tomorrow:';
   } else {
-    const weekday = formatWhatsAppWeekday(date, timezone);
+    const weekday = /^\d{4}-\d{2}-\d{2}$/.test(date)
+      ? formatWhatsAppWeekday(`${date}T12:00:00Z`, 'UTC')
+      : formatWhatsAppWeekday(date, timezone);
     prefix = `Available on ${weekday}:`;
   }
 
@@ -264,57 +259,23 @@ export function formatBookingSummaryFull(
   return lines.join('\n');
 }
 
-/**
- * Map country code to timezone
- */
-function countryToTimezone(country: string | null): string {
-  if (!country) return 'UTC';
-  
-  const countryTimezoneMap: Record<string, string> = {
-    // Major countries
-    US: 'America/New_York', // Eastern Time
-    GB: 'Europe/London',
-    CA: 'America/Toronto',
-    AU: 'Australia/Sydney',
-    IN: 'Asia/Kolkata',
-    JP: 'Asia/Tokyo',
-    CN: 'Asia/Shanghai',
-    DE: 'Europe/Berlin',
-    FR: 'Europe/Paris',
-    IT: 'Europe/Rome',
-    ES: 'Europe/Madrid',
-    BR: 'America/Sao_Paulo',
-    MX: 'America/Mexico_City',
-    ZA: 'Africa/Johannesburg',
-    AE: 'Asia/Dubai',
-    SG: 'Asia/Singapore',
-    HK: 'Asia/Hong_Kong',
-    NZ: 'Pacific/Auckland',
-    // Add more as needed
-  };
-  
-  return countryTimezoneMap[country.toUpperCase()] || 'UTC';
+export { validateOrganizationTimezone } from '@/config/countries';
+
+export function resolveOrganizationTimezone(organization: {
+  timezone?: string | null;
+  country?: string | null;
+}): string {
+  return organization.timezone
+    ? validateOrganizationTimezone(organization.timezone)
+    : getCountryTimezones(organization.country)[0] ?? 'UTC';
 }
 
-/**
- * Get organization timezone based on country
- * Falls back to UTC if organization not found or country not set
- */
-export async function getOrganizationTimezone(organizationId: number): Promise<string> {
-  try {
-    const [organization] = await db
-      .select({ country: organizationsSchema.country })
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.id, organizationId))
-      .limit(1);
-    
-    if (organization?.country) {
-      return countryToTimezone(organization.country);
-    }
-  } catch (error) {
-    console.warn('[getOrganizationTimezone] Error fetching organization:', error);
-  }
-  
-  return 'UTC';
-}
+export async function getOrganizationTimezone(organizationId: number, reader: Pick<typeof db, 'select'> = db): Promise<string> {
+  const [organization] = await reader
+    .select({ country: organizationsSchema.country, timezone: organizationsSchema.timezone })
+    .from(organizationsSchema)
+    .where(eq(organizationsSchema.id, organizationId))
+    .limit(1);
 
+  return resolveOrganizationTimezone(organization ?? {});
+}

@@ -4,6 +4,7 @@
 
 import { auth } from '@clerk/nextjs/server';
 import { addDays, format, startOfDay, subDays } from 'date-fns';
+import { formatInTimeZone } from 'date-fns-tz';
 import { and, desc, eq, gt, gte, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 
 import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
@@ -17,6 +18,9 @@ import {
   staffSchema,
 } from '@/models/Schema';
 import { generateSequentialBookingCode } from '@/services/bookings';
+import { bindReservationDates } from '@/services/reservationAvailability';
+import { nextScheduleDate, scheduleDate, scheduleDayStart, scheduleInstants } from '@/services/scheduleTime';
+import { acquireServiceStaffSchedulingLocks } from '@/services/schedulingLock';
 import { type CustomerRecord, searchCustomers, type SearchCustomersResult, upsertCustomer } from '@/services/customers';
 import {
   buildBookedForFromRecipientName,
@@ -27,6 +31,7 @@ import {
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
 import { toNamecase } from '@/utils/namecase';
 import { getOrganization } from '@/utils/organization';
+import { resolveOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 // Re-export for use in components
 export type { SearchCustomersResult } from '@/services/customers';
@@ -110,6 +115,7 @@ type DashboardOrganizationSummary = {
   businessCategoryId: string | null;
   businessType: string | null;
   country: string | null;
+  timezone: string;
 };
 
 type DashboardData = {
@@ -189,6 +195,10 @@ export async function getDashboardData() {
       return { success: true, data: defaultDashboardData() };
     }
 
+    const timezone = resolveOrganizationTimezone(organization);
+    const localDate = scheduleDate(new Date(), timezone);
+    const bookingDayStart = scheduleDayStart(localDate, timezone);
+    const nextBookingDayStart = scheduleDayStart(nextScheduleDate(localDate), timezone);
     const today = startOfDay(new Date());
     const tomorrow = addDays(today, 1);
     const yesterday = addDays(today, -1);
@@ -212,8 +222,8 @@ export async function getDashboardData() {
             eq(bookingsSchema.organizationId, organization.id),
             inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
             or(
-              and(gte(bookingsSchema.startsAt, today), lt(bookingsSchema.startsAt, tomorrow)),
-              and(gte(bookingsSchema.endsAt, today), lt(bookingsSchema.endsAt, tomorrow)),
+              and(gte(bookingsSchema.startsAt, bookingDayStart), lt(bookingsSchema.startsAt, nextBookingDayStart)),
+              and(gte(bookingsSchema.endsAt, bookingDayStart), lt(bookingsSchema.endsAt, nextBookingDayStart)),
             )!,
           ),
         )
@@ -229,7 +239,7 @@ export async function getDashboardData() {
           and(
             eq(bookingsSchema.organizationId, organization.id),
             inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-            gte(bookingsSchema.startsAt, tomorrow),
+            gte(bookingsSchema.startsAt, nextBookingDayStart),
             inArray(bookingsSchema.status, UPCOMING_STATUSES),
           ),
         )
@@ -275,15 +285,15 @@ export async function getDashboardData() {
           and(
             eq(cancellationsSchema.organizationId, organization.id),
             inArray(cancellationsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-            gte(cancellationsSchema.cancelledAt, today),
-            lt(cancellationsSchema.cancelledAt, tomorrow),
+            gte(cancellationsSchema.cancelledAt, bookingDayStart),
+            lt(cancellationsSchema.cancelledAt, nextBookingDayStart),
           ),
         )
         .orderBy(desc(cancellationsSchema.cancelledAt)),
     ]);
 
-    const todayAppointments = todayBookingRows.map(toDashboardBooking);
-    const futureAppointments = futureBookingRows.map(toDashboardBooking);
+    const todayAppointments = todayBookingRows.map(row => toDashboardBooking(row, timezone));
+    const futureAppointments = futureBookingRows.map(row => toDashboardBooking(row, timezone));
 
     // Combine today's and future appointments, removing duplicates by booking ID
     const allAppointmentsMap = new Map<number, DashboardBooking>();
@@ -314,7 +324,7 @@ export async function getDashboardData() {
     const uniqueCancellationsRows = Array.from(cancellationsMap.values());
 
     const cancellations: DashboardCancellation[] = uniqueCancellationsRows.map((row) => {
-      const booking = row.booking ? toDashboardBooking(row.booking) : fallbackDashboardBooking();
+      const booking = row.booking ? toDashboardBooking(row.booking, timezone) : fallbackDashboardBooking();
       return {
         id: row.id,
         bookingType: row.bookingType,
@@ -356,6 +366,7 @@ export async function getDashboardData() {
           businessCategoryId: organization.businessCategoryId ?? null,
           businessType: organization.businessType ?? null,
           country: organization.country ?? null,
+          timezone,
         },
       },
     };
@@ -2970,7 +2981,7 @@ function bookingSelection() {
   };
 }
 
-function toDashboardBooking(row: any): DashboardBooking {
+function toDashboardBooking(row: any, timezone: string): DashboardBooking {
   const startsAt: Date = row.startsAt instanceof Date ? row.startsAt : new Date(row.startsAt ?? Date.now());
   const toDateOrNull = (value: unknown): Date | null => {
     if (!value) {
@@ -3012,7 +3023,7 @@ function toDashboardBooking(row: any): DashboardBooking {
     id: row.id,
     bookingType: row.bookingType ?? 'service',
     appointmentDate: new Date(startsAt),
-    appointmentTime: formatTimeFromDate(startsAt),
+    appointmentTime: formatInTimeZone(startsAt, timezone, 'h:mm a'),
     appointmentDatetime: new Date(startsAt),
     // Explicit check-in/check-out dates for dashboard/editor UIs
     checkInDate: startsAt,
@@ -3315,6 +3326,7 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
       .select({
         id: bookingsSchema.id,
         bookingType: bookingsSchema.bookingType,
+        staffId: bookingsSchema.staffId,
         customerId: bookingsSchema.customerId,
         catalogItemId: bookingsSchema.catalogItemId,
         totalAmount: bookingsSchema.totalAmount,
@@ -3352,6 +3364,39 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
       updatedBy: userId,
       updatedAt: now,
     };
+
+    if (booking.bookingType === 'service' && payload.time) {
+      const originalStart = new Date(booking.startsAt);
+      const originalEnd = new Date(booking.endsAt);
+      const timezone = resolveOrganizationTimezone(organization);
+      if (payload.time !== formatInTimeZone(originalStart, timezone, 'HH:mm')) {
+        const options = scheduleInstants(scheduleDate(originalStart, timezone), payload.time, timezone);
+        const start = options.length === 1 ? options[0] : undefined;
+        if (!start) return { success: false, error: 'Choose an unambiguous local booking time.' };
+        updates.startsAt = start;
+        updates.endsAt = new Date(start.getTime() + originalEnd.getTime() - originalStart.getTime());
+      }
+    }
+
+    if (booking.bookingType === 'room' && (payload.checkIn || payload.checkOut)) {
+      const timezone = resolveOrganizationTimezone(organization);
+      const originalStart = new Date(booking.startsAt);
+      const originalEnd = new Date(booking.endsAt);
+      const checkIn = payload.checkIn === scheduleDate(originalStart, timezone) ? undefined : payload.checkIn;
+      const checkOut = payload.checkOut === scheduleDate(originalEnd, timezone) ? undefined : payload.checkOut;
+      const dates = await bindReservationDates({
+        organization_id: organization.id, check_in: checkIn, check_out: checkOut,
+      });
+      const startsAt = checkIn ? new Date(dates.check_in!) : originalStart;
+      const endsAt = checkOut ? new Date(dates.check_out!) : originalEnd;
+      if ((checkIn && dates.check_in?.length === 10)
+        || (checkOut && dates.check_out?.length === 10)
+        || !(startsAt < endsAt)) {
+        return { success: false, error: 'Choose valid local check-in and check-out times.' };
+      }
+      if (startsAt.getTime() !== originalStart.getTime()) updates.startsAt = startsAt;
+      if (endsAt.getTime() !== originalEnd.getTime()) updates.endsAt = endsAt;
+    }
 
     // Update existing customer record if provided (do not create new customer or change customer_id)
     if (payload.customerName || payload.customerEmail !== undefined || payload.customerPhone !== undefined) {
@@ -3409,30 +3454,25 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
       }
 
       if (resolved.value) {
-        const [contactRow] = await db
-          .select({ name: customersSchema.name })
-          .from(customersSchema)
-          .where(
-            and(
-              eq(customersSchema.id, booking.customerId),
-              eq(customersSchema.organizationId, organization.id),
-            ),
-          )
-          .limit(1);
+        const { name, ...subject } = resolved.value;
+        if (typeof name === 'string') {
+          const [contactRow] = await db
+            .select({ name: customersSchema.name })
+            .from(customersSchema)
+            .where(
+              and(
+                eq(customersSchema.id, booking.customerId),
+                eq(customersSchema.organizationId, organization.id),
+              ),
+            )
+            .limit(1);
 
-        const contactName = contactRow?.name ?? '';
-        const subjectName = typeof resolved.value.name === 'string' ? resolved.value.name : '';
-        const nameOnly = buildBookedForFromRecipientName(subjectName, contactName);
-        if (!nameOnly || typeof nameOnly.name !== 'string') {
-          // Name matches contact or missing → clear (person self-booking / no subject)
-          updates.bookingSubject = null;
-        } else {
-          const next: BookingSubjectSnapshot = {
-            ...resolved.value,
-            name: nameOnly.name,
-          };
-          updates.bookingSubject = next;
+          const normalized = buildBookedForFromRecipientName(name, contactRow?.name ?? '');
+          if (typeof normalized?.name === 'string') {
+            subject.name = normalized.name;
+          }
         }
+        updates.bookingSubject = Object.keys(subject).length > 0 ? subject : null;
       } else {
         updates.bookingSubject = null;
       }
@@ -3487,35 +3527,6 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
             updates.roomId = newItem.id;
           }
         }
-      }
-    }
-
-    // Update dates if provided
-    // Only update if the value is a non-empty string (preserve existing if empty/undefined)
-    const hasCheckIn = payload.checkIn && payload.checkIn.trim() !== '';
-    const hasCheckOut = payload.checkOut && payload.checkOut.trim() !== '';
-
-    if (hasCheckIn || hasCheckOut) {
-      let startsAt = booking.startsAt instanceof Date ? booking.startsAt : new Date(booking.startsAt ?? Date.now());
-      let endsAt = booking.endsAt instanceof Date ? booking.endsAt : new Date(booking.endsAt ?? Date.now());
-
-      if (hasCheckIn) {
-        startsAt = new Date(payload.checkIn!);
-        startsAt.setHours(14, 0, 0, 0); // Default check-in time
-        updates.startsAt = startsAt;
-      }
-
-      if (hasCheckOut) {
-        endsAt = new Date(payload.checkOut!);
-        endsAt.setHours(11, 0, 0, 0); // Default check-out time
-        updates.endsAt = endsAt;
-      } else {
-        // Preserve existing endsAt if checkOut is not provided or empty
-        // Don't update endsAt - keep existing value
-      }
-
-      if (hasCheckIn && hasCheckOut && endsAt <= startsAt) {
-        return { success: false, error: 'Check-out date must be after check-in date' };
       }
     }
 
@@ -3628,16 +3639,19 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
       }
     }
 
-    // Update booking
-    await db
-      .update(bookingsSchema)
-      .set(updates)
-      .where(
-        and(
-          eq(bookingsSchema.id, bookingId),
-          eq(bookingsSchema.organizationId, organization.id),
-        ),
-      );
+    const serviceIntervalChanged = booking.bookingType === 'service'
+      && (updates.startsAt !== undefined || updates.staffId !== undefined);
+    const finalStaffId = typeof updates.staffId === 'number' ? updates.staffId : booking.staffId;
+    const predicate = and(eq(bookingsSchema.id, bookingId), eq(bookingsSchema.organizationId, organization.id));
+    if (serviceIntervalChanged && finalStaffId) {
+      await db.transaction(async (tx) => {
+        const staffIds = booking.staffId ? [booking.staffId, finalStaffId] : [finalStaffId];
+        await acquireServiceStaffSchedulingLocks(tx, organization.id, staffIds);
+        await tx.update(bookingsSchema).set(updates).where(predicate);
+      });
+    } else {
+      await db.update(bookingsSchema).set(updates).where(predicate);
+    }
 
     // Update payment record if amount paid changed
     if (payload.amountPaid !== undefined && paidAmount !== parseNumeric(booking.paidAmount)) {
@@ -3690,6 +3704,31 @@ export async function createManualBooking(payload: ManualBookingPayload) {
     const organization = await getOrganization();
     if (!organization) {
       return { success: false, error: 'Organization not found' };
+    }
+
+    // Validate the intended interval before mutating related records.
+    const now = new Date();
+    let startsAt: Date;
+    let endsAt: Date;
+
+    if (payload.bookingType === 'service' && payload.time) {
+      const timezone = resolveOrganizationTimezone(organization);
+      const options = scheduleInstants(scheduleDate(now, timezone), payload.time, timezone);
+      if (options.length !== 1) return { success: false, error: 'Choose an unambiguous local booking time.' };
+      startsAt = options[0]!;
+      endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
+    } else if (payload.bookingType === 'room' && payload.checkIn && payload.checkOut) {
+      const dates = await bindReservationDates({
+        organization_id: organization.id, check_in: payload.checkIn, check_out: payload.checkOut,
+      });
+      startsAt = new Date(dates.check_in);
+      endsAt = new Date(dates.check_out);
+      if (dates.check_in.length === 10 || dates.check_out.length === 10 || !(startsAt < endsAt)) {
+        return { success: false, error: 'Choose valid local check-in and check-out times.' };
+      }
+    } else {
+      startsAt = new Date();
+      endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
     }
 
     // 1. Find or create customer
@@ -3802,29 +3841,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
       }
     }
 
-    // 4. Calculate dates and times
-    const now = new Date();
-    let startsAt: Date;
-    let endsAt: Date;
 
-    if (payload.bookingType === 'service' && payload.time) {
-      // Parse time string (HH:MM format)
-      const timeParts = payload.time.split(':');
-      const hours = Number.parseInt(timeParts[0] || '0', 10);
-      const minutes = Number.parseInt(timeParts[1] || '0', 10);
-      startsAt = new Date();
-      startsAt.setHours(hours, minutes, 0, 0);
-      // Default 1 hour duration for services
-      endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
-    } else if (payload.bookingType === 'room' && payload.checkIn && payload.checkOut) {
-      startsAt = new Date(payload.checkIn);
-      startsAt.setHours(14, 0, 0, 0); // Default check-in time
-      endsAt = new Date(payload.checkOut);
-      endsAt.setHours(11, 0, 0, 0); // Default check-out time
-    } else {
-      startsAt = new Date();
-      endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
-    }
 
     // 5. Generate booking code (transactional, sequential per organization)
     const bookingCode = await generateSequentialBookingCode(organization.id);
@@ -4105,7 +4122,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         : {}),
     };
 
-    const [booking] = await db
+    const insert = (client: Pick<typeof db, 'insert'>) => client
       .insert(bookingsSchema)
       .values({
         organizationId: organization.id,
@@ -4130,6 +4147,14 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         updatedAt: now,
       })
       .returning();
+    const assignedStaffId = staffId;
+    const [booking] = payload.bookingType === 'service' && assignedStaffId
+      ? await db.transaction(async (tx) => {
+          await acquireServiceStaffSchedulingLocks(tx, organization.id, [assignedStaffId]);
+          return insert(tx);
+        })
+      : await insert(db);
+
 
     if (!booking) {
       return { success: false, error: 'Failed to create booking' };

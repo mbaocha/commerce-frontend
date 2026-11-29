@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
-import { getEnabledCountriesForSelect } from '@/config/countries';
+import { getBusinessTimezone, getCountryTimezones, getEnabledCountriesForSelect } from '@/config/countries';
 import { listBusinessCategories } from '@/config/globalConfig';
 
 type Mode = 'onboarding' | 'settings';
@@ -16,6 +16,7 @@ export type ProfileFormData = {
   businessPhone: string;
   businessAbout: string;
   country: string;
+  timezone?: string;
 };
 
 type ProfileFormProps = {
@@ -77,7 +78,8 @@ export default function ProfileForm(props: ProfileFormProps) {
               || prev.businessCategory !== initialData.businessCategory
               || prev.businessPhone !== initialData.businessPhone
               || prev.businessAbout !== initialData.businessAbout
-              || prev.country !== initialData.country;
+              || prev.country !== initialData.country
+              || prev.timezone !== initialData.timezone;
             if (hasChanged) {
               console.log('[ProfileForm] Updating formData from initialData, country:', initialData.country);
               return initialData as ProfileFormData;
@@ -135,6 +137,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               businessPhone: res.data.businessPhone || '',
               businessAbout: res.data.businessAbout || '',
               country: res.data.country || 'GB',
+              timezone: res.data.timezone || '',
             };
             setFormData(loadedData);
             hasLoadedRef.current = true;
@@ -178,8 +181,18 @@ export default function ProfileForm(props: ProfileFormProps) {
     mode === 'onboarding' ? 'Help us understand your business so we can set up the right features for you.' : undefined
   ), [mode]);
 
+  const countryTimezones = getCountryTimezones(formData.country);
+  const timezone = getBusinessTimezone(formData.country, formData.timezone);
+  const timezoneOptions = timezone && !countryTimezones.includes(timezone)
+    ? [...countryTimezones, timezone]
+    : countryTimezones;
+
   const handleInputChange = (field: keyof ProfileFormData, value: string) => {
-    const updated = { ...formData, [field]: value };
+    const updated = { ...formData, timezone, [field]: value };
+    if (field === 'country') {
+      const matchingTimezone = getCountryTimezones(value).find(option => option === timezone);
+      updated.timezone = getBusinessTimezone(value, matchingTimezone);
+    }
     console.log(`[ProfileForm] handleInputChange: ${field} = ${value}`);
     setFormData(updated);
     if (onChange) {
@@ -194,7 +207,7 @@ export default function ProfileForm(props: ProfileFormProps) {
     setSaveStatus('saving');
     try {
       if (onSubmit) {
-        await onSubmit(formData);
+        await onSubmit({ ...formData, timezone });
         setSaveStatus('saved');
         setTimeout(() => setSaveStatus('idle'), 2000);
       } else {
@@ -207,6 +220,7 @@ export default function ProfileForm(props: ProfileFormProps) {
         formDataToSend.append('businessPhone', formData.businessPhone);
         formDataToSend.append('businessAbout', formData.businessAbout);
         formDataToSend.append('country', formData.country);
+        formDataToSend.append('timezone', timezone);
 
         const mod = await import('@/app/actions/organization');
         const result = await mod.saveOrganization(formDataToSend);
@@ -363,6 +377,25 @@ export default function ProfileForm(props: ProfileFormProps) {
           </div>
 
           <div>
+            <label htmlFor="timezone" className="block text-sm font-medium text-card-foreground">Business timezone</label>
+            <select
+              id="timezone"
+              value={timezone}
+              onChange={e => handleInputChange('timezone', e.target.value)}
+              disabled={timezoneOptions.length === 1}
+              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm disabled:opacity-70"
+            >
+              {!timezone && <option value="" disabled>Select a timezone</option>}
+              {timezoneOptions.map(option => (
+                <option key={option} value={option}>
+                  {option === 'UTC' ? 'UTC' : option.split('/').slice(1).join(' / ').replaceAll('_', ' ')}
+                  {!countryTimezones.includes(option) && ' (current setting)'}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
             <label htmlFor="bizPhone" className="block text-sm font-medium text-card-foreground">
               {formData.businessType === 'individual' ? 'Phone Number' : 'Business Phone'}
             </label>
@@ -398,7 +431,7 @@ export default function ProfileForm(props: ProfileFormProps) {
         <div className="mt-6">
           <button
             onClick={save}
-            disabled={isLoading}
+            disabled={isLoading || !timezone}
             className="rounded-md bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isLoading ? 'Saving...' : 'Save Changes'}

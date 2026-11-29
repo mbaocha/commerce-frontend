@@ -15,7 +15,9 @@ export type CountryConfig = {
   enabled: boolean; // Enable/disable this country
 };
 
-export const COUNTRIES: CountryConfig[] = [
+// IANA tzdb zone.tab (2026f) retains country-local identifiers for selection.
+// The first timezone preserves the existing default for businesses without a saved setting.
+export const COUNTRIES: (CountryConfig & { timezones: readonly string[] })[] = [
   {
     code: 'AU',
     name: 'Australia',
@@ -23,6 +25,20 @@ export const COUNTRIES: CountryConfig[] = [
     currency: 'aud',
     currencySymbol: 'A$',
     phoneCode: '61',
+    timezones: [
+      'Australia/Sydney',
+      'Australia/Lord_Howe',
+      'Antarctica/Macquarie',
+      'Australia/Hobart',
+      'Australia/Melbourne',
+      'Australia/Broken_Hill',
+      'Australia/Brisbane',
+      'Australia/Lindeman',
+      'Australia/Adelaide',
+      'Australia/Darwin',
+      'Australia/Perth',
+      'Australia/Eucla',
+    ],
     enabled: true,
   },
   {
@@ -32,6 +48,31 @@ export const COUNTRIES: CountryConfig[] = [
     currency: 'cad',
     currencySymbol: 'C$',
     phoneCode: '1',
+    timezones: [
+      'America/Toronto',
+      'America/St_Johns',
+      'America/Halifax',
+      'America/Glace_Bay',
+      'America/Moncton',
+      'America/Goose_Bay',
+      'America/Blanc-Sablon',
+      'America/Iqaluit',
+      'America/Atikokan',
+      'America/Winnipeg',
+      'America/Resolute',
+      'America/Rankin_Inlet',
+      'America/Regina',
+      'America/Swift_Current',
+      'America/Edmonton',
+      'America/Cambridge_Bay',
+      'America/Inuvik',
+      'America/Vancouver',
+      'America/Creston',
+      'America/Dawson_Creek',
+      'America/Fort_Nelson',
+      'America/Whitehorse',
+      'America/Dawson',
+    ],
     enabled: true,
   },
   {
@@ -41,6 +82,7 @@ export const COUNTRIES: CountryConfig[] = [
     currency: 'eur',
     currencySymbol: '€',
     phoneCode: '357',
+    timezones: ['Asia/Nicosia', 'Asia/Famagusta'],
     enabled: true,
   },
   {
@@ -50,6 +92,7 @@ export const COUNTRIES: CountryConfig[] = [
     currency: 'gbp',
     currencySymbol: '£',
     phoneCode: '350',
+    timezones: ['Europe/Gibraltar'],
     enabled: true,
   },
   {
@@ -59,6 +102,7 @@ export const COUNTRIES: CountryConfig[] = [
     currency: 'eur',
     currencySymbol: '€',
     phoneCode: '353',
+    timezones: ['Europe/Dublin'],
     enabled: true,
   },
   {
@@ -68,6 +112,7 @@ export const COUNTRIES: CountryConfig[] = [
     currency: 'eur',
     currencySymbol: '€',
     phoneCode: '356',
+    timezones: ['Europe/Malta'],
     enabled: true,
   },
   {
@@ -77,6 +122,7 @@ export const COUNTRIES: CountryConfig[] = [
     currency: 'nzd',
     currencySymbol: 'NZ$',
     phoneCode: '64',
+    timezones: ['Pacific/Auckland', 'Pacific/Chatham'],
     enabled: true,
   },
   {
@@ -86,6 +132,7 @@ export const COUNTRIES: CountryConfig[] = [
     currency: 'sgd',
     currencySymbol: 'S$',
     phoneCode: '65',
+    timezones: ['Asia/Singapore'],
     enabled: true,
   },
   {
@@ -95,6 +142,7 @@ export const COUNTRIES: CountryConfig[] = [
     currency: 'gbp',
     currencySymbol: '£',
     phoneCode: '44',
+    timezones: ['Europe/London'],
     enabled: true,
   },
   {
@@ -104,6 +152,37 @@ export const COUNTRIES: CountryConfig[] = [
     currency: 'usd',
     currencySymbol: '$',
     phoneCode: '1',
+    timezones: [
+      'America/New_York',
+      'America/Detroit',
+      'America/Kentucky/Louisville',
+      'America/Kentucky/Monticello',
+      'America/Indiana/Indianapolis',
+      'America/Indiana/Vincennes',
+      'America/Indiana/Winamac',
+      'America/Indiana/Marengo',
+      'America/Indiana/Petersburg',
+      'America/Indiana/Vevay',
+      'America/Chicago',
+      'America/Indiana/Tell_City',
+      'America/Indiana/Knox',
+      'America/Menominee',
+      'America/North_Dakota/Center',
+      'America/North_Dakota/New_Salem',
+      'America/North_Dakota/Beulah',
+      'America/Denver',
+      'America/Boise',
+      'America/Phoenix',
+      'America/Los_Angeles',
+      'America/Anchorage',
+      'America/Juneau',
+      'America/Sitka',
+      'America/Metlakatla',
+      'America/Yakutat',
+      'America/Nome',
+      'America/Adak',
+      'Pacific/Honolulu',
+    ],
     enabled: true,
   },
 ];
@@ -172,3 +251,46 @@ export const getCurrencySymbol = (currency: string): string => {
   const country = ENABLED_COUNTRIES.find(c => c.currency.toLowerCase() === currency.toLowerCase());
   return country?.currencySymbol || currency.toUpperCase();
 };
+
+// Existing defaults for businesses in countries outside the current onboarding list.
+const LEGACY_COUNTRY_TIMEZONES: Record<string, string> = {
+  IN: 'Asia/Kolkata',
+  JP: 'Asia/Tokyo',
+  CN: 'Asia/Shanghai',
+  DE: 'Europe/Berlin',
+  FR: 'Europe/Paris',
+  IT: 'Europe/Rome',
+  ES: 'Europe/Madrid',
+  BR: 'America/Sao_Paulo',
+  MX: 'America/Mexico_City',
+  ZA: 'Africa/Johannesburg',
+  AE: 'Asia/Dubai',
+  HK: 'Asia/Hong_Kong',
+};
+
+export function getCountryTimezones(countryCode: string | null | undefined): readonly string[] {
+  const code = countryCode?.toUpperCase() ?? '';
+  return COUNTRIES.find(country => country.code === code)?.timezones
+    ?? [LEGACY_COUNTRY_TIMEZONES[code] ?? 'UTC'];
+}
+
+export function validateOrganizationTimezone(value: string): string {
+  const timezone = value.trim();
+  if (timezone !== 'UTC' && !/^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+$/.test(timezone)) {
+    throw new RangeError('Enter an IANA timezone such as America/New_York.');
+  }
+  new Intl.DateTimeFormat('en', { timeZone: timezone });
+  return timezone;
+}
+
+export function getBusinessTimezone(countryCode: string, savedTimezone?: string): string {
+  if (savedTimezone) {
+    try {
+      return validateOrganizationTimezone(savedTimezone);
+    } catch {
+      // Fall through to the current country's selection.
+    }
+  }
+  const timezones = getCountryTimezones(countryCode);
+  return timezones.length === 1 ? timezones[0]! : '';
+}

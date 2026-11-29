@@ -8,6 +8,33 @@ import {
   holidaysSchema,
 } from '@/models/Schema';
 
+import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
+
+import { scheduleDate, scheduleInstants } from './scheduleTime';
+
+export async function bindReservationDates<T extends Record<string, unknown>>(input: T): Promise<T> {
+  const dateOnly = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (!dateOnly(input.check_in) && !dateOnly(input.check_out)) return input;
+  const organizationId = Number(input.organization_id);
+  if (!Number.isSafeInteger(organizationId) || organizationId <= 0) return input;
+  const timezone = await getOrganizationTimezone(organizationId);
+  const [settings] = await db.select({ config: availabilitySettingsSchema.config })
+    .from(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, organizationId)).limit(1);
+  const hotel = settings?.config.hotel_settings;
+  const bound = (value: unknown, clock: string) => {
+    if (!dateOnly(value)) return value;
+    const parsed = new Date(`${value}T00:00:00Z`);
+    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) return value;
+    const instants = scheduleInstants(value, clock, timezone);
+    return instants.length === 1 ? instants[0]!.toISOString() : value;
+  };
+  return {
+    ...input,
+    check_in: bound(input.check_in, hotel?.checkInTime ?? '14:00'),
+    check_out: bound(input.check_out, hotel?.checkOutTime ?? '11:00'),
+  };
+}
+
 const HOUR_IN_MS = 1000 * 60 * 60;
 
 type AvailabilityConfig = typeof availabilitySettingsSchema.$inferSelect['config'];
@@ -76,7 +103,8 @@ export async function findAvailableReservations(
 
   const availableRooms = rooms
     .filter((room) => {
-      if (bookedRoomIds.has(room.id)) {
+      const inventory = extractNumber((room.config ?? {}).inventoryCount ?? (room.config ?? {}).inventory_count) ?? 1;
+      if ((bookedRoomIds.get(room.id) ?? 0) >= inventory) {
         return false;
       }
 
@@ -159,7 +187,10 @@ async function ensureAvailabilityRules(
     };
   }
 
-  const blackoutConflict = hasBlackoutConflict(config, params.checkIn, params.checkOut);
+  const timezone = await getOrganizationTimezone(params.organizationId);
+  const arrival = scheduleDate(params.checkIn, timezone);
+  const departure = scheduleDate(params.checkOut, timezone);
+  const blackoutConflict = hasBlackoutConflict(config, arrival, departure);
   if (blackoutConflict) {
     return {
       type: 'blocked',
@@ -169,8 +200,8 @@ async function ensureAvailabilityRules(
 
   const holidayConflict = await hasHolidayConflict(
     params.organizationId,
-    params.checkIn,
-    params.checkOut,
+    arrival,
+    departure,
   );
   if (holidayConflict) {
     return {
@@ -242,30 +273,27 @@ async function getActiveExtras(organizationId: number) {
 
 async function getBookedRoomIds(params: ReservationAvailabilityInput) {
   const result = await db.execute(sql`
-    SELECT DISTINCT catalog_item_id
+    SELECT catalog_item_id, COUNT(*) AS occupied
     FROM bookings
     WHERE organization_id = ${params.organizationId}
-      AND booking_type = 'reservation'
-      AND status = ANY(ARRAY['pending','confirmed','checked_in']::text[])
+      AND booking_type IN ('room', 'reservation')
+      AND status = ANY(ARRAY['pending','confirmed','upcoming','checked_in']::text[])
       AND tstzrange(starts_at, ends_at, '[)') && tstzrange(${params.checkIn}, ${params.checkOut}, '[)')
+    GROUP BY catalog_item_id
   `);
 
-  return new Set<number>(
-    (result.rows ?? [])
-      .map((row: Record<string, unknown>) => extractNumber(row.catalog_item_id))
-      .filter((value): value is number => value !== null),
-  );
+  return new Map((result.rows ?? []).flatMap((row: Record<string, unknown>) => {
+    const id = extractNumber(row.catalog_item_id);
+    const count = extractNumber(row.occupied);
+    return id === null || count === null ? [] : [[id, count] as const];
+  }));
 }
 
 async function hasHolidayConflict(
   organizationId: number,
-  checkIn: Date,
-  checkOut: Date,
+  arrival: string,
+  departure: string,
 ) {
-  const startDate = startOfDay(checkIn);
-  const endDate = startOfDay(checkOut);
-  const startDateStr = startDate.toISOString().slice(0, 10);
-  const endDateStr = endDate.toISOString().slice(0, 10);
 
   const holidays = await db
     .select({ date: holidaysSchema.date })
@@ -273,8 +301,8 @@ async function hasHolidayConflict(
     .where(
       and(
         eq(holidaysSchema.organizationId, organizationId),
-        gte(holidaysSchema.date, startDateStr),
-        lt(holidaysSchema.date, endDateStr),
+        gte(holidaysSchema.date, arrival),
+        lt(holidaysSchema.date, departure),
       ),
     );
 
@@ -283,48 +311,12 @@ async function hasHolidayConflict(
 
 function hasBlackoutConflict(
   config: AvailabilityConfig,
-  checkIn: Date,
-  checkOut: Date,
-) {
-  const blackoutDates = config?.hotel_settings?.blackoutDates ?? [];
-  if (!Array.isArray(blackoutDates) || blackoutDates.length === 0) {
-    return false;
-  }
-
-  const requestStart = startOfDay(checkIn);
-  const requestEnd = startOfDay(checkOut);
-
-  return blackoutDates.some((range) => {
-    if (!range?.dateFrom) {
-      return false;
-    }
-
-    const start = parseDate(range.dateFrom);
-    const end = range.dateTo ? addDays(parseDate(range.dateTo), 1) : addDays(start, 1);
-
-    return rangesOverlap(requestStart, requestEnd, start, end);
-  });
-}
-
-function startOfDay(date: Date) {
-  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-}
-
-function addDays(date: Date, days: number) {
-  return new Date(date.getTime() + days * 24 * HOUR_IN_MS);
-}
-
-function parseDate(value: string) {
-  return new Date(`${value}T00:00:00.000Z`);
-}
-
-function rangesOverlap(
-  startA: Date,
-  endA: Date,
-  startB: Date,
-  endB: Date,
-) {
-  return startA < endB && startB < endA;
+  arrival: string,
+  departure: string,
+): boolean {
+  return (config.hotel_settings?.blackoutDates ?? []).some(
+    range => range?.dateFrom && range.dateFrom < departure && (range.dateTo || range.dateFrom) >= arrival,
+  );
 }
 
 function extractNumber(value: unknown): number | null {
