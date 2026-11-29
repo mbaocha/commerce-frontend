@@ -182,7 +182,7 @@ const validateAvailabilityData = (data: GeneralAvailabilityData): string | null 
       return 'Refund percentage must be between 0 and 100';
     }
   }
-  if (data.cancellationRules.reschedulingPolicy !== 'allowed'
+  if (data.cancellationRules.reschedulingPolicy === 'timeLimit'
     && (!data.cancellationRules.reschedulingTimeLimit || data.cancellationRules.reschedulingTimeLimit < 1)) {
     return 'Rescheduling time limit must be at least 1 hour';
   }
@@ -399,7 +399,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
         errors.refundPercentage = 'Refund percentage must be between 0 and 100';
       }
     }
-    if (data.cancellationRules.reschedulingPolicy !== 'allowed'
+    if (data.cancellationRules.reschedulingPolicy === 'timeLimit'
       && (!data.cancellationRules.reschedulingTimeLimit || data.cancellationRules.reschedulingTimeLimit < 1)) {
       errors.reschedulingTimeLimit = 'Rescheduling time limit must be at least 1 hour';
     }
@@ -702,13 +702,13 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
     const cancelSummary = data.cancellationRules.policy === 'none'
       ? 'No refund'
       : data.cancellationRules.policy === 'free'
-        ? `Free cancellation if canceled ${data.cancellationRules.timeLimit} hrs before appointment`
-        : `${data.cancellationRules.refundPercentage}% refund if canceled ${data.cancellationRules.timeLimit} hrs before appointment`;
+        ? `Full refund eligibility when canceled at least ${data.cancellationRules.timeLimit} hours before the appointment`
+        : `${data.cancellationRules.refundPercentage}% refund eligibility when canceled at least ${data.cancellationRules.timeLimit} hours before the appointment`;
     const reschedSummary = data.cancellationRules.reschedulingPolicy === 'allowed'
       ? 'Rescheduling allowed anytime'
       : data.cancellationRules.reschedulingPolicy === 'timeLimit'
-        ? `Rescheduling allowed up to ${data.cancellationRules.reschedulingTimeLimit} hrs before appointment`
-        : `Rescheduling not allowed within ${data.cancellationRules.reschedulingTimeLimit} hrs of appointment`;
+        ? `Customer rescheduling requires at least ${data.cancellationRules.reschedulingTimeLimit} hours of notice`
+        : 'Customers cannot reschedule their appointment';
 
     return (
       <div className="rounded-md border border-border bg-muted/40 p-4 text-sm">
@@ -1276,14 +1276,14 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                   checked={data.cancellationRules.reschedulingPolicy === 'notAllowed'}
                   onChange={() => updateCancellationRule('reschedulingPolicy', 'notAllowed')}
                   className="size-4 border-gray-300 text-primary focus:ring-2 focus:ring-primary focus:ring-offset-1"
-                  aria-label="Rescheduling not allowed within time limit"
+                  aria-label="Customer rescheduling is never allowed"
                 />
-                Disallowed within X hours of appointment
+                Customer rescheduling is never allowed
               </label>
             </div>
           </div>
 
-          {(data.cancellationRules.reschedulingPolicy === 'timeLimit' || data.cancellationRules.reschedulingPolicy === 'notAllowed') && (
+          {data.cancellationRules.reschedulingPolicy === 'timeLimit' && (
             <div>
               <label className="mb-1 block text-sm font-medium">Reschedule Limit (hours)</label>
               {fieldErrors.reschedulingTimeLimit && (

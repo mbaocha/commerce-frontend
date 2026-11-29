@@ -11,6 +11,7 @@ import {
   cancellationsSchema,
   organizationsSchema,
 } from '@/models/Schema';
+import { getAvailabilitySettings } from '@/services/availabilitySettings';
 import { policyEngine } from '@/services/policy/PolicyEngine';
 import '@/services/policy/plugins';
 import type {
@@ -126,7 +127,10 @@ export async function getCanonicalCancellationQuote(params: {
     metadata: (row.meta ?? {}) as Record<string, unknown>,
   };
 
-  const policy = policyEngine.evaluateCancellationPolicy(policyContext);
+  const rules = row.bookingType === 'service'
+    ? (await getAvailabilitySettings(row.organizationId))?.config?.cancellation_rules
+    : undefined;
+  const policy = policyEngine.evaluateCancellationPolicy(policyContext, rules);
 
   return {
     ok: true,
@@ -347,7 +351,10 @@ export async function cancelAppointmentByCode(
         metadata: (locked.meta ?? {}) as Record<string, unknown>,
       };
 
-      const policyResult = policyEngine.evaluateCancellationPolicy(policyContext);
+      const rules = locked.bookingType === 'service'
+        ? (await getAvailabilitySettings(locked.organizationId, tx))?.config?.cancellation_rules
+        : undefined;
+      const policyResult = policyEngine.evaluateCancellationPolicy(policyContext, rules);
       if (!policyResult.canCancel) {
         const failure = {
           ok: false as const,
@@ -400,6 +407,9 @@ export async function cancelAppointmentByCode(
         )
         .limit(1);
 
+      const refundStatus = policyResult.configured && policyResult.refundPercentage > 0
+        ? 'pending'
+        : 'not_applicable';
       let cancellationId: number;
 
       if (existingCancellation[0]) {
@@ -410,7 +420,7 @@ export async function cancelAppointmentByCode(
             reason: input.reason ?? null,
             notes: input.notes ?? null,
             cancelledAt: now,
-            refundStatus: 'not_applicable',
+            refundStatus,
             updatedAt: now,
           })
           .where(eq(cancellationsSchema.id, existingCancellation[0].id))
@@ -427,7 +437,7 @@ export async function cancelAppointmentByCode(
             reason: input.reason ?? null,
             notes: input.notes ?? null,
             cancelledAt: now,
-            refundStatus: 'not_applicable',
+            refundStatus,
           })
           .returning({ id: cancellationsSchema.id });
         cancellationId = created!.id;

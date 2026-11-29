@@ -50,9 +50,10 @@ export function buildDefaultAvailabilityConfig(): AvailabilityConfig {
  */
 export async function getAvailabilitySettings(
   organizationId: number,
+  client: Pick<typeof db, 'select'> = db,
 ): Promise<AvailabilitySettings | null> {
   try {
-    const [settings] = await db
+    const [settings] = await client
       .select()
       .from(availabilitySettingsSchema)
       .where(eq(availabilitySettingsSchema.organizationId, organizationId))

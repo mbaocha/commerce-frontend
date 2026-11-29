@@ -9,6 +9,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@/libs/DB';
 import { bookingsSchema, cancellationsSchema, customersSchema, catalogItemsSchema, organizationsSchema } from '@/models/Schema';
+import { getAvailabilitySettings } from '@/services/availabilitySettings';
 import { policyEngine } from '@/services/policy/PolicyEngine';
 // Import plugins to ensure they're registered
 import '@/services/policy/plugins';
@@ -127,7 +128,10 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
     };
 
     console.log('[CancellationService] Evaluating cancellation policy');
-    const policyResult = policyEngine.evaluateCancellationPolicy(policyContext);
+    const rules = booking.bookingType === 'service'
+      ? (await getAvailabilitySettings(booking.organizationId, tx))?.config?.cancellation_rules
+      : undefined;
+    const policyResult = policyEngine.evaluateCancellationPolicy(policyContext, rules);
     console.log('[CancellationService] Policy result', { canCancel: policyResult.canCancel });
 
     if (!policyResult.canCancel) {
@@ -475,7 +479,10 @@ export async function getCancellationQuote(
     metadata: booking.meta as Record<string, unknown>,
   };
 
-  const policyResult = policyEngine.evaluateCancellationPolicy(policyContext);
+  const rules = booking.bookingType === 'service'
+    ? (await getAvailabilitySettings(booking.organizationId))?.config?.cancellation_rules
+    : undefined;
+  const policyResult = policyEngine.evaluateCancellationPolicy(policyContext, rules);
 
   return {
     canCancel: policyResult.canCancel,

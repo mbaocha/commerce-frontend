@@ -6,6 +6,7 @@
  * changing core cancellation/refund logic.
  */
 
+import type { CancellationRules } from '@/types/AvailabilitySettings';
 import type {
   CancellationPolicyResult,
   PolicyContext,
@@ -112,7 +113,34 @@ class PolicyEngine {
   /**
    * Evaluate cancellation policy for a booking
    */
-  evaluateCancellationPolicy(context: PolicyContext): CancellationPolicyResult {
+  evaluateCancellationPolicy(
+    context: PolicyContext,
+    rules?: CancellationRules,
+  ): CancellationPolicyResult & { configured?: true } {
+    if (context.bookingType === 'service' && rules) {
+      const { refundType, cancelBeforeHours, refundPercent } = rules;
+      const validCutoff = Number.isFinite(cancelBeforeHours) && cancelBeforeHours >= 0;
+      const validPartial = refundType === 'partial'
+        && Number.isFinite(refundPercent) && refundPercent >= 0 && refundPercent <= 100;
+
+      if (refundType === 'none' || (validCutoff && (refundType === 'free' || validPartial))) {
+        const hoursUntilStart = (context.scheduledStart.getTime() - context.cancelledAt.getTime()) / (60 * 60 * 1000);
+        const refundPercentage = refundType !== 'none' && hoursUntilStart >= cancelBeforeHours
+          ? refundType === 'free' ? 100 : refundPercent
+          : 0;
+
+        return {
+          configured: true,
+          canCancel: true,
+          refundType: refundPercentage > 0 ? refundType : 'none',
+          refundPercentage,
+          message: refundPercentage > 0
+            ? `${refundPercentage}% refund eligibility under the cancellation policy.`
+            : 'Cancellation is allowed with no refund eligibility under the cancellation policy.',
+        };
+      }
+    }
+
     const plugin = this.getPlugin(context.businessCategory);
     return plugin.evaluateCancellationPolicy(context);
   }

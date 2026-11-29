@@ -67,7 +67,7 @@ export async function POST(request: Request, context: RouteContext) {
           booking_id: result.booking.id,
           booking_code: result.booking.bookingCode,
           cancellation_type: cancellationType,
-          cancelled_at: new Date().toISOString(),
+          cancelled_at: result.booking.updatedAt.toISOString(),
           refund_policy: result.policyResult,
         },
       },
