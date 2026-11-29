@@ -18,6 +18,7 @@ import {
 import type { CanonicalAppointment, RescheduleStaffConstraint } from '@/types/appointment';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
+import { readCustomerCancellationRefund } from './refund/ServiceRefund';
 import { resolveServiceRecipient } from './serviceRecipient';
 
 export type OwnedBookingRow = {
@@ -174,9 +175,12 @@ export async function getCanonicalAppointment(params: {
       bookingSubject = { ...bookingSubject, service_recipient: recipient.name };
     }
   }
+  const refund = row.bookingType === 'service' && row.status === 'cancelled'
+    ? await readCustomerCancellationRefund(row) : undefined;
   return {
     ...await toCanonicalAppointment(row),
     ...(bookingSubject ? { booking_subject: bookingSubject } : {}),
+    ...(refund ? { refund_evidence: refund } : {}),
     paid_amount: row.paidAmount,
     balance_due: row.balanceDue,
     currency,

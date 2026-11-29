@@ -4,7 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import type Stripe from 'stripe';
 
 import { db } from '@/libs/DB';
-import { bookingsSchema, cancellationsSchema, idempotencyRecordsSchema, organizationsSchema, paymentsSchema, serviceRefundOperationsSchema } from '@/models/Schema';
+import { bookingsSchema, cancellationsSchema, idempotencyRecordsSchema, organizationMembersSchema, organizationsSchema, paymentsSchema, serviceRefundOperationsSchema } from '@/models/Schema';
 import type { WebhookTx } from '@/services/bookingPaymentSuccess';
 import { claimIdempotencyKey, completeIdempotencyKey, lockBookingRowForUpdate } from '@/services/idempotency';
 import { policyEngine } from '@/services/policy/PolicyEngine';
@@ -14,6 +14,7 @@ import type { ProcessRefundInput, ProcessRefundResult } from './RefundService';
 
 type Booking = typeof bookingsSchema.$inferSelect;
 type RefundLedgerBooking = Pick<Booking, 'id' | 'organizationId' | 'paidAmount' | 'refundBalanceVerified'>;
+type CancellationPolicyBooking = Pick<Booking, 'id' | 'organizationId' | 'status'> & { meta: Booking['meta'] | null };
 type Cancellation = typeof cancellationsSchema.$inferSelect;
 type Organization = typeof organizationsSchema.$inferSelect;
 type Payment = typeof paymentsSchema.$inferSelect;
@@ -251,30 +252,87 @@ async function readRefundLedger(
   return { kind: 'verified' as const, credits, paymentCurrency, reversed, netPaid, history, active, reserved };
 }
 
-export async function readCancellationPaymentBalance(tx: WebhookTx, booking: RefundLedgerBooking) {
-  const ledger = await readRefundLedger(tx, booking, await serviceRefundBalanceRecords(tx, booking));
-  if (ledger.kind !== 'verified') return { kind: ledger.kind };
-  const { credits, history, active, reversed, netPaid, paymentCurrency, reserved } = ledger;
+function hasAmbiguousCancellationLedger(ledger: Extract<Awaited<ReturnType<typeof readRefundLedger>>, { kind: 'verified' }>) {
+  const { credits, history, active, reversed, netPaid, reserved } = ledger;
   const invalidTarget = active.some(operation => operation.paymentId === null
     ? operation.method === 'stripe_automatic' || operation.method === 'stripe_manual'
     : !credits.some(credit => credit.id === operation.paymentId && !reversed.has(credit.id)));
   const recordedHold = credits.some(payment => hasUnmatchedRefundObservation(payment, history)
     || active.filter(operation => operation.paymentId === payment.id)
       .reduce((sum, operation) => sum + operation.amountMinor, 0) > payment.amountMinor);
-  if (reserved > netPaid || invalidTarget || recordedHold) {
-    return { kind: 'held' as const };
-  }
-  return {
-    kind: 'verified' as const,
-    currency: paymentCurrency,
-    paidMinor: netPaid,
-    reservedMinor: reserved,
-  };
+  return reserved > netPaid || invalidTarget || recordedHold;
+}
+
+export async function readCancellationPaymentBalance(tx: WebhookTx, booking: RefundLedgerBooking) {
+  const ledger = await readRefundLedger(tx, booking, await serviceRefundBalanceRecords(tx, booking));
+  if (ledger.kind !== 'verified') return { kind: ledger.kind };
+  if (hasAmbiguousCancellationLedger(ledger)) return { kind: 'held' as const };
+  return { kind: 'verified' as const, currency: ledger.paymentCurrency,
+    paidMinor: ledger.netPaid, reservedMinor: ledger.reserved };
+}
+
+function cancellationPolicyLimit(
+  booking: CancellationPolicyBooking, cancellations: Cancellation[],
+) {
+  const terms = booking.meta?.customer_cancellation_terms;
+  if (terms === undefined) return { kind: 'legacy' as const };
+  if (!terms || typeof terms !== 'object') return { kind: 'held' as const };
+  const value = terms as Record<string, unknown>;
+  const ceiling = value.ceiling_minor;
+  const currency = value.currency;
+  if (
+    value.booking_id !== booking.id || value.organization_id !== booking.organizationId
+    || booking.status !== 'cancelled' || value.balance_status !== 'verified'
+    || !cancellations.some(row => row.id === value.cancellation_id && row.cancellationType === 'cancelled')
+    || typeof ceiling !== 'number' || !Number.isSafeInteger(ceiling) || ceiling < 0
+    || (currency !== null && (typeof currency !== 'string' || !validCurrency(currency)))
+    || (ceiling > 0 && typeof currency !== 'string')
+  ) return { kind: 'held' as const };
+  return { kind: 'canonical' as const, ceiling, currency };
+}
+
+export async function readCustomerCancellationRefund(booking: RefundLedgerBooking & CancellationPolicyBooking) {
+  return db.transaction(async tx => {
+    const records = await serviceRefundBalanceRecords(tx, booking);
+    const limit = cancellationPolicyLimit(booking, records.cancellations);
+    if (limit.kind === 'legacy') return undefined;
+    const ledger = await readRefundLedger(tx, booking, records);
+    if (limit.kind === 'held' || ledger.kind === 'held'
+      || (ledger.kind === 'verified' && (
+        limit.currency !== ledger.paymentCurrency || hasAmbiguousCancellationLedger(ledger)
+      ))) return { status: 'reconciliation_hold' as const };
+
+    const active = ledger.kind === 'verified' ? ledger.active : [];
+    const refunded = active.filter(row => row.status === 'processed' && row.processedAt
+      && (row.method !== 'stripe_automatic' && row.method !== 'stripe_manual' || row.providerRef))
+      .reduce((sum, row) => sum + row.amountMinor, 0);
+    const submitted = active.filter(row => row.status === 'pending' && row.providerRef)
+      .reduce((sum, row) => sum + row.amountMinor, 0);
+    const awaiting = ledger.kind === 'verified'
+      ? Math.max(0, Math.min(limit.ceiling, ledger.netPaid) - ledger.reserved) : 0;
+    return {
+      status: submitted ? 'submitted' as const : refunded ? 'completed' as const
+        : awaiting ? 'awaiting_operator' as const : active.length ? 'pending' as const : 'not_eligible' as const,
+      currency: limit.currency,
+      refundable_amount: awaiting / 100,
+      submitted_amount: submitted / 100,
+      completed_amount: refunded / 100,
+    };
+  });
+}
+
+async function refundOperator(tx: WebhookTx, organization: Organization, userId: string | undefined) {
+  if (!userId) return false;
+  if (userId === organization.userId) return true;
+  const [member] = await tx.select({ role: organizationMembersSchema.role }).from(organizationMembersSchema)
+    .where(and(eq(organizationMembersSchema.organizationId, organization.id), eq(organizationMembersSchema.clerkUserId, userId)))
+    .limit(1);
+  return member?.role === 'owner' || member?.role === 'admin';
 }
 
 async function serviceRefundBalance(
   tx: WebhookTx, stripe: Stripe, booking: Booking, organization: Organization, cancellation: Cancellation | null,
-  requested: number, method: RefundMethod, currency?: string,
+  requested: number, method: RefundMethod, currency?: string, overridePolicy = false,
 ) {
   const rejected = (reason: string) => ({ canRefund: false, reason, refundableAmount: 0, maxRefundable: 0 });
   const requestedMinor = minorUnits(requested);
@@ -283,12 +341,17 @@ async function serviceRefundBalance(
   }
 
   const { payments, cancellations } = await serviceRefundBalanceRecords(tx, booking);
+  const limit = cancellationPolicyLimit(booking, cancellations);
+  if (limit.kind === 'held') return rejected(holdReason);
   const cancellationRecord = cancellation ? cancellations.find(row => row.id === cancellation.id) : undefined;
   if (cancellation && !cancellationRecord) return rejected('Cancellation not found.');
   if (!booking.refundBalanceVerified) return rejected(holdReason);
   const ledger = await readRefundLedger(tx, booking, { payments, cancellations });
   if (ledger.kind !== 'verified') return rejected(ledger.reason);
   const { credits, paymentCurrency, reversed, netPaid, history, active, reserved } = ledger;
+  if (limit.kind === 'canonical' && (
+    limit.currency !== paymentCurrency || hasAmbiguousCancellationLedger(ledger)
+  )) return rejected(holdReason);
   if (currency !== undefined && currency !== paymentCurrency) {
     return rejected('Refund currency or currency precision does not match the supported payment currency.');
   }
@@ -325,18 +388,24 @@ async function serviceRefundBalance(
   });
   // The policy plugins sum validated payments in major units, which can
   // introduce floating-point error in an otherwise exact cent total.
-  const policyMinor = Math.round(policy.refundableAmount * 100);
+  const genericCap = Math.round(policy.refundableAmount * 100);
+  const policyMinor = limit.kind !== 'canonical' ? genericCap
+    : overridePolicy ? netPaid : Math.min(genericCap, limit.ceiling);
+  const policyAllows = limit.kind === 'canonical' && overridePolicy ? true : policy.canRefund;
   const maxMinor = Math.max(0, Math.min(
     netPaid - reserved, (Number.isSafeInteger(policyMinor) ? policyMinor : 0) - reserved,
     isProviderRefund(method) ? targetCapacity : Infinity,
   ));
   return {
-    canRefund: policy.canRefund && requestedMinor <= maxMinor,
-    reason: !policy.canRefund ? policy.reason
+    canRefund: policyAllows && requestedMinor <= maxMinor,
+    reason: !policyAllows ? policy.reason
       : requestedMinor > maxMinor ? `Refund amount exceeds the remaining refundable amount of ${(maxMinor / 100).toFixed(2)}.` : undefined,
     refundableAmount: Math.min(requestedMinor, maxMinor) / 100,
     maxRefundable: maxMinor / 100,
     policyResult: { refundableAmount: policyMinor / 100, refundPercentage: policy.refundPercentage, message: policy.message },
+    overrideAudit: limit.kind === 'canonical' && overridePolicy
+      ? { frozen_policy_ceiling_minor: limit.ceiling, applied_ceiling_minor: policyMinor, max_available_minor: maxMinor }
+      : undefined,
     paymentTarget,
   };
 }
@@ -351,6 +420,14 @@ export async function reserveServiceRefund(
   ));
   if (!booking) throw new ServiceRefundError('Booking not found.');
   if (input.invalidServiceAmountType) throw new ServiceRefundError('Refund amount must be numeric.');
+  const overrideReason = input.policyOverrideReason?.trim();
+  const canonical = booking.meta?.customer_cancellation_terms !== undefined;
+  if (input.policyOverrideReason !== undefined && (!overrideReason || overrideReason.length > 500 || !canonical)) {
+    throw new ServiceRefundError('A reason and canonical cancellation are required for a policy override.');
+  }
+  if (canonical && !await refundOperator(tx, organization, input.userId)) {
+    throw new ServiceRefundError('An authorized business operator is required.', 403);
+  }
   const key = input.idempotencyKey?.trim();
   if (!key || key.length > 255) throw new ServiceRefundError('A valid Idempotency-Key header is required.');
   const currency = input.refundCurrency.toUpperCase();
@@ -360,6 +437,7 @@ export async function reserveServiceRefund(
     requestFingerprint: createHash('sha256').update(JSON.stringify([
       bookingId, cancellation?.id ?? null, input.refundAmount, currency, input.refundMethod,
       input.notes ?? null, input.skipBookingStatusCheck === true, input.userId ?? null,
+      ...(overrideReason ? [overrideReason] : []),
     ])).digest('hex'),
   });
   if (claim.kind === 'conflict') {
@@ -373,7 +451,7 @@ export async function reserveServiceRefund(
   if (!cancellation && !input.skipBookingStatusCheck && ['completed', 'checked_out'].includes(booking.status.toLowerCase())) {
     throw new ServiceRefundError(`Cannot refund booking with status '${booking.status}'. Use skipBookingStatusCheck to override.`);
   }
-  const balance = await serviceRefundBalance(tx, stripe, booking, organization, cancellation, input.refundAmount, input.refundMethod, currency);
+  const balance = await serviceRefundBalance(tx, stripe, booking, organization, cancellation, input.refundAmount, input.refundMethod, currency, !!overrideReason);
   if (!balance.canRefund) {
     // Commit observations without retaining a claim for a rejected submission.
     await tx.delete(idempotencyRecordsSchema).where(eq(idempotencyRecordsSchema.id, claim.record.id));
@@ -392,7 +470,13 @@ export async function reserveServiceRefund(
     processedAt: provider ? null : new Date(),
   }).returning();
   if (!operation) throw new Error('Service refund reservation was not recorded.');
-  await completeIdempotencyKey(tx, claim.record.id, { operationId: operation.id });
+  await completeIdempotencyKey(tx, claim.record.id, {
+    operationId: operation.id,
+    ...(overrideReason && 'overrideAudit' in balance && balance.overrideAudit ? {
+      policy_override: { actor: input.userId, reason: overrideReason, currency, amount_minor: amountMinor,
+        ...balance.overrideAudit },
+    } : {}),
+  });
   return { serviceOperation: operation };
 }
 

@@ -404,7 +404,9 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
 
     const condition = eq(cancellationsSchema.bookingId, f.booking.id);
     const [cancellation] = await db.select().from(cancellationsSchema).where(condition);
-    const refund = { organizationId, refundAmount: 5, refundCurrency: 'USD' };
+    const [operator] = await db.select({ userId: organizationsSchema.userId }).from(organizationsSchema)
+      .where(eq(organizationsSchema.id, organizationId));
+    const refund = { organizationId, refundAmount: 5, refundCurrency: 'USD', userId: operator!.userId };
     const refundLog = vi.spyOn(console, 'log').mockImplementation(() => {});
     const refundError = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {

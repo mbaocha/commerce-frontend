@@ -37,6 +37,7 @@ export interface ProcessRefundInput {
   notes?: string | null;
   userId?: string;
   idempotencyKey?: string;
+  policyOverrideReason?: string;
   skipBookingStatusCheck?: boolean; // Allow refunds for completed/checked_out/no_show if true (staff override)
 }
 
@@ -180,6 +181,10 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
         return reserveServiceRefund(tx, serviceStripe, input, bookingId, organization, null);
       }
 
+      if (input.policyOverrideReason !== undefined) {
+        throw new Error('Policy override is only supported for a service cancellation.');
+      }
+
       // Auto-create cancellation record if booking is cancelled/no-show but no cancellation record exists
       const normalizedStatus = booking.status.toLowerCase();
       if (['cancelled', 'no-show', 'no_show'].includes(normalizedStatus)) {
@@ -237,6 +242,10 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
 
     if (booking.bookingType === 'service') {
       return reserveServiceRefund(tx, serviceStripe, input, bookingId, organization, cancellation);
+    }
+
+    if (input.policyOverrideReason !== undefined) {
+      throw new Error('Policy override is only supported for a service cancellation.');
     }
 
     // Fetch all payments for this booking

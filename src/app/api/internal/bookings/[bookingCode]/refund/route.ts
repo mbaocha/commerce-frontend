@@ -32,6 +32,7 @@ const refundRequestSchema = z.object({
     'other',
   ]),
   notes: z.string().optional().nullable(),
+  policy_override_reason: z.string().trim().min(1).max(500).optional(),
   skip_booking_status_check: z.boolean().optional().default(false),
 });
 
@@ -91,6 +92,7 @@ export async function POST(request: Request, context: RouteContext) {
       refundMethod: parsed.data.refund_method,
       notes: parsed.data.notes || null,
       userId,
+      policyOverrideReason: parsed.data.policy_override_reason,
       idempotencyKey: request.headers.get('Idempotency-Key') ?? undefined,
       skipBookingStatusCheck: parsed.data.skip_booking_status_check,
     });

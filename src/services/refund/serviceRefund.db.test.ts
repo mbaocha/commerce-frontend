@@ -14,9 +14,12 @@ import { POST as cancellationRefund } from '@/app/api/internal/cancellations/[ca
 import { POST as webhook } from '@/app/api/internal/payments/webhook/route';
 import { connection, db } from '@/libs/DB';
 import {
-  bookingsSchema, cancellationsSchema, catalogItemsSchema, customersSchema, organizationsSchema, paymentsSchema, serviceRefundOperationsSchema, webhookEventsSchema,
+  availabilitySettingsSchema, bookingsSchema, cancellationsSchema, catalogItemsSchema, customersSchema,
+  idempotencyRecordsSchema, organizationMembersSchema, organizationsSchema, paymentsSchema, serviceRefundOperationsSchema, webhookEventsSchema,
 } from '@/models/Schema';
-import { toProviderRevision } from '@/services/appointments';
+import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
+import { buildDefaultAvailabilityConfig } from '@/services/availabilitySettings';
+import { cancelAppointmentByCode, getCanonicalCancellationQuote } from '@/services/cancelAppointment';
 import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixture';
 
 const mocks = vi.hoisted(() => ({
@@ -108,7 +111,7 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
   }
 
   function submit(target: { bookingId?: number; cancellationId?: number }, amount: unknown, options: {
-    key?: string | null; method?: string; currency?: string; override?: boolean; notes?: string;
+    key?: string | null; method?: string; currency?: string; override?: boolean; notes?: string; policyReason?: string;
   } = {}) {
     const key = options.key === undefined ? randomUUID() : options.key;
     const req = new Request(url, {
@@ -116,6 +119,7 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
       body: JSON.stringify({
         refund_amount: amount, refund_currency: options.currency ?? 'USD', refund_method: options.method ?? 'cash',
         ...(options.override ? { skip_booking_status_check: true } : {}), notes: options.notes,
+        ...(options.policyReason !== undefined ? { policy_override_reason: options.policyReason } : {}),
       }),
     });
     return target.cancellationId !== undefined ? cancellationRefund(req, cancellationParams(target.cancellationId))
@@ -245,6 +249,100 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     expect(failure.status).toBe(422);
     expect(mocks.audit).not.toHaveBeenCalled();
     expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  it('freezes the canonical cap across both refund routes and audits a permitted override', async () => {
+    const f = await fixture({ stripeMinor: 4000 });
+    const { organizationId, bookingId } = f;
+    const scope = { organizationId, customerId: f.booking.customerId, bookingCode: f.booking.bookingCode! };
+    const org = eq(organizationsSchema.id, organizationId);
+    const [tenant] = await db.select().from(organizationsSchema).where(org);
+    await db.update(availabilitySettingsSchema).set({
+      config: { ...buildDefaultAvailabilityConfig(),
+        cancellation_rules: { refundType: 'partial', cancelBeforeHours: 0, refundPercent: 30 } },
+    }).where(eq(availabilitySettingsSchema.organizationId, organizationId));
+    const quote = await getCanonicalCancellationQuote(scope);
+    if (!quote.ok) throw new Error(quote.message);
+    expect(await cancelAppointmentByCode({
+      ...scope, expectedRevision: quote.quote.provider_revision, idempotencyKey: randomUUID(),
+      approvedTerms: quote.quote.quote_id, quoteExpiresAt: quote.quote.expires_at, cancellationType: 'cancelled',
+    })).toMatchObject({ ok: true, data: { side_effects: { refund_executed: false } } });
+    expect(mocks.refund).not.toHaveBeenCalled();
+
+    const status = async () => (await getCanonicalAppointment(scope))?.refund_evidence;
+    const byBooking = { bookingId };
+    const byCancellation = { cancellationId: f.cancellationId };
+    expect(await status()).toMatchObject({ status: 'awaiting_operator', refundable_amount: 30, currency: 'USD' });
+    expect(await getCanonicalAppointment({ ...scope, customerId: scope.customerId + 1 })).toBeNull();
+    expect((await submit(byBooking, 31)).status).toBe(422);
+    expect((await submit(byCancellation, 31)).status).toBe(422);
+    expect((await submit(byCancellation, 10)).status).toBe(200);
+    expect(await status()).toMatchObject({ status: 'completed', completed_amount: 10, refundable_amount: 20 });
+
+    const clerkOrgId = `org_${randomUUID()}`;
+    await db.update(organizationsSchema).set({ clerkOrgId }).where(org);
+    const member = `member_${randomUUID()}`;
+    await db.insert(organizationMembersSchema).values({ organizationId, clerkUserId: member, role: 'member' });
+    mocks.auth.mockResolvedValue({ userId: member, orgId: clerkOrgId });
+    expect((await submit(byBooking, 21, { policyReason: 'Reason' })).status).toBe(403);
+    mocks.auth.mockResolvedValue({ userId: 'foreign-operator', orgId: 'foreign-tenant' });
+    expect((await submit(byBooking, 21, { policyReason: 'Reason' })).status).toBe(404);
+    mocks.auth.mockResolvedValue({ userId: tenant!.userId });
+    expect((await submit(byBooking, 21, { policyReason: '  ' })).status).toBe(422);
+    expect((await submit(byBooking, 91, { policyReason: 'Reason' })).status).toBe(422);
+    expect((await submit(byBooking, 41, { policyReason: 'Reason', method: 'stripe_automatic' })).status).toBe(422);
+
+    const options = { key: randomUUID(), policyReason: '  Approved service exception  ' };
+    const request = await submit(byBooking, 25, options);
+    expect(request.status).toBe(200);
+    const response = await request.json();
+    expect((await (await submit(byBooking, 25, options)).json()).data.refund).toEqual(response.data.refund);
+    expect((await submit(byBooking, 25, { ...options, policyReason: 'Changed' })).status).toBe(409);
+    const [receipt] = await db.select().from(idempotencyRecordsSchema)
+      .where(eq(idempotencyRecordsSchema.idempotencyKey, options.key));
+    expect(receipt?.response).toMatchObject({
+      operationId: response.data.refund.operation_id,
+      policy_override: {
+        actor: tenant!.userId, reason: 'Approved service exception', currency: 'USD', amount_minor: 2500,
+        frozen_policy_ceiling_minor: 3000, applied_ceiling_minor: 10000, max_available_minor: 9000,
+      },
+    });
+    expect(await status()).toMatchObject({ status: 'completed', completed_amount: 35, refundable_amount: 0 });
+    const [untiedReceipt] = await db.insert(idempotencyRecordsSchema).values({
+      organizationId, operation: 'booking.service_refund', idempotencyKey: randomUUID(),
+      requestFingerprint: randomUUID(), status: 'completed',
+    }).returning();
+    const [untied] = await db.insert(operations).values({
+      organizationId, bookingId, receiptId: untiedReceipt!.id, amountMinor: 100, currency: 'USD',
+      method: 'stripe_manual', status: 'pending',
+    }).returning();
+    expect(await status()).toEqual({ status: 'reconciliation_hold' });
+    for (const target of [byBooking, byCancellation]) {
+      const request = await submit(target, 1, { policyReason: 'Ordinary policy exception' });
+      expect(request.status).toBe(422);
+      expect((await request.json()).message).toContain('on hold');
+    }
+    await db.update(operations).set({ status: 'failed' }).where(eq(operations.id, untied!.id));
+
+    const [payment] = await db.select().from(paymentsSchema).where(eq(paymentsSchema.stripeChargeId, f.chargeId));
+    const [providerReceipt] = await db.insert(idempotencyRecordsSchema).values({
+      organizationId, operation: 'booking.service_refund', idempotencyKey: randomUUID(),
+      requestFingerprint: randomUUID(), status: 'completed',
+    }).returning();
+    const [providerOperation] = await db.insert(operations).values({
+      organizationId, bookingId, cancellationId: f.cancellationId, receiptId: providerReceipt!.id,
+      amountMinor: 500, currency: 'USD', method: 'stripe_manual', status: 'pending',
+      paymentId: payment!.id, stripeChargeId: f.chargeId, stripePaymentIntentId: f.intent, stripeAccount: 'acct_fixture',
+    }).returning();
+    expect(await status()).toMatchObject({ completed_amount: 35, submitted_amount: 0 });
+    await db.update(operations).set({ providerRef: `re_${randomUUID()}` }).where(eq(operations.id, providerOperation!.id));
+    expect(await status()).toMatchObject({ status: 'submitted', completed_amount: 35, submitted_amount: 5 });
+    await db.insert(paymentsSchema).values({
+      ...f.payment(100), paymentMethod: 'stripe', raw: { reconciliation_required: true },
+    });
+    expect(await status()).toEqual({ status: 'reconciliation_hold' });
+    expect((await submit(byCancellation, 1, { policyReason: 'Reason' })).status).toBe(422);
+    expect(mocks.refund).not.toHaveBeenCalled();
   });
 
   it('records 60 and 40 through the two routes exactly once and preserves booking fields', async () => {

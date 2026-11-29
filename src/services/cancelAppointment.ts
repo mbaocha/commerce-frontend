@@ -344,6 +344,7 @@ export async function cancelAppointmentByCode(
         return failure;
       }
 
+      const terms = quote.financial_evidence!;
       const reference = locked.meta?.payment_reference;
       const checkoutPending = locked.meta?.checkout_issuance_started === true
         || (reference && typeof reference === 'object' && 'checkout_session_id' in reference);
@@ -423,6 +424,20 @@ export async function cancelAppointmentByCode(
           .returning({ id: cancellationsSchema.id });
         cancellationId = created!.id;
       }
+
+      await tx.update(bookingsSchema).set({
+        meta: sql`${bookingsSchema.meta} || ${JSON.stringify({
+          customer_cancellation_terms: {
+            cancellation_id: cancellationId,
+            booking_id: locked.id,
+            organization_id: locked.organizationId,
+            currency: terms.currency,
+            ceiling_minor: terms.paid_amount === null ? null
+              : Math.floor(Math.round(terms.paid_amount * 100) * (quote.policy_summary.refund_policy_percent ?? 0) / 100),
+            balance_status: terms.balance_status,
+          },
+        })}::jsonb`,
+      }).where(eq(bookingsSchema.id, locked.id));
 
       const result: CanonicalCancelResult = {
         appointment_id: locked.id,
