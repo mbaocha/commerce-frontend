@@ -6,12 +6,12 @@ import { bookingsSchema } from '@/models/Schema';
 
 import { DEFAULT_HOLD_MINUTES, isServicePendingHoldExpired, parseServiceHoldExpiresAt } from './serviceBookingLifecycle';
 
-export const serviceHoldDeadline = sql`coalesce(
-  case when jsonb_typeof(${bookingsSchema.meta}->'hold_expires_at') = 'string'
-    and pg_input_is_valid(${bookingsSchema.meta}->>'hold_expires_at', 'timestamptz')
-    then (${bookingsSchema.meta}->>'hold_expires_at')::timestamptz end,
-  (${bookingsSchema.createdAt} at time zone 'UTC') + ${DEFAULT_HOLD_MINUTES} * interval '1 minute'
-)`;
+const storedHoldDeadline = sql`case when jsonb_typeof(${bookingsSchema.meta}->'hold_expires_at') = 'string'
+  and pg_input_is_valid(${bookingsSchema.meta}->>'hold_expires_at', 'timestamptz')
+  then (${bookingsSchema.meta}->>'hold_expires_at')::timestamptz end`;
+const fallbackHoldDeadline = sql`(${bookingsSchema.createdAt} at time zone 'UTC') + ${DEFAULT_HOLD_MINUTES} * interval '1 minute'`;
+
+export const serviceHoldDeadline = sql`coalesce(${storedHoldDeadline}, ${fallbackHoldDeadline})`;
 
 type SkipReason = 'hold_not_eligible' | 'checkout_reference_missing' | 'checkout_reference_invalid'
   | 'stripe_not_configured' | 'checkout_not_unpaid' | 'checkout_not_terminal'
@@ -96,7 +96,10 @@ export async function reconcileServiceCheckoutHolds({ limit = 25, afterId = 0 } 
     eq(bookingsSchema.status, 'pending'),
     gt(bookingsSchema.id, afterId),
     sql`${bookingsSchema.meta}->'service_checkout' = 'true'::jsonb`,
-    sql`${serviceHoldDeadline} < ${new Date().toISOString()}::timestamptz`,
+    sql`coalesce(
+      nullif(nullif(${storedHoldDeadline}, 'infinity'::timestamptz), '-infinity'::timestamptz),
+      ${fallbackHoldDeadline}
+    ) < ${new Date().toISOString()}::timestamptz`,
   )).orderBy(asc(bookingsSchema.id)).limit(limit + 1);
 
   const batch = holds.slice(0, limit);

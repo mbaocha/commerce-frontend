@@ -330,6 +330,65 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     ]));
   });
 
+  const checkoutDeadlines = [
+    { name: 'elapsed ISO deadline', deadline: '2000-01-01T00:00:00Z', aged: false, expires: true },
+    { name: 'future ISO deadline', deadline: '2099-01-01T00:00:00Z', aged: true, expires: false },
+    { name: 'missing deadline', aged: true, expires: true },
+    { name: 'invalid deadline', deadline: 'invalid', aged: true, expires: true },
+    ...['infinity', '-infinity'].flatMap(deadline => [
+      { name: `aged ${deadline}`, deadline, aged: true, expires: true },
+      { name: `fresh ${deadline}`, deadline, aged: false, expires: false },
+    ]),
+    { name: 'legacy hold', deadline: 'infinity', aged: true, expires: false, legacy: true },
+    { name: 'unresolved checkout', deadline: 'infinity', aged: true, expires: false, unresolved: true },
+  ];
+
+  it.each((['sweep', 'browse'] as const).flatMap(entryPoint =>
+    checkoutDeadlines.map(testCase => ({ ...testCase, entryPoint })),
+  ))('reconciles $name through $entryPoint', async ({ entryPoint, deadline, aged, expires, legacy, unresolved }) => {
+    const { payload, options, staff } = await fixture(5);
+    const strict = { ...payload, staffId: staff[0]!.id };
+    const first = await createBooking(strict, options);
+    const id = first.booking.id;
+    const [original] = await bookings(payload.organizationId);
+    expect(original?.status).toBe('pending');
+
+    const meta = {
+      ...(legacy ? {} : { service_checkout: true }),
+      ...(deadline === undefined ? {} : { hold_expires_at: deadline }),
+      ...(unresolved ? { checkout_issuance_started: true } : {}),
+    };
+    await db.update(bookingsSchema)
+      .set({ meta, createdAt: aged ? new Date('2000-01-01T00:00:00Z') : new Date() })
+      .where(eq(bookingsSchema.id, id));
+    await db.update(staffSchema).set({ isAvailable: false }).where(eq(staffSchema.id, staff[1]!.id));
+
+    if (entryPoint === 'sweep') {
+      expect(await reconcileServiceCheckoutHolds({ afterId: id - 1, limit: 1 })).toMatchObject({
+        processed: expires || unresolved ? 1 : 0,
+        expired: expires ? 1 : 0,
+        skipped: unresolved ? 1 : 0,
+        failed: 0,
+        skipReasons: unresolved ? { checkout_reference_missing: 1 } : {},
+      });
+    }
+
+    const offers = await findAvailableServiceSlots({
+      organizationId: strict.organizationId, serviceId: strict.itemId,
+      dateString: strict.startTime.toISOString().slice(0, 10), date: undefined,
+    });
+    if (!('data' in offers)) throw new Error(offers.violation.message);
+    expect(offers.data.available_slots.some(slot =>
+      new Date(slot.start_time) < strict.expectedEndTime && strict.startTime < new Date(slot.end_time),
+    )).toBe(expires);
+    expect(await bookings(payload.organizationId)).toEqual([
+      expect.objectContaining({
+        id, status: expires ? 'expired' : 'pending', staffId: strict.staffId,
+        startsAt: original!.startsAt, endsAt: original!.endsAt, bookingCode: original!.bookingCode, meta,
+      }),
+    ]);
+  });
+
   it('preserves a payment confirmation committed while reconciliation holds a stale snapshot', async () => {
     const { payload, options } = await fixture(5);
     const first = await createBooking(payload, options);
