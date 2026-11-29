@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { POST } from '@/app/api/internal/payments/webhook/route';
@@ -166,13 +166,48 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
 
   it('converges when signed delivery overlaps scheduled discovery', async () => {
     const f = await fixture();
+    let sweep: ReturnType<typeof f.sweep> | undefined;
     let webhook: Promise<Response> | undefined;
-    stripe.list.mockImplementationOnce(async () => {
-      webhook = f.webhook();
-      return { data: [f.event], has_more: false };
-    });
-    expect(await f.sweep()).toMatchObject({ failed: 0 });
-    expect((await webhook)?.status).toBe(200);
+    try {
+      await db.transaction(async (tx) => {
+        await tx.select({ id: bookingsSchema.id }).from(bookingsSchema)
+          .where(eq(bookingsSchema.id, f.booking.id)).for('update');
+
+        sweep = f.sweep();
+        const sweepPid = await vi.waitFor(async () => {
+          await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+          const { rows } = await tx.execute<{ pid: number }>(sql`
+            SELECT pid FROM pg_stat_activity
+            WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))
+              AND query ILIKE '%from "bookings"%for update%'
+          `);
+          expect(rows).toHaveLength(1);
+          return rows[0]!.pid;
+        }, { timeout: 2000 });
+
+        // The sweep holds the event receipt while it waits for the booking.
+        webhook = f.webhook();
+        await vi.waitFor(async () => {
+          await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+          const { rows } = await tx.execute(sql`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_stat_activity
+              WHERE ${sweepPid}::integer = ANY(pg_blocking_pids(pid))
+                AND query ILIKE 'insert into "webhook_events"%'
+            ) AS blocked
+          `);
+          expect(rows[0]?.blocked).toBe(true);
+        }, { timeout: 1000 });
+      });
+    } finally {
+      // Drain both paths after the booking lock is released, even if polling fails.
+      await Promise.allSettled([sweep, webhook]);
+    }
+
+    expect(await sweep).toMatchObject({ recovered: 1, expired: 0, failed: 0 });
+    const response = await webhook!;
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual({ received: true, duplicate: true });
     await f.assertState('confirmed', true, true);
   });
 
