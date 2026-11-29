@@ -9,6 +9,7 @@ import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs
 import { connection, db } from '@/libs/DB';
 import {
   bookingsSchema,
+  cancellationsSchema,
   catalogItemsSchema,
   idempotencyRecordsSchema,
   organizationsSchema,
@@ -17,10 +18,11 @@ import {
 } from '@/models/Schema';
 import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
 import { createBooking, lookupExactServiceCreate, resolveExactServiceCreate } from '@/services/bookings';
+import { cancelAppointmentByCode, lookupCancellationOutcome } from '@/services/cancelAppointment';
 import { expireServiceCheckoutHold, reconcileServiceCheckoutHolds } from '@/services/serviceCheckoutExpiry';
 import { getOrganizationDetails } from '@/services/organizationDetails';
 import { bindReservationDates } from '@/services/reservationAvailability';
-import { rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
+import { lookupRescheduleOutcome, rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
 import { rescheduleBooking } from '@/services/rescheduleBooking';
 import { findAvailableServiceSlots } from '@/services/serviceAvailability';
 import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixture';
@@ -699,6 +701,101 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     }
     expect(await receipts()).toEqual(originalReceipt);
     expect(await payments()).toEqual(originalPayments);
+  });
+
+  it('recovers all three committed outcomes after an exact create, move and cancellation', async () => {
+    const { payload, staff, options } = await fixture();
+    const { organizationId, customerId } = payload;
+    await db.update(organizationsSchema).set({ timezone: 'UTC' })
+      .where(eq(organizationsSchema.id, organizationId));
+    const createRequest = { ...payload, staffId: staff[0]!.id };
+    const { booking } = await createBooking(createRequest, options);
+    expect(booking.status).toBe('confirmed');
+    const [created] = await bookings(organizationId);
+    const rescheduleRequest = {
+      organizationId, customerId, bookingCode: booking.booking_code,
+      newStartsAt: new Date(payload.startTime.getTime() + 3600000),
+      newEndsAt: new Date(payload.expectedEndTime.getTime() + 3600000),
+      expectedRevision: toProviderRevision(created!.updatedAt),
+      idempotencyKey: randomUUID(),
+    };
+    const moved = await rescheduleAppointmentByCode(rescheduleRequest);
+    if (!moved.ok) throw new Error(`Expected a committed reschedule: ${moved.code}`);
+    const movedEndpoints = {
+      starts_at: rescheduleRequest.newStartsAt.toISOString(),
+      ends_at: rescheduleRequest.newEndsAt.toISOString(),
+    };
+    expect(moved.data.previous).toMatchObject({
+      appointment_id: booking.id, status: 'confirmed',
+      starts_at: payload.startTime.toISOString(), ends_at: payload.expectedEndTime.toISOString(),
+      provider_revision: rescheduleRequest.expectedRevision,
+    });
+    expect(moved.data.appointment).toMatchObject({
+      ...movedEndpoints, appointment_id: booking.id, status: 'confirmed',
+      provider_revision: moved.data.provider_revision,
+    });
+
+    const cancelRequest = {
+      organizationId, customerId, bookingCode: booking.booking_code,
+      cancellationType: 'user_initiated' as const, reason: 'Fixture cancellation after move',
+      expectedRevision: moved.data.provider_revision,
+      idempotencyKey: randomUUID(),
+    };
+    await cancelAppointmentByCode(cancelRequest);
+
+    const receipts = () => db.select().from(idempotencyRecordsSchema)
+      .where(eq(idempotencyRecordsSchema.organizationId, organizationId))
+      .orderBy(idempotencyRecordsSchema.id);
+    const history = () => db.select().from(cancellationsSchema)
+      .where(eq(cancellationsSchema.organizationId, organizationId))
+      .orderBy(cancellationsSchema.id);
+    const payments = () => db.select().from(paymentsSchema)
+      .where(eq(paymentsSchema.organizationId, organizationId))
+      .orderBy(paymentsSchema.id);
+    const savedBookings = await bookings(organizationId);
+    const savedReceipts = await receipts();
+    const savedHistory = await history();
+    const savedPayments = await payments();
+    expect(savedBookings).toMatchObject([{
+      id: booking.id, status: 'cancelled',
+      startsAt: rescheduleRequest.newStartsAt, endsAt: rescheduleRequest.newEndsAt,
+    }]);
+    expect(savedReceipts).toHaveLength(3);
+    const cancellationReceipt = savedReceipts.find(row => row.idempotencyKey === cancelRequest.idempotencyKey);
+    const [cancellation] = savedHistory;
+    expect(savedHistory).toMatchObject([{
+      bookingId: booking.id, bookingType: 'service',
+      cancellationType: 'cancelled', reason: cancelRequest.reason,
+    }]);
+    expect(cancellationReceipt).toMatchObject({
+      operation: 'booking.cancel', status: 'completed',
+      response: {
+        appointment_id: booking.id, cancellation_id: cancellation!.id,
+        status: 'cancelled', cancelled_at: cancellation!.cancelledAt.toISOString(),
+        provider_revision: toProviderRevision(savedBookings[0]!.updatedAt),
+      },
+    });
+
+    const current = { ...movedEndpoints, status: 'cancelled' };
+    expect(await lookupExactServiceCreate(createRequest, options.idempotencyKey)).toMatchObject({
+      status: 'succeeded', current_status: 'cancelled',
+      booking: { ...current, id: booking.id, lifecycle_status: 'cancelled', next_action: { type: 'none' } },
+    });
+    const currentAppointment = { ...current, appointment_id: booking.id };
+    expect(await lookupRescheduleOutcome(rescheduleRequest)).toEqual({
+      status: 'completed',
+      receipt: { ...moved.data, replayed: true },
+      current_appointment: expect.objectContaining(currentAppointment),
+    });
+    expect(await lookupCancellationOutcome(cancelRequest)).toEqual({
+      status: 'completed', replayed: true, cancellation: cancellationReceipt!.response,
+      current_appointment: expect.objectContaining(currentAppointment),
+    });
+
+    expect(await bookings(organizationId)).toEqual(savedBookings);
+    expect(await receipts()).toEqual(savedReceipts);
+    expect(await history()).toEqual(savedHistory);
+    expect(await payments()).toEqual(savedPayments);
   });
 
   it('rolls back insertion and permanently seals the failed key if receipt completion fails', async () => {
