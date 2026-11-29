@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, recordCheckInPayment, recordCheckOutPayment, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, recordCheckInPayment, recordCheckOutPayment, reversePayment, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
@@ -304,6 +304,168 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const error = log.mock.calls[0]?.[1];
     expect(error?.cause ?? error).toMatchObject({ code: '22001' });
     expect(await records(booking)).toEqual(before);
+  });
+
+  async function bookingWithPayment() {
+    const { booking } = await reviewedBooking();
+    await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });
+    const before = await records(booking);
+    return {
+      booking,
+      before,
+      payment: before.payments[0]!,
+      revision: toProviderRevision(before.booking!.updatedAt),
+    };
+  }
+
+  it('commits one reversal for duplicate confirmations and rejects the original even after a fresh review', async () => {
+    const { booking, payment, revision } = await bookingWithPayment();
+    const confirmations = await Promise.all([
+      reversePayment(booking.id, payment.id, revision),
+      reversePayment(booking.id, payment.id, revision),
+    ]);
+    expect(confirmations).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        success: true,
+        data: expect.objectContaining({
+          paidAmount: 0, balanceDue: 60,
+          payments: expect.arrayContaining([
+            expect.objectContaining({ id: payment.id, amount: 10 }),
+            expect.objectContaining({ amount: -10, reversedPaymentId: payment.id }),
+          ]),
+        }),
+      }),
+      expect.objectContaining({ success: false, stale: true }),
+    ]));
+
+    const after = await records(booking);
+    expect(after.booking).toMatchObject({
+      paidAmount: '0.00', balanceDue: '60.00',
+      startsAt: booking.startsAt, endsAt: booking.endsAt,
+    });
+    const nextRevision = toProviderRevision(after.booking!.updatedAt);
+    expect(nextRevision > revision).toBe(true);
+    expect(after.payments).toEqual([
+      payment,
+      expect.objectContaining({
+        organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
+        amount: '-10.00', amountMinor: -1000, paymentMethod: 'reversal', createdBy: actor,
+        raw: { source: 'payment_reversal', reversed_payment_id: payment.id },
+      }),
+    ]);
+    await expect(reversePayment(booking.id, payment.id, nextRevision))
+      .resolves.toMatchObject({ success: false, error: 'Payment has already been reversed' });
+    expect(await records(booking)).toEqual(after);
+  });
+
+  it('waits for a competing credit, rejects the superseded confirmation and preserves the credit after fresh review', async () => {
+    const { booking, before, payment, revision } = await bookingWithPayment();
+    const creditedAt = new Date(before.booking!.updatedAt.getTime() + 1);
+    let reversal: ReturnType<typeof reversePayment> | undefined;
+
+    try {
+      await db.transaction(async (tx) => {
+        await tx.update(bookingsSchema).set({
+          paidAmount: '25.00', balanceDue: '35.00', updatedAt: creditedAt,
+        }).where(eq(bookingsSchema.id, booking.id));
+        await tx.insert(paymentsSchema).values({
+          organizationId: booking.organizationId,
+          bookingType: 'service',
+          bookingId: booking.id,
+          amount: '15.00',
+          amountMinor: 1500,
+          paymentDate: creditedAt,
+          reference: 'competing-credit',
+        });
+
+        reversal = reversePayment(booking.id, payment.id, revision);
+        await vi.waitFor(async () => {
+          await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+          const { rows } = await tx.execute(sql`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_stat_activity
+              WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                AND query ILIKE 'SELECT id FROM bookings%FOR UPDATE'
+            ) AS waiting
+          `);
+          expect(rows[0]?.waiting).toBe(true);
+        }, { timeout: 1000 });
+      });
+    } finally {
+      await Promise.allSettled([reversal]);
+    }
+
+    await expect(reversal).resolves.toMatchObject({ success: false, stale: true });
+    const credited = await records(booking);
+    expect(credited.booking).toMatchObject({
+      paidAmount: '25.00', balanceDue: '35.00', updatedAt: creditedAt,
+      startsAt: booking.startsAt, endsAt: booking.endsAt,
+    });
+    expect(credited.payments).toEqual([
+      payment, expect.objectContaining({ amount: '15.00', reference: 'competing-credit' }),
+    ]);
+
+    await expect(reversePayment(booking.id, payment.id, toProviderRevision(creditedAt)))
+      .resolves.toMatchObject({ success: true, data: { paidAmount: 15, balanceDue: 45 } });
+    const after = await records(booking);
+    expect(after.booking).toMatchObject({
+      paidAmount: '15.00', balanceDue: '45.00',
+      startsAt: booking.startsAt, endsAt: booking.endsAt,
+    });
+    expect(after.payments).toEqual([
+      ...credited.payments,
+      expect.objectContaining({ amount: '-10.00', raw: {
+        source: 'payment_reversal', reversed_payment_id: payment.id,
+      } }),
+    ]);
+  });
+
+  it('rejects an unreviewed reversal, payments outside the service booking scope and a wrong active tenant', async () => {
+    const { booking, before, payment, revision } = await bookingWithPayment();
+    await expect(reversePayment(booking.id, payment.id))
+      .resolves.toMatchObject({ success: false, stale: true });
+    const { booking: otherBooking, payment: otherPayment } = await bookingWithPayment();
+    const otherBefore = await records(otherBooking);
+    await expect(reversePayment(booking.id, payment.id, revision))
+      .resolves.toMatchObject({ success: false, error: 'Booking not found' });
+    expect(await records(booking)).toEqual(before);
+    expect(await records(otherBooking)).toEqual(otherBefore);
+
+    const { organizationId, paymentDate } = otherPayment;
+    const mismatches = [
+      { organizationId: booking.organizationId, bookingId: otherBooking.id, bookingType: 'service' },
+      { organizationId, bookingId: otherBooking.id, bookingType: 'room' },
+      { organizationId, bookingId: booking.id, bookingType: 'service' },
+    ];
+    const invalidPayments = await db.insert(paymentsSchema).values(mismatches.map(scope => ({
+      ...scope, amount: '5.00', paymentDate,
+    }))).returning({ id: paymentsSchema.id });
+    const targetBefore = await records(otherBooking);
+    const foreignBefore = await records(booking);
+    for (const invalid of invalidPayments) {
+      await expect(reversePayment(otherBooking.id, invalid.id, toProviderRevision(otherBefore.booking!.updatedAt)))
+        .resolves.toMatchObject({ success: false, error: 'Payment not found' });
+    }
+    expect(await records(otherBooking)).toEqual(targetBefore);
+    expect(await records(booking)).toEqual(foreignBefore);
+  });
+
+  it('rolls back the reversal insert when PostgreSQL rejects the booking balance update', async () => {
+    const { booking, before, payment, revision } = await bookingWithPayment();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await db.execute(sql`
+      ALTER TABLE bookings ADD CONSTRAINT fixture_reversal_balance
+        CHECK (id <> ${sql.raw(String(booking.id))} OR paid_amount = 10.00) NOT VALID
+    `);
+    try {
+      await expect(reversePayment(booking.id, payment.id, revision))
+        .resolves.toMatchObject({ success: false, error: 'Failed to reverse payment' });
+      const error = log.mock.calls[0]?.[1];
+      expect(error?.cause ?? error).toMatchObject({ code: '23514', constraint: 'fixture_reversal_balance' });
+      expect(await records(booking)).toEqual(before);
+    } finally {
+      await db.execute(sql`ALTER TABLE bookings DROP CONSTRAINT fixture_reversal_balance`);
+    }
   });
 
   it('rolls back earlier customer and catalog writes when PostgreSQL rejects an overlap', async () => {

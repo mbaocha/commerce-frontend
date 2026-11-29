@@ -175,8 +175,9 @@ export function EditBookingDrawer({
   }>>([]);
 
   // Reverse payment modal state
-  const [isReverseModalOpen, setIsReverseModalOpen] = useState(false);
   const [selectedPaymentForReversal, setSelectedPaymentForReversal] = useState<{
+    bookingId: number;
+    expectedRevision?: string;
     id: number;
     amount: number;
     paymentMethod: string;
@@ -275,6 +276,8 @@ export function EditBookingDrawer({
     }
   }, [booking?.bookingId, isOpen]); // ✅ FIX: Use booking.bookingId (primitive) instead of booking (object)
 
+  const paymentReviewRevision = booking?.bookingType === 'service' ? booking.updatedAt?.toISOString() : undefined;
+
   useEffect(() => {
     console.log('[EditBookingDrawer] useEffect triggered for fetchPayments:', {
       bookingId: booking?.bookingId,
@@ -307,7 +310,7 @@ export function EditBookingDrawer({
         setRefundRecords([]);
       }
     }
-  }, [booking?.bookingId, booking?.paidAmount, isOpen, fetchPayments]); // ✅ FIX: Depend on bookingId and isOpen directly
+  }, [booking?.bookingId, booking?.paidAmount, isOpen, fetchPayments, paymentReviewRevision]); // ✅ FIX: Depend on bookingId and isOpen directly
 
   // Reset payment state when modal opens/closes
   useEffect(() => {
@@ -504,6 +507,7 @@ export function EditBookingDrawer({
       }
     } else if (!isOpen) {
       setFormSnapshot(null);
+      setSelectedPaymentForReversal(null);
       setReview(null);
       setReloadFailed(false);
       // Reset form
@@ -1359,9 +1363,13 @@ export function EditBookingDrawer({
                             type="button"
                             variant="ghost"
                             size="sm"
+                            disabled={!serviceFormReady || serviceNeedsReload || isReloading}
                             onClick={() => {
-                              setSelectedPaymentForReversal(payment);
-                              setIsReverseModalOpen(true);
+                              setSelectedPaymentForReversal({
+                                ...payment,
+                                bookingId: booking.bookingId,
+                                expectedRevision: booking.bookingType === 'service' ? serviceRevision : undefined,
+                              });
                             }}
                             className="ml-2 h-8 text-xs text-red-600 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-900/20"
                           >
@@ -1671,21 +1679,21 @@ export function EditBookingDrawer({
       )}
 
       {/* Reverse Payment Modal */}
-      {booking && selectedPaymentForReversal && (
+      {isOpen && booking && selectedPaymentForReversal?.bookingId === booking.bookingId && (
         <ReversePaymentModal
-          isOpen={isReverseModalOpen}
-          onClose={() => {
-            setIsReverseModalOpen(false);
-            setSelectedPaymentForReversal(null);
-          }}
+          isOpen
+          onClose={() => setSelectedPaymentForReversal(null)}
           onConfirm={async () => {
-            if (!booking || !selectedPaymentForReversal) {
+            const { bookingId, id, expectedRevision } = selectedPaymentForReversal;
+            if (booking.bookingType === 'service' && (!expectedRevision || serviceNeedsReload)) {
               return;
             }
 
             setIsReversingPayment(true);
             try {
-              const result = await reversePayment(booking.bookingId, selectedPaymentForReversal.id);
+              const result = expectedRevision
+                ? await reversePayment(bookingId, id, expectedRevision)
+                : await reversePayment(bookingId, id);
               if (result.success) {
                 // Refresh payments list
                 await fetchPayments();
@@ -1693,16 +1701,16 @@ export function EditBookingDrawer({
                 if (result.data) {
                   setAmountPaid(result.data.paidAmount);
                 }
-                setIsReverseModalOpen(false);
                 setSelectedPaymentForReversal(null);
                 if (onPaymentRecorded) {
                   await onPaymentRecorded();
                 }
+              } else if (result.stale && expectedRevision) {
+                setSelectedPaymentForReversal(null);
+                setReview({ rejectedRevision: expectedRevision });
               } else {
                 throw new Error(result.error || 'Failed to reverse payment');
               }
-            } catch (error) {
-              throw error;
             } finally {
               setIsReversingPayment(false);
             }

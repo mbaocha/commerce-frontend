@@ -1,12 +1,13 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { getBookingPayments, reversePayment } from '@/app/actions/dashboard';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 
 import { EditBookingDrawer, type SchedulerBooking } from './EditBookingDrawer';
 
 vi.mock('@/app/actions/dashboard', () => ({
-  getBookingPayments: async () => ({ success: true, data: [] }),
+  getBookingPayments: vi.fn(async () => ({ success: true, data: [] })),
   getBookingRefundRecords: async () => ({ success: true, data: [] }),
   getBookingRefundTotals: async () => ({ success: true, data: null }),
   reversePayment: vi.fn(),
@@ -150,4 +151,42 @@ it('submits the displayed payment revision and requires an explicit reload after
   expect(onRecordPayment).toHaveBeenNthCalledWith(2, {
     amount: 10, paymentMethod: 'cash', expectedRevision: refreshed.updatedAt.toISOString(),
   });
+});
+
+it('keeps the revision reviewed in a reversal confirmation and requires a fresh review after a conflict', async () => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const paid = { ...booking, paidAmount: 10, balanceDue: 50 };
+  const refreshed = { ...paid, updatedAt: new Date('2031-01-02T09:00:00Z') };
+  const payment = {
+    id: 7, amount: 10, amountMinor: 1000, currency: 'USD', paymentMethod: 'cash',
+    paymentDate: booking.start, createdAt: booking.start, status: 'succeeded',
+    reference: null, source: null, reversedPaymentId: null, notes: null, createdBy: null, updatedBy: null,
+  };
+  vi.mocked(getBookingPayments).mockResolvedValue({ success: true, data: [payment] });
+  vi.mocked(reversePayment)
+    .mockResolvedValueOnce({ success: false, stale: true, error: 'Booking has changed.' })
+    .mockResolvedValueOnce({ success: true, data: { paidAmount: 0, balanceDue: 60, payments: [] } });
+  const onReload = vi.fn().mockResolvedValue({ booking: refreshed, timezone: 'UTC' });
+  const props = {
+    isOpen: true, organizationId: 1, onClose: vi.fn(), onSubmit: vi.fn(), onReload, isSaving: false,
+    serviceOptions: ['Consultation'], staffOptions: ['Jo'], roomOptions: [], roomPricing: {},
+    roomExtras: [], isHospitality: false,
+  };
+  const { rerender } = render(<EditBookingDrawer {...props} booking={paid} />);
+  const confirm = () => screen.getByRole('button', { name: 'Reverse Payment', exact: true });
+  const reverse = () => screen.findByRole('button', { name: 'Reverse', exact: true });
+
+  fireEvent.click(await reverse());
+  rerender(<EditBookingDrawer {...props} booking={refreshed} />);
+  await act(async () => { fireEvent.click(confirm()); });
+  expect(reversePayment).toHaveBeenNthCalledWith(1, paid.bookingId, payment.id, paid.updatedAt!.toISOString());
+  expect(screen.queryByRole('button', { name: 'Reverse Payment', exact: true })).not.toBeInTheDocument();
+  expect(await reverse()).toBeDisabled();
+
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload booking for review' })); });
+  expect(onReload).toHaveBeenCalledWith(paid.updatedAt!.toISOString());
+  expect(await reverse()).toBeEnabled();
+  fireEvent.click(await reverse());
+  await act(async () => { fireEvent.click(confirm()); });
+  expect(reversePayment).toHaveBeenNthCalledWith(2, paid.bookingId, payment.id, refreshed.updatedAt.toISOString());
 });

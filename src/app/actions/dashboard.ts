@@ -4336,7 +4336,7 @@ export async function getBookingPayments(bookingId: number) {
 }
 
 // Reverse a payment
-export async function reversePayment(bookingId: number, paymentId: number) {
+export async function reversePayment(bookingId: number, paymentId: number, expectedRevision?: string) {
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -4348,15 +4348,14 @@ export async function reversePayment(bookingId: number, paymentId: number) {
       return { success: false, error: 'Organization not found' };
     }
 
-    // Verify booking belongs to organization
-    const [booking] = await db
+    const readBooking = (executor: Pick<SchedulingTx, 'select'>) => executor
       .select({
         id: bookingsSchema.id,
         status: bookingsSchema.status,
         bookingType: bookingsSchema.bookingType,
         totalAmount: bookingsSchema.totalAmount,
         paidAmount: bookingsSchema.paidAmount,
-        balanceDue: bookingsSchema.balanceDue,
+        updatedAt: bookingsSchema.updatedAt,
       })
       .from(bookingsSchema)
       .where(
@@ -4367,107 +4366,154 @@ export async function reversePayment(bookingId: number, paymentId: number) {
       )
       .limit(1);
 
-    if (!booking) {
-      return { success: false, error: 'Booking not found' };
-    }
+    const applyReversal = async (
+      executor: Pick<SchedulingTx, 'select' | 'insert' | 'update'>,
+      booking: Awaited<ReturnType<typeof readBooking>>[number] | undefined,
+    ) => {
+      if (!booking) {
+        return { success: false, error: 'Booking not found' };
+      }
 
-    // Check if booking is cancelled
-    const normalizedStatus = booking.status.toLowerCase();
-    if (normalizedStatus === 'cancelled') {
-      return { success: false, error: 'Cannot reverse payments for cancelled bookings' };
-    }
+      const isService = booking.bookingType === 'service';
+      if (isService && expectedRevision !== toProviderRevision(booking.updatedAt)) {
+        return { success: false, stale: true, error: 'Booking has changed. Reload and review it before reversing payment.' };
+      }
 
-    // Fetch the original payment
-    const [originalPayment] = await db
-      .select({
-        id: paymentsSchema.id,
-        amount: paymentsSchema.amount,
-        paymentMethod: paymentsSchema.paymentMethod,
-        raw: paymentsSchema.raw,
-      })
-      .from(paymentsSchema)
-      .where(
-        and(
-          eq(paymentsSchema.id, paymentId),
-          eq(paymentsSchema.organizationId, organization.id),
-          eq(paymentsSchema.bookingId, bookingId),
-        ),
-      )
-      .limit(1);
+      // Check if booking is cancelled
+      const normalizedStatus = booking.status.toLowerCase();
+      if (normalizedStatus === 'cancelled') {
+        return { success: false, error: 'Cannot reverse payments for cancelled bookings' };
+      }
 
-    if (!originalPayment) {
-      return { success: false, error: 'Payment not found' };
-    }
+      if (isService && (normalizedStatus === 'no_show' || normalizedStatus === 'no-show')) {
+        return { success: false, error: 'Cannot reverse payments for no-show bookings' };
+      }
 
-    const originalAmount = parseNumeric(originalPayment.amount);
+      // Fetch the original payment
+      const [originalPayment] = await executor
+        .select({
+          id: paymentsSchema.id,
+          amount: paymentsSchema.amount,
+          paymentMethod: paymentsSchema.paymentMethod,
+          raw: paymentsSchema.raw,
+        })
+        .from(paymentsSchema)
+        .where(
+          and(
+            eq(paymentsSchema.id, paymentId),
+            eq(paymentsSchema.organizationId, organization.id),
+            eq(paymentsSchema.bookingId, bookingId),
+            isService ? eq(paymentsSchema.bookingType, booking.bookingType) : undefined,
+          ),
+        )
+        .limit(1);
 
-    // Validate: don't allow reversing a reversal or negative payment
-    if (originalAmount <= 0) {
-      return { success: false, error: 'Cannot reverse a reversal or negative payment' };
-    }
+      if (!originalPayment) {
+        return { success: false, error: 'Payment not found' };
+      }
 
-    // Check if this is already a reversal
-    const paymentRaw = (originalPayment.raw ?? {}) as Record<string, unknown>;
-    if (paymentRaw.source === 'payment_reversal') {
-      return { success: false, error: 'Cannot reverse a reversal payment' };
-    }
+      const originalAmount = parseNumeric(originalPayment.amount);
 
-    // Calculate new totals
-    const totalAmount = parseNumeric(booking.totalAmount);
-    const currentPaid = parseNumeric(booking.paidAmount);
-    const newPaidAmount = currentPaid - originalAmount;
-    const newBalanceDue = totalAmount - newPaidAmount;
+      // Validate: don't allow reversing a reversal or negative payment
+      if (originalAmount <= 0) {
+        return { success: false, error: 'Cannot reverse a reversal or negative payment' };
+      }
 
-    // Validate: don't allow reversal if it would create invalid balance
-    if (newBalanceDue < 0) {
-      return {
-        success: false,
-        error: 'Cannot reverse this payment because it would produce an invalid balance.',
-      };
-    }
+      // Check if this is already a reversal
+      const paymentRaw = (originalPayment.raw ?? {}) as Record<string, unknown>;
+      if (paymentRaw.source === 'payment_reversal'
+        || (isService && (originalPayment.paymentMethod === 'reversal' || paymentRaw.reversed_payment_id != null))) {
+        return { success: false, error: 'Cannot reverse a reversal payment' };
+      }
 
-    const now = new Date();
-    const reversalAmount = -originalAmount;
-    const reversalAmountMinor = Math.round(reversalAmount * 100);
+      if (isService) {
+        const [existingReversal] = await executor.select({ id: paymentsSchema.id })
+          .from(paymentsSchema)
+          .where(and(
+            eq(paymentsSchema.organizationId, organization.id),
+            eq(paymentsSchema.bookingId, bookingId),
+            sql`${paymentsSchema.raw}->>'reversed_payment_id' = ${String(paymentId)}`,
+          ))
+          .limit(1);
+        if (existingReversal) {
+          return { success: false, error: 'Payment has already been reversed' };
+        }
+      }
 
-    // Create reversal payment record
-    await db.insert(paymentsSchema).values({
-      organizationId: organization.id,
-      bookingType: booking.bookingType || 'service',
-      bookingId,
-      amount: reversalAmount.toFixed(2),
-      amountMinor: reversalAmountMinor,
-      currency: 'USD',
-      paymentMethod: 'reversal',
-      paymentDate: now,
-      reference: `REVERSAL-${paymentId}-${Date.now()}`,
-      status: 'succeeded',
-      raw: {
-        source: 'payment_reversal',
-        reversed_payment_id: paymentId,
-      },
-      notes: `Reversal of payment ID ${paymentId}`,
-      createdBy: userId,
-      updatedBy: userId,
-      createdAt: now,
-      updatedAt: now,
-    });
+      // Calculate new totals
+      const totalAmount = parseNumeric(booking.totalAmount);
+      const currentPaid = parseNumeric(booking.paidAmount);
+      const newPaidAmount = currentPaid - originalAmount;
+      const newBalanceDue = totalAmount - newPaidAmount;
 
-    // Update booking totals
-    await db
-      .update(bookingsSchema)
-      .set({
-        paidAmount: newPaidAmount.toFixed(2),
-        balanceDue: newBalanceDue.toFixed(2),
+      // Validate: don't allow reversal if it would create invalid balance
+      if (newBalanceDue < 0 || (isService && newPaidAmount < 0)) {
+        return {
+          success: false,
+          error: 'Cannot reverse this payment because it would produce an invalid balance.',
+        };
+      }
+
+      const now = new Date();
+      const reversalAmount = -originalAmount;
+      const reversalAmountMinor = Math.round(reversalAmount * 100);
+
+      // Create reversal payment record
+      await executor.insert(paymentsSchema).values({
+        organizationId: organization.id,
+        bookingType: booking.bookingType || 'service',
+        bookingId,
+        amount: reversalAmount.toFixed(2),
+        amountMinor: reversalAmountMinor,
+        currency: 'USD',
+        paymentMethod: 'reversal',
+        paymentDate: now,
+        reference: `REVERSAL-${paymentId}-${Date.now()}`,
+        status: 'succeeded',
+        raw: {
+          source: 'payment_reversal',
+          reversed_payment_id: paymentId,
+        },
+        notes: `Reversal of payment ID ${paymentId}`,
+        createdBy: userId,
         updatedBy: userId,
+        createdAt: now,
         updatedAt: now,
-      })
-      .where(
-        and(
-          eq(bookingsSchema.id, bookingId),
-          eq(bookingsSchema.organizationId, organization.id),
-        ),
-      );
+      });
+
+      // Update booking totals
+      await executor
+        .update(bookingsSchema)
+        .set({
+          paidAmount: newPaidAmount.toFixed(2),
+          balanceDue: newBalanceDue.toFixed(2),
+          updatedBy: userId,
+          updatedAt: isService
+            ? new Date(Math.max(now.getTime(), booking.updatedAt.getTime() + 1))
+            : now,
+        })
+        .where(
+          and(
+            eq(bookingsSchema.id, bookingId),
+            eq(bookingsSchema.organizationId, organization.id),
+          ),
+        );
+
+      return { success: true, data: { paidAmount: newPaidAmount, balanceDue: newBalanceDue } };
+    };
+
+    const [booking] = await readBooking(db);
+    const result = booking?.bookingType === 'service'
+      ? await db.transaction(async (tx) => {
+          await lockBookingRowForUpdate(tx, bookingId, organization.id);
+          const [locked] = await readBooking(tx);
+          return applyReversal(tx, locked?.bookingType === 'service' ? locked : undefined);
+        })
+      : await applyReversal(db, booking);
+
+    if (!result.data) {
+      return result;
+    }
 
     // Fetch updated payments list
     const paymentsResult = await getBookingPayments(bookingId);
@@ -4478,8 +4524,7 @@ export async function reversePayment(bookingId: number, paymentId: number) {
     return {
       success: true,
       data: {
-        paidAmount: newPaidAmount,
-        balanceDue: newBalanceDue,
+        ...result.data,
         payments: paymentsResult.data || [],
       },
     };
