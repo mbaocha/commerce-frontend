@@ -1196,7 +1196,7 @@ function normalizeMeta(raw: Record<string, unknown> | null | undefined): Booking
   };
 }
 
-async function fetchBookingWithRelations(
+export async function fetchBookingWithRelations(
   organizationId: number,
   bookingCode: string,
   client: DBClient,

@@ -1,4 +1,5 @@
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { getPaymentStatus } from '@/services/paymentStatus';
 
 type RouteContext = {
@@ -9,6 +10,11 @@ type RouteContext = {
 
 export async function GET(request: Request, context: RouteContext) {
   try {
+    const authError = assertInternalServiceAuth(request);
+    if (authError) {
+      return authError;
+    }
+
     const params = await context.params;
     const bookingCode = params.bookingCode;
 
