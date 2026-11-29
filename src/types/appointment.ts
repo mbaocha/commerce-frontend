@@ -100,7 +100,6 @@ export const ACTIVE_CANCELLABLE_STATUSES = [
 ] as const;
 
 export const RESCHEDULABLE_STATUSES = [
-  'pending',
   'confirmed',
   'upcoming',
 ] as const;

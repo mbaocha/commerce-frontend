@@ -21,6 +21,7 @@ import {
   holidaysSchema,
   staffLeaveSchema,
   staffSchema,
+  staffServicesSchema,
 } from '@/models/Schema';
 import { NON_BLOCKING_SERVICE_SCHEDULE_STATUSES } from '@/services/schedulingLock';
 import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
@@ -42,11 +43,14 @@ function rangesOverlap(startA: Date, endA: Date, startB: Date, endB: Date) {
   return startA < endB && startB < endA;
 }
 
-export function minimumRescheduleNoticeError(
+export function reschedulePolicyError(
   policy: AvailabilityConfig['rescheduling_policy'],
   appointmentStartsAt: Date,
   now: Date,
 ): IntervalValidationFailure | undefined {
+  if (policy?.type === 'not_allowed') {
+    return { code: 'reschedule_policy_denied', message: 'Rescheduling is not allowed for this organization.' };
+  }
   if (policy?.type === 'allowed_until') {
     const hours = policy.rescheduleBeforeHours ?? 0;
     const requiredMs = Math.max(0, hours) * 60 * 60 * 1000;
@@ -74,10 +78,8 @@ export async function validateServiceStaffInterval(
     timezone: string;
     /** Exclude this booking id from overlap checks (self during reschedule). */
     excludeBookingId?: number;
-    /** When true, enforce rescheduling_policy against startsAt. */
-    enforceReschedulePolicy?: boolean;
-    /** For canonical reschedules, enforce policy against the locked appointment start. */
-    reschedulePolicyStartsAt?: Date;
+    /** For a move, identify the service and the persisted original interval start. */
+    reschedule?: { serviceId: number; originalStartsAt: Date; overridePolicy?: boolean };
     now?: Date;
     /** Create checks hold-aware overlaps under its existing scheduling locks. */
     forExactCreate?: boolean;
@@ -86,7 +88,7 @@ export async function validateServiceStaffInterval(
   const now = params.now ?? new Date();
   const { organizationId, staffId, startsAt, endsAt, timezone } = params;
 
-  if (!(startsAt < endsAt)) {
+  if (!(startsAt < endsAt) || (params.reschedule && !(startsAt > now && params.reschedule.originalStartsAt > now))) {
     return {
       ok: false,
       error: {
@@ -141,24 +143,16 @@ export async function validateServiceStaffInterval(
     };
   }
 
-  if (params.enforceReschedulePolicy || params.reschedulePolicyStartsAt) {
-    const policy = config.rescheduling_policy;
-    if (policy?.type === 'not_allowed') {
-      return {
-        ok: false,
-        error: {
-          code: 'reschedule_policy_denied',
-          message: 'Rescheduling is not allowed for this organization.',
-        },
-      };
-    }
-    const noticeError = minimumRescheduleNoticeError(
-      policy,
-      params.reschedulePolicyStartsAt ?? startsAt,
-      now,
-    );
-    if (noticeError) {
-      return { ok: false, error: noticeError };
+  if (params.reschedule) {
+    const error = reschedulePolicyError(config.rescheduling_policy, params.reschedule.originalStartsAt, now);
+    if (error && !params.reschedule.overridePolicy) return { ok: false, error };
+
+    const [assignment] = await client.select({ staffId: staffServicesSchema.staffId })
+      .from(staffServicesSchema)
+      .where(and(eq(staffServicesSchema.staffId, staffId), eq(staffServicesSchema.serviceId, params.reschedule.serviceId)))
+      .limit(1);
+    if (!assignment) {
+      return { ok: false, error: { code: 'replacement_unavailable', message: 'Staff is not eligible for this service.' } };
     }
   }
 

@@ -351,6 +351,7 @@ export function EditBookingDrawer({
   const [serviceName, setServiceName] = useState('');
   const [staffName, setStaffName] = useState('');
   const [time, setTime] = useState('');
+  const [rescheduleOverrideReason, setRescheduleOverrideReason] = useState('');
   const [roomType, setRoomType] = useState('');
   const [checkIn, setCheckIn] = useState('');
   const [checkOut, setCheckOut] = useState('');
@@ -456,6 +457,7 @@ export function EditBookingDrawer({
         const startDate = booking.start;
         if (startDate) {
           setTime(formatInTimeZone(startDate, timezone, 'HH:mm'));
+          setRescheduleOverrideReason('');
         }
       } else {
         setRoomType((booking.roomLabel || booking.serviceName || '').trim());
@@ -522,6 +524,7 @@ export function EditBookingDrawer({
       setServiceName('');
       setStaffName('');
       setTime('');
+      setRescheduleOverrideReason('');
       setRoomType('');
       setCheckIn('');
       setCheckOut('');
@@ -634,11 +637,13 @@ export function EditBookingDrawer({
     if (booking.bookingType === 'service') {
       payload.expectedRevision = serviceRevision;
       if (isEditable) {
-        payload.serviceName = serviceName.trim();
+        if (serviceName.trim() !== booking.serviceName.trim()) payload.serviceName = serviceName.trim();
         payload.staffName = staffName.trim();
         if (time !== formatInTimeZone(booking.start, timezone, 'HH:mm')) {
           payload.time = time;
         }
+        const overrideReason = rescheduleOverrideReason.trim();
+        if (payload.time && overrideReason) payload.rescheduleOverrideReason = overrideReason;
 
         // Only send bookedFor when the recipient name input genuinely changed.
         // Name-only edits re-submit the complete existing sanitized snapshot so fields are preserved.
@@ -1021,6 +1026,16 @@ export function EditBookingDrawer({
                             className="w-full"
                           />
                         </div>
+                        {isEditable && time !== formatInTimeZone(booking.start, timezone, 'HH:mm') && (
+                          <label className="block text-sm font-medium text-foreground">
+                            Policy override reason (optional, owners and admins)
+                            <Input
+                              value={rescheduleOverrideReason}
+                              onChange={e => setRescheduleOverrideReason(e.target.value)}
+                              className="mt-1 w-full"
+                            />
+                          </label>
+                        )}
                       </div>
                     </div>
                   )

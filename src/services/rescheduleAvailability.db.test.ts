@@ -148,7 +148,7 @@ async function insertAppointment(params: {
       customerId: params.customerId,
       catalogItemId: params.serviceId,
       bookingType: 'service',
-      status: params.status ?? 'pending',
+      status: params.status ?? 'confirmed',
       startsAt: params.startsAt,
       endsAt: params.endsAt,
       totalAmount: '40.00',

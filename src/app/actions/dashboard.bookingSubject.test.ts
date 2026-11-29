@@ -1,13 +1,17 @@
 import { formatInTimeZone } from 'date-fns-tz';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { updateBooking } from '@/app/actions/dashboard';
 import { db } from '@/libs/DB';
+import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { getOrganization } from '@/utils/organization';
 
 vi.mock('@clerk/nextjs/server', () => ({ auth: async () => ({ userId: 'staff' }) }));
 vi.mock('@/utils/organization', () => ({ getOrganization: vi.fn() }));
 vi.mock('@/libs/DB', () => ({ db: { select: vi.fn(), update: vi.fn(), transaction: vi.fn(), execute: vi.fn() } }));
+vi.mock('@/services/serviceIntervalValidation', () => ({
+  validateServiceStaffInterval: vi.fn(async () => ({ ok: true })),
+}));
 vi.mock('@/services/bookings', () => ({ generateSequentialBookingCode: vi.fn() }));
 vi.mock('@/services/customers', () => ({ searchCustomers: vi.fn(), upsertCustomer: vi.fn() }));
 
@@ -20,12 +24,17 @@ describe('dashboard booking subject updates', () => {
   const startsAt = new Date('2026-11-01T06:30:00Z');
   const endsAt = new Date('2026-11-01T07:00:00Z');
 
+  let status = 'pending';
+
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(validateServiceStaffInterval).mockResolvedValue({ ok: true });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-02T00:00:00Z'));
     vi.mocked(getOrganization).mockResolvedValue(organization as Awaited<ReturnType<typeof getOrganization>>);
     vi.mocked(db.transaction).mockImplementation(async run => run(db as never));
     const booking = {
-      id: 1, bookingType: 'service', customerId: 10, status: 'pending',
+      id: 1, bookingType: 'service', customerId: 10, get status() { return status; },
       totalAmount: '30.00', paidAmount: '0.00', balanceDue: '30.00', bookingSubject: subject,
       startsAt, endsAt, updatedAt, staffId: 2,
     };
@@ -37,6 +46,11 @@ describe('dashboard booking subject updates', () => {
     } as never);
     set.mockReturnValue({ where: vi.fn().mockResolvedValue([]) });
     vi.mocked(db.update).mockReturnValue({ set } as never);
+  });
+
+  afterEach(() => {
+    status = 'pending';
+    vi.useRealTimers();
   });
 
   it.each([
@@ -89,6 +103,7 @@ describe('dashboard booking subject updates', () => {
   });
 
   it('binds an edited service clock in the organization timezone', async () => {
+    status = 'confirmed';
     await expect(updateBooking(1, { expectedRevision, time: '10:00' })).resolves.toMatchObject({ success: true });
     expect(set).toHaveBeenCalledWith(expect.objectContaining({
       startsAt: new Date('2026-11-01T15:00:00Z'), endsAt: new Date('2026-11-01T15:30:00Z'),

@@ -265,7 +265,12 @@ export async function rescheduleAppointmentByCode(
           notes: bookingsSchema.notes,
         })
         .from(bookingsSchema)
-        .where(eq(bookingsSchema.id, row.id))
+        .where(and(
+          eq(bookingsSchema.id, row.id),
+          eq(bookingsSchema.organizationId, input.organizationId),
+          eq(bookingsSchema.customerId, input.customerId),
+          eq(bookingsSchema.bookingType, 'service'),
+        ))
         .limit(1);
 
       if (!locked) {
@@ -292,7 +297,7 @@ export async function rescheduleAppointmentByCode(
       }
 
       const statusLower = locked.status.toLowerCase();
-      if (!RESCHEDULABLE.has(statusLower)) {
+      if (!RESCHEDULABLE.has(statusLower) || locked.startsAt <= new Date()) {
         const failure = {
           ok: false as const,
           status: 422,
@@ -340,7 +345,7 @@ export async function rescheduleAppointmentByCode(
         endsAt: authoritativeEnds,
         timezone,
         excludeBookingId: locked.id,
-        reschedulePolicyStartsAt: locked.startsAt,
+        reschedule: { serviceId: locked.catalogItemId, originalStartsAt: locked.startsAt },
       });
 
       if (!interval.ok) {

@@ -25,7 +25,7 @@ import {
   toProviderRevision,
 } from './appointments';
 import { scheduleInstants, scheduleMinutes } from './scheduleTime';
-import { minimumRescheduleNoticeError, validateServiceStaffInterval } from './serviceIntervalValidation';
+import { reschedulePolicyError, validateServiceStaffInterval } from './serviceIntervalValidation';
 
 const RESCHEDULABLE = new Set<string>(RESCHEDULABLE_STATUSES);
 const QUOTE_TTL_MS = 5 * 60 * 1000;
@@ -185,8 +185,9 @@ export async function getRescheduleAvailability(
     };
   }
 
+  const durationMs = row.endsAt.getTime() - row.startsAt.getTime();
   const durationMins = durationMinutes(row.startsAt, row.endsAt);
-  if (durationMins <= 0) {
+  if (durationMs <= 0) {
     return {
       ok: false,
       status: 422,
@@ -206,7 +207,8 @@ export async function getRescheduleAvailability(
   }
 
   const statusLower = row.status.toLowerCase();
-  if (!RESCHEDULABLE.has(statusLower)) {
+  const now = new Date();
+  if (!RESCHEDULABLE.has(statusLower) || row.startsAt <= now) {
     return {
       ok: false,
       status: 422,
@@ -242,12 +244,12 @@ export async function getRescheduleAvailability(
     };
   }
 
-  if (config.rescheduling_policy?.type === 'not_allowed') {
+  const policyError = reschedulePolicyError(config.rescheduling_policy, row.startsAt, now);
+  if (policyError?.code === 'reschedule_policy_denied') {
     return {
       ok: false,
       status: 422,
-      code: 'reschedule_policy_denied',
-      message: 'Rescheduling is not allowed for this organization.',
+      ...policyError,
     };
   }
 
@@ -301,16 +303,14 @@ export async function getRescheduleAvailability(
     };
   }
 
-  const durationMs = durationMins * 60 * 1000;
-  const slotStepMinutes = Math.min(DEFAULT_SLOT_STEP_MINUTES, durationMins);
+  const slotStepMinutes = Math.min(DEFAULT_SLOT_STEP_MINUTES, Math.max(1, durationMins));
   const bookingCode
     = row.bookingCode
     || (typeof row.meta?.booking_code === 'string' ? row.meta.booking_code : input.bookingCode);
 
   const availableSlots: CanonicalRescheduleAvailability['available_slots'] = [];
-  const now = new Date();
   const candidates: Date[] = [];
-  if (!minimumRescheduleNoticeError(config.rescheduling_policy, row.startsAt, now)) {
+  if (!policyError) {
     for (let minute = window.open; minute < window.close; minute += slotStepMinutes) {
       const clock = new Date(Math.round(minute * 60000)).toISOString().slice(11, 19);
       candidates.push(...scheduleInstants(input.date, clock, timezone));
@@ -327,6 +327,7 @@ export async function getRescheduleAvailability(
       timezone,
       excludeBookingId: row.id,
       now,
+      reschedule: { serviceId: row.catalogItemId, originalStartsAt: row.startsAt },
     });
 
     if (validation.ok) {

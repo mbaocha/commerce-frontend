@@ -18,6 +18,7 @@ import {
 } from '@/models/Schema';
 import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
 import { createBooking } from '@/services/bookings';
+import * as idempotency from '@/services/idempotency';
 import { searchBookings } from '@/services/bookingSearch';
 import { lookupRescheduleOutcome, rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
 import { RESCHEDULE_CORE_SAFE } from '@/services/rescheduleBooking.phase-c.md';
@@ -154,7 +155,7 @@ async function insertAppointment(params: {
       customerId: params.customerId,
       catalogItemId: params.serviceId,
       bookingType: 'service',
-      status: params.status ?? 'pending',
+      status: params.status ?? 'confirmed',
       startsAt: params.startsAt,
       endsAt: params.endsAt,
       totalAmount: '40.00',
@@ -269,6 +270,53 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
         AND booking_code = ${booking.bookingCode}
     `);
     expect(Number((bookingCount.rows?.[0] as { c: number })?.c ?? 0)).toBe(1);
+  });
+
+  it('rolls back the in-place move and receipt if recording the outcome fails', async () => {
+    const booking = await insertAppointment({
+      ...fixture, ...futureSlot(49), bookingCode: `RS-${randomUUID().slice(0, 6)}`,
+    });
+    const target = futureSlot(73);
+    const request = {
+      organizationId: fixture.organizationId,
+      customerId: fixture.customerId,
+      bookingCode: booking.bookingCode!,
+      newStartsAt: target.startsAt,
+      expectedRevision: toProviderRevision(booking.updatedAt),
+      idempotencyKey: randomUUID(),
+    };
+    const [payment] = await db.insert(paymentsSchema).values({
+      organizationId: fixture.organizationId,
+      bookingType: 'service',
+      bookingId: booking.id,
+      amount: '5.00',
+      currency: 'GBP',
+      paymentMethod: 'cash',
+      paymentDate: new Date(),
+      status: 'succeeded',
+    }).returning();
+    const fault = vi.spyOn(idempotency, 'completeIdempotencyKey').mockRejectedValueOnce(new Error('forced receipt failure'));
+    try {
+      await expect(rescheduleAppointmentByCode(request)).rejects.toThrow('forced receipt failure');
+    } finally {
+      fault.mockRestore();
+    }
+    const stored = () => db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
+    expect(await stored()).toEqual([booking]);
+    expect(await db.select().from(paymentsSchema).where(eq(paymentsSchema.bookingId, booking.id))).toEqual([payment]);
+    expect(await db.select().from(idempotencyRecordsSchema).where(and(
+      eq(idempotencyRecordsSchema.organizationId, fixture.organizationId),
+      eq(idempotencyRecordsSchema.idempotencyKey, request.idempotencyKey),
+    ))).toEqual([]);
+
+    await expect(rescheduleAppointmentByCode(request)).resolves.toMatchObject({ ok: true });
+    expect(await stored()).toMatchObject([{
+      id: booking.id, bookingCode: booking.bookingCode, catalogItemId: booking.catalogItemId,
+      staffId: booking.staffId, totalAmount: booking.totalAmount, startsAt: target.startsAt, endsAt: target.endsAt,
+    }]);
+    expect(await db.select().from(paymentsSchema).where(eq(paymentsSchema.bookingId, booking.id))).toEqual([payment]);
+    await db.delete(paymentsSchema).where(eq(paymentsSchema.bookingId, booking.id));
+    await db.delete(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
   });
 
   it('rejects foreign customer without mutating', async () => {

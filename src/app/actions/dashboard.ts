@@ -10,11 +10,13 @@ import { and, desc, eq, gt, gte, inArray, lt, ne, notInArray, or, sql } from 'dr
 import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
 import { db } from '@/libs/DB';
 import {
+  auditLogsSchema,
   bookingsSchema,
   cancellationsSchema,
   catalogItemsSchema,
   customersSchema,
   dashboardRefundRecords,
+  organizationMembersSchema,
   paymentsSchema,
   serviceRefundOperationsSchema,
   staffSchema,
@@ -32,6 +34,8 @@ import {
   resolveBookedForColumnUpdate,
   resolveBookedForCreate,
 } from '@/services/serviceRecipient';
+import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
+import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
 import { toNamecase } from '@/utils/namecase';
 import { getOrganization } from '@/utils/organization';
@@ -3273,6 +3277,7 @@ type ManualBookingPayload = {
  * Do not send `bookedFor` on ordinary edits (time/staff/price/notes).
  */
 export type UpdateBookingPayload = {
+  rescheduleOverrideReason?: string;
   expectedRevision?: string;
   customerName?: string;
   customerEmail?: string | null;
@@ -3358,7 +3363,8 @@ async function applyBookingEdit(
   const bookingId = booking.id;
   // Only allow editing upcoming bookings (status = 'pending' or 'upcoming')
   const normalizedStatus = booking.status.toLowerCase();
-  if (normalizedStatus !== 'pending' && normalizedStatus !== 'upcoming') {
+  if (normalizedStatus !== 'pending' && normalizedStatus !== 'upcoming'
+    && !(booking.bookingType === 'service' && normalizedStatus === 'confirmed')) {
     return { success: false, error: 'Only upcoming bookings can be edited' };
   }
 
@@ -3408,6 +3414,81 @@ async function applyBookingEdit(
     : undefined;
   if (bookedFor && !bookedFor.ok) {
     return { success: false, error: bookedFor.error };
+  }
+
+  // Update staff if service booking
+  if (booking.bookingType === 'service' && payload.staffName) {
+    const [staff] = await executor
+      .select()
+      .from(staffSchema)
+      .where(
+        and(
+          eq(staffSchema.organizationId, organization.id),
+          eq(staffSchema.name, payload.staffName.trim()),
+        ),
+      )
+      .limit(1);
+    if (!staff) return { success: false, error: 'Staff member was not found.' };
+    updates.staffId = staff.id;
+  }
+
+  const serviceIntervalChanged = booking.bookingType === 'service'
+    && (updates.startsAt !== undefined || (updates.staffId !== undefined && updates.staffId !== booking.staffId));
+  const overrideReason = payload.rescheduleOverrideReason?.trim();
+  if (payload.rescheduleOverrideReason !== undefined && (!overrideReason || !serviceIntervalChanged)) {
+    return { success: false, error: 'An override requires a reason and a changed service schedule.' };
+  }
+
+  if (serviceIntervalChanged) {
+    if (!RESCHEDULABLE_STATUSES.some(status => status === normalizedStatus) || booking.startsAt <= new Date()) {
+      return { success: false, error: 'Only future confirmed or upcoming appointments can be moved.' };
+    }
+    if (payload.serviceName || payload.roomType || payload.extras !== undefined
+      || payload.totalPrice !== undefined || payload.amountPaid !== undefined) {
+      return { success: false, error: 'Save service or price edits separately from a schedule change.' };
+    }
+    const finalStaffId = typeof updates.staffId === 'number' ? updates.staffId : booking.staffId;
+    if (!tx || !finalStaffId) return { success: false, error: 'Assigned staff is required.' };
+    if (overrideReason && organization.userId !== userId) {
+      const [operator] = await tx.select({ role: organizationMembersSchema.role })
+        .from(organizationMembersSchema)
+        .where(and(
+          eq(organizationMembersSchema.organizationId, organization.id),
+          eq(organizationMembersSchema.clerkUserId, userId),
+          inArray(organizationMembersSchema.role, ['owner', 'admin']),
+        ))
+        .limit(1);
+      if (!operator) return { success: false, error: 'You cannot override rescheduling policy.' };
+    }
+
+    const staffIds = booking.staffId ? [booking.staffId, finalStaffId] : [finalStaffId];
+    await acquireServiceStaffSchedulingLocks(tx, organization.id, staffIds);
+    const validation = await validateServiceStaffInterval(tx, {
+      organizationId: organization.id,
+      staffId: finalStaffId,
+      startsAt: updates.startsAt instanceof Date ? updates.startsAt : booking.startsAt,
+      endsAt: updates.endsAt instanceof Date ? updates.endsAt : booking.endsAt,
+      timezone: resolveOrganizationTimezone(organization),
+      excludeBookingId: booking.id,
+      reschedule: {
+        serviceId: booking.catalogItemId,
+        originalStartsAt: booking.startsAt,
+        overridePolicy: Boolean(overrideReason),
+      },
+    });
+    if (!validation.ok) return { success: false, error: validation.error.message };
+    if (overrideReason) {
+      await tx.insert(auditLogsSchema).values({
+        organizationId: organization.id,
+        action: 'reschedule_policy_override',
+        entityType: 'booking',
+        entityId: booking.id,
+        userId,
+        metadata: { reason: overrideReason, decision: 'override' },
+      });
+    }
+  } else if (normalizedStatus === 'confirmed') {
+    return { success: false, error: 'Only upcoming bookings can be edited' };
   }
 
   // Update existing customer record if provided (do not create new customer or change customer_id)
@@ -3537,23 +3618,6 @@ async function applyBookingEdit(
     }
   }
 
-  // Update staff if service booking
-  if (booking.bookingType === 'service' && payload.staffName) {
-    const [staff] = await executor
-      .select()
-      .from(staffSchema)
-      .where(
-        and(
-          eq(staffSchema.organizationId, organization.id),
-          eq(staffSchema.name, payload.staffName.trim()),
-        ),
-      )
-      .limit(1);
-    if (staff) {
-      updates.staffId = staff.id;
-    }
-  }
-
   // Update totals
   let totalAmount = parseNumeric(booking.totalAmount);
   let paidAmount = parseNumeric(booking.paidAmount);
@@ -3658,13 +3722,6 @@ async function applyBookingEdit(
     }
   }
 
-  const serviceIntervalChanged = booking.bookingType === 'service'
-    && (updates.startsAt !== undefined || (updates.staffId !== undefined && updates.staffId !== booking.staffId));
-  const finalStaffId = typeof updates.staffId === 'number' ? updates.staffId : booking.staffId;
-  if (tx && serviceIntervalChanged && finalStaffId) {
-    const staffIds = booking.staffId ? [booking.staffId, finalStaffId] : [finalStaffId];
-    await acquireServiceStaffSchedulingLocks(tx, organization.id, staffIds);
-  }
   await executor.update(bookingsSchema).set(updates).where(
     and(eq(bookingsSchema.id, bookingId), eq(bookingsSchema.organizationId, organization.id)),
   );

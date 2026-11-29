@@ -4,9 +4,10 @@ import { db } from '@/libs/DB';
 import {
   bookingsSchema,
   staffSchema,
-  staffServicesSchema,
 } from '@/models/Schema';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
+
+import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 
 import { toProviderRevision } from './appointments';
 import { getAvailabilitySettings } from './availabilitySettings';
@@ -106,7 +107,7 @@ export async function rescheduleBooking(
         : DEFAULT_MIN_RESCHEDULE_NOTICE_MINUTES;
 
     // Validate min reschedule notice if starts_at is being changed
-    if (updates.startsAt) {
+    if (!isService && updates.startsAt) {
       const now = new Date();
       const timeDiffMinutes = (updates.startsAt.getTime() - now.getTime()) / (1000 * 60);
 
@@ -184,15 +185,13 @@ export async function rescheduleBooking(
       const timezone = await getOrganizationTimezone(organizationId, tx);
       await acquireServiceStaffSchedulingLocks(tx, organizationId, [staffId, ...(booking.staffId ? [booking.staffId] : [])]);
       if (endsAt.getTime() - startsAt.getTime() !== booking.endsAt.getTime() - booking.startsAt.getTime()) return conflict;
-      const [assignment] = await tx.select({ staffId: staffServicesSchema.staffId }).from(staffServicesSchema)
-        .where(and(
-          eq(staffServicesSchema.staffId, staffId),
-          eq(staffServicesSchema.serviceId, booking.catalogItemId),
-        )).limit(1);
-      if (!assignment) return conflict;
+      if (!RESCHEDULABLE_STATUSES.some(status => status === normalizedStatus) || booking.startsAt <= new Date()) {
+        return { success: false, error: { type: 'booking_not_modifiable', message: 'Only future confirmed or upcoming appointments can be moved.' } } as const;
+      }
       const validation = await validateServiceStaffInterval(tx, {
         organizationId, staffId, startsAt, endsAt, timezone,
-        excludeBookingId: booking.id, enforceReschedulePolicy: true,
+        excludeBookingId: booking.id,
+        reschedule: { serviceId: booking.catalogItemId, originalStartsAt: booking.startsAt },
       });
       if (!validation.ok) return conflict;
     }

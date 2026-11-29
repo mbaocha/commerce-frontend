@@ -7,6 +7,8 @@ import { checkInBooking, getBookingPayments, recordCheckInPayment, recordCheckOu
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
+  auditLogsSchema,
+  availabilitySettingsSchema,
   bookingsSchema,
   cancellationsSchema,
   catalogItemsSchema,
@@ -108,6 +110,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       await expect(checkInBooking(booking.id, { adults: 1, children: 0 }))
         .resolves.toMatchObject({ success: true });
     } else if (change === 'reschedule') {
+      await db.update(bookingsSchema).set({ status: 'confirmed' }).where(eq(bookingsSchema.id, booking.id));
       await expect(rescheduleAppointmentByCode({
         organizationId: booking.organizationId,
         customerId: booking.customerId,
@@ -612,25 +615,74 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     }
   });
 
-  it('rolls back earlier customer and catalog writes when PostgreSQL rejects an overlap', async () => {
+  it('rolls back earlier customer and catalog writes when PostgreSQL rejects the edit', async () => {
     const { booking, expectedRevision } = await reviewedBooking();
-    await db.insert(bookingsSchema).values({
-      organizationId: booking.organizationId,
-      customerId: booking.customerId,
-      catalogItemId: booking.catalogItemId,
-      staffId: booking.staffId,
-      bookingType: 'service',
-      status: 'pending',
-      startsAt: new Date(booking.startsAt.getTime() + 60 * 60 * 1000),
-      endsAt: new Date(booking.endsAt.getTime() + 60 * 60 * 1000),
-    });
     const before = await records(booking);
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await expect(updateBooking(booking.id, { ...relatedEdits, time: '10:00', expectedRevision }))
-      .resolves.toMatchObject({ success: false, error: 'Failed to update booking' });
-    const error = log.mock.calls[0]?.[1];
-    expect(error?.cause ?? error).toMatchObject({ code: '23P01' });
+    await db.execute(sql`
+      ALTER TABLE bookings ADD CONSTRAINT fixture_edit_balance
+        CHECK (id <> ${sql.raw(String(booking.id))} OR paid_amount = 0.00) NOT VALID
+    `);
+    try {
+      await expect(updateBooking(booking.id, { ...relatedEdits, expectedRevision }))
+        .resolves.toMatchObject({ success: false, error: 'Failed to update booking' });
+      const error = log.mock.calls[0]?.[1];
+      expect(error?.cause ?? error).toMatchObject({ code: '23514', constraint: 'fixture_edit_balance' });
+      expect(await records(booking)).toEqual(before);
+    } finally {
+      await db.execute(sql`ALTER TABLE bookings DROP CONSTRAINT fixture_edit_balance`);
+    }
+  });
+
+  it.each([{ roomType: 'Unexpected room' }, { extras: [] }])(
+    'rejects mixed catalog changes during a service move: %j',
+    async (catalogChanges) => {
+      const { booking, expectedRevision } = await reviewedBooking();
+      await db.update(bookingsSchema).set({ status: 'confirmed' }).where(eq(bookingsSchema.id, booking.id));
+      const before = await records(booking);
+      await expect(updateBooking(booking.id, { time: '10:00', expectedRevision, ...catalogChanges }))
+        .resolves.toMatchObject({ success: false, error: 'Save service or price edits separately from a schedule change.' });
+      expect(await records(booking)).toEqual(before);
+    },
+  );
+
+  it('enforces policy and audits only a successful authorized override', async () => {
+    const { booking, expectedRevision } = await reviewedBooking();
+    await db.update(bookingsSchema).set({ status: 'confirmed' }).where(eq(bookingsSchema.id, booking.id));
+    const [settings] = await db.select().from(availabilitySettingsSchema)
+      .where(eq(availabilitySettingsSchema.organizationId, booking.organizationId));
+    await db.update(availabilitySettingsSchema).set({
+      config: { ...settings!.config, rescheduling_policy: { type: 'not_allowed' } },
+    }).where(eq(availabilitySettingsSchema.organizationId, booking.organizationId));
+    const before = await records(booking);
+    const audit = () => db.select().from(auditLogsSchema).where(eq(auditLogsSchema.entityId, booking.id));
+    const move = { time: '10:00', expectedRevision, customerName: 'Revised Contact' };
+    const override = { ...move, rescheduleOverrideReason: 'Operator agreed a replacement' };
+    await expect(updateBooking(booking.id, move)).resolves.toMatchObject({ success: false, error: 'Rescheduling is not allowed for this organization.' });
+    await expect(updateBooking(booking.id, override)).resolves.toMatchObject({ success: false, error: 'You cannot override rescheduling policy.' });
     expect(await records(booking)).toEqual(before);
+    expect(await audit()).toEqual([]);
+
+    await db.update(organizationMembersSchema).set({ role: 'admin' })
+      .where(eq(organizationMembersSchema.organizationId, booking.organizationId));
+    await expect(updateBooking(booking.id, override)).resolves.toMatchObject({ success: true });
+    const after = await records(booking);
+    expect(after.booking).toMatchObject({
+      id: booking.id,
+      catalogItemId: booking.catalogItemId,
+      startsAt: new Date(booking.startsAt.getTime() + 3600000),
+      endsAt: new Date(booking.endsAt.getTime() + 3600000),
+    });
+    expect(after.payments).toEqual(before.payments);
+    expect(await audit()).toEqual([expect.objectContaining({
+      organizationId: booking.organizationId,
+      action: 'reschedule_policy_override',
+      entityId: booking.id,
+      userId: actor,
+      metadata: { reason: override.rescheduleOverrideReason, decision: 'override' },
+    })]);
+    await expect(updateBooking(booking.id, override)).resolves.toMatchObject({ success: false, stale: true });
+    expect(await audit()).toHaveLength(1);
   });
 
   it('preserves both instants and checkout evidence issued since the reviewed read', async () => {
