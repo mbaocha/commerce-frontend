@@ -119,7 +119,8 @@ type EditBookingDrawerProps = {
     amount: number;
     paymentMethod: string;
     notes?: string | null;
-  }) => Promise<{ success: boolean; error?: string }>;
+    expectedRevision?: string;
+  }) => Promise<{ success: boolean; error?: string; stale?: boolean }>;
 };
 
 export function EditBookingDrawer({
@@ -144,7 +145,8 @@ export function EditBookingDrawer({
   onIssueRefund,
 }: EditBookingDrawerProps) {
   // Payment modal state
-  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [paymentBooking, setPaymentBooking] = useState<SchedulerBooking | null>(null);
+  const isPaymentModalOpen = paymentBooking !== null;
   const [isRecordingPayment, setIsRecordingPayment] = useState(false);
 
   // Payments history state
@@ -1235,7 +1237,8 @@ export function EditBookingDrawer({
                       type="button"
                       variant="secondary"
                       size="sm"
-                      onClick={() => setIsPaymentModalOpen(true)}
+                      disabled={!serviceFormReady || serviceNeedsReload || isReloading}
+                      onClick={() => setPaymentBooking(booking)}
                     >
                       Record Payment
                     </Button>
@@ -1564,7 +1567,7 @@ export function EditBookingDrawer({
               <p role="status">
                 {reloadFailed
                   ? 'Could not reload this booking. Try again or close the drawer.'
-                  : 'This booking changed. Reload it and review the current details before saving.'}
+                  : 'This booking changed. Reload it and review the current details before continuing.'}
               </p>
               {onReload && (
                 <Button onClick={handleReload} disabled={isReloading}>
@@ -1603,13 +1606,22 @@ export function EditBookingDrawer({
         <RecordPaymentModal
           isOpen={isPaymentModalOpen}
           onClose={() => {
-            setIsPaymentModalOpen(false);
+            setPaymentBooking(null);
             setIsRecordingPayment(false); // Force reset on close
           }}
           onRecord={async (payload) => {
-            if (!booking || !onRecordPayment) {
+            if (!paymentBooking || !onRecordPayment) {
               console.error('[EditBookingDrawer] Missing booking or onRecordPayment:', { hasBooking: !!booking, hasOnRecordPayment: !!onRecordPayment });
               alert('Cannot record payment: Missing booking information.');
+              return;
+            }
+
+            const expectedRevision = paymentBooking.bookingType === 'service'
+              ? paymentBooking.updatedAt?.toISOString()
+              : undefined;
+            if (paymentBooking.bookingType === 'service'
+              && (!expectedRevision || paymentBooking.bookingId !== booking.bookingId || serviceNeedsReload)) {
+              setPaymentBooking(null);
               return;
             }
 
@@ -1623,18 +1635,21 @@ export function EditBookingDrawer({
 
             try {
               console.log('[EditBookingDrawer] Recording payment:', { bookingId: booking.bookingId, payload });
-              const result = await onRecordPayment(payload);
+              const result = await onRecordPayment({ ...payload, expectedRevision });
               console.log('[EditBookingDrawer] Payment result:', result);
 
               clearTimeout(timeoutId);
 
               if (result.success) {
-                setIsPaymentModalOpen(false);
+                setPaymentBooking(null);
                 // Refresh payments list
                 await fetchPayments();
                 if (onPaymentRecorded) {
                   await onPaymentRecorded();
                 }
+              } else if (result.stale && expectedRevision) {
+                setPaymentBooking(null);
+                setReview({ rejectedRevision: expectedRevision });
               } else {
                 const errorMessage = result.error || 'Failed to record payment';
                 console.error('[EditBookingDrawer] Payment failed:', errorMessage);
@@ -1648,9 +1663,9 @@ export function EditBookingDrawer({
               setIsRecordingPayment(false);
             }
           }}
-          balanceDue={balanceDue}
-          totalAmount={totalPrice}
-          paidAmount={amountPaid}
+          balanceDue={paymentBooking?.bookingType === 'service' ? paymentBooking.balanceDue : balanceDue}
+          totalAmount={paymentBooking?.bookingType === 'service' ? paymentBooking.totalAmount : totalPrice}
+          paidAmount={paymentBooking?.bookingType === 'service' ? paymentBooking.paidAmount : amountPaid}
           isProcessing={!!isRecordingPayment}
         />
       )}

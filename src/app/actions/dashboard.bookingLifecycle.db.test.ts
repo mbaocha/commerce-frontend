@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, recordCheckInPayment, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, recordCheckInPayment, recordCheckOutPayment, updateBooking } from '@/app/actions/dashboard';
+import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
   bookingsSchema,
@@ -12,19 +13,23 @@ import {
   organizationMembersSchema,
   organizationsSchema,
   paymentsSchema,
+  webhookEventsSchema,
 } from '@/models/Schema';
 import { toProviderRevision } from '@/services/appointments';
 import { rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
 import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixture';
 
-const { auth } = vi.hoisted(() => ({ auth: vi.fn() }));
+const { auth, constructEvent } = vi.hoisted(() => ({ auth: vi.fn(), constructEvent: vi.fn() }));
+vi.mock('stripe', () => ({
+  default: vi.fn().mockImplementation(() => ({ webhooks: { constructEvent } })),
+}));
 vi.mock('@clerk/nextjs/server', () => ({ auth }));
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && /^dialogcart_test[a-z0-9_]*$/.test(process.env.DB_NAME ?? '')
   && process.env.DB_HOST?.startsWith('/') === true;
 
-describe.skipIf(!isolated)('dashboard service edits in isolated PostgreSQL', () => {
+describe.skipIf(!isolated)('dashboard service edits and payments in isolated PostgreSQL', () => {
   const organizations: number[] = [];
   const actor = 'edit-operator-fixture';
   const checkoutEvidence = {
@@ -131,6 +136,174 @@ describe.skipIf(!isolated)('dashboard service edits in isolated PostgreSQL', () 
       .resolves.toMatchObject({ success: false, error: 'Booking not found' });
     expect(await records(booking)).toEqual(targetBefore);
     expect(await records(otherBooking)).toEqual(activeBefore);
+  });
+
+  it('serializes dashboard payment with signed credit and keeps both payments', async () => {
+    const { booking } = await reviewedBooking();
+    const eventId = `evt_${randomUUID()}`;
+    const intentId = `pi_${randomUUID()}`;
+    constructEvent.mockReturnValue({
+      id: eventId, type: 'payment_intent.succeeded', created: Math.floor(Date.now() / 1000),
+      data: { object: {
+        id: intentId, status: 'succeeded', currency: 'usd', amount_received: 1500,
+        metadata: { booking_type: 'service', booking_id: String(booking.id) },
+      } },
+    });
+    let manual: ReturnType<typeof recordCheckInPayment> | undefined;
+    let signed: Promise<Response> | undefined;
+    try {
+      try {
+        await db.transaction(async (tx) => {
+          await tx.select({ id: bookingsSchema.id }).from(bookingsSchema)
+            .where(eq(bookingsSchema.id, booking.id)).for('update');
+          manual = recordCheckInPayment(booking.id, 10, 'cash', null, 'manual_booking');
+          const dashboardPid = await vi.waitFor(async () => {
+            await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+            const { rows } = await tx.execute<{ pid: number }>(sql`
+              SELECT pid FROM pg_stat_activity
+              WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                AND query ILIKE 'SELECT id FROM bookings%FOR UPDATE'
+            `);
+            expect(rows).toHaveLength(1);
+            return rows[0]!.pid;
+          }, { timeout: 1000 });
+
+          signed = paymentWebhook(new Request('http://localhost/api/internal/payments/webhook', {
+            method: 'POST', headers: { 'stripe-signature': 'sig_fixture' }, body: '{}',
+          }));
+          await vi.waitFor(async () => {
+            await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+            const { rows } = await tx.execute(sql`
+              SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE ${dashboardPid}::integer = ANY(pg_blocking_pids(pid))
+                  AND query ILIKE '%from "bookings"%for update%'
+              ) AS waiting
+            `);
+            expect(rows[0]?.waiting).toBe(true);
+          }, { timeout: 1000 });
+        });
+      } finally {
+        await Promise.allSettled([manual, signed]);
+      }
+
+      expect(await manual).toMatchObject({ success: true, data: { paidAmount: 10, balanceDue: 50 } });
+      const response = await signed!;
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ data: { received: true, duplicate: false } });
+      const after = await records(booking);
+      expect(after.booking).toMatchObject({
+        paidAmount: '25.00', balanceDue: '35.00', status: 'confirmed',
+        startsAt: booking.startsAt, endsAt: booking.endsAt,
+      });
+      expect(after.payments).toEqual([
+        expect.objectContaining({ amount: '10.00', createdBy: actor, raw: { source: 'manual_booking' } }),
+        expect.objectContaining({ amount: '15.00', stripePaymentIntentId: intentId }),
+      ]);
+    } finally {
+      await db.delete(webhookEventsSchema).where(eq(webhookEventsSchema.stripeEventId, eventId));
+    }
+  });
+
+  it('adds the manual payment to the credit committed while the dashboard waits for the booking lock', async () => {
+    const { booking } = await reviewedBooking();
+    const creditedAt = new Date(booking.updatedAt.getTime() + 1000);
+    const competingReference = 'competing-credit';
+    let manual: ReturnType<typeof recordCheckInPayment> | undefined;
+
+    try {
+      await db.transaction(async (tx) => {
+        // Keep the booking pending so the manual payment is still eligible after commit.
+        await tx.update(bookingsSchema).set({
+          paidAmount: '15.00', balanceDue: '45.00', updatedAt: creditedAt,
+        }).where(eq(bookingsSchema.id, booking.id));
+        await tx.insert(paymentsSchema).values({
+          organizationId: booking.organizationId,
+          bookingType: 'service',
+          bookingId: booking.id,
+          amount: '15.00',
+          amountMinor: 1500,
+          paymentDate: creditedAt,
+          reference: competingReference,
+        });
+
+        manual = recordCheckInPayment(booking.id, 10, 'cash', null, 'manual_booking');
+        await vi.waitFor(async () => {
+          await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+          const { rows } = await tx.execute(sql`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_stat_activity
+              WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                AND query ILIKE 'SELECT id FROM bookings%FOR UPDATE'
+            ) AS waiting
+          `);
+          expect(rows[0]?.waiting).toBe(true);
+        }, { timeout: 1000 });
+      });
+    } finally {
+      await Promise.allSettled([manual]);
+    }
+
+    expect(await manual).toMatchObject({ success: true, data: { paidAmount: 25, balanceDue: 35 } });
+    const after = await records(booking);
+    expect(after.booking).toMatchObject({
+      paidAmount: '25.00', balanceDue: '35.00', status: 'pending',
+      startsAt: booking.startsAt, endsAt: booking.endsAt,
+    });
+    expect(after.booking!.updatedAt.getTime()).toBeGreaterThan(creditedAt.getTime());
+    expect(after.payments).toEqual([
+      expect.objectContaining({ amount: '15.00', reference: competingReference }),
+      expect.objectContaining({ amount: '10.00', createdBy: actor, raw: { source: 'manual_booking' } }),
+    ]);
+  });
+
+  it('rejects a stale or unreviewed drawer payment and validates explicit manual amounts', async () => {
+    const { booking, expectedRevision } = await reviewedBooking();
+    await db.update(bookingsSchema).set({ status: 'checked_in' }).where(eq(bookingsSchema.id, booking.id));
+    await expect(recordCheckOutPayment(booking.id, 10, 'cash', null, 'booking_edit_payment', expectedRevision))
+      .resolves.toMatchObject({ success: true, data: { paidAmount: 10, balanceDue: 50 } });
+
+    const winning = await records(booking);
+    expect(winning.booking!.updatedAt.getTime()).toBeGreaterThan(booking.updatedAt.getTime());
+    expect(winning.booking).toMatchObject({ startsAt: booking.startsAt, endsAt: booking.endsAt });
+    expect(winning.payments).toEqual([expect.objectContaining({
+      amount: '10.00', amountMinor: 1000, paymentMethod: 'cash',
+      createdBy: actor, updatedBy: actor, raw: { source: 'booking_edit_payment' },
+    })]);
+    await expect(recordCheckOutPayment(booking.id, 10, 'cash', null, 'booking_edit_payment', expectedRevision))
+      .resolves.toMatchObject({ success: false, stale: true });
+    await expect(recordCheckOutPayment(booking.id, 10, 'cash', null, 'booking_edit_payment'))
+      .resolves.toMatchObject({ success: false, stale: true });
+    await expect(recordCheckInPayment(booking.id, 55, 'cash', null, 'manual_booking'))
+      .resolves.toMatchObject({ success: false, error: 'Payment amount cannot exceed balance due of 50.00' });
+    expect(await records(booking)).toEqual(winning);
+  });
+
+  it('rejects cancelled and wrong-tenant payments without changing booking or payment records', async () => {
+    const { booking } = await reviewedBooking();
+    await db.update(bookingsSchema).set({ status: 'cancelled' }).where(eq(bookingsSchema.id, booking.id));
+    const before = await records(booking);
+    await expect(recordCheckInPayment(booking.id, 10, 'cash', null, 'manual_booking'))
+      .resolves.toMatchObject({ success: false, error: 'Payment can only be recorded for upcoming or checked-in bookings' });
+    await tenant();
+    await expect(recordCheckInPayment(booking.id, 10, 'cash', null, 'manual_booking'))
+      .resolves.toMatchObject({ success: false, error: 'Booking not found' });
+    await expect(recordCheckOutPayment(booking.id, 10, 'cash'))
+      .resolves.toMatchObject({ success: false, error: 'Booking not found' });
+    expect(await records(booking)).toEqual(before);
+  });
+
+  it.each([recordCheckInPayment, recordCheckOutPayment])('rolls back booking credit when %p cannot insert payment evidence', async (recordPayment) => {
+    const { booking } = await reviewedBooking();
+    await db.update(bookingsSchema).set({ status: 'checked_in' }).where(eq(bookingsSchema.id, booking.id));
+    const before = await records(booking);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // PostgreSQL rejects the overlong payment_method after the booking credit.
+    await expect(recordPayment(booking.id, 10, 'x'.repeat(51)))
+      .resolves.toMatchObject({ success: false, error: 'Failed to record payment' });
+    const error = log.mock.calls[0]?.[1];
+    expect(error?.cause ?? error).toMatchObject({ code: '22001' });
+    expect(await records(booking)).toEqual(before);
   });
 
   it('rolls back earlier customer and catalog writes when PostgreSQL rejects an overlap', async () => {

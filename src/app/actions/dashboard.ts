@@ -786,7 +786,19 @@ export async function undoCheckInBooking(bookingId: number) {
   }
 }
 
-export async function recordCheckInPayment(bookingId: number, amount: number, paymentMethod?: string, notes?: string | null, source: string = 'check_in_payment') {
+export async function recordCheckInPayment(bookingId: number, amount: number, paymentMethod?: string, notes?: string | null, source: string = 'check_in_payment', expectedRevision?: string) {
+  return recordDashboardPayment('check-in', bookingId, amount, paymentMethod, notes, source, expectedRevision);
+}
+
+async function recordDashboardPayment(
+  kind: 'check-in' | 'checkout',
+  bookingId: number,
+  amount: number,
+  paymentMethod: string | undefined,
+  notes: string | null | undefined,
+  source: string,
+  expectedRevision?: string,
+) {
   try {
     const { userId } = await auth();
     if (!userId) {
@@ -798,7 +810,7 @@ export async function recordCheckInPayment(bookingId: number, amount: number, pa
       return { success: false, error: 'Organization not found' };
     }
 
-    const [booking] = await db
+    const readBooking = (executor: Pick<SchedulingTx, 'select'>) => executor
       .select({
         id: bookingsSchema.id,
         bookingType: bookingsSchema.bookingType,
@@ -806,6 +818,7 @@ export async function recordCheckInPayment(bookingId: number, amount: number, pa
         paidAmount: bookingsSchema.paidAmount,
         balanceDue: bookingsSchema.balanceDue,
         status: bookingsSchema.status,
+        updatedAt: bookingsSchema.updatedAt,
       })
       .from(bookingsSchema)
       .where(
@@ -817,80 +830,107 @@ export async function recordCheckInPayment(bookingId: number, amount: number, pa
       )
       .limit(1);
 
-    if (!booking) {
-      return { success: false, error: 'Booking not found' };
-    }
+    const applyPayment = async (
+      executor: Pick<SchedulingTx, 'update' | 'insert'>,
+      booking: Awaited<ReturnType<typeof readBooking>>[number] | undefined,
+    ) => {
+      if (!booking) {
+        return { success: false, error: 'Booking not found' };
+      }
 
-    // Only allow payment recording for upcoming or checked_in bookings
-    const normalizedStatus = booking.status.toLowerCase();
-    if (normalizedStatus !== 'upcoming' && normalizedStatus !== 'checked_in' && normalizedStatus !== 'pending') {
-      return { success: false, error: 'Payment can only be recorded for upcoming or checked-in bookings' };
-    }
+      if (booking.bookingType === 'service'
+        && (source === 'booking_edit_payment' || expectedRevision !== undefined)
+        && expectedRevision !== toProviderRevision(booking.updatedAt)) {
+        return { success: false, stale: true, error: 'Booking has changed. Reload and review it before recording payment.' };
+      }
 
-    // Validate amount
-    const paymentAmount = Number.isFinite(amount) ? Math.max(0, Number(amount)) : 0;
-    if (paymentAmount <= 0) {
-      return { success: false, error: 'Payment amount must be greater than zero' };
-    }
+      const normalizedStatus = booking.status.toLowerCase();
+      const canRecord = normalizedStatus === 'checked_in'
+        || (kind === 'check-in' && (normalizedStatus === 'upcoming' || normalizedStatus === 'pending'));
+      if (!canRecord) {
+        return { success: false, error: kind === 'check-in'
+          ? 'Payment can only be recorded for upcoming or checked-in bookings'
+          : 'Payment can only be recorded for checked-in bookings' };
+      }
 
-    const now = new Date();
-    const currentPaid = parseNumeric(booking.paidAmount);
-    const totalAmount = parseNumeric(booking.totalAmount);
-    const currentBalance = parseNumeric(booking.balanceDue);
+      // Validate amount
+      const paymentAmount = Number.isFinite(amount) ? Math.max(0, Number(amount)) : 0;
+      if (paymentAmount <= 0) {
+        return { success: false, error: 'Payment amount must be greater than zero' };
+      }
 
-    // Validate payment doesn't exceed balance
-    if (paymentAmount > currentBalance) {
-      return { success: false, error: `Payment amount cannot exceed balance due of ${currentBalance.toFixed(2)}` };
-    }
+      const now = new Date();
+      const currentPaid = parseNumeric(booking.paidAmount);
+      const totalAmount = parseNumeric(booking.totalAmount);
+      const currentBalance = parseNumeric(booking.balanceDue);
 
-    const newPaidAmount = currentPaid + paymentAmount;
-    const newBalanceDue = Math.max(0, totalAmount - newPaidAmount);
+      // Validate payment doesn't exceed balance
+      if (paymentAmount > currentBalance) {
+        return { success: false, error: `Payment amount cannot exceed balance due of ${currentBalance.toFixed(2)}` };
+      }
 
-    // Update booking
-    await db
-      .update(bookingsSchema)
-      .set({
-        paidAmount: newPaidAmount.toFixed(2),
-        balanceDue: newBalanceDue.toFixed(2),
+      const newPaidAmount = currentPaid + paymentAmount;
+      const newBalanceDue = Math.max(0, totalAmount - newPaidAmount);
+
+      // Update booking
+      await executor
+        .update(bookingsSchema)
+        .set({
+          paidAmount: newPaidAmount.toFixed(2),
+          balanceDue: newBalanceDue.toFixed(2),
+          updatedBy: userId,
+          updatedAt: booking.bookingType === 'service' && booking.updatedAt
+            ? new Date(Math.max(now.getTime(), booking.updatedAt.getTime() + 1))
+            : now,
+        })
+        .where(
+          and(
+            eq(bookingsSchema.id, bookingId),
+            eq(bookingsSchema.organizationId, organization.id),
+          ),
+        );
+
+      // Create payment record
+      await executor.insert(paymentsSchema).values({
+        organizationId: organization.id,
+        bookingType: booking.bookingType,
+        bookingId,
+        amount: paymentAmount.toFixed(2),
+        amountMinor: Math.round(paymentAmount * 100),
+        currency: 'USD',
+        paymentMethod: paymentMethod || 'offline',
+        paymentDate: now,
+        reference: `${kind === 'check-in' ? 'CHECKIN' : 'CHECKOUT'}-${bookingId}-${Date.now()}`,
+        status: 'succeeded',
+        raw: { source },
+        notes: notes?.trim() || (source === 'booking_edit_payment' ? 'Payment recorded from Edit Booking' : `Payment collected during ${kind}`),
+        createdBy: userId,
         updatedBy: userId,
+        createdAt: now,
         updatedAt: now,
-      })
-      .where(
-        and(
-          eq(bookingsSchema.id, bookingId),
-          eq(bookingsSchema.organizationId, organization.id),
-        ),
-      );
+      });
 
-    // Create payment record
-    await db.insert(paymentsSchema).values({
-      organizationId: organization.id,
-      bookingType: booking.bookingType,
-      bookingId,
-      amount: paymentAmount.toFixed(2),
-      amountMinor: Math.round(paymentAmount * 100),
-      currency: 'USD',
-      paymentMethod: paymentMethod || 'offline',
-      paymentDate: now,
-      reference: `CHECKIN-${bookingId}-${Date.now()}`,
-      status: 'succeeded',
-      raw: { source },
-      notes: notes?.trim() || (source === 'booking_edit_payment' ? 'Payment recorded from Edit Booking' : 'Payment collected during check-in'),
-      createdBy: userId,
-      updatedBy: userId,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    return {
-      success: true,
-      data: {
-        paidAmount: newPaidAmount,
-        balanceDue: newBalanceDue,
-      },
+      return {
+        success: true,
+        data: {
+          paidAmount: newPaidAmount,
+          balanceDue: newBalanceDue,
+        },
+      };
     };
+
+    const [booking] = await readBooking(db);
+    if (booking?.bookingType !== 'service') {
+      return await applyPayment(db, booking);
+    }
+
+    return await db.transaction(async (tx) => {
+      await lockBookingRowForUpdate(tx, bookingId, organization.id);
+      const [locked] = await readBooking(tx);
+      return applyPayment(tx, locked?.bookingType === 'service' ? locked : undefined);
+    });
   } catch (error) {
-    console.error('Error recording check-in payment:', error);
+    console.error(`Error recording ${kind} payment:`, error);
     return { success: false, error: 'Failed to record payment' };
   }
 }
@@ -1125,113 +1165,8 @@ export async function removeCheckOutCharge(bookingId: number, adjustmentId: stri
   }
 }
 
-export async function recordCheckOutPayment(bookingId: number, amount: number, paymentMethod: string, notes?: string | null, source: string = 'checkout_payment') {
-  try {
-    const { userId } = await auth();
-    if (!userId) {
-      return { success: false, error: 'Unauthorized' };
-    }
-
-    const organization = await getOrganization();
-    if (!organization) {
-      return { success: false, error: 'Organization not found' };
-    }
-
-    const [booking] = await db
-      .select({
-        id: bookingsSchema.id,
-        bookingType: bookingsSchema.bookingType,
-        totalAmount: bookingsSchema.totalAmount,
-        paidAmount: bookingsSchema.paidAmount,
-        balanceDue: bookingsSchema.balanceDue,
-        status: bookingsSchema.status,
-      })
-      .from(bookingsSchema)
-      .where(
-        and(
-          eq(bookingsSchema.id, bookingId),
-          eq(bookingsSchema.organizationId, organization.id),
-          inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-        ),
-      )
-      .limit(1);
-
-    if (!booking) {
-      return { success: false, error: 'Booking not found' };
-    }
-
-    // Only allow payment recording for checked_in bookings
-    const normalizedStatus = booking.status.toLowerCase();
-    if (normalizedStatus !== 'checked_in') {
-      return { success: false, error: 'Payment can only be recorded for checked-in bookings' };
-    }
-
-    // Validate amount
-    const paymentAmount = Number.isFinite(amount) ? Math.max(0, Number(amount)) : 0;
-    if (paymentAmount <= 0) {
-      return { success: false, error: 'Payment amount must be greater than zero' };
-    }
-
-    const now = new Date();
-    const currentPaid = parseNumeric(booking.paidAmount);
-    const totalAmount = parseNumeric(booking.totalAmount);
-    const currentBalance = parseNumeric(booking.balanceDue);
-
-    // Validate payment doesn't exceed balance
-    if (paymentAmount > currentBalance) {
-      return { success: false, error: `Payment amount cannot exceed balance due of ${currentBalance.toFixed(2)}` };
-    }
-
-    const newPaidAmount = currentPaid + paymentAmount;
-    const newBalanceDue = Math.max(0, totalAmount - newPaidAmount);
-
-    // Update booking
-    await db
-      .update(bookingsSchema)
-      .set({
-        paidAmount: newPaidAmount.toFixed(2),
-        balanceDue: newBalanceDue.toFixed(2),
-        updatedBy: userId,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(bookingsSchema.id, bookingId),
-          eq(bookingsSchema.organizationId, organization.id),
-        ),
-      );
-
-    // Create payment record
-    await db.insert(paymentsSchema).values({
-      organizationId: organization.id,
-      bookingType: booking.bookingType,
-      bookingId,
-      amount: paymentAmount.toFixed(2),
-      amountMinor: Math.round(paymentAmount * 100),
-      currency: 'USD',
-      paymentMethod: paymentMethod || 'offline',
-      paymentDate: now,
-      reference: `CHECKOUT-${bookingId}-${Date.now()}`,
-      status: 'succeeded',
-      raw: { source },
-      notes: notes?.trim() || (source === 'booking_edit_payment' ? 'Payment recorded from Edit Booking' : 'Payment collected during checkout'),
-      createdBy: userId,
-      updatedBy: userId,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    return {
-      success: true,
-      data: {
-        paidAmount: newPaidAmount,
-        balanceDue: newBalanceDue,
-      },
-    };
-  } catch (error) {
-    console.error('Error recording checkout payment:', error);
-    return { success: false, error: 'Failed to record payment' };
-  }
+export async function recordCheckOutPayment(bookingId: number, amount: number, paymentMethod: string, notes?: string | null, source: string = 'checkout_payment', expectedRevision?: string) {
+  return recordDashboardPayment('checkout', bookingId, amount, paymentMethod, notes, source, expectedRevision);
 }
 
 export async function checkOutBooking(bookingId: number, payload: CheckOutPayload) {

@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+
 import { EditBookingDrawer, type SchedulerBooking } from './EditBookingDrawer';
 
 vi.mock('@/app/actions/dashboard', () => ({
@@ -10,6 +12,24 @@ vi.mock('@/app/actions/dashboard', () => ({
   reversePayment: vi.fn(),
 }));
 vi.mock('@/app/actions/users', () => ({ getUsersInfo: vi.fn() }));
+
+vi.mock('./RecordPaymentModal', () => ({
+  RecordPaymentModal: ({ isOpen, balanceDue, onRecord }: {
+    isOpen: boolean;
+    balanceDue: number;
+    onRecord: (payload: { amount: number; paymentMethod: string }) => Promise<void>;
+  }) => (
+    <Dialog open={isOpen}>
+      <DialogContent>
+        <DialogTitle>Record Payment</DialogTitle>
+        <DialogDescription>Balance due {balanceDue}</DialogDescription>
+        <button type="button" onClick={() => void onRecord({ amount: 10, paymentMethod: 'cash' })}>
+          Pay against {balanceDue}
+        </button>
+      </DialogContent>
+    </Dialog>
+  ),
+}));
 
 const booking: SchedulerBooking = {
   id: 'upcoming-42',
@@ -95,4 +115,39 @@ it('blocks stale drafts through refreshes until the explicitly reloaded snapshot
     expectedRevision: later.updatedAt.toISOString(), adminNotes: 'Reviewed note',
   }));
   expect(onSubmit).toHaveBeenCalledTimes(2);
+});
+
+it('submits the displayed payment revision and requires an explicit reload after a conflict', async () => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const refreshed = {
+    ...booking, paidAmount: 20, balanceDue: 40, updatedAt: new Date('2031-01-02T09:00:00Z'),
+  };
+  const onRecordPayment = vi.fn()
+    .mockResolvedValueOnce({ success: false, stale: true })
+    .mockResolvedValueOnce({ success: true });
+  const onReload = vi.fn().mockResolvedValue({ booking: refreshed, timezone: 'UTC' });
+  const props = {
+    isOpen: true, organizationId: 1, onClose: vi.fn(), onSubmit: vi.fn(), onReload, onRecordPayment, isSaving: false,
+    serviceOptions: ['Consultation'], staffOptions: ['Jo'], roomOptions: [], roomPricing: {},
+    roomExtras: [], isHospitality: false,
+  };
+  const record = () => screen.getByRole('button', { name: 'Record Payment', exact: true });
+  const { rerender } = render(<EditBookingDrawer {...props} booking={booking} />);
+
+  fireEvent.click(record());
+  rerender(<EditBookingDrawer {...props} booking={refreshed} />);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Pay against 60' })); });
+  expect(onRecordPayment).toHaveBeenNthCalledWith(1, {
+    amount: 10, paymentMethod: 'cash', expectedRevision: booking.updatedAt!.toISOString(),
+  });
+  expect(screen.queryByText('Pay against 60')).not.toBeInTheDocument();
+  expect(record()).toBeDisabled();
+
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload booking for review' })); });
+  expect(onReload).toHaveBeenCalledWith(booking.updatedAt!.toISOString());
+  fireEvent.click(record());
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Pay against 40' })); });
+  expect(onRecordPayment).toHaveBeenNthCalledWith(2, {
+    amount: 10, paymentMethod: 'cash', expectedRevision: refreshed.updatedAt.toISOString(),
+  });
 });

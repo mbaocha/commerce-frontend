@@ -5356,6 +5356,7 @@ export default function BusinessDashboard2() {
     amount: number;
     paymentMethod: string;
     notes?: string | null;
+    expectedRevision?: string;
   }) => {
     if (!editBookingState.booking) {
       console.error('[Edit Booking Payment] No booking selected');
@@ -5369,8 +5370,8 @@ export default function BusinessDashboard2() {
       // Use appropriate payment function based on booking status
       // Always use 'booking_edit_payment' as source when recording from Edit Booking
       const result = booking.status === 'checked_in' || booking.status === 'completed'
-        ? await recordCheckOutPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'booking_edit_payment')
-        : await recordCheckInPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'booking_edit_payment');
+        ? await recordCheckOutPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'booking_edit_payment', payload.expectedRevision)
+        : await recordCheckInPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'booking_edit_payment', payload.expectedRevision);
 
       console.log('[Edit Booking Payment] Server response:', result);
 
