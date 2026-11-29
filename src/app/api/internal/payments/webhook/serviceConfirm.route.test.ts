@@ -258,29 +258,24 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
     const updateSet = vi.fn().mockReturnValue({
       where: vi.fn().mockResolvedValue([]),
     });
-    dbMocks.select.mockReturnValue({
-      from: () => ({
-        where: () => ({
-          limit: vi.fn().mockResolvedValue([{
-            notes: null,
-            meta: {},
-            bookingType: 'service',
-          }]),
-        }),
-      }),
+    const lock = vi.fn().mockReturnValue({
+      limit: vi.fn().mockResolvedValue([{ notes: null, meta: {}, bookingType: 'service' }]),
     });
-    dbMocks.update.mockReturnValue({
-      set: updateSet,
-    });
+    dbMocks.transaction.mockImplementation(async cb => cb({
+      select: () => ({ from: () => ({ where: () => ({ for: lock }) }) }),
+      update: () => ({ set: updateSet }),
+    }));
 
     const response = await POST(makeWebhookRequest('{}'));
     const json = await response.json();
 
     expect(response.status).toBe(200);
     expect(json.data.duplicate).toBe(false);
-    expect(updateSet).not.toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'confirmed' }),
-    );
-    expect(updateSet).toHaveBeenCalled();
+    expect(lock).toHaveBeenCalledWith('update');
+    expect(updateSet.mock.calls).toEqual([[{
+      notes: expect.any(String),
+      meta: { last_payment_failure: expect.objectContaining({ failure_code: 'card_declined' }) },
+      updatedAt: expect.any(Date),
+    }]]);
   });
 });

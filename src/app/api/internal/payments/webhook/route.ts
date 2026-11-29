@@ -399,35 +399,43 @@ async function handlePaymentFailed(intent: Stripe.PaymentIntent) {
 
   const failureNote = buildFailureNotes(intent);
 
-  const [booking] = await db
-    .select({
-      notes: bookingsSchema.notes,
-      meta: bookingsSchema.meta,
-      bookingType: bookingsSchema.bookingType,
-    })
-    .from(bookingsSchema)
-    .where(eq(bookingsSchema.id, bookingId))
-    .limit(1);
+  const updateFailure = async (database: Pick<WebhookTx, 'select' | 'update'>) => {
+    const query = database
+      .select({
+        notes: bookingsSchema.notes,
+        meta: bookingsSchema.meta,
+        bookingType: bookingsSchema.bookingType,
+      })
+      .from(bookingsSchema)
+      .where(eq(bookingsSchema.id, bookingId));
+    const [booking] = await (bookingType === 'service' ? query.for('update') : query).limit(1);
 
-  if (!booking || booking.bookingType !== bookingType) {
-    return;
+    if (!booking || booking.bookingType !== bookingType) {
+      return;
+    }
+
+    const merged = mergeNotes(booking.notes, failureNote);
+    const meta = normalizeMeta(booking.meta);
+    const failureEntry = parseNotes(failureNote);
+
+    await database
+      .update(bookingsSchema)
+      .set({
+        notes: merged,
+        meta: {
+          ...meta,
+          last_payment_failure: failureEntry,
+        } as Record<string, unknown>,
+        updatedAt: new Date(),
+      })
+      .where(eq(bookingsSchema.id, bookingId));
+  };
+
+  if (bookingType === 'service') {
+    await db.transaction(updateFailure);
+  } else {
+    await updateFailure(db);
   }
-
-  const merged = mergeNotes(booking.notes, failureNote);
-  const meta = normalizeMeta(booking.meta);
-  const failureEntry = parseNotes(failureNote);
-
-  await db
-    .update(bookingsSchema)
-    .set({
-      notes: merged,
-      meta: {
-        ...meta,
-        last_payment_failure: failureEntry,
-      } as Record<string, unknown>,
-      updatedAt: new Date(),
-    })
-    .where(eq(bookingsSchema.id, bookingId));
 }
 
 async function paymentAlreadyRecorded(intentId: string | null | undefined) {
