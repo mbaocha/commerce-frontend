@@ -5,7 +5,7 @@
 
 import { auth } from '@clerk/nextjs/server';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
-import { cancelBooking } from '@/services/cancellation/CancellationService';
+import { cancelBooking, DashboardCancellationError } from '@/services/cancellation/CancellationService';
 import { getOrganization } from '@/utils/organization';
 import { z } from 'zod';
 
@@ -19,6 +19,7 @@ const dashboardCancelSchema = z.object({
   cancellation_type: z.enum(['cancelled', 'no_show', 'rescheduled', 'user_initiated']),
   reason: z.string().optional().nullable(),
   notes: z.string().optional().nullable(),
+  expected_revision: z.string().datetime().optional(),
 });
 
 export async function POST(request: Request, context: RouteContext) {
@@ -51,6 +52,11 @@ export async function POST(request: Request, context: RouteContext) {
         ? 'cancelled'
         : parsed.data.cancellation_type;
 
+    const idempotencyKey = request.headers.get('Idempotency-Key')?.trim() || undefined;
+    if (idempotencyKey && idempotencyKey.length > 255) {
+      return fail('Idempotency-Key is too long.', 422);
+    }
+
     const result = await cancelBooking({
       organizationId: organization.id,
       bookingId,
@@ -58,23 +64,15 @@ export async function POST(request: Request, context: RouteContext) {
       reason: parsed.data.reason || null,
       notes: parsed.data.notes || null,
       userId,
+      expectedRevision: parsed.data.expected_revision,
+      idempotencyKey,
     });
 
-    return ok(
-      {
-        cancellation: {
-          id: result.cancellationId,
-          booking_id: result.booking.id,
-          booking_code: result.booking.bookingCode,
-          cancellation_type: cancellationType,
-          cancelled_at: result.booking.updatedAt.toISOString(),
-          refund_policy: result.policyResult,
-        },
-      },
-      200,
-      'Booking cancelled successfully',
-    );
+    return ok(result, 200, 'Booking cancelled successfully');
   } catch (err) {
+    if (err instanceof DashboardCancellationError) {
+      return fail(err.message, err.status, { code: err.code });
+    }
     if (err instanceof SyntaxError) {
       return fail('Invalid JSON payload', 400);
     }

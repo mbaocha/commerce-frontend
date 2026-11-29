@@ -184,6 +184,7 @@ type SchedulerBooking = {
   } | null;
   endsAt?: Date | null;
   createdAt?: Date | null;
+  updatedAt?: Date | null;
   refundTotals?: {
     totalRefunded: number;
     currency: string;
@@ -2291,6 +2292,7 @@ function DashboardRightPanel({
         bookedBy,
         endsAt: checkOutDate, // Include endsAt for consistency and fallback in EditBookingDrawer
         createdAt: tryParseDate((booking as any)?.createdAt ?? null),
+        updatedAt: tryParseDate(booking.updatedAt),
       };
 
       return result;
@@ -5949,6 +5951,7 @@ export default function BusinessDashboard2() {
           const schedulerBooking: SchedulerBooking = {
             id: `${resolvedStatus}-${createdBooking.id}`,
             bookingId: createdBooking.id,
+            updatedAt: tryParseDate(createdBooking.updatedAt),
             start: safeStart,
             dateKey,
             dateLabel,
@@ -6905,13 +6908,47 @@ export default function BusinessDashboard2() {
             },
             bookingCode: selectedBookingForAction.bookingReference || selectedBookingForAction.bookingCode || undefined,
             createdAt: selectedBookingForAction.createdAt || new Date(),
-            updatedAt: new Date(),
+            updatedAt: selectedBookingForAction.updatedAt ?? null,
           }}
           serviceName={selectedBookingForAction.serviceName}
           customerName={selectedBookingForAction.customerName}
           onClose={() => {
             setCancellationModalOpen(false);
             setSelectedBookingForAction(null);
+          }}
+          onRefreshBooking={async () => {
+            const freshData = await getDashboardData();
+            if (!freshData.success || !freshData.data) {
+              throw new Error('Could not refresh the booking.');
+            }
+            setDashboardData(freshData.data);
+            const fresh = [
+              ...freshData.data.upcomingAppointments,
+              ...freshData.data.completedAppointments,
+              ...freshData.data.cancellations.map(cancellation => cancellation.appointment),
+            ].find(booking => booking?.id === selectedBookingForAction.bookingId);
+            if (!fresh?.updatedAt) {
+              throw new Error('Booking is no longer available in the dashboard.');
+            }
+
+            const totalAmount = parseNumber(fresh.totalAmount);
+            const paidAmount = parseNumber(fresh.paidAmount);
+            setSelectedBookingForAction(current => current === selectedBookingForAction ? {
+              ...current,
+              start: new Date(fresh.appointmentDatetime),
+              endsAt: fresh.checkOutDate ? new Date(fresh.checkOutDate) : null,
+              updatedAt: new Date(fresh.updatedAt),
+              totalAmount,
+              paidAmount,
+              balanceDue: Math.max(0, parseNumber(fresh.balanceDue ?? totalAmount - paidAmount)),
+              serviceName: fresh.service?.name ?? 'Unknown',
+              customerName: resolveServiceRecipient({
+                bookingType: 'service',
+                bookedFor: fresh.bookedFor ?? null,
+                meta: (fresh.meta ?? {}) as Record<string, unknown>,
+                contactName: fresh.customer?.name?.trim() || 'Unknown',
+              }).name,
+            } : current);
           }}
           onSuccess={async (cancellationId?: number) => {
             setToast({ message: 'Booking cancelled successfully', tone: 'success' });

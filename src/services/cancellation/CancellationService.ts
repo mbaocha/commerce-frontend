@@ -6,9 +6,13 @@
  * Does NOT handle refunds (handled separately by RefundService).
  */
 
+import { createHash } from 'node:crypto';
+
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@/libs/DB';
 import { bookingsSchema, cancellationsSchema, customersSchema, catalogItemsSchema, organizationsSchema } from '@/models/Schema';
+import { toProviderRevision } from '@/services/appointments';
+import { claimIdempotencyKey, completeIdempotencyKey, lockBookingRowForUpdate, readIdempotencyReceipt } from '@/services/idempotency';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
 import { policyEngine } from '@/services/policy/PolicyEngine';
 // Import plugins to ensure they're registered
@@ -24,33 +28,29 @@ export interface CancelBookingInput {
   cancellationType: CancellationType;
   reason?: string | null;
   notes?: string | null;
-  userId?: string;
+  userId: string;
+  expectedRevision?: string;
+  idempotencyKey?: string;
 }
 
-export interface CancelBookingResult {
-  success: boolean;
-  cancellationId: number;
-  booking: UniversalBooking;
-  policyResult: {
-    refundType: 'free' | 'partial' | 'none';
-    refundPercentage: number;
-    message?: string;
-  };
-  error?: string;
+export class DashboardCancellationError extends Error {
+  constructor(message: string, readonly status: number, readonly code: string) {
+    super(message);
+  }
 }
 
 /**
  * Cancel a booking
  * 
  * This is a standalone cancellation engine that:
- * - Works for any booking type without special-case branching
+ * - Requires a reviewed revision and mutation receipt for dashboard services
  * - Updates booking status → cancelled
  * - Logs an audit trail entry
  * - Sends WhatsApp notifications
  * - Applies business-specific cancellation policies via PolicyEngine
  * - Never performs refunds (handled separately)
  */
-export async function cancelBooking(input: CancelBookingInput): Promise<CancelBookingResult> {
+export async function cancelBooking(input: CancelBookingInput): Promise<Record<string, unknown>> {
   console.log('[CancellationService] cancelBooking called', {
     organizationId: input.organizationId,
     bookingId: input.bookingId,
@@ -65,9 +65,45 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
       await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
       await tx.execute(sql`SET LOCAL statement_timeout = '15s'`);
       
-      console.log('[CancellationService] Transaction started, timeouts set, fetching booking');
-      
-      // Fetch booking with organization (minimal query to avoid lock issues)
+      const operation = 'dashboard.booking.cancel';
+      let receiptId: number | undefined;
+      if (input.idempotencyKey && input.expectedRevision) {
+        const requestFingerprint = createHash('sha256').update(JSON.stringify([
+          input.organizationId, input.userId, input.bookingId, input.cancellationType,
+          input.reason ?? null, input.notes ?? null, input.expectedRevision,
+        ])).digest('hex');
+        const claim = await claimIdempotencyKey(tx, {
+          organizationId: input.organizationId,
+          operation,
+          idempotencyKey: input.idempotencyKey,
+          requestFingerprint,
+        });
+        if (claim.kind === 'replay' && claim.record.response) {
+          return { response: claim.record.response, dispatch: null };
+        }
+        if (claim.kind !== 'claimed') {
+          throw new DashboardCancellationError(
+            claim.kind === 'conflict'
+              ? 'Idempotency-Key was reused with a different request payload.'
+              : 'A cancellation with this Idempotency-Key is already in progress.',
+            409,
+            claim.kind === 'conflict' ? 'idempotency_conflict' : 'idempotency_in_progress',
+          );
+        }
+        receiptId = claim.record.id;
+      }
+
+      await lockBookingRowForUpdate(tx, input.bookingId, input.organizationId);
+      // A concurrent cancellation can commit its receipt while this request waits for the booking lock.
+      if (input.idempotencyKey && !input.expectedRevision
+        && await readIdempotencyReceipt(input.organizationId, operation, input.idempotencyKey, tx)) {
+        throw new DashboardCancellationError(
+          'Idempotency-Key was reused with a different request payload.',
+          409,
+          'idempotency_conflict',
+        );
+      }
+
       const [bookingRow] = await tx
         .select({
           booking: bookingsSchema,
@@ -95,6 +131,17 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
 
       const { booking, organization } = bookingRow;
 
+      if (booking.bookingType === 'service') {
+        if (receiptId === undefined) {
+          throw new DashboardCancellationError('Service cancellation requires a booking revision and Idempotency-Key.', 422, 'review_required');
+        }
+        if (input.expectedRevision !== toProviderRevision(booking.updatedAt)) {
+          throw new DashboardCancellationError('Booking has changed. Refresh and review before cancelling.', 409, 'stale_revision');
+        }
+      } else if (receiptId !== undefined) {
+        throw new DashboardCancellationError('Revision-bound cancellation is for service bookings.', 422, 'invalid_booking_type');
+      }
+
     console.log('[CancellationService] Validating booking status', { status: booking.status });
     // Validate booking can be cancelled
     if (booking.status === 'cancelled') {
@@ -107,6 +154,10 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
 
     console.log('[CancellationService] Building policy context');
     const now = new Date();
+    // Advance the service revision even when two writes use the same clock millisecond.
+    const revisionTime = booking.bookingType === 'service'
+      ? new Date(Math.max(now.getTime(), booking.updatedAt.getTime() + 1))
+      : now;
     const scheduledStart = booking.startsAt;
     
     // Note: We allow cancellation even after booking has started
@@ -140,30 +191,15 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
 
       console.log('[CancellationService] Updating booking status to cancelled');
       
-      // Check for blocking transactions before attempting update (non-blocking diagnostic)
-      try {
-        const blockingResult = await tx.execute(sql`
-          SELECT pg_blocking_pids(pg_backend_pid()) AS blocking_pids
-        `);
-        // Drizzle execute returns { rows: [...] } structure
-        const blockingPids = (blockingResult as any).rows?.[0]?.blocking_pids || [];
-        if (blockingPids && blockingPids.length > 0) {
-          console.warn('[CancellationService] Blocking PIDs detected:', blockingPids);
-        }
-      } catch (diagError) {
-        // Non-critical diagnostic - don't block cancellation
-        console.warn('[CancellationService] Could not check blocking PIDs:', diagError);
-      }
-      
-      // Update booking status - use Drizzle ORM (simpler than raw SQL)
+      // Update the locked tenant booking
       await tx
         .update(bookingsSchema)
         .set({
           status: 'cancelled',
-          updatedAt: now,
+          updatedAt: revisionTime,
           updatedBy: input.userId || null,
         })
-        .where(eq(bookingsSchema.id, input.bookingId));
+        .where(and(eq(bookingsSchema.id, input.bookingId), eq(bookingsSchema.organizationId, input.organizationId)));
       
       console.log('[CancellationService] Booking status updated successfully');
 
@@ -273,7 +309,7 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
       createdBy: booking.createdBy || undefined,
       updatedBy: input.userId || undefined,
       createdAt: booking.createdAt,
-      updatedAt: now,
+      updatedAt: revisionTime,
     };
 
     console.log('[CancellationService] Cancellation completed successfully', {
@@ -281,21 +317,36 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
       bookingId: input.bookingId,
     });
 
+    const refundPolicy = {
+      refundType: policyResult.refundType,
+      refundPercentage: policyResult.refundPercentage,
+      message: policyResult.message,
+    };
+    const response = {
+      cancellation: {
+        id: cancellation.id,
+        booking_id: booking.id,
+        booking_code: universalBooking.bookingCode,
+        cancellation_type: input.cancellationType,
+        cancelled_at: now.toISOString(),
+        refund_policy: refundPolicy,
+      },
+    };
+    if (receiptId !== undefined) {
+      await completeIdempotencyKey(tx, receiptId, response);
+    }
     return {
-      success: true,
-      cancellationId: cancellation.id,
-      booking: universalBooking,
-      policyResult: {
-        refundType: policyResult.refundType,
-        refundPercentage: policyResult.refundPercentage,
-        message: policyResult.message,
+      response,
+      dispatch: {
+        cancellationId: cancellation.id,
+        booking: universalBooking,
+        policyResult: refundPolicy,
       },
     };
   });
 
-    console.log('[CancellationService] Transaction committed successfully', {
-      cancellationId: result.cancellationId,
-    });
+    const { response, dispatch } = result;
+    if (!dispatch) return response;
 
     // Fetch customer and service details for notifications (outside transaction)
     const [customerServiceRow] = await db
@@ -317,12 +368,12 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
       entityId: input.bookingId,
       userId: input.userId,
       metadata: {
-        cancellationId: result.cancellationId,
+        cancellationId: dispatch.cancellationId,
         cancellationType: input.cancellationType,
         reason: input.reason,
-        policyResult: result.policyResult,
+        policyResult: dispatch.policyResult,
       },
-      description: `Booking ${result.booking.bookingCode || `#${input.bookingId}`} cancelled`,
+      description: `Booking ${dispatch.booking.bookingCode || `#${input.bookingId}`} cancelled`,
     }).catch(error => {
       console.error('[CancellationService] Failed to create audit log:', error);
     });
@@ -330,18 +381,18 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
     // Send WhatsApp notification (non-blocking)
     if (customerServiceRow) {
       sendCancellationNotification(input.organizationId, {
-        booking: result.booking,
+        booking: dispatch.booking,
         customerName: customerServiceRow.customer.name,
         customerPhone: customerServiceRow.customer.phone,
         serviceName: customerServiceRow.service.name,
         cancellationType: input.cancellationType,
         reason: input.reason || undefined,
         refundInfo: {
-          refundType: result.policyResult.refundType,
-          refundAmount: result.policyResult.refundType !== 'none' 
-            ? (parseFloat(result.booking.paidAmount || '0') * result.policyResult.refundPercentage) / 100
+          refundType: dispatch.policyResult.refundType,
+          refundAmount: dispatch.policyResult.refundType !== 'none'
+            ? (dispatch.booking.paidAmount * dispatch.policyResult.refundPercentage) / 100
             : undefined,
-          refundPercentage: result.policyResult.refundPercentage,
+          refundPercentage: dispatch.policyResult.refundPercentage,
         },
       }).catch(error => {
         console.error('[CancellationService] Failed to send WhatsApp notification:', error);
@@ -350,8 +401,9 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelBo
       console.warn('[CancellationService] Could not send WhatsApp notification: customer or service data not found');
     }
 
-    return result;
+    return response;
   } catch (error: any) {
+    if (error instanceof DashboardCancellationError) throw error;
     console.error('[CancellationService] Error in cancelBooking:', error);
     
     // Check if it's a lock timeout error
@@ -397,6 +449,7 @@ export async function getCancellationQuote(
   bookingId: number,
 ): Promise<{
   canCancel: boolean;
+  providerRevision?: string;
   reason?: string;
   policyResult?: {
     refundType: 'free' | 'partial' | 'none';
@@ -450,13 +503,15 @@ export async function getCancellationQuote(
   }
 
   const { booking, organization } = bookingRow;
+  const providerRevision = booking.bookingType === 'service' ? toProviderRevision(booking.updatedAt) : undefined;
+
 
   if (booking.status === 'cancelled') {
-    return { canCancel: false, reason: 'Booking is already cancelled' };
+    return { canCancel: false, providerRevision, reason: 'Booking is already cancelled' };
   }
 
   if (['completed', 'checked_out'].includes(booking.status.toLowerCase())) {
-    return { canCancel: false, reason: 'Cannot cancel a completed booking' };
+    return { canCancel: false, providerRevision, reason: 'Cannot cancel a completed booking' };
   }
 
   const now = new Date();
@@ -486,6 +541,7 @@ export async function getCancellationQuote(
 
   return {
     canCancel: policyResult.canCancel,
+    providerRevision,
     reason: policyResult.reason,
     policyResult: {
       refundType: policyResult.refundType,

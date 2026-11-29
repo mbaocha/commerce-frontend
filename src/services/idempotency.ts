@@ -117,8 +117,9 @@ export async function claimIdempotencyKey(
 
 export async function readIdempotencyReceipt(
   organizationId: number, operation: string, idempotencyKey: string,
+  executor: Pick<Tx, 'select'> = db,
 ): Promise<IdempotencyRecord | null> {
-  const [row] = await db.select().from(idempotencyRecordsSchema).where(and(
+  const [row] = await executor.select().from(idempotencyRecordsSchema).where(and(
     eq(idempotencyRecordsSchema.organizationId, organizationId),
     eq(idempotencyRecordsSchema.operation, operation),
     eq(idempotencyRecordsSchema.idempotencyKey, idempotencyKey),
@@ -172,6 +173,8 @@ function mapRow(row: typeof idempotencyRecordsSchema.$inferSelect): IdempotencyR
 export async function lockBookingRowForUpdate(
   tx: Tx,
   bookingId: number,
+  organizationId?: number,
 ): Promise<void> {
-  await tx.execute(sql`SELECT id FROM bookings WHERE id = ${bookingId} FOR UPDATE`);
+  const tenant = organizationId === undefined ? sql`` : sql`AND organization_id = ${organizationId}`;
+  await tx.execute(sql`SELECT id FROM bookings WHERE id = ${bookingId} ${tenant} FOR UPDATE`);
 }

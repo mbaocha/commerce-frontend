@@ -33,6 +33,7 @@ export async function GET(_request: Request, context: RouteContext) {
 
     const quote = await getCancellationQuote(organization.id, bookingId);
     return ok({
+      provider_revision: quote.providerRevision,
       can_cancel: quote.canCancel,
       reason: quote.reason,
       refund_policy: quote.policyResult || null,

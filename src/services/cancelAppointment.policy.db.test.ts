@@ -3,14 +3,16 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { POST as cancelByCode } from '@/app/api/internal/bookings/[bookingCode]/cancel/route';
+import { GET as quoteByCode } from '@/app/api/internal/bookings/[bookingCode]/cancellation-quote/route';
 import { POST as cancelById } from '@/app/api/internal/bookings/id/[bookingId]/cancel/route';
 import { GET as quoteById } from '@/app/api/internal/bookings/id/[bookingId]/cancel/quote/route';
 import { db } from '@/libs/DB';
+import { INTERNAL_SERVICE_KEY_HEADER, resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
 import { availabilitySettingsSchema, bookingsSchema, cancellationsSchema, organizationsSchema, paymentsSchema } from '@/models/Schema';
 import type { CancellationRules } from '@/types/AvailabilitySettings';
 
 import { buildDefaultAvailabilityConfig } from './availabilitySettings';
-import { cancelAppointmentByCode, getCanonicalCancellationQuote } from './cancelAppointment';
 import { createServiceBookingDbFixture } from './serviceBookingDbFixture';
 
 const { auth, createRefund } = vi.hoisted(() => ({
@@ -38,11 +40,13 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
   const organizations: number[] = [];
 
   beforeEach(() => {
+    setInternalAuthSecretForTests('cancellation-policy-fixture');
     vi.spyOn(console, 'log').mockImplementation(() => {});
     createRefund.mockClear();
   });
 
   afterEach(async () => {
+    resetInternalAuthForTests();
     vi.useRealTimers();
     vi.restoreAllMocks();
     for (const id of organizations.splice(0)) {
@@ -109,33 +113,57 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
 
     const now = new Date(startsAt.getTime() - notice);
     vi.setSystemTime(now);
-    const bookingKey = { organizationId, customerId, bookingCode: canonical!.bookingCode! };
-    const quote = await getCanonicalCancellationQuote(bookingKey);
+    const bookingCode = canonical!.bookingCode!;
+    const codeContext = { params: Promise.resolve({ bookingCode }) };
+    const codeUrl = `http://localhost/api/internal/bookings/${bookingCode}`;
+    const headers = { [INTERNAL_SERVICE_KEY_HEADER]: 'cancellation-policy-fixture' };
+    const quoteResponse = await quoteByCode(new Request(
+      `${codeUrl}/cancellation-quote?organization_id=${organizationId}&customer_id=${customerId}`,
+      { headers },
+    ), codeContext);
+    expect(quoteResponse.status).toBe(200);
+    const quote = await quoteResponse.json();
     expect(quote).toMatchObject({
-      ok: true,
-      quote: {
-        eligible: true,
-        policy_summary: { refund_policy_type: type, refund_policy_percent: percent, automatic_refund: false },
+      success: true,
+      data: {
+        quote: {
+          booking_code: bookingCode,
+          provider_revision: canonical!.updatedAt.toISOString(),
+          eligible: true,
+          policy_summary: { refund_policy_type: type, refund_policy_percent: percent, automatic_refund: false },
+        },
       },
     });
-    if (!quote.ok) {
-      throw new Error(quote.message);
-    }
-    const request = {
-      ...bookingKey,
-      cancellationType: 'cancelled' as const,
-      expectedRevision: quote.quote.provider_revision,
-      idempotencyKey: randomUUID(),
-    };
-    const committed = await cancelAppointmentByCode(request);
+    const idempotencyKey = randomUUID();
+    const postCancellation = () => cancelByCode(new Request(`${codeUrl}/cancel`, {
+      method: 'POST',
+      headers: { ...headers, 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify({
+        organization_id: organizationId,
+        customer_id: customerId,
+        cancellation_type: 'cancelled',
+        expected_revision: quote.data.quote.provider_revision,
+      }),
+    }), codeContext);
+    const committedResponse = await postCancellation();
+    expect(committedResponse.status).toBe(200);
+    const committed = await committedResponse.json();
     expect(committed).toMatchObject({
-      ok: true,
-      replayed: false,
-      data: { cancelled_at: now.toISOString(), side_effects: { refund_executed: false } },
+      success: true,
+      data: {
+        replayed: false,
+        cancellation: {
+          booking_code: bookingCode,
+          cancelled_at: now.toISOString(),
+          side_effects: { refund_executed: false },
+        },
+      },
     });
     if (percent === 30 && notice === 24 * HOUR) {
       vi.setSystemTime(new Date(now.getTime() + 1));
-      expect(await cancelAppointmentByCode(request)).toEqual({ ...committed, replayed: true });
+      const replay = await postCancellation();
+      expect(replay.status).toBe(200);
+      expect((await replay.json()).data).toEqual({ ...committed.data, replayed: true });
       vi.setSystemTime(now);
     }
 
@@ -146,12 +174,17 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
     const dashboardQuote = await response.json();
     expect(dashboardQuote.data).toMatchObject({
       can_cancel: true,
+      provider_revision: dashboard!.updatedAt.toISOString(),
       refund_policy: { refundType: type, refundPercentage: percent },
       automatic_refund: false,
     });
     const commitResponse = await cancelById(new Request(url, {
       method: 'POST',
-      body: JSON.stringify({ cancellation_type: 'cancelled' }),
+      headers: { 'Idempotency-Key': randomUUID() },
+      body: JSON.stringify({
+        cancellation_type: 'cancelled',
+        expected_revision: dashboardQuote.data.provider_revision,
+      }),
     }), context);
     expect(commitResponse.status).toBe(200);
     expect(await commitResponse.json()).toMatchObject({

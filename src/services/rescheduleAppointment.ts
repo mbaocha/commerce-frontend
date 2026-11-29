@@ -344,7 +344,7 @@ export async function rescheduleAppointmentByCode(
         return failure;
       }
 
-      const now = new Date();
+      const revisionTime = new Date(Math.max(Date.now(), locked.updatedAt.getTime() + 1));
       const noteUpdate = appendRescheduleNote(locked.notes, input.reason);
 
       const updated = await tx
@@ -352,7 +352,7 @@ export async function rescheduleAppointmentByCode(
         .set({
           startsAt: input.newStartsAt,
           endsAt: authoritativeEnds,
-          updatedAt: now,
+          updatedAt: revisionTime,
           ...(noteUpdate !== undefined ? { notes: noteUpdate } : {}),
         })
         .where(

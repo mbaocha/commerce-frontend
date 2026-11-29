@@ -7,7 +7,7 @@
 
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -17,16 +17,16 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import type { UniversalBooking } from '@/types/booking';
 
 export interface CancellationModalProps {
   isOpen: boolean;
-  booking: UniversalBooking | null;
+  booking: (Omit<UniversalBooking, 'updatedAt'> & { updatedAt: Date | null }) | null;
   serviceName?: string; // Service/room name to display
   customerName?: string; // Customer name to display
   onClose: () => void;
+  onRefreshBooking?: () => Promise<void>;
   onSuccess: (cancellationId?: number) => void; // Pass cancellation ID if available
 }
 
@@ -38,184 +38,131 @@ export function CancellationModal({
   serviceName,
   customerName,
   onClose,
+  onRefreshBooking,
   onSuccess,
 }: CancellationModalProps) {
-  const [cancellationType, setCancellationType] = useState<CancellationType>('cancelled');
   const [reason, setReason] = useState('');
   const [notes, setNotes] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
   const [quote, setQuote] = useState<{
-    canCancel: boolean;
+    bookingId: number;
+    displayedRevision: string | undefined;
+    provider_revision?: string;
+    can_cancel: boolean;
     reason?: string;
-    policyResult?: {
+    refund_policy?: {
       refundType: 'free' | 'partial' | 'none';
       refundPercentage: number;
       message?: string;
-    };
+    } | null;
   } | null>(null);
+  const retryKeys = useRef(new Map<string, string>());
+  const refreshBooking = useRef(onRefreshBooking);
+  refreshBooking.current = onRefreshBooking;
 
-  // Reset form when modal closes
+  const bookingId = booking?.id;
+  const isService = booking?.bookingType === 'service';
+  const displayedRevision = isService ? booking?.updatedAt?.toISOString() : undefined;
+  const reviewedQuote = quote?.bookingId === bookingId && quote?.displayedRevision === displayedRevision
+    ? quote
+    : null;
+  const canSubmit = isService
+    ? Boolean(displayedRevision && reviewedQuote?.provider_revision === displayedRevision && reviewedQuote.can_cancel)
+    : reviewedQuote?.can_cancel !== false;
+
   useEffect(() => {
     if (!isOpen) {
       setReason('');
       setNotes('');
-      setCancellationType('cancelled');
       setError(null);
       setQuote(null);
+      retryKeys.current.clear();
     }
   }, [isOpen]);
 
-  // Fetch cancellation quote when modal opens
   useEffect(() => {
-    if (isOpen && booking) {
-      fetchCancellationQuote();
-    }
-  }, [isOpen, booking?.id]); // Only depend on booking.id to avoid unnecessary refetches
+    if (!isOpen || !bookingId) return;
+    const controller = new AbortController();
+    setQuote(null);
 
-  const fetchCancellationQuote = async () => {
-    if (!booking) return;
-
-    try {
-      // Ensure we're using bookingId (number), not bookingCode (string)
-      let bookingId: number;
-      if (typeof booking.id === 'number') {
-        bookingId = booking.id;
-      } else if (typeof booking.bookingId === 'number') {
-        bookingId = booking.bookingId;
-      } else if (typeof booking.id === 'string') {
-        // Try to parse if it's a string number
-        const parsed = parseInt(booking.id, 10);
-        if (isNaN(parsed)) {
-          console.warn('Invalid booking ID for quote:', booking);
+    const loadQuote = async () => {
+      try {
+        const response = await fetch(`/api/internal/bookings/id/${bookingId}/cancel/quote`, {
+          credentials: 'include',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('Could not load the cancellation quote.');
+        const { data } = await response.json();
+        if (controller.signal.aborted) return;
+        if (isService && data.provider_revision !== displayedRevision) {
+          setError('Booking has changed. Review the refreshed booking and quote before cancelling.');
+          await refreshBooking.current?.();
           return;
         }
-        bookingId = parsed;
-      } else {
-        console.warn('Invalid booking ID for quote:', booking);
-        return;
+        setQuote({ ...data, bookingId, displayedRevision });
+      } catch {
+        if (isService && !controller.signal.aborted) {
+          setError('Could not refresh the booking or cancellation quote.');
+        }
       }
-      
-      if (!bookingId || bookingId <= 0) {
-        console.warn('Invalid booking ID for quote:', booking);
-        return;
-      }
-
-      // Use the explicit numeric-ID dashboard route (not booking-code Core routes)
-      const response = await fetch(`/api/internal/bookings/id/${bookingId}/cancel/quote`, {
-        credentials: 'include', // Include cookies for authentication
-      });
-      
-      if (!response.ok) {
-        // Don't show error for quote failure - modal can still work without it
-        console.warn('Failed to fetch cancellation quote:', response.status, response.statusText);
-        return;
-      }
-      
-      const data = await response.json();
-      
-      if (data.data) {
-        setQuote(data.data);
-        setError(null); // Clear any previous errors
-      }
-    } catch (err) {
-      // Don't show error for quote failure - modal can still work without it
-      console.warn('Failed to fetch cancellation quote:', err);
-    }
-  };
+    };
+    void loadQuote();
+    return () => controller.abort();
+  }, [isOpen, bookingId, displayedRevision, isService, quoteAttempt]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!booking || !reason) return;
+    if (!bookingId || !reason || !canSubmit || isLoading) return;
 
-    // Map reason dropdown value to cancellation type
-    let mappedCancellationType: CancellationType = 'cancelled';
-    if (reason === 'no_show') {
-      mappedCancellationType = 'no_show';
-    } else if (reason === 'rescheduled') {
-      mappedCancellationType = 'rescheduled';
-    }
+    const cancellationType: CancellationType = reason === 'no_show' || reason === 'rescheduled'
+      ? reason
+      : 'cancelled';
+    const body = JSON.stringify({
+      cancellation_type: cancellationType,
+      reason,
+      notes: notes || null,
+      expected_revision: displayedRevision,
+    });
 
     setIsLoading(true);
     setError(null);
 
     try {
-      // Ensure we're using bookingId (number), not bookingCode (string)
-      let bookingId: number;
-      if (typeof booking.id === 'number') {
-        bookingId = booking.id;
-      } else if (typeof booking.bookingId === 'number') {
-        bookingId = booking.bookingId;
-      } else if (typeof booking.id === 'string') {
-        // Try to parse if it's a string number
-        const parsed = parseInt(booking.id, 10);
-        if (isNaN(parsed)) {
-          setError('Invalid booking ID format');
-          setIsLoading(false);
-          return;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (isService) {
+        const request = JSON.stringify([bookingId, body]);
+        let key = retryKeys.current.get(request);
+        if (!key) {
+          key = crypto.randomUUID();
+          retryKeys.current.set(request, key);
         }
-        bookingId = parsed;
-      } else {
-        setError('Invalid booking ID');
-        setIsLoading(false);
-        return;
+        headers['Idempotency-Key'] = key;
       }
-      
-      if (!bookingId || bookingId <= 0) {
-        setError('Invalid booking ID');
-        setIsLoading(false);
-        return;
-      }
-
-      console.log('[CancellationModal] Cancelling booking', {
-        bookingId,
-        bookingIdType: typeof bookingId,
-        booking: { id: booking.id, bookingId: booking.bookingId },
-      });
 
       const response = await fetch(`/api/internal/bookings/id/${bookingId}/cancel`, {
         method: 'POST',
-        credentials: 'include', // Include cookies for authentication
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          cancellation_type: mappedCancellationType,
-          reason: reason,
-          notes: notes || null,
-        }),
+        credentials: 'include',
+        headers,
+        body,
       });
-
       const data = await response.json();
 
-      console.log('[CancellationModal] Cancel response', {
-        ok: response.ok,
-        status: response.status,
-        statusText: response.statusText,
-        data,
-      });
-
       if (response.ok && data.success !== false) {
-        // Extract cancellation ID from response if available
-        const cancellationId = data.data?.cancellation?.id || data.data?.cancellation_id || undefined;
-        onSuccess(cancellationId);
+        onSuccess(data.data?.cancellation?.id || data.data?.cancellation_id || undefined);
         onClose();
+      } else if (isService && response.status === 409 && data.data?.code === 'stale_revision') {
+        setQuote(null);
+        setError('Booking has changed. Review the refreshed booking and quote before cancelling.');
+        await refreshBooking.current?.();
+        setQuoteAttempt(attempt => attempt + 1);
       } else {
-        // Show specific error message from API
-        const errorMessage = data.error || data.message || 'Failed to cancel booking';
-        setError(errorMessage);
-        console.error('Cancellation failed:', {
-          status: response.status,
-          statusText: response.statusText,
-          error: data.error,
-          message: data.message,
-          data,
-        });
+        setError(data.error || data.message || 'Failed to cancel booking');
       }
     } catch (err) {
-      console.error('Failed to cancel booking:', err);
-      const errorMessage = err instanceof Error ? err.message : 'Failed to cancel booking. Please try again.';
-      setError(errorMessage);
+      setError(err instanceof Error ? err.message : 'Failed to cancel booking. Please try again.');
     } finally {
       setIsLoading(false);
     }
@@ -240,7 +187,7 @@ export function CancellationModal({
   };
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
+    <Dialog open={isOpen} onOpenChange={open => { if (!open && !isLoading) onClose(); }}>
       <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle>Cancel Booking</DialogTitle>
@@ -283,19 +230,19 @@ export function CancellationModal({
           </div>
 
           {/* Policy Hint Text */}
-          {quote && quote.policyResult && (
+          {reviewedQuote?.refund_policy && (
             <div className={`rounded-lg border p-3 text-sm ${
-              quote.policyResult.refundType === 'free' 
+              reviewedQuote.refund_policy.refundType === 'free'
                 ? 'bg-green-50 border-green-200 dark:bg-green-950 dark:border-green-800 text-green-800 dark:text-green-200'
-                : quote.policyResult.refundType === 'partial'
+                : reviewedQuote.refund_policy.refundType === 'partial'
                 ? 'bg-yellow-50 border-yellow-200 dark:bg-yellow-950 dark:border-yellow-800 text-yellow-800 dark:text-yellow-200'
                 : 'bg-gray-50 border-gray-200 dark:bg-gray-950 dark:border-gray-800 text-gray-700 dark:text-gray-300'
             }`}>
-              {quote.policyResult.message || (
+              {reviewedQuote.refund_policy.message || (
                 <>
-                  {quote.policyResult.refundType === 'free' && 'Full refund available per cancellation policy.'}
-                  {quote.policyResult.refundType === 'partial' && `Partial refund (${quote.policyResult.refundPercentage}%) available per cancellation policy.`}
-                  {quote.policyResult.refundType === 'none' && 'No refund available per cancellation policy.'}
+                  {reviewedQuote.refund_policy.refundType === 'free' && 'Full refund available per cancellation policy.'}
+                  {reviewedQuote.refund_policy.refundType === 'partial' && `Partial refund (${reviewedQuote.refund_policy.refundPercentage}%) available per cancellation policy.`}
+                  {reviewedQuote.refund_policy.refundType === 'none' && 'No refund available per cancellation policy.'}
                 </>
               )}
             </div>
@@ -338,6 +285,10 @@ export function CancellationModal({
             />
           </div>
 
+          {reviewedQuote?.can_cancel === false && reviewedQuote.reason && (
+            <p className="text-sm">{reviewedQuote.reason}</p>
+          )}
+
           {/* Error Message */}
           {error && (
             <div className="rounded-lg border border-destructive bg-destructive/10 p-3 text-sm text-destructive">
@@ -352,7 +303,7 @@ export function CancellationModal({
             <Button
               type="submit"
               variant="destructive"
-              disabled={isLoading || (quote !== null && quote.canCancel === false) || !reason}
+              disabled={isLoading || !canSubmit || !reason}
             >
               {isLoading ? 'Cancelling...' : 'Cancel Booking'}
             </Button>
