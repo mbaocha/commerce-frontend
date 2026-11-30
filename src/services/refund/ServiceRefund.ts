@@ -611,9 +611,20 @@ export function matchesServiceRefund(operation: Operation, refund: Stripe.Refund
 }
 
 export async function applyServiceRefundEvidence(tx: WebhookTx, operation: Operation, refund: Stripe.Refund) {
-  if (operation.status !== 'pending') return operation;
   const status = refund.status === 'succeeded' ? 'processed'
     : refund.status === 'failed' || refund.status === 'canceled' ? 'failed' : 'pending';
+  if (operation.status !== 'pending') {
+    if (status !== 'pending' && status !== operation.status && operation.paymentId) {
+      await tx.update(paymentsSchema).set({
+        raw: sql`${paymentsSchema.raw} || '{"reconciliation_required":true}'::jsonb`,
+      }).where(and(
+        eq(paymentsSchema.id, operation.paymentId),
+        eq(paymentsSchema.organizationId, operation.organizationId),
+        eq(paymentsSchema.bookingId, operation.bookingId),
+      ));
+    }
+    return operation;
+  }
   const [updated] = await tx.update(operations).set({
     status, providerRef: refund.id, processedAt: status === 'processed' ? new Date() : null,
   }).where(eq(operations.id, operation.id)).returning();
@@ -714,6 +725,22 @@ export async function dispatchServiceRefund(stripe: Stripe, reserved: Operation)
       return matchesServiceRefund(current, refund, current.stripeAccount)
         ? applyServiceRefundEvidence(tx, current, refund) : current;
     });
+  }
+  if (operation.providerRef && operation.paymentId && operation.status !== 'pending') {
+    const [payment] = await db.select({ raw: paymentsSchema.raw }).from(paymentsSchema).where(and(
+      eq(paymentsSchema.id, operation.paymentId),
+      eq(paymentsSchema.organizationId, operation.organizationId),
+      eq(paymentsSchema.bookingId, operation.bookingId),
+    ));
+    if (payment?.raw.reconciliation_required === true) {
+      return {
+        success: true,
+        refundId: operation.providerRef,
+        operationId: operation.id,
+        refundStatus: 'pending',
+        error: 'Refund status requires reconciliation. Retry with the same submission.',
+      };
+    }
   }
   return {
     success: operation.status !== 'failed',

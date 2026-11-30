@@ -940,6 +940,55 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     expect(mocks.refund).not.toHaveBeenCalled();
   });
 
+  it.each(['succeeded', 'failed'])('holds matching contradictory terminal evidence after %s', async (initial) => {
+    const f = await fixture({ stripeMinor: 10000 });
+    const target = { bookingId: f.bookingId };
+    const scope = { organizationId: f.organizationId, customerId: f.booking.customerId, bookingCode: f.booking.bookingCode! };
+    const options = { key: randomUUID(), method: 'stripe_automatic' };
+    mocks.refund.mockRejectedValueOnce(new Error('Lost response'));
+    const submitResult = await submit(target, 30, options);
+    const id = (await submitResult.json()).data.refund.operation_id;
+    const terminal = await evidence(f, id, initial, 3000);
+    expect((await sendEvidence('refund.updated', terminal)).status).toBe(200);
+    const [before] = await db.select().from(operations).where(eq(operations.id, id));
+    expect(before?.status).toBe(initial === 'succeeded' ? 'processed' : 'failed');
+
+    expect((await sendEvidence('refund.created', { ...terminal, status: 'pending' })).status).toBe(200);
+    expect((await getCanonicalAppointment(scope))?.refund_evidence?.status).not.toBe('reconciliation_hold');
+    const opposite = initial === 'succeeded' ? 'failed' : 'succeeded';
+    const eventId = `evt_${randomUUID()}`;
+    const conflicting = { ...terminal, status: opposite };
+    expect((await sendEvidence('refund.updated', conflicting, eventId)).status).toBe(200);
+    expect((await sendEvidence('refund.updated', conflicting, eventId)).status).toBe(200);
+    expect(await db.select().from(webhookEventsSchema).where(eq(webhookEventsSchema.stripeEventId, eventId))).toHaveLength(1);
+    expect((await getCanonicalAppointment(scope))?.refund_evidence).toEqual({ status: 'reconciliation_hold' });
+    expect((await submit(target, 1)).status).toBe(422);
+    const resumed = await submit(target, 30, options);
+    expect((await resumed.json()).data.refund).toMatchObject({ operation_id: id, status: 'pending' });
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+    const [after] = await db.select().from(operations).where(eq(operations.id, id));
+    expect(after).toEqual(before);
+  });
+
+  it('accepts manual Stripe £2 and £3 through both routes against one £5 capture', async () => {
+    const f = await fixture({ totalMinor: 500, stripeMinor: 500, currency: 'GBP' });
+    let n = 0;
+    mocks.refund.mockImplementation(async payload => ({
+      ...payload, id: `re_partial_${++n}`, currency: 'gbp', payment_intent: f.intent, status: 'succeeded',
+    }));
+    const options = { method: 'stripe_manual', currency: 'GBP' };
+    expect((await submit({ bookingId: f.bookingId }, 2, options)).status).toBe(200);
+    f.charge.amount_refunded = 200;
+    expect((await submit({ cancellationId: f.cancellationId }, 3, options)).status).toBe(200);
+    f.charge.amount_refunded = 500;
+    expect((await submit({ bookingId: f.bookingId }, 0.01, options)).status).toBe(422);
+    expect(mocks.refund).toHaveBeenCalledTimes(2);
+    const rows = await db.select().from(operations).where(eq(operations.bookingId, f.bookingId)).orderBy(operations.id);
+    expect(rows.map(row => [row.amountMinor, row.currency, row.status])).toEqual([[200, 'GBP', 'processed'], [300, 'GBP', 'processed']]);
+    const [booking] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, f.bookingId));
+    expect(booking).toMatchObject({ status: 'confirmed', paidAmount: '5.00' });
+  });
+
   it('preserves the terminal webhook outcome when a saved refund refresh overlaps it', async () => {
     const f = await fixture({ stripeMinor: 10000 });
     const target = { bookingId: f.bookingId };
