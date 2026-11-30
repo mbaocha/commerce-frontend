@@ -133,6 +133,22 @@ Set the scheduler cadence and runtime budget for the hold volume and Stripe requ
 - `npm run test:e2e` - Run end-to-end tests (Playwright)
 - `npm run e2e:auth:setup` - Set up authentication for E2E tests
 
+For sandbox stabilization, start Commerce on loopback with its Clerk test configuration.
+Use a fresh private path outside the workspace for the browser state.
+
+```bash
+umask 077
+E2E_STORAGE_STATE_PATH=/path/to/private-run/operator-auth/storageState.json \
+  npm run e2e:auth:setup -- --sandbox
+```
+
+The setup reads `USER` and `PWD` directly from `.env.local` and checks the
+Clerk test instance before filling the sign-in form. Set
+`E2E_CHROMIUM_EXECUTABLE` if the runner uses a separately installed Chromium.
+Use the saved state locally and verify the active Clerk organization and the
+operator's Commerce role before any financial write.
+
+
 ### Database
 - `npm run db:generate` - Generate database migrations
 - `npm run db:migrate` - Run database migrations
