@@ -34,7 +34,7 @@ function formatPhoneForStripe(phone: string | null | undefined, country: string 
     }
 
     // If invalid format starting with +, log warning and try to reformat
-    console.warn('⚠️ Invalid E.164 format, attempting to reformat:', cleanPhone);
+    console.warn('Invalid E.164 format, attempting to reformat');
     // Fall through to reformat logic below
   }
 
@@ -46,7 +46,7 @@ function formatPhoneForStripe(phone: string | null | undefined, country: string 
 
   // If empty after cleaning, return undefined
   if (!digitsOnly || digitsOnly.length < 7) {
-    console.warn('⚠️ Phone number too short or invalid after cleaning:', phone);
+    console.warn('Phone number too short or invalid after cleaning');
     return undefined;
   }
 
@@ -65,7 +65,7 @@ function formatPhoneForStripe(phone: string | null | undefined, country: string 
     if (digitsOnly.length >= 7 && digitsOnly.length <= 15) {
       return formatted;
     }
-    console.warn('⚠️ Formatted phone number invalid length:', formatted);
+    console.warn('Formatted phone number has an invalid length');
     return undefined;
   }
 
@@ -75,7 +75,7 @@ function formatPhoneForStripe(phone: string | null | undefined, country: string 
   if (digitsOnly.length >= 7 && digitsOnly.length <= 15) {
     return formatted;
   }
-  console.warn('⚠️ Formatted phone number invalid length:', formatted);
+  console.warn('Formatted phone number has an invalid length');
   return undefined;
 }
 
@@ -260,15 +260,6 @@ export async function POST(req: Request) {
             };
           }
 
-          if (DEBUG) {
-            console.log('Individual account params:', {
-              first_name: accountParams.individual.first_name,
-              last_name: accountParams.individual.last_name,
-              email: accountParams.individual.email,
-              phone: accountParams.individual.phone ? 'set' : 'not set',
-              address: accountParams.individual.address ? 'set' : 'not set',
-            });
-          }
         }
       }
 
@@ -279,21 +270,6 @@ export async function POST(req: Request) {
         console.log('✅ Created NEW account:', finalAccountId);
       }
 
-      // Verify the account was created with individual data
-      if (organizationData && organizationData.businessType !== 'company') {
-        const firstName = organizationData.firstName?.trim();
-        const lastName = organizationData.lastName?.trim();
-        const formattedPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
-        if (DEBUG) {
-          console.log('📋 Account created with individual data:', {
-            first_name: firstName || '(not provided)',
-            last_name: lastName || '(not provided)',
-            email: userEmail || '(not provided)',
-            phone: formattedPhone || '(not provided/invalid)',
-            raw_phone_from_db: organizationData.businessPhone || '(empty)',
-          });
-        }
-      }
     } else {
       // Account already exists - this happens when the embedded form requests a fresh session
       // The account should already have been created with individual data on the first call
@@ -406,15 +382,6 @@ export async function POST(req: Request) {
       console.log('Account status:', retrievedAccount.details_submitted, retrievedAccount.charges_enabled, retrievedAccount.payouts_enabled);
     }
 
-    // Log current account data for debugging
-    if (DEBUG && retrievedAccount.individual) {
-      console.log('📋 Current account individual data:', {
-        first_name: retrievedAccount.individual.first_name || '(empty)',
-        last_name: retrievedAccount.individual.last_name || '(empty)',
-        email: retrievedAccount.individual.email || '(empty)',
-      });
-    }
-
     const accountSession = await stripe.accountSessions.create({
       account: finalAccountId,
       components: { account_onboarding: { enabled: true } },
@@ -422,7 +389,6 @@ export async function POST(req: Request) {
 
     if (DEBUG) {
       console.log('Fresh account session created successfully');
-      console.log('Session client secret:', `${accountSession.client_secret.substring(0, 20)}...`);
     }
 
     return NextResponse.json({

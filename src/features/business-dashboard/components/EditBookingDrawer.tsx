@@ -195,7 +195,6 @@ export function EditBookingDrawer({
     }
 
     console.log('[EditBookingDrawer] fetchPayments called:', {
-      bookingId: booking.bookingId,
       isOpen,
       currentPaymentsCount: payments.length,
     });
@@ -203,12 +202,6 @@ export function EditBookingDrawer({
     setIsLoadingPayments(true);
     try {
       const result = await getBookingPayments(booking.bookingId);
-      console.log('[EditBookingDrawer] getBookingPayments result:', {
-        bookingId: booking.bookingId,
-        success: result.success,
-        paymentCount: result.data?.length || 0,
-        payments: result.data?.map(p => ({ id: p.id, amount: p.amount, bookingId: booking.bookingId })) || [],
-      });
 
       if (result.success && result.data) {
         const paymentsData = result.data.map(p => ({
@@ -224,11 +217,6 @@ export function EditBookingDrawer({
           updatedBy: p.updatedBy || null,
           createdAt: p.createdAt instanceof Date ? p.createdAt : new Date(p.createdAt),
         }));
-        console.log('[EditBookingDrawer] Setting payments state:', {
-          bookingId: booking.bookingId,
-          paymentsCount: paymentsData.length,
-          paymentIds: paymentsData.map(p => p.id),
-        });
         setPayments(paymentsData);
 
         // Fetch user names for all unique user IDs (payments + refunds + booking audit)
@@ -282,7 +270,6 @@ export function EditBookingDrawer({
 
   useEffect(() => {
     console.log('[EditBookingDrawer] useEffect triggered for fetchPayments:', {
-      bookingId: booking?.bookingId,
       isOpen,
       paymentsCount: payments.length,
     });
@@ -399,7 +386,6 @@ export function EditBookingDrawer({
     console.log('[EditBookingDrawer] useEffect triggered:', {
       isOpen,
       hasBooking: !!booking,
-      bookingId: booking?.bookingId,
       bookingType: booking?.bookingType,
     });
 
@@ -1295,18 +1281,6 @@ export function EditBookingDrawer({
                     // A payment has been reversed if another payment has reversedPaymentId pointing to this payment's ID
                     const hasBeenReversed = payments.some(p => p.reversedPaymentId === payment.id);
 
-                    // Debug logging - check if payment belongs to this booking
-                    console.log('[EditBookingDrawer] Payment analysis:', {
-                      bookingId: booking.bookingId,
-                      paymentId: payment.id,
-                      amount: payment.amount,
-                      paymentMethod: payment.paymentMethod,
-                      reversedPaymentId: payment.reversedPaymentId,
-                      isReversal,
-                      hasBeenReversed,
-                      bookingStatus: booking.status,
-                      allPayments: payments.map(p => ({ id: p.id, amount: p.amount, bookingId: booking.bookingId })),
-                    });
 
                     // Only show reverse button if:
                     // 1. Payment is not already a reversal
@@ -1660,9 +1634,7 @@ export function EditBookingDrawer({
             }, 30000); // 30 second timeout
 
             try {
-              console.log('[EditBookingDrawer] Recording payment:', { bookingId: booking.bookingId, payload });
               const result = await onRecordPayment({ ...payload, expectedRevision });
-              console.log('[EditBookingDrawer] Payment result:', result);
 
               clearTimeout(timeoutId);
 
@@ -1678,7 +1650,7 @@ export function EditBookingDrawer({
                 setReview({ rejectedRevision: expectedRevision });
               } else {
                 const errorMessage = result.error || 'Failed to record payment';
-                console.error('[EditBookingDrawer] Payment failed:', errorMessage);
+                console.error('[EditBookingDrawer] Payment failed');
                 alert(errorMessage);
               }
             } catch (error) {

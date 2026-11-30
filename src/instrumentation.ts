@@ -3,29 +3,10 @@ import { ensureGlobalConfigLoaded } from '@/config/globalConfig';
 // Ensure semantic global config is loaded once at startup
 ensureGlobalConfigLoaded();
 
-// Polyfill browser globals in Node.js context (must be at top level)
-// This prevents "self is not defined" and "window.location is undefined" errors
-if (typeof global !== 'undefined') {
-  if (typeof (global as any).self === 'undefined') {
-    (global as any).self = global;
-  }
-  if (typeof (global as any).window === 'undefined') {
-    (global as any).window = global;
-    // Polyfill window.location for dependencies that access it (e.g., Sentry)
-    if (typeof (global as any).window.location === 'undefined') {
-      (global as any).window.location = {
-        protocol: 'https:',
-        host: 'localhost',
-        hostname: 'localhost',
-        port: '',
-        pathname: '/',
-        search: '',
-        hash: '',
-        href: 'https://localhost/',
-        origin: 'https://localhost',
-      };
-    }
-  }
+// Some server-bundled dependencies require self. Keep window absent so
+// browser-only loaders such as Clerk's stay disabled on the server.
+if (typeof globalThis.self === 'undefined') {
+  Object.defineProperty(globalThis, 'self', { configurable: true, writable: true, value: globalThis });
 }
 
 export async function register() {

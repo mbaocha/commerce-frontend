@@ -936,9 +936,7 @@ export function ManualBookingModal({
             }
             setIsRecordingPayment(true);
             try {
-              console.log('[ManualBookingModal] Recording payment:', { createdBookingId, payload });
               const result = await onRecordPayment(createdBookingId, payload);
-              console.log('[ManualBookingModal] Payment result:', result);
               
               if (result.success && result.data) {
                 setPaidAmount(result.data.paidAmount);
@@ -950,7 +948,7 @@ export function ManualBookingModal({
                 }
               } else {
                 const errorMessage = result.error || 'Failed to record payment';
-                console.error('[ManualBookingModal] Payment failed:', errorMessage);
+                console.error('[ManualBookingModal] Payment failed');
                 alert(errorMessage);
               }
             } catch (error) {

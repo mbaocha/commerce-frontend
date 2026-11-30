@@ -14,7 +14,7 @@ export async function GET() {
       return NextResponse.json({ success: false, error: 'Unauthorized organization' }, { status: 403 });
     }
 
-    console.log('[batch-load] start userId=', userId);
+    console.log('[batch-load] start');
     // Load from consolidated availability_settings table
     const [
       orgResult,
@@ -35,9 +35,8 @@ export async function GET() {
       import('@/app/actions/faqs').then(m => m.loadFAQTemplates('general')),
       import('@/app/actions/faqs').then(m => m.loadFAQAnswers()),
     ]);
-    const orgId = (orgResult?.data as any)?.id;
     const availabilityData = availabilityResult?.success && availabilityResult?.data ? availabilityResult.data : null;
-    console.log('[batch-load] orgId=', orgId, 'services.len=', Array.isArray(servicesResult?.data) ? servicesResult?.data.length : 'NA');
+    console.log('[batch-load] services count:', Array.isArray(servicesResult?.data) ? servicesResult.data.length : 0);
 
     // Provision Stripe Connect account for any completed org that doesn't have one yet
     const orgData = orgResult?.data as any;

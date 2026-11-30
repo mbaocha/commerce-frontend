@@ -2855,33 +2855,6 @@ export async function getPaymentsWithFilters(
       rowCount: rows.length,
     });
 
-    if (rows.length > 0 && rows[0]) {
-      const firstRow = rows[0];
-      console.log('[getPaymentsWithFilters] First row raw data:', {
-        paymentId: firstRow.paymentId,
-        bookingId: firstRow.bookingId,
-        customerId: firstRow.customerId,
-        customerName: firstRow.customerName,
-        serviceName: firstRow.serviceName,
-        amount: firstRow.amount,
-        paymentMethod: firstRow.paymentMethod,
-      });
-
-      console.log('[getPaymentsWithFilters] All customer names:', rows.map(r => ({
-        paymentId: r.paymentId,
-        bookingId: r.bookingId,
-        customerId: r.customerId,
-        customerName: r.customerName,
-      })));
-
-      // Check for duplicates
-      const uniqueCustomerNames = new Set(rows.map(r => r.customerName));
-      const uniqueCustomerIds = new Set(rows.map(r => r.customerId));
-      console.log('[getPaymentsWithFilters] Unique customer names:', Array.from(uniqueCustomerNames));
-      console.log('[getPaymentsWithFilters] Unique customer IDs:', Array.from(uniqueCustomerIds));
-      console.log('[getPaymentsWithFilters] Total rows:', rows.length, 'Unique customers:', uniqueCustomerNames.size);
-    }
-
     const payments = rows.map(row => ({
       id: row.paymentId,
       bookingId: row.bookingId,
@@ -2892,13 +2865,6 @@ export async function getPaymentsWithFilters(
       serviceName: row.serviceName,
       bookingCode: row.bookingCode,
     }));
-
-    console.log('[getPaymentsWithFilters] Mapped payments:', payments.map(p => ({
-      id: p.id,
-      bookingId: p.bookingId,
-      customer: p.customer,
-      amount: p.amount,
-    })));
 
     return {
       success: true,
@@ -4375,19 +4341,7 @@ export async function getBookingPayments(bookingId: number) {
 
     // Debug: Log payment details to diagnose why payments appear for wrong bookings
     if (payments.length > 0) {
-      console.log('[getBookingPayments] Payment query result:', {
-        requestedBookingId: bookingId,
-        paymentCount: payments.length,
-        payments: payments.map(p => ({
-          id: p.id,
-          amount: p.amount,
-          bookingId: p.bookingId,
-          paymentMethod: p.paymentMethod,
-          source: (p.raw as any)?.source,
-          stripeIntentId: (p.raw as any)?.id,
-          stripePaymentIntentId: (p as any).stripePaymentIntentId,
-        })),
-      });
+      console.log('[getBookingPayments] Payment count:', payments.length);
 
       // Check if any of these payments have the same Stripe payment intent but different bookingIds
       for (const payment of payments) {
@@ -4408,16 +4362,6 @@ export async function getBookingPayments(bookingId: number) {
               ),
             );
 
-          console.log('[getBookingPayments] Checking for duplicate Stripe payments:', {
-            stripeIntentId,
-            foundPayments: duplicatePayments.length,
-            payments: duplicatePayments.map(p => ({
-              paymentId: p.id,
-              bookingId: p.bookingId,
-              amount: p.amount,
-              paymentMethod: p.paymentMethod,
-            })),
-          });
 
           // Also check for multiple payments with same amount and method (could be duplicates without same intent ID)
           if (duplicatePayments.length === 1) {
@@ -4439,28 +4383,12 @@ export async function getBookingPayments(bookingId: number) {
               );
 
             if (similarPayments.length > 1) {
-              console.warn('[getBookingPayments] Found multiple $300 Stripe payments for different bookings:', {
-                amount: payment.amount,
-                similarPayments: similarPayments.map(p => ({
-                  paymentId: p.id,
-                  bookingId: p.bookingId,
-                  stripePaymentIntentId: p.stripePaymentIntentId,
-                })),
-              });
+              console.warn('[getBookingPayments] Multiple Stripe payments match the amount:', similarPayments.length);
             }
           }
 
           if (duplicatePayments.length > 1) {
-            console.error('[getBookingPayments] CRITICAL: Same Stripe payment intent found for multiple bookings!', {
-              stripeIntentId,
-              paymentId: payment.id,
-              requestedBookingId: bookingId,
-              allBookingsWithThisPayment: duplicatePayments.map(p => ({
-                paymentId: p.id,
-                bookingId: p.bookingId,
-                amount: p.amount,
-              })),
-            });
+            console.error('[getBookingPayments] Duplicate Stripe payment intent records:', duplicatePayments.length);
           }
         }
       }
@@ -4468,10 +4396,7 @@ export async function getBookingPayments(bookingId: number) {
       // Check for payments with wrong bookingId (should never happen with correct query)
       const wrongBookings = payments.filter(p => p.bookingId !== bookingId);
       if (wrongBookings.length > 0) {
-        console.error('[getBookingPayments] CRITICAL: Found payments with wrong bookingId!', {
-          requestedBookingId: bookingId,
-          wrongPayments: wrongBookings.map(p => ({ id: p.id, amount: p.amount, bookingId: p.bookingId })),
-        });
+        console.error('[getBookingPayments] Payments outside the requested booking:', wrongBookings.length);
       }
     }
 

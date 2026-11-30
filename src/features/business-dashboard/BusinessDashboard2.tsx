@@ -434,8 +434,8 @@ const groupPaymentsByDay = (payments: LatestPayment[]): GroupedPayment[] => {
         amount: payment.amount || 0,
         timestamp,
       });
-    } catch (error) {
-      console.error('[groupPaymentsByDay] Error processing payment:', error, payment);
+    } catch {
+      console.error('[groupPaymentsByDay] Error processing payment');
       // Continue with next payment
     }
   });
@@ -5365,7 +5365,6 @@ export default function BusinessDashboard2() {
 
     const booking = editBookingState.booking;
     try {
-      console.log('[Edit Booking Payment] Starting payment recording:', { bookingId: booking.bookingId, payload });
 
       // Use appropriate payment function based on booking status
       // Always use 'booking_edit_payment' as source when recording from Edit Booking
@@ -5373,7 +5372,6 @@ export default function BusinessDashboard2() {
         ? await recordCheckOutPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'booking_edit_payment', payload.expectedRevision)
         : await recordCheckInPayment(booking.bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'booking_edit_payment', payload.expectedRevision);
 
-      console.log('[Edit Booking Payment] Server response:', result);
 
       if (result.success && result.data) {
         // Refetch all dashboard data to show updated payment and stats
@@ -5394,9 +5392,7 @@ export default function BusinessDashboard2() {
     notes?: string | null;
   }) => {
     try {
-      console.log('[Record Payment] Starting payment recording:', { bookingId, payload });
       const result = await recordCheckInPayment(bookingId, payload.amount, payload.paymentMethod, payload.notes || null, 'manual_booking');
-      console.log('[Record Payment] Server response:', result);
 
       if (result.success && result.data) {
         // Refetch all dashboard data to show updated payment and stats
@@ -5410,7 +5406,7 @@ export default function BusinessDashboard2() {
           },
         };
       } else {
-        console.error('[Record Payment] Payment recording failed:', result.error);
+        console.error('[Record Payment] Payment recording failed');
         return result;
       }
     } catch (error) {
@@ -6195,10 +6191,6 @@ export default function BusinessDashboard2() {
         }
 
         if (latestPaymentsResult.success && Array.isArray(latestPaymentsResult.data)) {
-          console.log('[BusinessDashboard2] Initial payments load:', {
-            count: latestPaymentsResult.data.length,
-            rawData: latestPaymentsResult.data.slice(0, 3), // First 3 for debugging
-          });
 
           const payments = latestPaymentsResult.data.map((p: any) => ({
             id: p.id,
@@ -6208,11 +6200,6 @@ export default function BusinessDashboard2() {
             paymentDate: p.paymentDate,
           }));
 
-          console.log('[BusinessDashboard2] Initial mapped payments:', {
-            count: payments.length,
-            customers: payments.map(p => ({ id: p.id, customer: p.customer })),
-            uniqueCustomers: [...new Set(payments.map(p => p.customer))],
-          });
 
           setLatestPayments(payments);
         }
@@ -6423,11 +6410,6 @@ export default function BusinessDashboard2() {
 
         if (!isCancelled) {
           if (result.success && Array.isArray(result.data)) {
-            console.log('[BusinessDashboard2] Payments preview received:', {
-              filter: paymentsFilter,
-              count: result.data.length,
-              rawData: result.data.slice(0, 3), // First 3 for debugging
-            });
 
             const payments = result.data.map((p: any) => ({
               id: p.id,
@@ -6437,11 +6419,6 @@ export default function BusinessDashboard2() {
               paymentDate: p.paymentDate,
             }));
 
-            console.log('[BusinessDashboard2] Mapped payments preview:', {
-              count: payments.length,
-              customers: payments.map(p => ({ id: p.id, customer: p.customer })),
-              uniqueCustomers: [...new Set(payments.map(p => p.customer))],
-            });
 
             setLatestPayments(payments);
           }
@@ -6501,7 +6478,6 @@ export default function BusinessDashboard2() {
             try {
               const preFetchStart = performance.now();
               console.log('[BusinessDashboard2] ⏱️ Pre-fetching refund data (DashboardMain)', {
-                bookingId: booking.bookingId,
                 timestamp: preFetchStart,
               });
 
@@ -6823,7 +6799,6 @@ export default function BusinessDashboard2() {
           try {
             const preFetchStart = performance.now();
             console.log('[BusinessDashboard2] ⏱️ Pre-fetching refund data (EditBookingDrawer)', {
-              bookingId: booking.bookingId,
               timestamp: preFetchStart,
             });
 

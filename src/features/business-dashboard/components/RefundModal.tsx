@@ -150,7 +150,6 @@ export function RefundModal({
     if (isOpen && bookingId) {
       const modalOpenTime = performance.now();
       console.log('[RefundModal] ⏱️ Modal opened, checking if data fetch needed', {
-        bookingId,
         hasInitialPayments: !!initialPayments && initialPayments.length > 0,
         hasInitialCancellationId: !!initialCancellationId,
         timestamp: modalOpenTime,
@@ -171,7 +170,7 @@ export function RefundModal({
           // Fetch payments if not provided
           if (!initialPayments || initialPayments.length === 0) {
             const paymentsFetchStart = performance.now();
-            console.log('[RefundModal] ⏱️ Starting payments fetch', { bookingId, timestamp: paymentsFetchStart });
+            console.log('[RefundModal] ⏱️ Starting payments fetch', { timestamp: paymentsFetchStart });
 
             promises.push(
               import('@/app/actions/dashboard').then((m) => {
@@ -203,7 +202,7 @@ export function RefundModal({
           // Fetch cancellation ID if not provided
           if (!initialCancellationId) {
             const cancellationFetchStart = performance.now();
-            console.log('[RefundModal] ⏱️ Starting cancellation ID fetch', { bookingId, timestamp: cancellationFetchStart });
+            console.log('[RefundModal] ⏱️ Starting cancellation ID fetch', { timestamp: cancellationFetchStart });
 
             promises.push(
               fetch(`/api/internal/bookings/${bookingId}/cancellation`, {
@@ -230,7 +229,6 @@ export function RefundModal({
             );
           } else {
             console.log('[RefundModal] ⏱️ Using initial cancellation ID (skipping fetch)', {
-              cancellationId: initialCancellationId,
               timestamp: performance.now(),
             });
             promises.push(Promise.resolve({ success: true, data: { cancellation_id: initialCancellationId } }));
@@ -274,7 +272,6 @@ export function RefundModal({
             if (cancellationData.success && cancellationData.data?.cancellation_id) {
               setCancellationId(cancellationData.data.cancellation_id);
               console.log('[RefundModal] ⏱️ Cancellation ID state updated', {
-                cancellationId: cancellationData.data.cancellation_id,
                 timestamp: performance.now(),
               });
             }
@@ -483,12 +480,6 @@ export function RefundModal({
     }
 
     const quoteStart = performance.now();
-    console.log('[RefundModal] ⏱️ fetchRefundQuote called', {
-      cancellationId,
-      amount,
-      method,
-      timestamp: quoteStart,
-    });
 
     try {
       const fetchStart = performance.now();
@@ -553,12 +544,6 @@ export function RefundModal({
     }
 
     const quoteStart = performance.now();
-    console.log('[RefundModal] ⏱️ fetchRefundQuoteByBooking called', {
-      bookingId,
-      amount,
-      method,
-      timestamp: quoteStart,
-    });
 
     try {
       const fetchStart = performance.now();
@@ -650,7 +635,6 @@ export function RefundModal({
       && lastQuoteParamsRef.current.cancellationId === currentParams.cancellationId
       && lastQuoteParamsRef.current.bookingId === currentParams.bookingId
       && lastQuoteParamsRef.current.currency === currentParams.currency) {
-      console.log('[RefundModal] ⏱️ Skipping duplicate quote request', currentParams);
       return;
     }
 
@@ -664,14 +648,6 @@ export function RefundModal({
 
     quoteDebounceTimeoutRef.current = setTimeout(() => {
       const quoteFetchStart = performance.now();
-      console.log('[RefundModal] ⏱️ Fetching refund quote', {
-        amount,
-        refundMethod,
-        cancellationId,
-        bookingId,
-        isInitialLoad,
-        timestamp: quoteFetchStart,
-      });
 
       // Store params to prevent duplicates
       lastQuoteParamsRef.current = currentParams;
