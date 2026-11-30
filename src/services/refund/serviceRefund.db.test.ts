@@ -478,6 +478,13 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     }
   });
 
+  it.each([true, false])('reports no recorded refund only for verified owned capture (%s)', async (verified) => {
+    const f = await fixture({ stripeMinor: 10000, verified });
+    const scope = { organizationId: f.organizationId, customerId: f.booking.customerId, bookingCode: f.booking.bookingCode! };
+    expect((await getCanonicalAppointment(scope))?.refund_evidence).toEqual(verified ? { status: 'none_recorded' } : undefined);
+    expect(await getCanonicalAppointment({ ...scope, customerId: scope.customerId + 1 })).toBeNull();
+  });
+
   it('reports confirmed and unresolved refunds independently for an owned active booking', async () => {
     const f = await fixture({ stripeMinor: 10000 });
     const scope = { organizationId: f.organizationId, customerId: f.booking.customerId, bookingCode: f.booking.bookingCode! };

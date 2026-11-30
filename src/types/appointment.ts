@@ -24,7 +24,7 @@ export type CanonicalAppointment = {
   booking_subject?: BookingSubjectSnapshot;
   total_amount?: string;
   paid_amount?: string;
-  refund_evidence?: { status: 'reconciliation_hold' } | {
+  refund_evidence?: { status: 'reconciliation_hold' | 'none_recorded' } | {
     status: 'submitted' | 'completed' | 'awaiting_operator' | 'pending' | 'not_eligible' | 'failed';
     currency: string | null;
     refundable_amount: number;

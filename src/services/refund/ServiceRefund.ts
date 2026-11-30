@@ -325,7 +325,10 @@ export async function readCustomerCancellationRefund(booking: RefundLedgerBookin
     const records = await serviceRefundBalanceRecords(tx, booking);
     const limit = cancellationPolicyLimit(booking, records.cancellations);
     const ledger = await readRefundLedger(tx, booking, records);
-    if (limit.kind === 'legacy' && (ledger.kind === 'empty' || !ledger.history.length)) return undefined;
+    if (limit.kind === 'legacy' && (ledger.kind === 'empty' || !ledger.history.length)) {
+      return ledger.kind === 'verified' && ledger.netPaid > 0 && !hasAmbiguousCancellationLedger(ledger)
+        ? { status: 'none_recorded' as const } : undefined;
+    }
     if (limit.kind === 'held' || ledger.kind === 'held'
       || (ledger.kind === 'verified' && (hasAmbiguousCancellationLedger(ledger)
         || (limit.kind === 'canonical' && limit.currency !== ledger.paymentCurrency)))) {
