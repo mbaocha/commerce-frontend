@@ -10,6 +10,7 @@
 
 import { GET as canonicalQuoteGet } from '@/app/api/internal/bookings/[bookingCode]/cancellation-quote/route';
 import { fail } from '@/libs/http/responses';
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 
 type RouteContext = {
   params: Promise<{
@@ -18,6 +19,9 @@ type RouteContext = {
 };
 
 export async function GET(request: Request, context: RouteContext) {
+  const authError = assertInternalServiceAuth(request);
+  if (authError) return authError;
+
   const url = new URL(request.url);
   if (!url.searchParams.get('customer_id') || !url.searchParams.get('organization_id')) {
     return fail(

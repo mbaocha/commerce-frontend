@@ -1,10 +1,11 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
+import { getOrganization } from '@/utils/organization';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { holidaysSchema, organizationsSchema } from '@/models/Schema';
+import { holidaysSchema } from '@/models/Schema';
 
 export async function saveHolidays(holidays: any[]) {
   try {
@@ -14,13 +15,9 @@ export async function saveHolidays(holidays: any[]) {
     }
 
     // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    const organization = await getOrganization();
 
-    if (!organization) {
+    if (!organization || organization.userId !== userId) {
       throw new Error('Organization not found');
     }
 
@@ -73,13 +70,9 @@ export async function loadHolidays() {
     }
 
     // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    const organization = await getOrganization();
 
-    if (!organization) {
+    if (!organization || organization.userId !== userId) {
       return {
         success: true,
         data: [],

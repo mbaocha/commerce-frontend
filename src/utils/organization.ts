@@ -1,7 +1,7 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { cache } from 'react';
 
 import { db } from '@/libs/DB';
@@ -44,82 +44,26 @@ export const getOrganization = cache(async () => {
     if (result?.organization) {
       return result.organization;
     }
+    return null;
   }
 
   // Fallback: Legacy userId lookup for backward compatibility
-  const [organization] = await db
+  const organizations = await db
     .select()
     .from(organizationsSchema)
     .where(eq(organizationsSchema.userId, userId))
-    .orderBy(desc(organizationsSchema.updatedAt))
-    .limit(1);
+    .limit(2);
 
-  return organization || null;
+  const organization = organizations[0];
+  if (organizations.length !== 1 || !organization) return null;
+  if (!organization.clerkOrgId) return organization;
+
+  const [membership] = await db.select({ id: organizationMembersSchema.id })
+    .from(organizationMembersSchema)
+    .where(and(
+      eq(organizationMembersSchema.organizationId, organization.id),
+      eq(organizationMembersSchema.clerkUserId, userId),
+    ))
+    .limit(1);
+  return membership ? organization : null;
 });
-
-/**
- * Create a database organization linked to a Clerk Organization
- */
-export async function createOrganizationForClerkOrg(
-  clerkOrgId: string,
-  userId: string,
-  data: {
-    businessType?: string;
-    businessCategoryId?: string;
-    businessName: string;
-    firstName?: string;
-    lastName?: string;
-    businessAddress?: string;
-    businessPhone?: string;
-    businessAbout?: string;
-    country?: string;
-  },
-) {
-  // Check if organization already exists
-  const [existing] = await db
-    .select()
-    .from(organizationsSchema)
-    .where(eq(organizationsSchema.clerkOrgId, clerkOrgId))
-    .limit(1);
-
-  if (existing) {
-    return existing;
-  }
-
-  if (!data.businessCategoryId || data.businessCategoryId.trim() === '') {
-    throw new Error('businessCategoryId is required to create an organization');
-  }
-
-  // Create the organization
-  const [newOrg] = await db
-    .insert(organizationsSchema)
-    .values({
-      clerkOrgId,
-      userId,
-      businessType: data.businessType,
-      businessName: data.businessName,
-      firstName: data.firstName,
-      lastName: data.lastName,
-      businessCategoryId: data.businessCategoryId,
-      businessAddress: data.businessAddress,
-      businessPhone: data.businessPhone,
-      businessAbout: data.businessAbout,
-      country: data.country,
-    });
-
-  // Add the creator as owner
-  await db.insert(organizationMembersSchema).values({
-    organizationId: newOrg.id,
-    clerkUserId: userId,
-    role: 'owner',
-  });
-
-  // Get the full organization record
-  const [fullOrg] = await db
-    .select()
-    .from(organizationsSchema)
-    .where(eq(organizationsSchema.id, newOrg.id))
-    .limit(1);
-
-  return fullOrg!;
-}

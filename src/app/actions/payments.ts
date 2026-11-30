@@ -1,10 +1,11 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
+import { getOrganization } from '@/utils/organization';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { billingSubscriptionsSchema, organizationsSchema } from '@/models/Schema';
+import { billingSubscriptionsSchema } from '@/models/Schema';
 
 export async function savePayments(plan: string, bankAccount: string, sortCode: string, _provider?: string) {
   // Updated to remove provider parameter - only bank account needed
@@ -15,13 +16,9 @@ export async function savePayments(plan: string, bankAccount: string, sortCode: 
     }
 
     // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    const organization = await getOrganization();
 
-    if (!organization) {
+    if (!organization || organization.userId !== userId) {
       throw new Error('Organization not found');
     }
 
@@ -83,13 +80,9 @@ export async function loadPayments() {
     }
 
     // Get organization ID
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    const organization = await getOrganization();
 
-    if (!organization) {
+    if (!organization || organization.userId !== userId) {
       return {
         success: true,
         data: null,
@@ -122,13 +115,9 @@ export async function savePlan(plan: string) {
       throw new Error('Unauthorized');
     }
 
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
+    const organization = await getOrganization();
 
-    if (!organization) {
+    if (!organization || organization.userId !== userId) {
       throw new Error('Organization not found');
     }
 

@@ -1,9 +1,10 @@
 import { auth } from '@clerk/nextjs/server';
+import { getOrganization } from '@/utils/organization';
 import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 
 import { db } from '@/libs/DB';
-import { billingSubscriptionsSchema, organizationsSchema } from '@/models/Schema';
+import { billingSubscriptionsSchema } from '@/models/Schema';
 
 export async function POST(req: Request) {
   try {
@@ -21,13 +22,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Plan is required' }, { status: 400 });
     }
 
-    const [organization] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
-
-    if (!organization) {
+    const organization = await getOrganization();
+    if (!organization || organization.userId !== userId) {
       console.warn('[save-plan] No organization for userId');
       return NextResponse.json({ error: 'Organization not found for user' }, { status: 404 });
     }

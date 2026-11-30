@@ -7,6 +7,7 @@ import { defaultConfig } from '@/config/defaults';
 import { findBusinessCategoryIdByDisplayName } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { holidaysSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
+import { establishStripeConnectAccount, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 import { getOrganization } from '@/utils/organization';
 import { validateOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
@@ -60,7 +61,7 @@ async function checkIfUserHasDefaultData(organizationId: number) {
 export async function saveOrganization(formData: FormData) {
   // saveOrganization
   try {
-    const { userId, orgId } = await auth();
+    const { userId, orgId, orgRole } = await auth();
     if (!userId) {
       throw new Error('Unauthorized');
     }
@@ -129,24 +130,28 @@ export async function saveOrganization(formData: FormData) {
       // clearing names for company
     }
 
-    // Check if organization already exists
-    let existingOrg: any[] = [];
+    let existingOrg: (typeof organizationsSchema.$inferSelect)[];
     if (orgId) {
-      // Try to find by Clerk orgId first (multi-tenant)
-      existingOrg = await db
-        .select()
-        .from(organizationsSchema)
-        .where(eq(organizationsSchema.clerkOrgId, orgId))
-        .limit(1);
-    }
-
-    // Fallback to userId if not found by orgId
-    if (existingOrg.length === 0) {
-      existingOrg = await db
-        .select()
-        .from(organizationsSchema)
-        .where(eq(organizationsSchema.userId, userId))
-        .limit(1);
+      const [linked] = await db.select().from(organizationsSchema)
+        .where(eq(organizationsSchema.clerkOrgId, orgId)).limit(1);
+      if (linked) {
+        const authorized = await getOrganization();
+        if (authorized?.id !== linked.id || authorized.userId !== userId) {
+          throw new Error('Unauthorized organization');
+        }
+        existingOrg = [authorized];
+      } else {
+        const [owned] = await db.select({ id: organizationsSchema.id }).from(organizationsSchema)
+          .where(eq(organizationsSchema.userId, userId)).limit(1);
+        if (owned || orgRole !== 'org:admin') throw new Error('Unauthorized organization');
+        existingOrg = [];
+      }
+    } else {
+      existingOrg = await db.select().from(organizationsSchema)
+        .where(eq(organizationsSchema.userId, userId)).limit(2);
+      if (existingOrg.length > 1 || existingOrg[0]?.clerkOrgId) {
+        throw new Error('An active organization is required');
+      }
     }
 
     if (existingOrg.length > 0 && existingOrg[0]) {
@@ -313,8 +318,11 @@ export async function ensureStripeConnectAccount() {
     if (!org) return { success: false };
 
     if (org.stripeConnectAccountId) {
+      if (await uniqueStripeConnectTenantId(org.stripeConnectAccountId) !== org.id) return { success: false };
       return { success: true, accountId: org.stripeConnectAccountId };
     }
+
+    if (org.userId !== (await auth()).userId) return { success: false };
 
     const completedSteps = new Set(['success', 'onboard']);
     if (!completedSteps.has(org.currentOnboardingStep as string)) {
@@ -324,22 +332,15 @@ export async function ensureStripeConnectAccount() {
     const Stripe = (await import('stripe')).default;
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
-    const account = await stripe.accounts.create({
+    const accountId = await establishStripeConnectAccount(org.id, () => stripe.accounts.create({
       type: 'express',
       country: org.country || 'GB',
       capabilities: {
         card_payments: { requested: true },
         transfers: { requested: true },
       },
-    });
-
-    await db
-      .update(organizationsSchema)
-      .set({ stripeConnectAccountId: account.id, stripeConnectAccountStatus: 'pending', updatedAt: new Date() })
-      .where(eq(organizationsSchema.id, org.id));
-
-    console.log(`[ensureStripeConnectAccount] provisioned ${account.id} for org ${org.id}`);
-    return { success: true, accountId: account.id };
+    }));
+    return { success: true, accountId };
   } catch (error) {
     console.error('[ensureStripeConnectAccount] failed:', error);
     return { success: false };
@@ -352,12 +353,14 @@ export async function saveStripeConnectAccount(accountId: string, status: string
   try {
     const { getOrganization } = await import('@/utils/organization');
     const org = await getOrganization();
-    if (!org) throw new Error('Organization not found');
+    if (!org || org.userId !== (await auth()).userId || org.stripeConnectAccountId !== accountId
+      || await uniqueStripeConnectTenantId(accountId) !== org.id) {
+      throw new Error('Unauthorized Stripe account');
+    }
 
     await db
       .update(organizationsSchema)
       .set({
-        stripeConnectAccountId: accountId,
         stripeConnectAccountStatus: status,
         updatedAt: new Date(),
       })
@@ -380,6 +383,8 @@ export async function saveOnboardingStep(step: string) {
     const org = await getOrganization();
     if (!org) throw new Error('Organization not found');
 
+    if (org.userId !== (await auth()).userId) throw new Error('Unauthorized organization');
+
     const update: any = { currentOnboardingStep: step, updatedAt: new Date() };
     if (step === 'success') {
       update.onboardingCompletedAt = new Date();
@@ -396,21 +401,14 @@ export async function saveOnboardingStep(step: string) {
         const Stripe = (await import('stripe')).default;
         const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
-        const account = await stripe.accounts.create({
+        await establishStripeConnectAccount(org.id, () => stripe.accounts.create({
           type: 'express',
           country: org.country || 'GB',
           capabilities: {
             card_payments: { requested: true },
             transfers: { requested: true },
           },
-        });
-
-        await db
-          .update(organizationsSchema)
-          .set({ stripeConnectAccountId: account.id, stripeConnectAccountStatus: 'pending', updatedAt: new Date() })
-          .where(eq(organizationsSchema.id, org.id));
-
-        console.log(`[saveOnboardingStep] Stripe account provisioned: ${account.id} for org ${org.id}`);
+        }));
       } catch (stripeError) {
         console.error('[saveOnboardingStep] Stripe provisioning failed:', stripeError);
       }

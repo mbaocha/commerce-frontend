@@ -1,3 +1,4 @@
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import type { ZodError } from 'zod';
 
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
@@ -5,6 +6,9 @@ import { validateStaffAvailabilityQuery } from '@/libs/validation/staff-availabi
 import { getStaffAvailability } from '@/services/staffAvailability';
 
 export async function GET(request: Request) {
+  const authError = assertInternalServiceAuth(request);
+  if (authError) return authError;
+
   try {
     const url = new URL(request.url);
     const rawParams = Object.fromEntries(url.searchParams.entries());

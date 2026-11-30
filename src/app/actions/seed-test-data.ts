@@ -8,33 +8,22 @@ import {
   bookingsSchema,
   catalogItemsSchema,
   customersSchema,
-  organizationsSchema,
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
 
-async function getOrganization() {
-  const { userId } = await auth();
-  if (!userId) {
-    throw new Error('Unauthorized');
-  }
-
-  const [organization] = await db
-    .select()
-    .from(organizationsSchema)
-    .where(eq(organizationsSchema.userId, userId))
-    .limit(1);
-
-  if (!organization) {
-    throw new Error('Organization not found');
-  }
-
-  return organization;
-}
+import { getOrganization } from '@/utils/organization';
 
 export async function seedTestAppointmentData() {
+  if (process.env.NODE_ENV !== 'development') {
+    return { success: false, error: 'Development data setup is disabled' };
+  }
   try {
+    const { userId } = await auth();
     const organization = await getOrganization();
+    if (!organization || organization.userId !== userId) {
+      return { success: false, error: 'Unauthorized' };
+    }
 
     // Get first service and staff (required for appointments)
     const [firstService] = await db

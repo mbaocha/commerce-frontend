@@ -34,6 +34,7 @@ const isProtectedRoute = createRouteMatcher([
   '/:locale/api/payments/save-plan',
   '/api/stripe(.*)',
   '/:locale/api/stripe(.*)',
+  '/api/test',
   '/api/test-data(.*)',
   '/:locale/api/test-data(.*)',
   '/api/internal(.*)', // Include internal API routes
@@ -85,6 +86,40 @@ function runIntlWithoutActionRewrite(request: NextRequest) {
   return intlMiddleware(request);
 }
 
+const commerceServiceRoutes: Record<string, RegExp[]> = {
+  GET: [
+    /^\/(?:availability\/(?:services|staff)|customers\/[^/]+\/financial-summary)\/?$/,
+    /^\/organizations\/[^/]+\/(?:details|services|staff|faqs|customers|bookings\/search)\/?$/,
+    /^\/bookings\/[^/]+(?:\/(?:cancellation-quote|cancel\/quote|payment-status|payment-url|reschedule\/availability))?\/?$/,
+  ],
+  POST: [
+    /^\/(?:customers|faq\/retrieve|bookings(?:\/(?:intent|exact-create\/outcome))?)\/?$/,
+    /^\/bookings\/[^/]+\/(?:cancel(?:\/outcome)?|reschedule(?:\/outcome)?|payment-url)\/?$/,
+  ],
+  PATCH: [/^\/organizations\/[^/]+\/customers\/[^/]+\/?$/],
+};
+
+const commerceClerkRoutes: Record<string, RegExp[]> = {
+  GET: [
+    /^\/bookings\/id\/[^/]+\/cancel\/quote\/?$/,
+    /^\/bookings\/[^/]+\/(?:cancellation|refund\/quote)\/?$/,
+    /^\/cancellations\/[^/]+\/refund\/quote\/?$/,
+  ],
+  POST: [
+    /^\/bookings\/(?:id\/[^/]+\/cancel|[^/]+\/refund)\/?$/,
+    /^\/cancellations\/[^/]+\/refund\/?$/,
+  ],
+};
+
+function internalRouteAdmission(method: string, path: string): 'handler' | 'clerk' | null {
+  const relative = path.slice('/api/internal'.length);
+  const accessMethod = method === 'HEAD' ? 'GET' : method;
+  if (commerceServiceRoutes[accessMethod]?.some(route => route.test(relative))
+    || (accessMethod === 'POST' && /^\/payments\/webhook\/?$/.test(relative))) return 'handler';
+  if (commerceClerkRoutes[accessMethod]?.some(route => route.test(relative))) return 'clerk';
+  return null;
+}
+
 export default function middleware(
   request: NextRequest,
   event: NextFetchEvent,
@@ -92,6 +127,15 @@ export default function middleware(
   const { pathname, search } = request.nextUrl;
 
   if (hasUnresolvedDynamicSegment(pathname)) {
+    return new NextResponse(null, { status: 404 });
+  }
+
+  const [firstSegment = ''] = pathname.slice(1).split('/');
+  const unlocalizedPath = AllLocales.some(locale => locale === firstSegment)
+    ? pathname.slice(firstSegment.length + 1)
+    : pathname;
+  if (process.env.NODE_ENV === 'production'
+    && /^\/(?:test|config-test|dashboard-preview|dashboard-demo|api\/test|api\/init-faqs)\/?$/.test(unlocalizedPath)) {
     return new NextResponse(null, { status: 404 });
   }
 
@@ -111,6 +155,13 @@ export default function middleware(
       return NextResponse.redirect(url, 308);
     }
   }
+  // Only explicitly classified internal methods reach their owning admission guard.
+  if (unlocalizedPath.startsWith('/api/internal/')) {
+    const admission = internalRouteAdmission(request.method, unlocalizedPath);
+    if (admission === 'handler') return NextResponse.next();
+    if (admission !== 'clerk') return new NextResponse(null, { status: 404 });
+  }
+
   // Check if route needs Clerk authentication (protected routes or internal API routes)
   // Note: sign-in and sign-up routes should NOT require auth - they're used to authenticate
   const needsAuth = isProtectedRoute(request)
@@ -219,6 +270,7 @@ export const config = {
     '/:locale/api/stripe/embedded-onboarding',
     '/api/stripe/provision-account',
     '/:locale/api/stripe/provision-account',
+    '/api/test',
     '/api/test-data/seed',
     '/:locale/api/test-data/seed',
     '/api/knowledge(.*)',

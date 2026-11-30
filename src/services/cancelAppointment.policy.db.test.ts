@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { GET as getBookingByCode } from '@/app/api/internal/bookings/[bookingCode]/route';
+import { GET as searchBookingsByOrganization } from '@/app/api/internal/organizations/[organizationId]/bookings/search/route';
 import { POST as lookupByCode } from '@/app/api/internal/bookings/[bookingCode]/cancel/outcome/route';
 import { POST as cancelByCode } from '@/app/api/internal/bookings/[bookingCode]/cancel/route';
 import { GET as quoteByCode } from '@/app/api/internal/bookings/[bookingCode]/cancellation-quote/route';
@@ -10,7 +12,7 @@ import { POST as cancelById } from '@/app/api/internal/bookings/id/[bookingId]/c
 import { GET as quoteById } from '@/app/api/internal/bookings/id/[bookingId]/cancel/quote/route';
 import { db } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER, resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
-import { availabilitySettingsSchema, bookingsSchema, cancellationsSchema, idempotencyRecordsSchema, organizationsSchema, paymentsSchema, serviceRefundOperationsSchema } from '@/models/Schema';
+import { availabilitySettingsSchema, bookingsSchema, cancellationsSchema, idempotencyRecordsSchema, organizationMembersSchema, organizationsSchema, paymentsSchema, serviceRefundOperationsSchema } from '@/models/Schema';
 import type { CancellationRules } from '@/types/AvailabilitySettings';
 
 import { fingerprintCancelRequest, getCanonicalAppointment } from './appointments';
@@ -299,6 +301,87 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
       .toMatchObject({ ok: false, code: 'appointment_started' });
     expect(await db.select().from(cancellationsSchema).where(eq(cancellationsSchema.bookingId, booking!.id)))
       .toHaveLength(0);
+  });
+
+  it('denies cross-scope booking reads and cancellation without changing either tenant', async () => {
+    const first = await seedTenant();
+    const second = await seedTenant();
+    const fixtures = await Promise.all([first, second].map(async ({ payload }) => {
+      const [booking] = await db.insert(bookingsSchema).values({
+        organizationId: payload.organizationId, customerId: payload.customerId,
+        catalogItemId: payload.itemId, bookingType: 'service', status: 'confirmed',
+        bookingCode: randomUUID(), startsAt, endsAt, refundBalanceVerified: true,
+      }).returning();
+      return booking!;
+    }));
+    const [owned, foreign] = fixtures;
+    const activeOrg = `org_${randomUUID()}`;
+    const alternateOrg = `org_${randomUUID()}`;
+    const operator = `operator_${randomUUID()}`;
+    await db.update(organizationsSchema).set({ clerkOrgId: activeOrg })
+      .where(eq(organizationsSchema.id, owned!.organizationId));
+    await db.update(organizationsSchema).set({ clerkOrgId: alternateOrg })
+      .where(eq(organizationsSchema.id, foreign!.organizationId));
+    await db.insert(organizationMembersSchema).values([
+      { organizationId: owned!.organizationId, clerkUserId: operator, role: 'owner' },
+      { organizationId: foreign!.organizationId, clerkUserId: operator, role: 'owner' },
+    ]);
+    const snapshots = () => Promise.all(fixtures.map(async row => {
+      const byBooking = { id: row.id, org: row.organizationId };
+      return {
+        booking: await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, byBooking.id)),
+        cancellations: await db.select().from(cancellationsSchema).where(eq(cancellationsSchema.bookingId, byBooking.id)),
+        payments: await db.select().from(paymentsSchema).where(eq(paymentsSchema.bookingId, byBooking.id)),
+        operations: await db.select().from(idempotencyRecordsSchema).where(eq(idempotencyRecordsSchema.organizationId, byBooking.org)),
+        refunds: await db.select().from(serviceRefundOperationsSchema).where(eq(serviceRefundOperationsSchema.organizationId, byBooking.org)),
+      };
+    }));
+    const initial = await snapshots();
+    const headers = { [INTERNAL_SERVICE_KEY_HEADER]: 'cancellation-policy-fixture' };
+    const code = { params: Promise.resolve({ bookingCode: foreign!.bookingCode! }) };
+    const read = (organizationId: number, customerId: number) => getBookingByCode(
+      new Request(`http://localhost/booking?organization_id=${organizationId}&customer_id=${customerId}`, { headers }),
+      code,
+    );
+    const scopedRead = await read(foreign!.organizationId, foreign!.customerId);
+    expect(scopedRead.status).toBe(200);
+    expect((await read(owned!.organizationId, owned!.customerId)).status).toBe(404);
+    expect((await read(foreign!.organizationId, owned!.customerId)).status).toBe(404);
+    const search = await searchBookingsByOrganization(
+      new Request(`http://localhost/search?customer_id=${foreign!.customerId}`, { headers }),
+      { params: Promise.resolve({ organizationId: String(owned!.organizationId) }) },
+    );
+    expect(await search.json()).toMatchObject({ data: { bookings: [], total: 0 } });
+    const rejected = await cancelByCode(new Request('http://localhost/cancel', {
+      method: 'POST', headers: { ...headers, 'idempotency-key': 'cross-scope-fixture' },
+      body: JSON.stringify({
+        organization_id: owned!.organizationId, customer_id: owned!.customerId, cancellation_type: 'cancelled',
+      }),
+    }), code);
+    expect(rejected.status).toBe(404);
+
+    const numeric = { params: Promise.resolve({ bookingId: String(foreign!.id) }) };
+    const quote = () => quoteById(new Request('http://localhost/cancel/quote'), numeric);
+    const dashboardCancel = () => cancelById(new Request('http://localhost/cancel', {
+      method: 'POST', body: JSON.stringify({ cancellation_type: 'cancelled' }),
+    }), numeric);
+    auth.mockResolvedValue({ userId: operator, orgId: activeOrg });
+    const foreignQuote = await (await quote()).json();
+    expect(foreignQuote.data).toMatchObject({ can_cancel: false, reason: "Booking not found", refund_policy: null });
+    expect(foreignQuote.data).not.toHaveProperty("quote_id");
+    expect(foreignQuote.data).not.toHaveProperty("financial_evidence");
+    const expectedDenial = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await dashboardCancel()).status).toBe(404);
+    expect(expectedDenial).toHaveBeenCalledWith(
+      '[CancellationService] Error in cancelBooking:', expect.objectContaining({ message: 'Booking not found' }),
+    );
+    expectedDenial.mockRestore();
+    auth.mockResolvedValue({ userId: operator, orgId: alternateOrg });
+    expect((await quote()).status).toBe(200);
+    expect(await snapshots()).toEqual(initial);
+    expect(createRefund).not.toHaveBeenCalled();
+    expect(createAuditLog).not.toHaveBeenCalled();
+    expect(sendCancellationNotification).not.toHaveBeenCalled();
   });
 
   it('rolls back after receipt failure and serializes matching and competing requests', async () => {

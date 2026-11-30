@@ -296,7 +296,8 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     await db.update(organizationMembersSchema).set({ role: 'member' }).where(membership);
     expect((await submit(target, 10, options)).status).toBe(403);
     await db.delete(organizationMembersSchema).where(membership);
-    expect((await submit(target, 10, options)).status).toBe(403);
+    // Tenant resolution now denies the stale membership before refund dispatch.
+    expect((await submit(target, 10, options)).status).toBe(404);
     expect(mocks.refund).toHaveBeenCalledTimes(replayDispatches);
     expect(await db.select().from(operations).where(eq(operations.bookingId, f.bookingId))).toHaveLength(1);
   });

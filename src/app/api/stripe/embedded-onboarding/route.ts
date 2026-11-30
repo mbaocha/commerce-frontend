@@ -1,11 +1,10 @@
 import { auth, currentUser } from '@clerk/nextjs/server';
-import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
 import { getPhoneCodeFromCountry } from '@/config/countries';
-import { db } from '@/libs/DB';
-import { organizationsSchema } from '@/models/Schema';
+import { establishStripeConnectAccount, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
+import { getOrganization } from '@/utils/organization';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_ENV !== 'production';
@@ -90,64 +89,18 @@ export async function POST(req: Request) {
       console.log('Request data:', { accountId, country: requestCountry });
     }
 
-    // Load organization profile information and user email
-    let organizationData = null;
-    let userEmail: string | null = null;
-    let organizationCountry = null;
-    try {
-      const { userId } = await auth();
-      if (DEBUG) {
-        console.log('Auth userId:', userId);
-      }
-      if (userId) {
-        // Get organization data
-        const [org] = await db
-          .select()
-          .from(organizationsSchema)
-          .where(eq(organizationsSchema.userId, userId))
-          .limit(1);
-        if (org) {
-          organizationData = org;
-          organizationCountry = org.country;
-          const formattedPhone = formatPhoneForStripe(org.businessPhone, org.country || 'GB');
-          if (DEBUG) {
-            console.log('✅ Loaded organization data for Stripe:', {
-              businessName: org.businessName,
-              businessType: org.businessType,
-              businessPhone: org.businessPhone || '(empty)',
-              formattedPhone: formattedPhone || '(invalid/too short)',
-              firstName: org.firstName || '(empty)',
-              lastName: org.lastName || '(empty)',
-              businessAddress: org.businessAddress || '(empty)',
-            });
-          }
-        } else {
-          console.warn('⚠️ No organization found for userId:', userId);
-        }
-
-        // Get user email from Clerk
-        const user = await currentUser();
-        if (user?.emailAddresses && user.emailAddresses.length > 0) {
-          userEmail = user.emailAddresses[0]?.emailAddress || null;
-          if (userEmail) {
-            if (DEBUG) {
-              console.log('✅ Loaded user email from Clerk:', userEmail);
-            }
-          }
-        } else {
-          console.warn('⚠️ No email found in Clerk user:', user?.id);
-        }
-      } else {
-        console.warn('⚠️ No userId from auth()');
-      }
-    } catch (error) {
-      if (DEBUG) {
-        console.warn('❌ Could not load organization data or user');
-      }
-      // Continue without profile data - not critical
+    const { userId } = await auth();
+    const organizationData = await getOrganization();
+    if (!organizationData || organizationData.userId !== userId
+      || (accountId && accountId !== organizationData.stripeConnectAccountId)
+      || (organizationData.stripeConnectAccountId
+        && await uniqueStripeConnectTenantId(organizationData.stripeConnectAccountId) !== organizationData.id)) {
+      return NextResponse.json({ error: 'Unauthorized organization or Stripe account' }, { status: 403 });
     }
-
-    let finalAccountId = accountId;
+    const user = await currentUser();
+    const userEmail = user?.emailAddresses[0]?.emailAddress || null;
+    const organizationCountry = organizationData.country;
+    let finalAccountId = organizationData.stripeConnectAccountId;
 
     // Determine which country to use: from organization data, request, or default to GB
     const effectiveCountry = organizationCountry || requestCountry || 'GB';
@@ -319,9 +272,9 @@ export async function POST(req: Request) {
         }
       }
 
-      const newAccount = await stripe.accounts.create(accountParams);
-
-      finalAccountId = newAccount.id;
+      finalAccountId = await establishStripeConnectAccount(
+        organizationData.id, () => stripe.accounts.create(accountParams),
+      );
       if (DEBUG) {
         console.log('✅ Created NEW account:', finalAccountId);
       }
@@ -515,6 +468,11 @@ export async function GET(req: Request) {
       );
     }
 
+    const organization = await getOrganization();
+    if (!organization || organization.stripeConnectAccountId !== accountId
+      || await uniqueStripeConnectTenantId(accountId) !== organization.id) {
+      return NextResponse.json({ error: 'Unauthorized Stripe account' }, { status: 403 });
+    }
     const retrievedAccount = await stripe.accounts.retrieve(accountId);
 
     return NextResponse.json({

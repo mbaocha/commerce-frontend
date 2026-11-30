@@ -223,6 +223,8 @@ async function createServiceBooking(
   }
   const requestFingerprint = fingerprintExactServiceBooking(payload, expectedEnd);
   const outcome = await db.transaction(async (tx) => {
+    const scopeError = await exactServiceScopeError(tx, payload);
+    if (scopeError) throw new BookingError(scopeError);
     const claim = await claimIdempotencyKey(tx, {
       organizationId: payload.organizationId,
       operation: EXACT_CREATE_OPERATION,
@@ -252,14 +254,6 @@ async function createServiceBooking(
     try {
       return await tx.transaction(async (bookingTx) => {
         try {
-          const [customer] = await bookingTx.select({ id: customersSchema.id })
-            .from(customersSchema)
-            .where(and(
-              eq(customersSchema.organizationId, payload.organizationId),
-              eq(customersSchema.id, payload.customerId),
-            ))
-            .limit(1);
-          if (!customer) throw new BookingError('BOOKING_CUSTOMER_NOT_FOUND');
           const result = await placeServiceBooking(payload, bookingTx);
           await completeIdempotencyKey(bookingTx, claim.record.id, result);
           return { status: 'succeeded' as const, result };
@@ -281,6 +275,52 @@ async function createServiceBooking(
   });
   if (outcome.status === 'failed') throw outcome.failure.error;
   return outcome.result;
+}
+
+async function exactServiceScopeError(
+  reader: Pick<DBClient, 'select'>,
+  { organizationId, customerId, itemId, staffId, addons }: ServiceBookingPayload,
+): Promise<BookingErrorCode | null> {
+  const [customer] = await reader.select({ id: customersSchema.id })
+    .from(customersSchema)
+    .where(and(eq(customersSchema.organizationId, organizationId), eq(customersSchema.id, customerId)))
+    .limit(1)
+    .for('share');
+  if (!customer) return 'BOOKING_CUSTOMER_NOT_FOUND';
+
+  const [service] = await reader.select({ id: catalogItemsSchema.id })
+    .from(catalogItemsSchema)
+    .where(and(
+      eq(catalogItemsSchema.organizationId, organizationId),
+      eq(catalogItemsSchema.id, itemId),
+      eq(catalogItemsSchema.type, 'service'),
+    ))
+    .limit(1)
+    .for('share');
+  if (!service) return 'BOOKING_CONFLICT';
+
+  if (staffId) {
+    const [staff] = await reader.select({ id: staffSchema.id })
+      .from(staffSchema)
+      .where(and(eq(staffSchema.organizationId, organizationId), eq(staffSchema.id, staffId)))
+      .limit(1)
+      .for('share');
+    if (!staff) return 'NO_STAFF_AVAILABLE';
+  }
+
+  if (addons.length) {
+    const allowed = await reader.select({ id: catalogItemsSchema.id })
+      .from(catalogItemsSchema)
+      .where(and(
+        eq(catalogItemsSchema.organizationId, organizationId),
+        eq(catalogItemsSchema.type, 'reservation'),
+        eq(catalogItemsSchema.canonicalKey, 'extra'),
+        inArray(catalogItemsSchema.id, addons.map(addon => addon.id)),
+      ))
+      .for('share');
+    if (allowed.length !== addons.length) return 'ADDON_INVALID';
+  }
+  return null;
 }
 
 function exactCreateFailureCode(code: unknown): BookingErrorCode {
@@ -305,6 +345,7 @@ export async function resolveExactServiceCreate(payload: ServiceBookingPayload, 
   try {
     const resolved = await db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL lock_timeout = '750ms'`);
+      if (await exactServiceScopeError(tx, payload)) return 'out_of_scope' as const;
       const claim = await claimIdempotencyKey(tx, {
         organizationId: payload.organizationId,
         operation: EXACT_CREATE_OPERATION,
@@ -317,6 +358,7 @@ export async function resolveExactServiceCreate(payload: ServiceBookingPayload, 
       }
       return claim.kind;
     });
+    if (resolved === 'out_of_scope') return null;
     if (resolved === 'conflict' || resolved === 'in_progress') {
       logUnknown(resolved === 'conflict' ? 'IDEMPOTENCY_CONFLICT' : 'IDEMPOTENCY_IN_PROGRESS');
       return null;

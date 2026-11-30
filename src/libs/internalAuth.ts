@@ -20,14 +20,10 @@ function resolveConfiguredSecret(): string | null {
     return testSecretOverride;
   }
   const fromEnv = process.env.INTERNAL_API_SECRET;
-  if (typeof fromEnv === 'string' && fromEnv.length > 0) {
+  if (typeof fromEnv === 'string' && /^[\x21-\x2b\x2d-\x7e]+$/.test(fromEnv)) {
     return fromEnv;
   }
   return null;
-}
-
-function isProductionRuntime(): boolean {
-  return process.env.NODE_ENV === 'production';
 }
 
 function secretsEqual(provided: string, expected: string): boolean {
@@ -46,17 +42,6 @@ export function assertInternalServiceAuth(request: Request): Response | null {
   const provided = request.headers.get(INTERNAL_SERVICE_KEY_HEADER);
 
   if (!configured) {
-    if (isProductionRuntime()) {
-      return fail('Internal service authentication is not configured.', 503);
-    }
-    // Non-production: allow only when an explicit test seam set null AND tests
-    // opt into open mode by setting override to null with NODE_ENV=test, or
-    // when a secret is simply unset in local/dev — still require header match
-    // when a secret exists. Unset secret in development rejects to avoid
-    // accidental open Core surfaces; tests must call setInternalAuthSecretForTests.
-    if (testSecretOverride === null) {
-      return null;
-    }
     return fail('Internal service authentication is not configured.', 503);
   }
 

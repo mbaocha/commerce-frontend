@@ -1,11 +1,13 @@
 import { auth } from '@clerk/nextjs/server';
-import { eq } from 'drizzle-orm';
+import { hasConflictingStripeCustomerBinding } from '@/services/stripeTenantBinding';
+import { getOrganization } from '@/utils/organization';
+import { and, eq } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
 import { db } from '@/libs/DB';
-import { billingSubscriptionsSchema, organizationsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
+import { billingSubscriptionsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
   apiVersion: '2024-06-20',
@@ -26,14 +28,13 @@ export async function POST(request: NextRequest) {
     const comment = body?.comment as string | undefined;
 
     // Look up organization and customer
-    const [org] = await db
-      .select()
-      .from(organizationsSchema)
-      .where(eq(organizationsSchema.userId, userId))
-      .limit(1);
-
-    if (!org) {
+    const org = await getOrganization();
+    if (!org || org.userId !== userId) {
       return NextResponse.json({ error: 'Organization not found' }, { status: 404 });
+    }
+
+    if (org.stripeCustomerId && await hasConflictingStripeCustomerBinding(org.id, org.stripeCustomerId)) {
+      return NextResponse.json({ error: 'Unauthorized Stripe customer' }, { status: 403 });
     }
 
     // Attempt cancel of all active subscriptions for the customer (if stored)
@@ -44,6 +45,7 @@ export async function POST(request: NextRequest) {
       if (customerId) {
         const subs = await stripe.subscriptions.list({ customer: customerId, status: 'active', limit: 20 });
         for (const sub of subs.data) {
+          if (sub.customer !== customerId) continue;
           const cancelled = await stripe.subscriptions.cancel(sub.id, {
             cancellation_details: {
               feedback: (reason as any) ?? undefined,
@@ -53,11 +55,15 @@ export async function POST(request: NextRequest) {
           cancelledIds.push(cancelled.id);
           // Record cancellation reason
           try {
+            const historyScope = and(
+              eq(subscriptionCancellationsSchema.organizationId, org.id),
+              eq(subscriptionCancellationsSchema.stripeSubscriptionId, cancelled.id),
+            );
             // Check if cancellation record already exists
             const existing = await db
               .select()
               .from(subscriptionCancellationsSchema)
-              .where(eq(subscriptionCancellationsSchema.stripeSubscriptionId, cancelled.id))
+              .where(historyScope)
               .limit(1);
             
             if (existing.length > 0) {
@@ -65,7 +71,7 @@ export async function POST(request: NextRequest) {
               await db
                 .update(subscriptionCancellationsSchema)
                 .set({ reason: (reason as any) ?? null, comment: comment ?? null })
-                .where(eq(subscriptionCancellationsSchema.stripeSubscriptionId, cancelled.id));
+                .where(historyScope);
             } else {
               // Insert new record
               await db

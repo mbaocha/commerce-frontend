@@ -4,76 +4,77 @@ import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
 import { db } from '@/libs/DB';
-import { organizationsSchema } from '@/models/Schema';
+import { organizationMembersSchema, organizationsSchema } from '@/models/Schema';
+import { hasConflictingStripeCustomerBinding } from '@/services/stripeTenantBinding';
 import { getCurrencyFromCountry, getPriceId } from '@/utils/currency';
+import { getOrganization } from '@/utils/organization';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
 export async function POST(req: Request) {
   // Declare variables in function scope so they're accessible in catch block
   let stripeCustomerId: string | null = null;
-  let userIdForMetadata: string | null = null;
   let userCurrency = 'gbp'; // Default
   let existingSubscriptionCurrency: string | null = null;
   let priceCurrencyFromFrontend: string | null = null; // Track frontend price currency for error messages
 
   try {
-    // Check environment variables
-    console.log('Environment check:', {
-      STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY ? 'Set' : 'Missing',
-      NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL || 'Missing',
-    });
+    const { userId, orgId } = await auth();
+    if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const org = await getOrganization();
+    if ((orgId && !org) || (org && org.userId !== userId)) {
+      return NextResponse.json({ error: 'Unauthorized organization' }, { status: 403 });
+    }
+
+    if (!org) {
+      const [owned] = await db.select({ id: organizationsSchema.id }).from(organizationsSchema)
+        .where(eq(organizationsSchema.userId, userId)).limit(1);
+      const [membership] = await db.select({ id: organizationMembersSchema.id }).from(organizationMembersSchema)
+        .where(eq(organizationMembersSchema.clerkUserId, userId)).limit(1);
+      if (owned || membership) {
+        return NextResponse.json({ error: 'Unauthorized organization' }, { status: 403 });
+      }
+    }
 
     const body = await req.json();
     console.log('Received request body:', body);
 
     const { plan, priceId } = body;
 
-    // Try to reuse Stripe customer if available and get user's country
-    try {
-      const { userId } = await auth();
-      if (userId) {
-        userIdForMetadata = userId;
-        const [org] = await db
-          .select()
-          .from(organizationsSchema)
-          .where(eq(organizationsSchema.userId, userId))
-          .limit(1);
-        // @ts-ignore optional column depending on migration
-        stripeCustomerId = (org as any)?.stripeCustomerId || null;
+    stripeCustomerId = org?.stripeCustomerId || null;
+    if (org && stripeCustomerId && await hasConflictingStripeCustomerBinding(org.id, stripeCustomerId)) {
+      return NextResponse.json({ error: 'Unauthorized Stripe customer' }, { status: 403 });
+    }
+    // Get currency from user's country
+    if (org?.country) {
+      userCurrency = getCurrencyFromCountry(org.country);
+    }
 
-        // Get currency from user's country
-        if (org?.country) {
-          userCurrency = getCurrencyFromCountry(org.country);
-        }
+    // Check if customer has an existing subscription and get its currency
+    if (stripeCustomerId) {
+      try {
+        const subscriptions = await stripe.subscriptions.list({
+          customer: stripeCustomerId,
+          status: 'active',
+          limit: 1,
+        });
 
-        // Check if customer has an existing subscription and get its currency
-        if (stripeCustomerId) {
-          try {
-            const subscriptions = await stripe.subscriptions.list({
-              customer: stripeCustomerId,
-              status: 'active',
-              limit: 1,
-            });
-
-            if (subscriptions.data.length > 0) {
-              const subscription = subscriptions.data[0];
-              // Get currency from the first item's price
-              if (subscription?.items?.data && subscription.items.data.length > 0) {
-                const priceId = subscription.items.data[0]?.price?.id;
-                if (priceId) {
-                  const price = await stripe.prices.retrieve(priceId);
-                  existingSubscriptionCurrency = price.currency.toLowerCase();
-                  console.log(`Customer has existing subscription in ${existingSubscriptionCurrency.toUpperCase()} currency`);
-                }
-              }
+        if (subscriptions.data.length > 0) {
+          const subscription = subscriptions.data[0];
+          // Get currency from the first item's price
+          if (subscription?.items?.data && subscription.items.data.length > 0) {
+            const priceId = subscription.items.data[0]?.price?.id;
+            if (priceId) {
+              const price = await stripe.prices.retrieve(priceId);
+              existingSubscriptionCurrency = price.currency.toLowerCase();
+              console.log(`Customer has existing subscription in ${existingSubscriptionCurrency.toUpperCase()} currency`);
             }
-          } catch (err) {
-            console.error('Error checking existing subscription:', err);
           }
         }
+      } catch (err) {
+        console.error('Error checking existing subscription:', err);
       }
-    } catch {}
+    }
 
     console.log('Extracted plan:', plan, 'priceId:', priceId, 'userCurrency:', userCurrency, 'existingSubscriptionCurrency:', existingSubscriptionCurrency);
 
@@ -157,7 +158,8 @@ export async function POST(req: Request) {
       cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=payments`,
       metadata: {
         plan,
-        ...(userIdForMetadata ? { userId: userIdForMetadata } : {}),
+        userId,
+        ...(org ? { organizationId: String(org.id) } : {}),
       },
     });
 

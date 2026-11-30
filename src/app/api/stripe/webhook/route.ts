@@ -1,12 +1,13 @@
 'use server';
 
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
 import { db } from '@/libs/DB';
 import { billingSubscriptionsSchema, organizationsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
+import { hasConflictingStripeCustomerBinding, lockStripeBillingCustomer, stripeSubscriptionTenant, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2024-06-20' });
 const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET!;
@@ -22,8 +23,8 @@ export async function POST(req: NextRequest) {
       throw new Error('Missing stripe-signature header');
     }
     event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
-  } catch (err) {
-    console.error('Webhook signature verification failed:', err);
+  } catch {
+    console.warn('Webhook signature verification failed');
     return NextResponse.json({ error: 'Invalid signature' }, { status: 400 });
   }
 
@@ -35,6 +36,8 @@ export async function POST(req: NextRequest) {
         const detailsSubmitted = !!account.details_submitted;
         const chargesEnabled = !!account.charges_enabled;
         if (detailsSubmitted || chargesEnabled) {
+          const tenantId = await uniqueStripeConnectTenantId(connectId);
+          if (tenantId === null) break;
           await db
             .update(organizationsSchema)
             .set({
@@ -44,116 +47,74 @@ export async function POST(req: NextRequest) {
               onboardingCompletedAt: new Date(),
               updatedAt: new Date(),
             } as any)
-            .where(eq(organizationsSchema.stripeConnectAccountId, connectId));
+            .where(and(eq(organizationsSchema.id, tenantId), eq(organizationsSchema.stripeConnectAccountId, connectId)));
         }
         break;
       }
       case 'checkout.session.completed': {
         const session = event.data.object as Stripe.Checkout.Session;
-        console.log('Checkout session completed:', session.id);
-        console.log('Webhook session metadata:', session.metadata);
-        console.log('Webhook session customer:', session.customer);
-
-        // Get the subscription from the session
-        if (session.subscription) {
-          const subscription = await stripe.subscriptions.retrieve(session.subscription as string);
-
-          // Update organization with subscription details
-          const customerId = session.customer as string;
-          const metaUserId = (session.metadata as any)?.userId as string | undefined;
-          console.log('Webhook derived identifiers:', { customerId, metaUserId });
-
-          // Prefer updating by userId (first-time checkout), fallback to customerId if already stored
-          if (metaUserId) {
-            await db
-              .update(organizationsSchema)
-              .set({
-                stripeCustomerId: customerId,
-                stripeSubscriptionId: subscription.id,
-                stripeSubscriptionPriceId: subscription.items.data[0]?.price?.id || '',
-                stripeSubscriptionStatus: subscription.status,
-                stripeSubscriptionCurrentPeriodEnd: subscription.current_period_end,
-                updatedAt: new Date(),
-              })
-              .where(eq(organizationsSchema.userId, metaUserId));
-            const [updated] = await db
-              .select()
-              .from(organizationsSchema)
-              .where(eq(organizationsSchema.userId, metaUserId))
-              .limit(1);
-            console.log('Post-update org (by userId):', updated);
-          } else if (customerId) {
-            await db
-              .update(organizationsSchema)
-              .set({
-                stripeCustomerId: customerId,
-                stripeSubscriptionId: subscription.id,
-                stripeSubscriptionPriceId: subscription.items.data[0]?.price?.id || '',
-                stripeSubscriptionStatus: subscription.status,
-                stripeSubscriptionCurrentPeriodEnd: subscription.current_period_end,
-                updatedAt: new Date(),
-              })
-              .where(eq(organizationsSchema.stripeCustomerId, customerId));
-            const [updated] = await db
-              .select()
-              .from(organizationsSchema)
-              .where(eq(organizationsSchema.stripeCustomerId, customerId))
-              .limit(1);
-            console.log('Post-update org (by customerId):', updated);
-          }
-
-          console.log('Updated organization with subscription:', subscription.id);
+        if (session.mode !== 'subscription' || session.status !== 'complete'
+          || typeof session.customer !== 'string' || typeof session.subscription !== 'string') break;
+        const customerId = session.customer;
+        const subscriptionId = session.subscription;
+        const metadataOrgId = session.metadata?.organizationId;
+        const userId = session.metadata?.userId;
+        let scope = eq(organizationsSchema.stripeCustomerId, customerId);
+        if (metadataOrgId !== undefined) {
+          const organizationId = Number(metadataOrgId);
+          if (!userId || !Number.isSafeInteger(organizationId) || organizationId < 1) break;
+          scope = and(eq(organizationsSchema.id, organizationId), eq(organizationsSchema.userId, userId))!;
+        } else if (userId) {
+          scope = eq(organizationsSchema.userId, userId);
         }
+        const bound = await db.transaction(async (tx) => {
+          await lockStripeBillingCustomer(tx, customerId);
+          const matches = await tx.select().from(organizationsSchema).where(scope).limit(2).for('update');
+          const organization = matches[0];
+          if (matches.length !== 1 || !organization
+            || (organization.stripeCustomerId && organization.stripeCustomerId !== customerId)
+            || await hasConflictingStripeCustomerBinding(organization.id, customerId, tx)) return null;
 
-        // Persist selected plan from metadata to billing_subscriptions using userId
-        try {
-          const plan = (session.metadata as any)?.plan as string | undefined;
-          const userId = (session.metadata as any)?.userId as string | undefined;
+          const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+          if (subscription.customer !== customerId) return null;
+          if (organization.stripeSubscriptionId && organization.stripeSubscriptionId !== subscription.id) {
+            const current = await stripe.subscriptions.retrieve(organization.stripeSubscriptionId);
+            if (current.customer !== customerId || current.created >= subscription.created) return null;
+          }
+          await tx.update(organizationsSchema).set({
+            stripeCustomerId: customerId,
+            stripeSubscriptionId: subscription.id,
+            stripeSubscriptionPriceId: subscription.items.data[0]?.price?.id || '',
+            stripeSubscriptionStatus: subscription.status,
+            stripeSubscriptionCurrentPeriodEnd: subscription.current_period_end,
+            updatedAt: new Date(),
+          }).where(eq(organizationsSchema.id, organization.id));
+
+          const plan = session.metadata?.plan;
           if (plan && userId) {
-            console.log('Persisting plan from webhook metadata:', { plan, userId });
-            const [organization] = await db
-              .select()
-              .from(organizationsSchema)
-              .where(eq(organizationsSchema.userId, userId))
-              .limit(1);
-
-            if (organization) {
-              const [existing] = await db
-                .select()
-                .from(billingSubscriptionsSchema)
-                .where(eq(billingSubscriptionsSchema.organizationId, organization.id))
-                .limit(1);
-
-              if (existing) {
-                await db
-                  .update(billingSubscriptionsSchema)
-                  .set({ plan, isActive: true, updatedAt: new Date() })
-                  .where(eq(billingSubscriptionsSchema.organizationId, organization.id));
-              } else {
-                await db
-                  .insert(billingSubscriptionsSchema)
-                  .values({ organizationId: organization.id, plan, provider: 'stripe', isActive: true });
-              }
-              console.log('Plan persisted to billing_subscriptions via webhook');
+            const [existing] = await tx.select().from(billingSubscriptionsSchema)
+              .where(eq(billingSubscriptionsSchema.organizationId, organization.id)).limit(1);
+            if (existing) {
+              await tx.update(billingSubscriptionsSchema).set({ plan, isActive: true, updatedAt: new Date() })
+                .where(eq(billingSubscriptionsSchema.organizationId, organization.id));
             } else {
-              console.warn('No organization found for userId from webhook metadata');
+              await tx.insert(billingSubscriptionsSchema)
+                .values({ organizationId: organization.id, plan, provider: 'stripe', isActive: true });
             }
           }
-        } catch (err) {
-          console.error('Failed to persist plan from webhook:', err);
-        }
 
-        // Ensure a single active subscription: cancel older ones for this customer
+          return subscription;
+        });
+        if (!bound) break;
+
+        // Only clean up subscriptions older than the committed authority. A
+        // later completion can safely become authoritative during this list.
         try {
-          const customerId = session.customer as string | undefined;
-          if (customerId && session.subscription) {
-            const currentSubId = session.subscription as string;
-            const subs = await stripe.subscriptions.list({ customer: customerId, status: 'active', limit: 100 });
-            for (const sub of subs.data) {
-              if (sub.id !== currentSubId) {
-                await stripe.subscriptions.cancel(sub.id);
-                console.log('Cancelled previous active subscription:', sub.id);
-              }
+          const subs = await stripe.subscriptions.list({ customer: customerId, status: 'active', limit: 100 });
+          for (const sub of subs.data) {
+            if (sub.id !== bound.id && sub.customer === customerId && sub.created < bound.created) {
+              await stripe.subscriptions.cancel(sub.id);
+              console.log('Cancelled previous active subscription:', sub.id);
             }
           }
         } catch (err) {
@@ -178,6 +139,9 @@ export async function POST(req: NextRequest) {
 
       case 'customer.subscription.updated': {
         const subscription = event.data.object as Stripe.Subscription;
+        if (typeof subscription.customer !== 'string') break;
+        const org = await stripeSubscriptionTenant(subscription.id, subscription.customer, false);
+        if (!org) break;
         console.log('Subscription updated:', subscription.id);
 
         // Update subscription status
@@ -188,12 +152,15 @@ export async function POST(req: NextRequest) {
             stripeSubscriptionCurrentPeriodEnd: subscription.current_period_end,
             updatedAt: new Date(),
           })
-          .where(eq(organizationsSchema.stripeSubscriptionId, subscription.id));
+          .where(and(eq(organizationsSchema.id, org.id), eq(organizationsSchema.stripeSubscriptionId, subscription.id)));
         break;
       }
 
       case 'customer.subscription.deleted': {
         const subscription = event.data.object as Stripe.Subscription;
+        if (typeof subscription.customer !== 'string') break;
+        const org = await stripeSubscriptionTenant(subscription.id, subscription.customer, true);
+        if (!org) break;
         console.log('Subscription cancelled:', subscription.id);
 
         // Update subscription status to cancelled
@@ -203,64 +170,21 @@ export async function POST(req: NextRequest) {
             stripeSubscriptionStatus: 'cancelled',
             updatedAt: new Date(),
           })
-          .where(eq(organizationsSchema.stripeSubscriptionId, subscription.id));
+          .where(and(eq(organizationsSchema.id, org.id), eq(organizationsSchema.stripeSubscriptionId, subscription.id)));
 
-        // Record cancellation reason in our history table (if we can resolve org)
-        try {
-          const customerId = subscription.customer as string | undefined;
-          // Try by subscription id first
-          let orgQuery = await db
-            .select()
-            .from(organizationsSchema)
-            .where(eq(organizationsSchema.stripeSubscriptionId, subscription.id))
-            .limit(1);
-
-          if (!orgQuery?.[0] && customerId) {
-            orgQuery = await db
-              .select()
-              .from(organizationsSchema)
-              .where(eq(organizationsSchema.stripeCustomerId, customerId))
-              .limit(1);
-          }
-
-          const org = orgQuery?.[0];
-          if (org) {
-            const feedback = (subscription.cancellation_details as any)?.feedback ?? null;
-            const comment = (subscription.cancellation_details as any)?.comment ?? null;
-            try {
-              // Check if cancellation record already exists
-              const existing = await db
-                .select()
-                .from(subscriptionCancellationsSchema)
-                .where(eq(subscriptionCancellationsSchema.stripeSubscriptionId, subscription.id))
-                .limit(1);
-              
-              if (existing.length > 0) {
-                // Update existing record
-                await db
-                  .update(subscriptionCancellationsSchema)
-                  .set({ reason: feedback, comment })
-                  .where(eq(subscriptionCancellationsSchema.stripeSubscriptionId, subscription.id));
-              } else {
-                // Insert new record
-                await db
-                  .insert(subscriptionCancellationsSchema)
-                  .values({
-                    organizationId: org.id,
-                    stripeSubscriptionId: subscription.id,
-                    reason: feedback,
-                    comment,
-                  });
-              }
-              console.log('Recorded cancellation reason for org:', org.id);
-            } catch (e) {
-              console.error('Failed to record cancellation reason (webhook):', e);
-            }
-          } else {
-            console.warn('Could not resolve organization to record cancellation reason');
-          }
-        } catch (e) {
-          console.error('Error during webhook cancellation recording:', e);
+        const feedback = subscription.cancellation_details?.feedback ?? null;
+        const comment = subscription.cancellation_details?.comment ?? null;
+        const historyScope = and(
+          eq(subscriptionCancellationsSchema.organizationId, org.id),
+          eq(subscriptionCancellationsSchema.stripeSubscriptionId, subscription.id),
+        );
+        const [existing] = await db.select().from(subscriptionCancellationsSchema).where(historyScope).limit(1);
+        if (existing) {
+          await db.update(subscriptionCancellationsSchema).set({ reason: feedback, comment }).where(historyScope);
+        } else {
+          await db.insert(subscriptionCancellationsSchema).values({
+            organizationId: org.id, stripeSubscriptionId: subscription.id, reason: feedback, comment,
+          });
         }
         break;
       }

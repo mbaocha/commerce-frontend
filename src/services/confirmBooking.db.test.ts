@@ -1,10 +1,10 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
-import { POST } from '@/app/api/internal/bookings/[bookingCode]/confirm/route';
 import { connection, db } from '@/libs/DB';
 import { bookingsSchema, catalogItemsSchema, organizationsSchema, paymentsSchema } from '@/models/Schema';
 import { getBookingByCode } from '@/services/bookings';
+import { confirmBooking } from '@/services/confirmBooking';
 import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixture';
 
 vi.mock('@/services/bookings', { spy: true });
@@ -12,13 +12,6 @@ vi.mock('@/services/bookings', { spy: true });
 const isolatedDatabase = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && /^dialogcart_test[a-z0-9_]*$/.test(process.env.DB_NAME ?? '')
   && Boolean(process.env.DB_HOST);
-
-function confirm(organizationId: number, bookingCode: string) {
-  return POST(new Request(
-    `http://localhost/api/internal/bookings/${bookingCode}/confirm?organization_id=${organizationId}`,
-    { method: 'POST' },
-  ), { params: Promise.resolve({ bookingCode }) });
-}
 
 describe.skipIf(!isolatedDatabase)('manual booking confirmation in isolated PostgreSQL', () => {
   const organizations: number[] = [];
@@ -91,13 +84,11 @@ describe.skipIf(!isolatedDatabase)('manual booking confirmation in isolated Post
         }).returning()
       : [];
 
-    const response = await confirm(values.organizationId, 'SERVICE');
+    const response = await confirmBooking(values.organizationId, 'SERVICE');
 
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({
+    expect(response).toMatchObject({
       success: false,
-      data: null,
-      message: 'Service appointments cannot be confirmed manually.',
+      error: { type: 'booking_cannot_be_confirmed', message: 'Service appointments cannot be confirmed manually.' },
     });
     // The full row comparison includes the status, revision timestamp and both appointment endpoints.
     expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, bookingId)))
@@ -110,13 +101,11 @@ describe.skipIf(!isolatedDatabase)('manual booking confirmation in isolated Post
     const values = await fixture();
     const booking = await insertNonService(values, bookingType, 'STORED', 'LEGACY');
 
-    const response = await confirm(values.organizationId, 'LEGACY');
+    const response = await confirmBooking(values.organizationId, 'LEGACY');
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
+    expect(response).toEqual({
       success: true,
       data: { booking: { id: booking.id, booking_code: 'STORED', status: 'confirmed', previous_status: 'pending' } },
-      message: 'Booking confirmed successfully',
     });
     const [updated] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
     expect(updated).toEqual({ ...booking, status: 'confirmed', updatedAt: expect.any(Date) });
@@ -134,9 +123,9 @@ describe.skipIf(!isolatedDatabase)('manual booking confirmation in isolated Post
 
     // Pin the lookup to the room because both rows match the requested code or alias.
     vi.mocked(getBookingByCode).mockResolvedValueOnce(resolvedRoom);
-    const response = await confirm(values.organizationId, 'SHARED');
+    const response = await confirmBooking(values.organizationId, 'SHARED');
 
-    expect(response.status).toBe(200);
+    expect(response.success).toBe(true);
     expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, service!.id)))
       .toEqual([service]);
     const [updatedRoom] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, room.id));

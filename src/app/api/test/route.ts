@@ -1,12 +1,15 @@
 import { NextResponse } from 'next/server';
 
 import { seedTestAppointmentData } from '@/app/actions/seed-test-data';
+import { fail } from '@/libs/http/responses';
 
 export async function GET() {
+  if (process.env.NODE_ENV !== 'development') return fail('Not found', 404);
   return NextResponse.json({ message: 'API is working!' });
 }
 
 export async function POST() {
+  if (process.env.NODE_ENV !== 'development') return fail('Not found', 404);
   try {
     const result = await seedTestAppointmentData();
 

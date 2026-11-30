@@ -1,3 +1,4 @@
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { getOrganizationStaff } from '@/services/organizationStaff';
 
@@ -8,6 +9,9 @@ type RouteContext = {
 };
 
 export async function GET(request: Request, context: RouteContext) {
+  const authError = assertInternalServiceAuth(request);
+  if (authError) return authError;
+
   try {
     const params = await context.params;
     const organizationIdRaw = params.organizationId;

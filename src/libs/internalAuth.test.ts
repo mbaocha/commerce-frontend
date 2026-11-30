@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   assertInternalServiceAuth,
@@ -10,18 +10,19 @@ import {
 describe('assertInternalServiceAuth', () => {
   afterEach(() => {
     resetInternalAuthForTests();
+    vi.unstubAllEnvs();
   });
 
   it('rejects when secret is not configured', async () => {
-    resetInternalAuthForTests();
+    vi.stubEnv('INTERNAL_API_SECRET', '');
     const response = assertInternalServiceAuth(new Request('http://localhost/api/internal/bookings/x'));
     expect(response?.status).toBe(503);
   });
 
-  it('allows requests when test seam sets null (open for unit tests that opt in)', async () => {
+  it('fails closed when the configured secret is null', async () => {
     setInternalAuthSecretForTests(null);
     const response = assertInternalServiceAuth(new Request('http://localhost/api/internal/bookings/x'));
-    expect(response).toBeNull();
+    expect(response?.status).toBe(503);
   });
 
   it('rejects missing header when secret is configured', async () => {

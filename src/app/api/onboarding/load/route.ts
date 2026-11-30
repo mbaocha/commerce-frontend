@@ -1,11 +1,17 @@
 import { auth } from '@clerk/nextjs/server';
 import { NextResponse } from 'next/server';
 
+import { getOrganization } from '@/utils/organization';
+
 export async function GET() {
   try {
-    const { userId } = await auth();
+    const { userId, orgId: activeOrgId } = await auth();
     if (!userId) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    if (activeOrgId && !await getOrganization()) {
+      return NextResponse.json({ success: false, error: 'Unauthorized organization' }, { status: 403 });
     }
 
     console.log('[batch-load] start userId=', userId);

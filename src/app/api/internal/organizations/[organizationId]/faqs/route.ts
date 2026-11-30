@@ -1,3 +1,4 @@
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import type { ZodError } from 'zod';
 
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
@@ -23,6 +24,9 @@ type RouteContext = {
 };
 
 export async function GET(request: Request, context: RouteContext) {
+  const authError = assertInternalServiceAuth(request);
+  if (authError) return authError;
+
   try {
     const params = await context.params;
     const organizationId = parseOrganizationId(params.organizationId);

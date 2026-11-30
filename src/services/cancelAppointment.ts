@@ -277,6 +277,8 @@ export async function lookupCancellationOutcome(input: CancelAppointmentInput) {
   };
 }
 
+const cancellationScopeUnavailable = new Error('Cancellation booking scope unavailable');
+
 export async function cancelAppointmentByCode(
   input: CancelAppointmentInput,
 ): Promise<CancelAppointmentOutcome> {
@@ -288,6 +290,9 @@ export async function cancelAppointmentByCode(
       await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
       await tx.execute(sql`SET LOCAL statement_timeout = '15s'`);
 
+      const owned = await findOwnedBookingByCode({ ...input, client: tx as unknown as typeof db });
+      if (!owned) throw cancellationScopeUnavailable;
+
       const claim = await claimIdempotencyKey(tx, {
         organizationId: input.organizationId,
         operation: CANCEL_OPERATION,
@@ -295,6 +300,9 @@ export async function cancelAppointmentByCode(
         requestFingerprint: fingerprint,
         reclaimFailed: false,
       });
+
+      const locked = await lockOwnedBooking(tx, input);
+      if (!locked) throw cancellationScopeUnavailable;
 
       if (claim.kind === 'conflict') {
         return {
@@ -328,18 +336,6 @@ export async function cancelAppointmentByCode(
       }
 
       const recordId = claim.record.id;
-
-      const locked = await lockOwnedBooking(tx, input);
-      if (!locked) {
-        const failure = {
-          ok: false as const,
-          status: 404,
-          code: 'not_found',
-          message: 'Booking not found.',
-        };
-        await failIdempotencyKey(tx, recordId, { ...failure, terminal: true });
-        return failure;
-      }
 
       const now = new Date();
       const expiry = Date.parse(input.quoteExpiresAt ?? '');
@@ -492,6 +488,9 @@ export async function cancelAppointmentByCode(
     }
     return outcome;
   } catch (error: unknown) {
+    if (error === cancellationScopeUnavailable) {
+      return { ok: false, status: 404, code: 'not_found', message: 'Booking not found.' };
+    }
     const message = error instanceof Error ? error.message : 'Cancellation failed';
     if (
       message.includes('lock timeout')

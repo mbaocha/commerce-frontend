@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { PATCH } from '@/app/api/internal/bookings/[bookingCode]/route';
 import { POST } from '@/app/api/internal/bookings/route';
 import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
 import { connection, db } from '@/libs/DB';
@@ -153,23 +152,6 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     }, {})).rejects.toMatchObject({ code: 'BOOKING_CONFLICT' });
   });
 
-  function legacyPatch(
-    organizationId: number,
-    customerId: number,
-    bookingCode: string,
-    updates: { starts_at?: string; ends_at?: string; staff_id?: number; notes?: string },
-  ) {
-    setInternalAuthSecretForTests('isolated-legacy-patch');
-    return PATCH(new Request(
-      `http://localhost/api/internal/bookings/${bookingCode}?organization_id=${organizationId}&customer_id=${customerId}`,
-      {
-        method: 'PATCH',
-        headers: { 'x-internal-service-key': 'isolated-legacy-patch' },
-        body: JSON.stringify({ updates }),
-      },
-    ), { params: Promise.resolve({ bookingCode }) });
-  }
-
   it('checks a legacy reschedule against local schedules and keeps its absolute input', async () => {
     const { payload, staff, options } = await fixture();
     await db.update(organizationsSchema).set({ timezone: 'Asia/Tokyo' })
@@ -186,31 +168,23 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     const bookingCode = original.booking.booking_code;
     const [before] = await bookings(organizationId);
     const movedEnd = new Date(end.getTime() + 30 * 60000);
-    const move = { starts_at: end.toISOString(), ends_at: movedEnd.toISOString() };
 
-    const rejected = await legacyPatch(organizationId, customerId + 1, bookingCode, move);
-    expect(rejected.status).toBe(404);
-    expect(await rejected.json()).toEqual({ success: false, data: null, message: 'Booking not found.' });
-    expect(await rescheduleBooking(organizationId, bookingCode, {
-      bookingId: before!.id,
-      customerId: customerId + 1,
-      bookingType: 'service',
+    const scope = {
+      bookingId: before!.id, customerId, bookingType: 'service',
       expectedRevision: toProviderRevision(before!.updatedAt),
-    }, { startsAt: end, endsAt: movedEnd })).toEqual({
+    } as const;
+    const reschedule = (updates: Parameters<typeof rescheduleBooking>[3]) =>
+      rescheduleBooking(organizationId, bookingCode, scope, updates);
+    expect(await rescheduleBooking(organizationId, bookingCode, { ...scope, customerId: customerId + 1 },
+      { startsAt: end, endsAt: movedEnd })).toEqual({
       success: false, error: { type: 'booking_not_found' },
     });
-    expect((await legacyPatch(organizationId, customerId, bookingCode, { staff_id: unassigned!.id })).status).toBe(409);
-    expect((await legacyPatch(organizationId, customerId, bookingCode, {
-      ends_at: new Date(end.getTime() + 60000).toISOString(),
-    })).status).toBe(409);
+    expect(await reschedule({ staffId: unassigned!.id })).toMatchObject({ success: false, error: { type: 'conflict' } });
+    expect(await reschedule({ endsAt: new Date(end.getTime() + 60000) })).toMatchObject({ success: false, error: { type: 'conflict' } });
     expect(await bookings(organizationId)).toEqual([before]);
 
-    const moved = await legacyPatch(organizationId, customerId, bookingCode, move);
-    expect(moved.status).toBe(200);
-    expect(await moved.json()).toMatchObject({
-      success: true,
-      data: { booking: { starts_at: move.starts_at, ends_at: move.ends_at } },
-    });
+    const moved = await reschedule({ startsAt: end, endsAt: movedEnd });
+    expect(moved).toMatchObject({ success: true, data: { booking: { starts_at: end, ends_at: movedEnd } } });
     const [saved] = await bookings(organizationId);
     expect(saved).toMatchObject({ startsAt: end, endsAt: movedEnd, staffId: staff[0]!.id });
     expect(saved!.endsAt.getTime() - saved!.startsAt.getTime()).toBe(end.getTime() - start.getTime());
@@ -290,16 +264,19 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
       expectedRevision: toProviderRevision(before!.updatedAt),
       idempotencyKey: randomUUID(),
     });
-    let legacy: Promise<Response> | undefined;
+    let legacy: ReturnType<typeof rescheduleBooking> | undefined;
     try {
       const canonicalPid = await Promise.race([
         written,
         canonical.then(result => { throw new Error(`Canonical move did not reach its commit gate: ${JSON.stringify(result)}`); }),
       ]);
-      legacy = legacyPatch(organizationId, customerId, bookingCode, {
-        starts_at: new Date(canonicalStart.getTime() + 3600000).toISOString(),
-        ends_at: new Date(canonicalEnd.getTime() + 3600000).toISOString(),
-        staff_id: staff[1]!.id,
+      legacy = rescheduleBooking(organizationId, bookingCode, {
+        bookingId: before!.id, customerId, bookingType: 'service',
+        expectedRevision: toProviderRevision(before!.updatedAt),
+      }, {
+        startsAt: new Date(canonicalStart.getTime() + 3600000),
+        endsAt: new Date(canonicalEnd.getTime() + 3600000),
+        staffId: staff[1]!.id,
         notes: 'Stale legacy change',
       });
       await vi.waitFor(async () => {
@@ -321,12 +298,8 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     const winner = await canonical;
     expect(winner.ok).toBe(true);
     if (!winner.ok) throw new Error(winner.message);
-    const response = await legacy!;
-    expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({
-      success: false,
-      data: null,
-      message: 'The booking changed or the requested time is no longer available.',
+    expect(await legacy).toMatchObject({
+      success: false, error: { type: 'conflict', message: 'The booking changed or the requested time is no longer available.' },
     });
     expect(await bookings(organizationId)).toEqual([{
       ...before,
@@ -914,10 +887,26 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     const b = await createBooking(second.payload, first.options);
     expect(a.booking.id).not.toBe(b.booking.id);
     const foreignCustomer = { ...first.payload, customerId: second.payload.customerId };
+    const receipts = () => db.select().from(idempotencyRecordsSchema)
+      .where(eq(idempotencyRecordsSchema.organizationId, first.payload.organizationId));
+    const before = await receipts();
     await expect(createBooking(foreignCustomer, first.options))
-      .rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
-    await expect(createBooking(foreignCustomer, { idempotencyKey: randomUUID() }))
       .rejects.toMatchObject({ code: 'BOOKING_CUSTOMER_NOT_FOUND' });
+    const freshKey = randomUUID();
+    await expect(createBooking(foreignCustomer, { idempotencyKey: freshKey }))
+      .rejects.toMatchObject({ code: 'BOOKING_CUSTOMER_NOT_FOUND' });
+    expect(await resolveExactServiceCreate(foreignCustomer, freshKey)).toBeNull();
+    const unauthorized = [
+      { payload: { ...first.payload, itemId: second.payload.itemId }, code: 'BOOKING_CONFLICT' },
+      { payload: { ...first.payload, staffId: second.staff[0]!.id }, code: 'NO_STAFF_AVAILABLE' },
+      { payload: { ...first.payload, addons: [{ id: second.payload.itemId, quantity: 1 }] }, code: 'ADDON_INVALID' },
+    ];
+    for (const attempt of unauthorized) {
+      const idempotencyKey = randomUUID();
+      await expect(createBooking(attempt.payload, { idempotencyKey })).rejects.toMatchObject({ code: attempt.code });
+      expect(await resolveExactServiceCreate(attempt.payload, idempotencyKey)).toBeNull();
+    }
+    expect(await receipts()).toEqual(before);
     expect(await bookings(first.payload.organizationId)).toHaveLength(1);
     expect(await bookings(second.payload.organizationId)).toHaveLength(1);
   });

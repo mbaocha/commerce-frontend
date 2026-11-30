@@ -2,55 +2,11 @@
 
 import { and, eq, or } from 'drizzle-orm';
 
-import { defaultConfig } from '@/config/defaults';
 import { db } from '@/libs/DB';
 import { faqAnswersSchema, faqTemplatesSchema, knowledgeChunksSchema } from '@/models/Schema';
 import { embed } from '@/utils/embeddings';
 import { getOrganization } from '@/utils/organization';
 
-// Initialize FAQ templates in database (run this once during setup)
-export async function initializeFAQTemplates() {
-  try {
-    // Check if templates already exist
-    const existingTemplates = await db
-      .select()
-      .from(faqTemplatesSchema)
-      .limit(1);
-
-    if (existingTemplates.length > 0) {
-      return {
-        success: true,
-        message: 'FAQ templates already exist',
-      };
-    }
-
-    // Insert default FAQ templates
-    const templatesToInsert = defaultConfig.faqTemplates.map(template => ({
-      question: template.question,
-      scope: template.scope,
-      category: template.category,
-      businessCategory: template.businessCategory || null,
-      displayOrder: template.displayOrder,
-      isActive: true,
-      placeholderHint: template.placeholderHint,
-    }));
-
-    await db.insert(faqTemplatesSchema).values(templatesToInsert);
-
-    return {
-      success: true,
-      message: `Initialized ${templatesToInsert.length} FAQ templates`,
-    };
-  } catch (error) {
-    console.error('Error initializing FAQ templates:', error);
-    return {
-      success: false,
-      error: 'Failed to initialize FAQ templates',
-    };
-  }
-}
-
-// Load FAQ templates for a specific business (global + category-specific)
 export async function loadFAQTemplates(businessCategory: string) {
   try {
     const templates = await db

@@ -1,3 +1,4 @@
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -59,6 +60,9 @@ function buildStructuredContext(
 }
 
 export async function POST(request: Request) {
+  const authError = assertInternalServiceAuth(request);
+  if (authError) return authError;
+
   try {
     let body: unknown;
     try {

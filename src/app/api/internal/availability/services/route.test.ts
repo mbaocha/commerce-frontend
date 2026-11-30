@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GET } from '@/app/api/internal/availability/services/route';
+import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
 import { findAvailableServiceSlots } from '@/services/serviceAvailability';
 
 vi.mock('@/services/serviceAvailability', () => ({
@@ -12,12 +13,12 @@ vi.mock('@/utils/whatsapp-formatting', () => ({
   formatAvailabilitySlots: vi.fn(),
 }));
 
-function makeRequest(params: Record<string, string>) {
+function makeRequest(params: Record<string, string>, key = 'availability-test-key') {
   const url = new URL('http://localhost/api/internal/availability/services');
   for (const [key, value] of Object.entries(params)) {
     url.searchParams.set(key, value);
   }
-  return new Request(url.toString());
+  return new Request(url.toString(), { headers: { 'x-internal-service-key': key } });
 }
 
 const baseParams = {
@@ -35,12 +36,22 @@ const servicePayload = {
     currency: 'USD',
   },
   date: '2026-01-05',
-  available_slots: [] as Array<{ start_time: string; end_time: string; staff: { id: number; name: string } }>,
+  available_slots: [] as Array<{ start_time: string; end_time: string; slot_interval_minutes: number; staff: { id: number; name: string } }>,
 };
 
 describe('GET /api/internal/availability/services', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setInternalAuthSecretForTests('availability-test-key');
+  });
+
+  afterEach(resetInternalAuthForTests);
+
+  it('denies an unrelated caller before querying availability', async () => {
+    const response = await GET(makeRequest(baseParams, 'unrelated-service-key'));
+
+    expect(response.status).toBe(401);
+    expect(findAvailableServiceSlots).not.toHaveBeenCalled();
   });
 
   it('returns BUSINESS_CLOSED in data when the provider policy marks the date closed', async () => {

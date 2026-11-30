@@ -1,3 +1,4 @@
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import type { ZodError } from 'zod';
 
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
@@ -9,6 +10,9 @@ function formatValidationMessage(error: ZodError) {
 }
 
 export async function POST(request: Request) {
+  const authError = assertInternalServiceAuth(request);
+  if (authError) return authError;
+
   try {
     const payload = await request.json();
     const parsed = validateCustomerRegistration(payload);
