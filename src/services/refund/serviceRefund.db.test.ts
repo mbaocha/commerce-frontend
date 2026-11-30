@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { exportReportsData, getBookingRefundRecords, getBookingRefundTotals, getPaymentStatistics, getReportsData, reversePayment } from '@/app/actions/dashboard';
+import { exportReportsData, getBookingPayments, getBookingRefundRecords, getBookingRefundTotals, getPaymentStatistics, getReportsData, reversePayment } from '@/app/actions/dashboard';
 import { getRefundQueue, markRefundProcessedAction } from '@/app/actions/payments-dashboard';
 import { GET as bookingQuote } from '@/app/api/internal/bookings/[bookingCode]/refund/quote/route';
 import { POST as bookingRefund } from '@/app/api/internal/bookings/[bookingCode]/refund/route';
@@ -251,6 +251,50 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     expect(mocks.notify).not.toHaveBeenCalled();
   });
 
+  it('exposes the captured Stripe intent through the dashboard payments action', async () => {
+    const f = await fixture({ stripeMinor: 4000 });
+    const result = await getBookingPayments(f.bookingId);
+    expect(result).toMatchObject({ success: true, data: expect.arrayContaining([
+      expect.objectContaining({ stripePaymentIntentId: f.intent, amountMinor: 4000 }),
+      expect.objectContaining({ stripePaymentIntentId: null, amountMinor: 6000 }),
+    ]) });
+  });
+
+  it.each(['booking', 'cancellation'] as const)('gates noncanonical %s writes and exact replays by current role', async (route) => {
+    const f = await fixture({ stripeMinor: 10000 });
+    const [tenant] = await db.select().from(organizationsSchema).where(eq(organizationsSchema.id, f.organizationId));
+    const clerkOrgId = `org_${randomUUID()}`;
+    await db.update(organizationsSchema).set({ clerkOrgId }).where(eq(organizationsSchema.id, f.organizationId));
+    const actor = tenant!.userId;
+    const [member] = await db.insert(organizationMembersSchema).values({
+      organizationId: f.organizationId, clerkUserId: actor, role: 'member',
+    }).returning();
+    const membership = eq(organizationMembersSchema.id, member!.id);
+    const options = { key: randomUUID(), method: 'stripe_automatic' };
+    const target = route === 'booking' ? { bookingId: f.bookingId } : { cancellationId: f.cancellationId };
+
+    mocks.auth.mockResolvedValue({ userId: null });
+    expect((await submit(target, 10, options)).status).toBe(401);
+    mocks.auth.mockResolvedValue({ userId: actor, orgId: clerkOrgId });
+    expect((await submit(target, 10, options)).status).toBe(403);
+    expect(await db.select().from(idempotencyRecordsSchema).where(eq(idempotencyRecordsSchema.idempotencyKey, options.key))).toEqual([]);
+    expect(mocks.refund).not.toHaveBeenCalled();
+
+    await db.update(organizationMembersSchema).set({ role: 'admin' }).where(membership);
+    const first = await submit(target, 10, options);
+    expect(first.status).toBe(200);
+    await db.update(organizationMembersSchema).set({ role: 'owner' }).where(membership);
+    expect((await submit(target, 10, options)).status).toBe(200);
+    const replayDispatches = mocks.refund.mock.calls.length;
+
+    await db.update(organizationMembersSchema).set({ role: 'member' }).where(membership);
+    expect((await submit(target, 10, options)).status).toBe(403);
+    await db.delete(organizationMembersSchema).where(membership);
+    expect((await submit(target, 10, options)).status).toBe(403);
+    expect(mocks.refund).toHaveBeenCalledTimes(replayDispatches);
+    expect(await db.select().from(operations).where(eq(operations.bookingId, f.bookingId))).toHaveLength(1);
+  });
+
   it('freezes the canonical cap across both refund routes and audits a permitted override', async () => {
     const f = await fixture({ stripeMinor: 4000 });
     const { organizationId, bookingId } = f;
@@ -287,6 +331,7 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     expect((await submit(byBooking, 21, { policyReason: 'Reason' })).status).toBe(403);
     mocks.auth.mockResolvedValue({ userId: 'foreign-operator', orgId: 'foreign-tenant' });
     expect((await submit(byBooking, 21, { policyReason: 'Reason' })).status).toBe(404);
+    await db.insert(organizationMembersSchema).values({ organizationId, clerkUserId: tenant!.userId, role: 'owner' });
     mocks.auth.mockResolvedValue({ userId: tenant!.userId });
     expect((await submit(byBooking, 21, { policyReason: '  ' })).status).toBe(422);
     expect((await submit(byBooking, 91, { policyReason: 'Reason' })).status).toBe(422);

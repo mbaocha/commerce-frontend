@@ -1,10 +1,16 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { RefundModal, type RefundModalProps } from './RefundModal';
 
 vi.mock('@/app/actions/dashboard', () => ({
   getBookingPayments: vi.fn().mockRejectedValue(new Error('Payment data unavailable')),
+}));
+
+vi.mock('@/app/actions/payment-options', () => ({
+  getPaymentOptionsSettings: async () => ({
+    success: true, data: { config: { paymentMethods: [{ id: 'stripe', enabled: true, fullName: 'Stripe' }] } },
+  }),
 }));
 
 const payments = [{ id: 8, amount: 100, currency: 'USD', paymentMethod: 'cash' }];
@@ -30,6 +36,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -77,4 +84,37 @@ it('displays the quote hold and disables submission', async () => {
   fireEvent.change(screen.getByLabelText('Refund Amount'), { target: { value: '25.00' } });
   await screen.findByText(reason);
   expect((screen.getByRole('button', { name: 'Issue Refund' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it.each(['processed', 'failed'] as const)('retries a captured Stripe payment through pending to %s', async (status) => {
+  const submit = vi.fn()
+    .mockResolvedValueOnce(Response.json({ success: true, data: { refund: { operation_id: 8, status: 'pending' } } }))
+    .mockResolvedValueOnce(status === 'processed'
+      ? Response.json({ success: true, data: { refund: { operation_id: 8, status } } })
+      : Response.json({ success: false, message: 'Stripe definitively failed the refund.', data: { operation_id: 8, status } }, { status: 422 }));
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => init.method === 'POST'
+    ? submit(url, init)
+    : Promise.resolve(Response.json({ success: true, data: { can_refund: true, max_refundable: 100 } })));
+  const input = props();
+  render(<RefundModal
+    {...input}
+    initialRefundMethods={undefined}
+    payments={[{ ...payments[0]!, paymentMethod: 'stripe', stripePaymentIntentId: 'pi_captured' }]}
+  />);
+  const option = await screen.findByRole('option', { name: /stripe.*automatic/i });
+  fireEvent.change(option.parentElement!, { target: { value: 'stripe_automatic' } });
+  fireEvent.change(screen.getByLabelText('Refund Amount'), { target: { value: '25.00' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue Refund' }));
+  await screen.findByText('Refund is pending confirmation.');
+  expect(input.onSuccess).not.toHaveBeenCalled();
+  expect(JSON.parse(submit.mock.calls[0]?.[1].body).refund_method).toBe('stripe_automatic');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry Refund' }));
+  if (status === 'processed') {
+    await waitFor(() => expect(input.onSuccess).toHaveBeenCalledOnce());
+  } else {
+    await screen.findByText('Stripe definitively failed the refund.');
+    expect(input.onSuccess).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Retry Refund' })).toBeNull();
+  }
+  expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0]);
 });

@@ -326,7 +326,7 @@ export async function readCustomerCancellationRefund(booking: RefundLedgerBookin
 
 async function refundOperator(tx: WebhookTx, organization: Organization, userId: string | undefined) {
   if (!userId) return false;
-  if (userId === organization.userId) return true;
+  if (!organization.clerkOrgId && userId === organization.userId) return true;
   const [member] = await tx.select({ role: organizationMembersSchema.role }).from(organizationMembersSchema)
     .where(and(eq(organizationMembersSchema.organizationId, organization.id), eq(organizationMembersSchema.clerkUserId, userId)))
     .limit(1);
@@ -422,14 +422,14 @@ export async function reserveServiceRefund(
     eq(bookingsSchema.id, bookingId), eq(bookingsSchema.organizationId, organization.id), eq(bookingsSchema.bookingType, 'service'),
   ));
   if (!booking) throw new ServiceRefundError('Booking not found.');
+  if (!await refundOperator(tx, organization, input.userId)) {
+    throw new ServiceRefundError('An authorized business operator is required.', 403);
+  }
   if (input.invalidServiceAmountType) throw new ServiceRefundError('Refund amount must be numeric.');
   const overrideReason = input.policyOverrideReason?.trim();
   const canonical = booking.meta?.customer_cancellation_terms !== undefined;
   if (input.policyOverrideReason !== undefined && (!overrideReason || overrideReason.length > 500 || !canonical)) {
     throw new ServiceRefundError('A reason and canonical cancellation are required for a policy override.');
-  }
-  if (canonical && !await refundOperator(tx, organization, input.userId)) {
-    throw new ServiceRefundError('An authorized business operator is required.', 403);
   }
   const key = input.idempotencyKey?.trim();
   if (!key || key.length > 255) throw new ServiceRefundError('A valid Idempotency-Key header is required.');

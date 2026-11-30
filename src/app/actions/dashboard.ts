@@ -4483,6 +4483,7 @@ export async function getBookingPayments(bookingId: number) {
       currency: payment.currency || 'USD',
       paymentMethod: payment.paymentMethod || 'offline',
       paymentDate: payment.paymentDate,
+      stripePaymentIntentId: payment.stripePaymentIntentId,
       reference: payment.reference || null,
       status: payment.status || 'succeeded',
       source: (payment.raw as any)?.source || null,

@@ -160,11 +160,11 @@ it('keeps the revision reviewed in a reversal confirmation and requires a fresh 
   const payment = {
     id: 7, amount: 10, amountMinor: 1000, currency: 'USD', paymentMethod: 'cash',
     paymentDate: booking.start, createdAt: booking.start, status: 'succeeded',
-    reference: null, source: null, reversedPaymentId: null, reconciliationRequired: false, notes: null, createdBy: null, updatedBy: null,
+    stripePaymentIntentId: null, reference: null, source: null, reversedPaymentId: null, reconciliationRequired: false, notes: null, createdBy: null, updatedBy: null,
   };
   const evidence = {
     ...payment, id: 8, amount: 5, amountMinor: 500, paymentMethod: 'stripe',
-    source: 'stripe_webhook', reconciliationRequired: true,
+    stripePaymentIntentId: 'pi_confirmed', source: 'stripe_webhook', reconciliationRequired: true,
   };
   vi.mocked(getBookingPayments).mockResolvedValue({ success: true, data: [payment, evidence] });
   vi.mocked(reversePayment)

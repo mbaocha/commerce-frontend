@@ -436,8 +436,8 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
       };
     });
 
-    if (result.serviceError) throw result.serviceError;
-    if (result.serviceOperation) return dispatchServiceRefund(serviceStripe, result.serviceOperation);
+    if ('serviceError' in result && result.serviceError) throw result.serviceError;
+    if ('serviceOperation' in result && result.serviceOperation) return dispatchServiceRefund(serviceStripe, result.serviceOperation);
     return result;
   } catch (error: any) {
     console.error('[RefundService] Error in processRefund:', error);
