@@ -23,7 +23,7 @@ import { cancelAppointmentByCode, getCanonicalCancellationQuote } from '@/servic
 import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixture';
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(), charge: vi.fn(), refund: vi.fn(), listRefunds: vi.fn(), event: vi.fn(), audit: vi.fn(), notify: vi.fn(),
+  auth: vi.fn(), charge: vi.fn(), refund: vi.fn(), listRefunds: vi.fn(), retrieveRefund: vi.fn(), event: vi.fn(), audit: vi.fn(), notify: vi.fn(),
 }));
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }));
 vi.mock('@/services/audit/AuditService', () => ({ createAuditLog: mocks.audit }));
@@ -32,7 +32,7 @@ vi.mock('stripe', () => ({
   default: vi.fn().mockImplementation(() => ({
     webhooks: { constructEvent: mocks.event },
     charges: { retrieve: mocks.charge },
-    refunds: { create: mocks.refund, list: mocks.listRefunds },
+    refunds: { create: mocks.refund, list: mocks.listRefunds, retrieve: mocks.retrieveRefund },
   })),
 }));
 
@@ -69,7 +69,7 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
 
   afterAll(async () => connection.end());
 
-  async function fixture({ totalMinor = 10000, stripeMinor = 0, verified = true, currency = 'USD', status = 'confirmed' } = {}) {
+  async function fixture({ totalMinor = 10000, stripeMinor = 0, verified = true, currency = 'USD', status = 'confirmed', account = 'acct_fixture' as string | null } = {}) {
     const { payload } = await createServiceBookingDbFixture(tenants);
     const organizationId = payload.organizationId;
     const [tenant] = await db.select().from(organizationsSchema).where(eq(organizationsSchema.id, organizationId));
@@ -103,7 +103,7 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
       await db.insert(paymentsSchema).values({
         ...payment(stripeMinor), paymentMethod: 'stripe',
         stripePaymentIntentId: intent, stripeChargeId: chargeId,
-        raw: { source: 'stripe_webhook', stripe_account: 'acct_fixture', livemode: false },
+        raw: { source: 'stripe_webhook', stripe_account: account, livemode: false },
       });
       mocks.charge.mockImplementation(async () => charge);
     }
@@ -679,6 +679,88 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     expect(response.status).toBe(422);
     expect((await response.json()).message).toContain('on hold');
   });
+
+  it.each([null, 'acct_fixture'])('uses valid charge and paginated refund SDK arguments (%s)', async (account) => {
+    const f = await fixture({ stripeMinor: 10000, account });
+    mocks.charge.mockResolvedValue({ ...f.charge, amount_refunded: 100 });
+    const response = await bookingQuote(new Request(`${url}?amount=1&method=cash`), bookingParams(f.bookingId));
+    expect((await response.json()).data.reason).toContain('on hold');
+    const options = account ? [{ stripeAccount: account }] : [];
+    expect(mocks.charge).toHaveBeenCalledWith(f.chargeId, { expand: ['refunds'] }, ...options);
+    expect(mocks.listRefunds).toHaveBeenCalledWith({
+      charge: f.chargeId, created: { lte: expect.any(Number) }, limit: 100,
+    }, ...options);
+    expect(mocks.refund).not.toHaveBeenCalled();
+  });
+
+  it('preserves the terminal webhook outcome when a saved refund refresh overlaps it', async () => {
+    const f = await fixture({ stripeMinor: 10000 });
+    const target = { bookingId: f.bookingId };
+    const options = { method: 'stripe_automatic', key: randomUUID() };
+    mocks.refund.mockRejectedValueOnce(new Error('Lost response'));
+    const initial = await submit(target, 30, options);
+    const id = (await initial.json()).data.refund.operation_id;
+    const refund = await evidence(f, id, 'pending', 3000);
+    expect((await sendEvidence('refund.created', refund)).status).toBe(200);
+    mocks.retrieveRefund.mockImplementationOnce(async () => {
+      expect((await sendEvidence('refund.updated', { ...refund, status: 'succeeded' })).status).toBe(200);
+      return { ...refund, charge: f.charge };
+    });
+    const repeat = await submit(target, 30, options);
+    expect((await repeat.json()).data.refund.status).toBe('processed');
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+    const [current] = await db.select().from(operations).where(eq(operations.id, id));
+    expect(current).toMatchObject({ providerRef: refund.id, status: 'processed' });
+  });
+
+  it.each(['succeeded', 'failed', 'canceled', 'unavailable', 'wrong_mode', 'wrong_amount'])(
+    'refreshes a saved pending provider identity without recreating it (%s)', async (scenario) => {
+      const f = await fixture({ stripeMinor: 10000 });
+      const target = { bookingId: f.bookingId };
+      const options = { method: 'stripe_automatic', key: randomUUID() };
+      mocks.refund.mockRejectedValueOnce(new Error('Lost response'));
+      const initial = await submit(target, 30, options);
+      const id = (await initial.json()).data.refund.operation_id;
+      const refund = await evidence(f, id, 'pending', 3000);
+      expect((await sendEvidence('refund.created', refund)).status).toBe(200);
+
+      const quote = async () => {
+        const response = await bookingQuote(new Request(`${url}?amount=100&method=cash`), bookingParams(f.bookingId));
+        return (await response.json()).data;
+      };
+      expect(await quote()).toMatchObject({ can_refund: false, max_refundable: 70 });
+
+      if (scenario === 'unavailable') {
+        mocks.retrieveRefund.mockRejectedValueOnce(new Error('Unavailable'));
+      } else {
+        mocks.retrieveRefund.mockResolvedValueOnce({
+          ...refund, status: ['wrong_mode', 'wrong_amount'].includes(scenario) ? 'succeeded' : scenario,
+          amount: scenario === 'wrong_amount' ? 2999 : 3000,
+          charge: { ...f.charge, livemode: scenario === 'wrong_mode' },
+        });
+      }
+      await submit(target, 30, options);
+      expect(mocks.retrieveRefund).toHaveBeenCalledWith(refund.id, { expand: ['charge'] }, { stripeAccount: 'acct_fixture' });
+      expect(mocks.refund).toHaveBeenCalledTimes(1);
+      const [current] = await db.select().from(operations).where(eq(operations.id, id));
+      expect(current).toMatchObject({
+        providerRef: refund.id,
+        status: scenario === 'succeeded' ? 'processed' : ['failed', 'canceled'].includes(scenario) ? 'failed' : 'pending',
+      });
+      if (scenario === 'succeeded') {
+        f.charge.amount_refunded = 3000;
+        expect(await quote()).toMatchObject({ can_refund: false, max_refundable: 70 });
+        expect((await submit(target, 70.01)).status).toBe(422);
+      } else if (scenario === 'failed' || scenario === 'canceled') {
+        mocks.charge.mockResolvedValueOnce({ ...f.charge, amount_refunded: 3000, refunds: { data: [refund], has_more: false } });
+        expect(await quote()).toMatchObject({ can_refund: false, max_refundable: 0 });
+        expect(await quote()).toMatchObject({ can_refund: true, max_refundable: 100 });
+        expect((await submit(target, 100)).status).toBe(200);
+      } else {
+        expect(await quote()).toMatchObject({ can_refund: false, max_refundable: 70 });
+      }
+    },
+  );
 
   it.each(['failed', 'canceled'])('releases an observed pending refund after exact %s evidence and charge corroboration', async (status) => {
     const f = await fixture({ stripeMinor: 10000 });

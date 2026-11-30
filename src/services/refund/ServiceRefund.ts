@@ -58,9 +58,9 @@ export async function completeServiceChargeRefundList<T extends ChargeRefundSnap
 ): Promise<T> {
   const embedded = charge.refunds?.data ?? [];
   const refunds: Stripe.Refund[] = [];
-  for await (const refund of stripe.refunds.list({
-    charge: charge.id, created: { lte: cutoff }, limit: 100,
-  }, account ? { stripeAccount: account } : {})) {
+  const params = { charge: charge.id, created: { lte: cutoff }, limit: 100 };
+  const page = account ? stripe.refunds.list(params, { stripeAccount: account }) : stripe.refunds.list(params);
+  for await (const refund of page) {
     refunds.push(refund);
   }
   if (refunds.reduce((total, refund) => total + refund.amount, 0) === charge.amount_refunded
@@ -178,7 +178,10 @@ async function corroborateServiceRefundPayment(
   // part of the opening balance without being detected.
   let charge: Stripe.Charge;
   try {
-    charge = await stripe.charges.retrieve(payment.stripeChargeId, { expand: ['refunds'] }, account ? { stripeAccount: account } : {});
+    const params = { expand: ['refunds'] };
+    charge = account
+      ? await stripe.charges.retrieve(payment.stripeChargeId, params, { stripeAccount: account })
+      : await stripe.charges.retrieve(payment.stripeChargeId, params);
   } catch {
     return { held: true };
   }
@@ -514,7 +517,7 @@ export async function dispatchServiceRefund(stripe: Stripe, reserved: Operation)
     const operation = history.find(row => row.id === reserved.id);
     if (!operation) throw new Error('Missing durable service refund operation.');
     const charge = operation.stripeChargeId;
-    if (operation.status !== 'pending' || operation.providerRef || !charge) return { operation };
+    if (operation.status !== 'pending' || !charge) return { operation };
 
     const [booking] = await tx.select().from(bookingsSchema).where(and(
       eq(bookingsSchema.id, reserved.bookingId), eq(bookingsSchema.organizationId, reserved.organizationId),
@@ -522,6 +525,24 @@ export async function dispatchServiceRefund(stripe: Stripe, reserved: Operation)
     ));
     if (!booking) throw new Error('Missing booking for durable service refund operation.');
     const { payments, cancellations } = await serviceRefundBalanceRecords(tx, booking);
+    if (operation.providerRef) {
+      const target = payments.find(payment => payment.id === operation.paymentId);
+      if (!target || paymentAccount(target) !== operation.stripeAccount
+        || target.stripeChargeId !== charge || target.stripePaymentIntentId !== operation.stripePaymentIntentId) {
+        return { operation };
+      }
+      const params = { expand: ['charge'] };
+      const request = operation.stripeAccount
+        ? stripe.refunds.retrieve(operation.providerRef, params, { stripeAccount: operation.stripeAccount })
+        : stripe.refunds.retrieve(operation.providerRef, params);
+      const response = request.then((refund) => {
+        const expanded = refund.charge;
+        if (!expanded || typeof expanded === 'string'
+          || (typeof target.raw.livemode === 'boolean' && expanded.livemode !== target.raw.livemode)) return undefined;
+        return refund;
+      }).catch(() => undefined);
+      return { operation, response };
+    }
     if (!booking.refundBalanceVerified || hasRecordedBalanceHold(payments, cancellations)
       || payments.some(payment => hasUnmatchedRefundObservation(payment, history))) return { operation };
 
