@@ -354,6 +354,12 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     expect((await submit({ bookingId: f.bookingId }, 1)).status).toBe(422);
     expect((await submit({ bookingId: f.bookingId }, 70.01, { policyReason: 'Authorized exception' })).status).toBe(422);
 
+    await db.update(organizationsSchema).set({ businessCategoryId: 'salon' }).where(eq(organizationsSchema.id, f.organizationId));
+    await db.update(availabilitySettingsSchema).set({
+      config: { ...buildDefaultAvailabilityConfig(),
+        cancellation_rules: { refundType: 'none', cancelBeforeHours: 0, refundPercent: 0 } },
+    }).where(eq(availabilitySettingsSchema.organizationId, f.organizationId));
+
     mocks.refund.mockImplementationOnce(async (payload) => ({
       ...payload, id: 're_policy_only', currency: 'usd', payment_intent: f.intent, status: 'succeeded',
     }));

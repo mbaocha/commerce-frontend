@@ -555,7 +555,7 @@ export async function settleCancellationRefund(organizationId: number, bookingId
     const obligation = await cancellationObligation(tx, booking, cancellations);
     if (!obligation || (cancellationId !== undefined && cancellationId !== obligation.cancellation.id)) return;
     const [organization] = await tx.select().from(organizationsSchema).where(eq(organizationsSchema.id, organizationId));
-    if (organization?.businessCategoryId !== 'car_service') return;
+    if (!organization) return;
     return reserveLockedServiceRefund(tx, stripe, {
       organizationId, bookingId, cancellationId: obligation.cancellation.id,
       idempotencyKey: cancellationRefundKey(obligation.cancellation.id),
