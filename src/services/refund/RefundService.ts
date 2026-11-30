@@ -14,16 +14,11 @@ import { policyEngine } from '@/services/policy/PolicyEngine';
 // Import plugins to ensure they're registered
 import '@/services/policy/plugins';
 import type { RefundMethod, RefundContext } from '@/types/policy';
-import { dispatchServiceRefund, quoteServiceRefund, reserveServiceRefund } from './ServiceRefund';
+import { dispatchServiceRefund, quoteServiceRefund, reserveServiceRefund, serviceRefundStripe } from './ServiceRefund';
 export { ServiceRefundError } from './ServiceRefund';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || '', {
   apiVersion: '2024-12-18.acacia' as Stripe.LatestApiVersion,
-});
-
-const serviceStripe = new Stripe(process.env.STRIPE_SECRET_KEY || '', {
-  timeout: 5000,
-  maxNetworkRetries: 0,
 });
 
 export interface ProcessRefundInput {
@@ -178,7 +173,7 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
       bookingId = input.bookingId;
 
       if (booking.bookingType === 'service') {
-        return reserveServiceRefund(tx, serviceStripe, input, bookingId, organization, null);
+        return reserveServiceRefund(tx, serviceRefundStripe, input, bookingId, organization, null);
       }
 
       if (input.policyOverrideReason !== undefined) {
@@ -241,7 +236,7 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
     }
 
     if (booking.bookingType === 'service') {
-      return reserveServiceRefund(tx, serviceStripe, input, bookingId, organization, cancellation);
+      return reserveServiceRefund(tx, serviceRefundStripe, input, bookingId, organization, cancellation);
     }
 
     if (input.policyOverrideReason !== undefined) {
@@ -437,7 +432,7 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
     });
 
     if ('serviceError' in result && result.serviceError) throw result.serviceError;
-    if ('serviceOperation' in result && result.serviceOperation) return dispatchServiceRefund(serviceStripe, result.serviceOperation);
+    if ('serviceOperation' in result && result.serviceOperation) return dispatchServiceRefund(serviceRefundStripe, result.serviceOperation);
     return result;
   } catch (error: any) {
     console.error('[RefundService] Error in processRefund:', error);
@@ -571,7 +566,7 @@ export async function getRefundQuote(
   }
 
   if (booking.bookingType === 'service') {
-    return quoteServiceRefund(serviceStripe, booking, organization, cancellation, requestedAmount, refundMethod, currency?.toUpperCase());
+    return quoteServiceRefund(serviceRefundStripe, booking, organization, cancellation, requestedAmount, refundMethod, currency?.toUpperCase());
   }
 
   // Fetch payments

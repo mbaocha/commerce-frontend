@@ -1,6 +1,6 @@
 /**
  * Canonical Core-facing cancellation (booking code + customer ownership + idempotency).
- * Phase C: no automatic refunds; no fire-and-forget notifications/audit claims.
+ * The cancellation receipt and any policy refund obligation commit together.
  */
 
 import { createHash } from 'node:crypto';
@@ -16,7 +16,7 @@ import {
 } from '@/models/Schema';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
 import type { WebhookTx } from '@/services/bookingPaymentSuccess';
-import { readCancellationPaymentBalance } from '@/services/refund/ServiceRefund';
+import { readCancellationPaymentBalance, settleCancellationRefund } from '@/services/refund/ServiceRefund';
 import { extractCatalogCurrency } from '@/services/serviceBookingLifecycle';
 import { policyEngine } from '@/services/policy/PolicyEngine';
 import '@/services/policy/plugins';
@@ -91,11 +91,11 @@ export async function getCanonicalCancellationQuote(params: CancellationQuoteSco
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
     const row = await lockOwnedBooking(tx, params);
     if (!row) return { ok: false, status: 404, message: 'Booking not found.' };
-    return { ok: true, quote: await evaluateCancellation(tx, row, params.bookingCode, new Date()) };
+    return { ok: true, quote: (await evaluateCancellation(tx, row, params.bookingCode, new Date())).quote };
   });
 }
 
-function ineligibility(row: OwnedBookingRow, now: Date) {
+function ineligibility(row: CancellationFinancialBooking, now: Date) {
   if (row.bookingType !== 'service') return 'not_service';
   if (row.status === 'cancelled') return 'already_cancelled';
   if (!CANCELLABLE_STATUSES.has(row.status)) return 'not_cancellable_status';
@@ -103,7 +103,10 @@ function ineligibility(row: OwnedBookingRow, now: Date) {
   return null;
 }
 
-async function evaluateCancellation(tx: WebhookTx, row: OwnedBookingRow, requestedCode: string, now: Date) {
+type CancellationFinancialBooking = Pick<OwnedBookingRow, 'id' | 'bookingCode' | 'organizationId' | 'customerId'
+  | 'updatedAt' | 'bookingType' | 'status' | 'startsAt' | 'totalAmount' | 'paidAmount' | 'refundBalanceVerified' | 'meta' | 'itemConfig'>;
+
+export async function evaluateCancellation(tx: WebhookTx, row: CancellationFinancialBooking, requestedCode: string, now: Date) {
   const providerRevision = toProviderRevision(row.updatedAt);
   const reason = ineligibility(row, now);
   const quote: CanonicalCancellationQuote = {
@@ -125,7 +128,7 @@ async function evaluateCancellation(tx: WebhookTx, row: OwnedBookingRow, request
     },
     financial_evidence: null,
   };
-  if (reason) return quote;
+  if (reason) return { quote, paymentIds: [] };
 
   const [org] = await tx.select({ category: organizationsSchema.businessCategoryId })
     .from(organizationsSchema).where(eq(organizationsSchema.id, row.organizationId));
@@ -154,12 +157,15 @@ async function evaluateCancellation(tx: WebhookTx, row: OwnedBookingRow, request
   const retainedMinor = balance.kind === 'verified'
     ? balance.paidMinor - balance.reservedMinor - refundableMinor : paidMinor;
 
+  const automatic = org?.category === 'car_service' && policy.configured === true
+    && refundableMinor > 0 && currency !== null;
+  const paymentIds = balance.kind === 'verified' && automatic ? balance.paymentIds : [];
   quote.policy_summary = {
     can_cancel: true,
     refund_policy_type: policyPercent > 0 ? policy.refundType : 'none',
     refund_policy_percent: policyPercent,
     message: policyPercent > 0 ? policy.message ?? null : 'Cancellation is allowed with no refund eligibility under the cancellation policy.',
-    automatic_refund: false,
+    automatic_refund: automatic,
   };
   quote.financial_evidence = {
     paid_amount: paidMinor === null ? null : paidMinor / 100,
@@ -167,18 +173,37 @@ async function evaluateCancellation(tx: WebhookTx, row: OwnedBookingRow, request
     retained_amount: retainedMinor === null ? null : retainedMinor / 100,
     currency,
     balance_status: balance.kind === 'held' ? 'reconciliation_hold' : 'verified',
-    automatic_refund_available: false,
+    automatic_refund_available: automatic,
     note: balance.kind === 'held'
       ? 'Payment and refund amounts require reconciliation.'
-      : 'Cancellation does not issue a refund.',
+      : automatic ? 'Approved cancellation initiates the policy refund.' : 'No automatic refund is available.',
   };
   // Expiry is a separate freshness check. Refreshing unchanged terms preserves approval.
   quote.quote_id = createHash('sha256').update(JSON.stringify([
     row.organizationId, row.customerId, row.id, requestedCode, providerRevision,
     rules ? [rules.refundType, rules.cancelBeforeHours, rules.refundPercent] : null,
-    quote.policy_summary.refund_policy_type, policyPercent, quote.financial_evidence,
+    quote.policy_summary.refund_policy_type, policyPercent, quote.financial_evidence, paymentIds,
   ])).digest('hex');
-  return quote;
+  return { quote, paymentIds };
+}
+
+export function freezeCancellationTerms(
+  quote: CanonicalCancellationQuote, paymentIds: number[], cancellationId: number,
+) {
+  const terms = quote.financial_evidence!;
+  return {
+    cancellation_id: cancellationId,
+    booking_id: quote.appointment_id,
+    organization_id: quote.organization_id,
+    currency: terms.currency,
+    ceiling_minor: terms.paid_amount === null ? null
+      : Math.floor(Math.round(terms.paid_amount * 100) * (quote.policy_summary.refund_policy_percent ?? 0) / 100),
+    balance_status: terms.balance_status,
+    ...(terms.automatic_refund_available ? {
+      automatic_refund_minor: Math.round(terms.refundable_amount * 100),
+      automatic_refund_payment_ids: paymentIds,
+    } : {}),
+  };
 }
 
 const terminalCancellationFailure = z.object({
@@ -200,6 +225,7 @@ const cancellationReceiptSchema = z.object({
   cancellation_type: z.enum(['cancelled', 'no_show', 'rescheduled']),
   cancelled_at: z.string().datetime({ precision: 3 }),
   provider_revision: z.string().datetime({ precision: 3 }),
+  refund_obligation: z.object({ amount_minor: z.number().int().positive(), currency: z.string().length(3) }).optional(),
   side_effects: z.object({
     refund_executed: z.literal(false),
     notification_dispatched: z.literal(false),
@@ -258,7 +284,7 @@ export async function cancelAppointmentByCode(
   const fingerprint = fingerprintCancelRequest({ ...input, cancellationType });
 
   try {
-    return await db.transaction(async (tx) => {
+    const outcome = await db.transaction<CancelAppointmentOutcome>(async (tx) => {
       await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
       await tx.execute(sql`SET LOCAL statement_timeout = '15s'`);
 
@@ -330,7 +356,7 @@ export async function cancelAppointmentByCode(
         return failure;
       }
 
-      const quote = await evaluateCancellation(tx, locked, input.bookingCode, now);
+      const { quote, paymentIds } = await evaluateCancellation(tx, locked, input.bookingCode, now);
       const rejection = input.expectedRevision !== quote.provider_revision ? 'stale_revision'
         : !quote.eligible ? quote.reason_code ?? 'not_cancellable_status'
           : input.approvedTerms !== quote.quote_id ? 'changed_terms' : null;
@@ -427,15 +453,7 @@ export async function cancelAppointmentByCode(
 
       await tx.update(bookingsSchema).set({
         meta: sql`${bookingsSchema.meta} || ${JSON.stringify({
-          customer_cancellation_terms: {
-            cancellation_id: cancellationId,
-            booking_id: locked.id,
-            organization_id: locked.organizationId,
-            currency: terms.currency,
-            ceiling_minor: terms.paid_amount === null ? null
-              : Math.floor(Math.round(terms.paid_amount * 100) * (quote.policy_summary.refund_policy_percent ?? 0) / 100),
-            balance_status: terms.balance_status,
-          },
+          customer_cancellation_terms: freezeCancellationTerms(quote, paymentIds, cancellationId),
         })}::jsonb`,
       }).where(eq(bookingsSchema.id, locked.id));
 
@@ -449,6 +467,9 @@ export async function cancelAppointmentByCode(
         cancellation_type: cancellationType,
         cancelled_at: now.toISOString(),
         provider_revision: toProviderRevision(updated[0].updatedAt),
+        ...(terms.automatic_refund_available && terms.currency ? {
+          refund_obligation: { amount_minor: Math.round(terms.refundable_amount * 100), currency: terms.currency },
+        } : {}),
         side_effects: {
           refund_executed: false,
           notification_dispatched: false,
@@ -465,6 +486,11 @@ export async function cancelAppointmentByCode(
         replayed: false,
       };
     });
+    if (outcome.ok && outcome.data.refund_obligation) {
+      await settleCancellationRefund(input.organizationId, outcome.data.appointment_id, outcome.data.cancellation_id)
+        .catch(() => console.error('Policy refund dispatch deferred to Commerce reconciliation.'));
+    }
+    return outcome;
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Cancellation failed';
     if (

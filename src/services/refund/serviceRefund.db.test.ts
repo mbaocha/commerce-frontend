@@ -11,6 +11,8 @@ import { GET as bookingQuote } from '@/app/api/internal/bookings/[bookingCode]/r
 import { POST as bookingRefund } from '@/app/api/internal/bookings/[bookingCode]/refund/route';
 import { GET as cancellationQuote } from '@/app/api/internal/cancellations/[cancellationId]/refund/quote/route';
 import { POST as cancellationRefund } from '@/app/api/internal/cancellations/[cancellationId]/refund/route';
+import { POST as dashboardCancel } from '@/app/api/internal/bookings/id/[bookingId]/cancel/route';
+import { GET as dashboardCancellationQuote } from '@/app/api/internal/bookings/id/[bookingId]/cancel/quote/route';
 import { POST as webhook } from '@/app/api/internal/payments/webhook/route';
 import { connection, db } from '@/libs/DB';
 import {
@@ -20,6 +22,8 @@ import {
 import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
 import { buildDefaultAvailabilityConfig } from '@/services/availabilitySettings';
 import { cancelAppointmentByCode, getCanonicalCancellationQuote } from '@/services/cancelAppointment';
+import * as idempotency from '@/services/idempotency';
+import { reconcileCancellationRefunds } from '@/services/refund/ServiceRefund';
 import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixture';
 
 const mocks = vi.hoisted(() => ({
@@ -27,7 +31,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }));
 vi.mock('@/services/audit/AuditService', () => ({ createAuditLog: mocks.audit }));
-vi.mock('@/services/notifications/WhatsAppNotificationService', () => ({ sendRefundNotification: mocks.notify }));
+vi.mock('@/services/notifications/WhatsAppNotificationService', () => ({ sendRefundNotification: mocks.notify, sendCancellationNotification: mocks.notify }));
 vi.mock('stripe', () => ({
   default: vi.fn().mockImplementation(() => ({
     webhooks: { constructEvent: mocks.event },
@@ -52,6 +56,8 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
   beforeEach(() => {
     Object.values(mocks).forEach(mock => mock.mockReset());
     mocks.listRefunds.mockReturnValue([]);
+    mocks.audit.mockResolvedValue(undefined);
+    mocks.notify.mockResolvedValue(undefined);
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
@@ -293,6 +299,195 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     expect((await submit(target, 10, options)).status).toBe(403);
     expect(mocks.refund).toHaveBeenCalledTimes(replayDispatches);
     expect(await db.select().from(operations).where(eq(operations.bookingId, f.bookingId))).toHaveLength(1);
+  });
+
+  it('rolls back cancellation and the payable obligation together when receipt commit fails', async () => {
+    const f = await fixture({ stripeMinor: 10000 });
+    const scope = { organizationId: f.organizationId, customerId: f.booking.customerId, bookingCode: f.booking.bookingCode! };
+    await db.update(organizationsSchema).set({ businessCategoryId: 'car_service' }).where(eq(organizationsSchema.id, f.organizationId));
+    await db.update(availabilitySettingsSchema).set({
+      config: { ...buildDefaultAvailabilityConfig(),
+        cancellation_rules: { refundType: 'free', cancelBeforeHours: 0, refundPercent: 100 } },
+    }).where(eq(availabilitySettingsSchema.organizationId, f.organizationId));
+    const quoted = await getCanonicalCancellationQuote(scope);
+    if (!quoted.ok) throw new Error(quoted.message);
+    expect(quoted.quote.financial_evidence).toMatchObject({ refundable_amount: 100, automatic_refund_available: true });
+    vi.spyOn(idempotency, 'completeIdempotencyKey').mockRejectedValueOnce(new Error('Receipt persistence failed'));
+    const key = randomUUID();
+    await expect(cancelAppointmentByCode({
+      ...scope, expectedRevision: quoted.quote.provider_revision, idempotencyKey: key,
+      approvedTerms: quoted.quote.quote_id, quoteExpiresAt: quoted.quote.expires_at, cancellationType: 'cancelled',
+    })).rejects.toThrow('Receipt persistence failed');
+    const [booking] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, f.bookingId));
+    expect(booking).toMatchObject({ status: 'confirmed', paidAmount: '100.00' });
+    expect(booking?.meta?.customer_cancellation_terms).toBeUndefined();
+    expect(await db.select().from(idempotencyRecordsSchema).where(eq(idempotencyRecordsSchema.idempotencyKey, key))).toEqual([]);
+    expect(await db.select().from(operations).where(eq(operations.bookingId, f.bookingId))).toEqual([]);
+    expect(mocks.refund).not.toHaveBeenCalled();
+  });
+
+  it('recovers one policy refund after cancellation commits while Stripe is unavailable', async () => {
+    const f = await fixture({ stripeMinor: 10000 });
+    const scope = { organizationId: f.organizationId, customerId: f.booking.customerId, bookingCode: f.booking.bookingCode! };
+    await db.update(organizationsSchema).set({ businessCategoryId: 'car_service' }).where(eq(organizationsSchema.id, f.organizationId));
+    await db.update(availabilitySettingsSchema).set({
+      config: { ...buildDefaultAvailabilityConfig(),
+        cancellation_rules: { refundType: 'partial', cancelBeforeHours: 0, refundPercent: 30 } },
+    }).where(eq(availabilitySettingsSchema.organizationId, f.organizationId));
+    const quoted = await getCanonicalCancellationQuote(scope);
+    if (!quoted.ok) throw new Error(quoted.message);
+    expect(quoted.quote.financial_evidence).toMatchObject({
+      refundable_amount: 30, automatic_refund_available: true,
+    });
+    const request = {
+      ...scope, expectedRevision: quoted.quote.provider_revision, idempotencyKey: randomUUID(),
+      approvedTerms: quoted.quote.quote_id, quoteExpiresAt: quoted.quote.expires_at, cancellationType: 'cancelled' as const,
+    };
+    mocks.charge.mockRejectedValueOnce(new Error('Provider unavailable'));
+    const cancelled = await cancelAppointmentByCode(request);
+    expect(cancelled).toMatchObject({ ok: true, data: { refund_obligation: { amount_minor: 3000, currency: 'USD' } } });
+    const [booking] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, f.bookingId));
+    expect(booking).toMatchObject({ status: 'cancelled', paidAmount: '100.00' });
+    expect(await db.select().from(operations).where(eq(operations.bookingId, f.bookingId))).toHaveLength(0);
+    expect(mocks.refund).not.toHaveBeenCalled();
+    expect((await getCanonicalAppointment(scope))?.refund_evidence).toMatchObject({ initiated_amount: 30, refundable_amount: 0 });
+    expect((await submit({ bookingId: f.bookingId }, 1)).status).toBe(422);
+    expect((await submit({ bookingId: f.bookingId }, 70.01, { policyReason: 'Authorized exception' })).status).toBe(422);
+
+    mocks.refund.mockImplementationOnce(async (payload) => ({
+      ...payload, id: 're_policy_only', currency: 'usd', payment_intent: f.intent, status: 'succeeded',
+    }));
+    expect(await reconcileCancellationRefunds({ afterId: f.bookingId - 1, limit: 1 })).toMatchObject({
+      outcomes: [{ bookingId: f.bookingId, status: 'processed' }],
+    });
+    expect(await cancelAppointmentByCode(request)).toMatchObject({ ok: true, replayed: true });
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+    const [refund] = await db.select().from(operations).where(eq(operations.bookingId, f.bookingId));
+    expect(refund).toMatchObject({ amountMinor: 3000, status: 'processed', providerRef: 're_policy_only' });
+    expect((await getCanonicalAppointment(scope))?.refund_evidence).toMatchObject({ completed_amount: 30, initiated_amount: 0 });
+  });
+
+  it('protects the only funded Stripe charge from discretionary override while an obligation awaits reservation', async () => {
+    const f = await fixture({ stripeMinor: 5000 });
+    const scope = { organizationId: f.organizationId, customerId: f.booking.customerId, bookingCode: f.booking.bookingCode! };
+    await db.update(organizationsSchema).set({ businessCategoryId: 'car_service' }).where(eq(organizationsSchema.id, f.organizationId));
+    await db.update(availabilitySettingsSchema).set({
+      config: { ...buildDefaultAvailabilityConfig(),
+        cancellation_rules: { refundType: 'partial', cancelBeforeHours: 0, refundPercent: 50 } },
+    }).where(eq(availabilitySettingsSchema.organizationId, f.organizationId));
+    const quoted = await getCanonicalCancellationQuote(scope);
+    if (!quoted.ok) throw new Error(quoted.message);
+    mocks.charge.mockRejectedValueOnce(new Error('Provider unavailable'));
+    const result = await cancelAppointmentByCode({
+      ...scope, expectedRevision: quoted.quote.provider_revision, idempotencyKey: randomUUID(),
+      approvedTerms: quoted.quote.quote_id, quoteExpiresAt: quoted.quote.expires_at, cancellationType: 'cancelled',
+    });
+    expect(result).toMatchObject({ ok: true, data: { refund_obligation: { amount_minor: 5000 } } });
+
+    const override = await submit({ bookingId: f.bookingId }, 50, {
+      method: 'stripe_manual', policyReason: 'Discretionary exception',
+    });
+    expect(override.status).toBe(422);
+    expect(mocks.refund).not.toHaveBeenCalled();
+    expect(await db.select().from(operations).where(eq(operations.bookingId, f.bookingId))).toEqual([]);
+
+    mocks.refund.mockImplementationOnce(async (payload) => ({
+      ...payload, id: 're_policy_fenced', currency: 'usd', payment_intent: f.intent, status: 'succeeded',
+    }));
+    expect(await reconcileCancellationRefunds({ afterId: f.bookingId - 1, limit: 1 })).toMatchObject({
+      outcomes: [{ bookingId: f.bookingId, status: 'processed' }],
+    });
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds dashboard service cancellation approval to exact current refund terms', async () => {
+    const f = await fixture({ stripeMinor: 10000 });
+    await db.update(organizationsSchema).set({ businessCategoryId: 'car_service' }).where(eq(organizationsSchema.id, f.organizationId));
+    const configure = (refundPercent: number) => db.update(availabilitySettingsSchema).set({
+      config: { ...buildDefaultAvailabilityConfig(),
+        cancellation_rules: { refundType: 'partial', cancelBeforeHours: 0, refundPercent } },
+    }).where(eq(availabilitySettingsSchema.organizationId, f.organizationId));
+    await configure(25);
+    const context = bookingParams(f.bookingId);
+    const params = { params: context.params.then(({ bookingCode }) => ({ bookingId: bookingCode })) };
+    const readQuote = async () => (await (await dashboardCancellationQuote(new Request(url), params)).json()).data;
+    const first = await readQuote();
+    expect(first).toMatchObject({
+      automatic_refund: true, financial_evidence: { refundable_amount: 25, currency: 'USD' },
+    });
+    const submitQuote = (quote: typeof first, key: string) => dashboardCancel(new Request(url, {
+      method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({
+        cancellation_type: 'cancelled', expected_revision: quote.provider_revision,
+        approved_terms: quote.quote_id, quote_expires_at: quote.expires_at,
+      }),
+    }), params);
+
+    await configure(30);
+    expect((await submitQuote(first, randomUUID())).status).toBe(409);
+    expect(mocks.refund).not.toHaveBeenCalled();
+    const fresh = await readQuote();
+    const key = randomUUID();
+    mocks.refund.mockRejectedValueOnce(new Error('Uncertain refund outcome'));
+    const result = await submitQuote(fresh, key);
+    const response = await result.json();
+    expect(response.success, response.message).toBe(true);
+    expect(response).toMatchObject({ success: true, data: { cancellation: {
+      refund_obligation: { amount_minor: 3000, currency: 'USD' },
+    } } });
+    expect(result.status).toBe(200);
+    const [booking] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, f.bookingId));
+    expect(booking).toMatchObject({ status: 'cancelled', paidAmount: '100.00' });
+    expect((await submitQuote(fresh, key)).status).toBe(200);
+    const [refund] = await db.select().from(operations).where(eq(operations.bookingId, f.bookingId));
+    expect(refund).toMatchObject({ amountMinor: 3000, status: 'pending' });
+  });
+
+  it.each(['unpaid', 'crossed_start'])('revalidates a dashboard reviewed quote with %s terms', async (scenario) => {
+    const f = await fixture(scenario === 'unpaid' ? { totalMinor: 0 } : { stripeMinor: 10000 });
+    await db.update(organizationsSchema).set({ businessCategoryId: 'car_service' }).where(eq(organizationsSchema.id, f.organizationId));
+    await db.update(availabilitySettingsSchema).set({
+      config: { ...buildDefaultAvailabilityConfig(),
+        cancellation_rules: { refundType: 'free', cancelBeforeHours: 0, refundPercent: 100 } },
+    }).where(eq(availabilitySettingsSchema.organizationId, f.organizationId));
+    await db.update(catalogItemsSchema).set({ config: { durationMinutes: 30, price: 100, currency: 'GBP' } })
+      .where(eq(catalogItemsSchema.id, f.booking.catalogItemId));
+    const params = { params: Promise.resolve({ bookingId: String(f.bookingId) }) };
+    const quote = (await (await dashboardCancellationQuote(new Request(url), params)).json()).data;
+    expect(quote.financial_evidence).toMatchObject(scenario === 'unpaid'
+      ? { currency: 'GBP', refundable_amount: 0, automatic_refund_available: false }
+      : { currency: 'USD', refundable_amount: 100, automatic_refund_available: true });
+    const request = new Request(url, {
+      method: 'POST', headers: { 'Idempotency-Key': randomUUID() }, body: JSON.stringify({
+        cancellation_type: 'cancelled', expected_revision: quote.provider_revision,
+        approved_terms: quote.quote_id, quote_expires_at: quote.expires_at,
+      }),
+    });
+    try {
+      if (scenario === 'crossed_start') {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date(f.booking.startsAt.getTime() + 1));
+      }
+      const result = await dashboardCancel(request, params);
+      const [row] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, f.bookingId));
+      expect(result.status).toBe(scenario === 'unpaid' ? 200 : 409);
+      expect(row?.status).toBe(scenario === 'unpaid' ? 'cancelled' : 'confirmed');
+      expect(mocks.refund).not.toHaveBeenCalled();
+      expect(await db.select().from(operations).where(eq(operations.bookingId, f.bookingId))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports confirmed and unresolved refunds independently for an owned active booking', async () => {
+    const f = await fixture({ stripeMinor: 10000 });
+    const scope = { organizationId: f.organizationId, customerId: f.booking.customerId, bookingCode: f.booking.bookingCode! };
+    expect((await submit({ bookingId: f.bookingId }, 10)).status).toBe(200);
+    mocks.refund.mockRejectedValueOnce(new Error('Transport uncertain'));
+    expect((await submit({ bookingId: f.bookingId }, 20, { method: 'stripe_automatic' })).status).toBe(200);
+    expect((await getCanonicalAppointment(scope))?.refund_evidence).toMatchObject({
+      completed_amount: 10, pending_amount: 20, submitted_amount: 0, refundable_amount: 0,
+    });
+    expect(await getCanonicalAppointment({ ...scope, customerId: scope.customerId + 1 })).toBeNull();
   });
 
   it('freezes the canonical cap across both refund routes and audits a permitted override', async () => {

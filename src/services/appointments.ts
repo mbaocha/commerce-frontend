@@ -183,7 +183,7 @@ export async function getCanonicalAppointment(params: {
       bookingSubject = { ...bookingSubject, service_recipient: recipient.name };
     }
   }
-  const refund = row.bookingType === 'service' && row.status === 'cancelled'
+  const refund = row.bookingType === 'service'
     ? await readCustomerCancellationRefund(row) : undefined;
   return {
     ...await toCanonicalAppointment(row),

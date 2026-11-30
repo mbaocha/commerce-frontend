@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
-import { and, eq } from 'drizzle-orm';
-import type Stripe from 'stripe';
+import { and, eq, gt, sql } from 'drizzle-orm';
+import Stripe from 'stripe';
 
 import { db } from '@/libs/DB';
 import { bookingsSchema, cancellationsSchema, idempotencyRecordsSchema, organizationMembersSchema, organizationsSchema, paymentsSchema, serviceRefundOperationsSchema } from '@/models/Schema';
@@ -23,6 +23,32 @@ const operations = serviceRefundOperationsSchema;
 const holdReason = 'Refund balance is on hold because the payment or refund history requires reconciliation.';
 export const providerKey = (operation: Operation) => `service-refund-${operation.providerKey}`;
 const isProviderRefund = (method: RefundMethod) => method === 'stripe_automatic' || method === 'stripe_manual';
+
+export const serviceRefundStripe = new Stripe(process.env.STRIPE_SECRET_KEY || '', {
+  timeout: 5000,
+  maxNetworkRetries: 0,
+});
+
+const cancellationRefundOperation = 'booking.cancellation_refund';
+const cancellationRefundKey = (cancellationId: number) => String(cancellationId);
+
+async function cancellationObligation(tx: WebhookTx, booking: CancellationPolicyBooking, cancellations: Cancellation[]) {
+  const terms = booking.meta?.customer_cancellation_terms as Record<string, unknown> | undefined;
+  if (terms?.automatic_refund_minor === undefined) return undefined;
+  const cancellation = cancellations.find(row => row.id === terms.cancellation_id && row.cancellationType === 'cancelled');
+  const amountMinor = terms.automatic_refund_minor;
+  const paymentIds = terms.automatic_refund_payment_ids;
+  const limit = cancellationPolicyLimit(booking, cancellations);
+  if (limit.kind !== 'canonical' || !limit.currency || !cancellation || typeof amountMinor !== 'number'
+    || !Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > limit.ceiling
+    || !Array.isArray(paymentIds) || !paymentIds.every(id => Number.isSafeInteger(id) && id > 0)) return null;
+  const [receipt] = await tx.select({ id: idempotencyRecordsSchema.id }).from(idempotencyRecordsSchema).where(and(
+    eq(idempotencyRecordsSchema.organizationId, booking.organizationId),
+    eq(idempotencyRecordsSchema.operation, cancellationRefundOperation),
+    eq(idempotencyRecordsSchema.idempotencyKey, cancellationRefundKey(cancellation.id)),
+  ));
+  return { cancellation, amountMinor, currency: limit.currency, receiptId: receipt?.id, paymentIds };
+}
 
 export class ServiceRefundError extends Error {
   constructor(message: string, readonly status: number = 422) {
@@ -215,12 +241,11 @@ async function readRefundLedger(
   tx: WebhookTx, booking: RefundLedgerBooking,
   { payments, cancellations }: { payments: Payment[]; cancellations: Cancellation[] },
 ) {
-  const rejected = (reason: string) => ({ kind: 'held' as const, reason });
-  if (hasRecordedBalanceHold(payments, cancellations)) return rejected(holdReason);
-
   const history = await tx.select().from(operations).where(and(
     eq(operations.organizationId, booking.organizationId), eq(operations.bookingId, booking.id),
   ));
+  const rejected = (reason: string) => ({ kind: 'held' as const, reason, history });
+  if (hasRecordedBalanceHold(payments, cancellations)) return rejected(holdReason);
   const settled = payments.filter(payment => payment.status === 'succeeded');
   const credits = settled.filter(payment => payment.amountMinor > 0);
   const paymentCurrency = credits[0]?.currency?.toUpperCase();
@@ -271,7 +296,8 @@ export async function readCancellationPaymentBalance(tx: WebhookTx, booking: Ref
   if (ledger.kind !== 'verified') return { kind: ledger.kind };
   if (hasAmbiguousCancellationLedger(ledger)) return { kind: 'held' as const };
   return { kind: 'verified' as const, currency: ledger.paymentCurrency,
-    paidMinor: ledger.netPaid, reservedMinor: ledger.reserved };
+    paidMinor: ledger.netPaid, reservedMinor: ledger.reserved,
+    paymentIds: ledger.credits.filter(row => !ledger.reversed.has(row.id)).map(row => row.id).sort((a, b) => a - b) };
 }
 
 function cancellationPolicyLimit(
@@ -298,26 +324,39 @@ export async function readCustomerCancellationRefund(booking: RefundLedgerBookin
   return db.transaction(async tx => {
     const records = await serviceRefundBalanceRecords(tx, booking);
     const limit = cancellationPolicyLimit(booking, records.cancellations);
-    if (limit.kind === 'legacy') return undefined;
     const ledger = await readRefundLedger(tx, booking, records);
+    if (limit.kind === 'legacy' && (ledger.kind === 'empty' || !ledger.history.length)) return undefined;
     if (limit.kind === 'held' || ledger.kind === 'held'
-      || (ledger.kind === 'verified' && (
-        limit.currency !== ledger.paymentCurrency || hasAmbiguousCancellationLedger(ledger)
-      ))) return { status: 'reconciliation_hold' as const };
+      || (ledger.kind === 'verified' && (hasAmbiguousCancellationLedger(ledger)
+        || (limit.kind === 'canonical' && limit.currency !== ledger.paymentCurrency)))) {
+      return { status: 'reconciliation_hold' as const };
+    }
+    const obligation = await cancellationObligation(tx, booking, records.cancellations);
+    if (obligation === null) return { status: 'reconciliation_hold' as const };
 
     const active = ledger.kind === 'verified' ? ledger.active : [];
+    const operation = obligation && ledger.kind === 'verified'
+      ? ledger.history.find(row => row.receiptId === obligation.receiptId) : undefined;
     const refunded = active.filter(row => row.status === 'processed' && row.processedAt
-      && (row.method !== 'stripe_automatic' && row.method !== 'stripe_manual' || row.providerRef))
+      && (!isProviderRefund(row.method as RefundMethod) || row.providerRef))
       .reduce((sum, row) => sum + row.amountMinor, 0);
     const submitted = active.filter(row => row.status === 'pending' && row.providerRef)
       .reduce((sum, row) => sum + row.amountMinor, 0);
-    const awaiting = ledger.kind === 'verified'
-      ? Math.max(0, Math.min(limit.ceiling, ledger.netPaid) - ledger.reserved) : 0;
+    const unresolved = active.filter(row => row.status === 'pending' && !row.providerRef)
+      .reduce((sum, row) => sum + row.amountMinor, 0);
+    const obligated = obligation && (!operation || operation.status === 'failed') ? obligation.amountMinor : 0;
+    const awaiting = ledger.kind === 'verified' && limit.kind === 'canonical'
+      ? Math.max(0, Math.min(limit.ceiling, ledger.netPaid) - ledger.reserved - obligated) : 0;
+    const failed = operation?.status === 'failed'
+      || (ledger.kind === 'verified' && !active.length && ledger.history.some(row => row.status === 'failed'));
     return {
-      status: submitted ? 'submitted' as const : refunded ? 'completed' as const
-        : awaiting ? 'awaiting_operator' as const : active.length ? 'pending' as const : 'not_eligible' as const,
-      currency: limit.currency,
+      status: submitted ? 'submitted' as const : unresolved || obligated && !failed ? 'pending' as const
+        : failed ? 'failed' as const : refunded ? 'completed' as const
+        : awaiting ? 'awaiting_operator' as const : 'not_eligible' as const,
+      currency: ledger.kind === 'verified' ? ledger.paymentCurrency : limit.kind === 'canonical' ? limit.currency : null,
       refundable_amount: awaiting / 100,
+      initiated_amount: obligated && !failed ? obligated / 100 : 0,
+      pending_amount: unresolved / 100,
       submitted_amount: submitted / 100,
       completed_amount: refunded / 100,
     };
@@ -335,7 +374,7 @@ async function refundOperator(tx: WebhookTx, organization: Organization, userId:
 
 async function serviceRefundBalance(
   tx: WebhookTx, stripe: Stripe, booking: Booking, organization: Organization, cancellation: Cancellation | null,
-  requested: number, method: RefundMethod, currency?: string, overridePolicy = false,
+  requested: number, method: RefundMethod, currency?: string, overridePolicy = false, automatic = false,
 ) {
   const rejected = (reason: string) => ({ canRefund: false, reason, refundableAmount: 0, maxRefundable: 0 });
   const requestedMinor = minorUnits(requested);
@@ -351,7 +390,15 @@ async function serviceRefundBalance(
   if (!booking.refundBalanceVerified) return rejected(holdReason);
   const ledger = await readRefundLedger(tx, booking, { payments, cancellations });
   if (ledger.kind !== 'verified') return rejected(ledger.reason);
-  const { credits, paymentCurrency, reversed, netPaid, history, active, reserved } = ledger;
+  const { credits, paymentCurrency, reversed, netPaid, history, active } = ledger;
+  const obligation = await cancellationObligation(tx, booking, cancellations);
+  if (obligation === null) return rejected(holdReason);
+  const obligationReserved = !automatic && obligation
+    && !active.some(row => row.receiptId === obligation.receiptId) ? obligation.amountMinor : 0;
+  const reserved = ledger.reserved + obligationReserved;
+  if (obligationReserved && isProviderRefund(method)) {
+    return rejected('The policy refund must be resolved before a discretionary Stripe refund can use the charge.');
+  }
   if (limit.kind === 'canonical' && (
     limit.currency !== paymentCurrency || hasAmbiguousCancellationLedger(ledger)
   )) return rejected(holdReason);
@@ -367,7 +414,7 @@ async function serviceRefundBalance(
     // charge must still agree with the processed total before releasing funds.
     if (hasUnmatchedRefundObservation(payment, history)
       || (await corroborateServiceRefundPayment(tx, stripe, payment, tied)).held) return rejected(holdReason);
-    if (!payment.stripeChargeId) continue;
+    if (!payment.stripeChargeId || (automatic && !obligation?.paymentIds.includes(payment.id))) continue;
 
     const capacity = payment.amountMinor - tied.reduce((sum, operation) => sum + operation.amountMinor, 0);
     if (!reversed.has(payment.id) && capacity > targetCapacity) {
@@ -393,8 +440,8 @@ async function serviceRefundBalance(
   // introduce floating-point error in an otherwise exact cent total.
   const genericCap = Math.round(policy.refundableAmount * 100);
   const policyMinor = limit.kind !== 'canonical' ? genericCap
-    : overridePolicy ? netPaid : Math.min(genericCap, limit.ceiling);
-  const policyAllows = limit.kind === 'canonical' && overridePolicy ? true : policy.canRefund;
+    : automatic ? limit.ceiling : overridePolicy ? netPaid : Math.min(genericCap, limit.ceiling);
+  const policyAllows = automatic || (limit.kind === 'canonical' && overridePolicy) || policy.canRefund;
   const maxMinor = Math.max(0, Math.min(
     netPaid - reserved, (Number.isSafeInteger(policyMinor) ? policyMinor : 0) - reserved,
     isProviderRefund(method) ? targetCapacity : Infinity,
@@ -425,6 +472,14 @@ export async function reserveServiceRefund(
   if (!await refundOperator(tx, organization, input.userId)) {
     throw new ServiceRefundError('An authorized business operator is required.', 403);
   }
+  return reserveLockedServiceRefund(tx, stripe, input, booking, organization, cancellation, false);
+}
+
+async function reserveLockedServiceRefund(
+  tx: WebhookTx, stripe: Stripe, input: ProcessRefundInput, booking: Booking, organization: Organization,
+  cancellation: Cancellation | null, automatic: boolean,
+) {
+  const bookingId = booking.id;
   if (input.invalidServiceAmountType) throw new ServiceRefundError('Refund amount must be numeric.');
   const overrideReason = input.policyOverrideReason?.trim();
   const canonical = booking.meta?.customer_cancellation_terms !== undefined;
@@ -436,7 +491,7 @@ export async function reserveServiceRefund(
   const currency = input.refundCurrency.toUpperCase();
   const amountMinor = minorUnits(input.refundAmount);
   const claim = await claimIdempotencyKey(tx, {
-    organizationId: organization.id, operation: 'booking.service_refund', idempotencyKey: key,
+    organizationId: organization.id, operation: automatic ? cancellationRefundOperation : 'booking.service_refund', idempotencyKey: key,
     requestFingerprint: createHash('sha256').update(JSON.stringify([
       bookingId, cancellation?.id ?? null, input.refundAmount, currency, input.refundMethod,
       input.notes ?? null, input.skipBookingStatusCheck === true, input.userId ?? null,
@@ -454,7 +509,7 @@ export async function reserveServiceRefund(
   if (!cancellation && !input.skipBookingStatusCheck && ['completed', 'checked_out'].includes(booking.status.toLowerCase())) {
     throw new ServiceRefundError(`Cannot refund booking with status '${booking.status}'. Use skipBookingStatusCheck to override.`);
   }
-  const balance = await serviceRefundBalance(tx, stripe, booking, organization, cancellation, input.refundAmount, input.refundMethod, currency, !!overrideReason);
+  const balance = await serviceRefundBalance(tx, stripe, booking, organization, cancellation, input.refundAmount, input.refundMethod, currency, !!overrideReason, automatic);
   if (!balance.canRefund) {
     // Commit observations without retaining a claim for a rejected submission.
     await tx.delete(idempotencyRecordsSchema).where(eq(idempotencyRecordsSchema.id, claim.record.id));
@@ -481,6 +536,60 @@ export async function reserveServiceRefund(
     } : {}),
   });
   return { serviceOperation: operation };
+}
+
+export async function settleCancellationRefund(organizationId: number, bookingId: number, cancellationId?: number) {
+  if (!process.env.STRIPE_SECRET_KEY) return { status: 'held' as const, reason: 'Stripe is unconfigured.' };
+  const stripe = serviceRefundStripe;
+  const reserved = await db.transaction(async tx => {
+    await lockBookingRowForUpdate(tx, bookingId, organizationId);
+    const [booking] = await tx.select().from(bookingsSchema).where(and(
+      eq(bookingsSchema.id, bookingId), eq(bookingsSchema.organizationId, organizationId),
+      eq(bookingsSchema.bookingType, 'service'), eq(bookingsSchema.status, 'cancelled'),
+    ));
+    if (!booking) return;
+    const { cancellations } = await serviceRefundBalanceRecords(tx, booking);
+    const obligation = await cancellationObligation(tx, booking, cancellations);
+    if (!obligation || (cancellationId !== undefined && cancellationId !== obligation.cancellation.id)) return;
+    const [organization] = await tx.select().from(organizationsSchema).where(eq(organizationsSchema.id, organizationId));
+    if (organization?.businessCategoryId !== 'car_service') return;
+    return reserveLockedServiceRefund(tx, stripe, {
+      organizationId, bookingId, cancellationId: obligation.cancellation.id,
+      idempotencyKey: cancellationRefundKey(obligation.cancellation.id),
+      refundAmount: obligation.amountMinor / 100, refundCurrency: obligation.currency, refundMethod: 'stripe_automatic',
+    }, booking, organization, obligation.cancellation, true);
+  });
+  if (!reserved) return { status: 'not_applicable' as const };
+  if (!reserved.serviceOperation) return { status: 'held' as const, reason: reserved.serviceError?.message };
+  return { status: (await dispatchServiceRefund(stripe, reserved.serviceOperation)).refundStatus };
+}
+
+export async function reconcileCancellationRefunds({ limit, afterId }: { limit: number; afterId: number }) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50 || !Number.isSafeInteger(afterId) || afterId < 0) {
+    throw new Error('Expected refund limit 1..50 and a non-negative cursor.');
+  }
+  const rows = await db.select({ id: bookingsSchema.id, organizationId: bookingsSchema.organizationId })
+    .from(bookingsSchema).where(and(
+      gt(bookingsSchema.id, afterId), eq(bookingsSchema.bookingType, 'service'), eq(bookingsSchema.status, 'cancelled'),
+      sql`${bookingsSchema.meta}->'customer_cancellation_terms' ? 'automatic_refund_minor'`,
+      sql`not exists (
+        select 1 from ${idempotencyRecordsSchema} receipt
+        join ${operations} refund on refund.receipt_id = receipt.id
+        where receipt.organization_id = ${bookingsSchema.organizationId}
+          and receipt.operation = ${cancellationRefundOperation}
+          and receipt.idempotency_key = ${bookingsSchema.meta}->'customer_cancellation_terms'->>'cancellation_id'
+          and refund.status in ('processed', 'failed')
+      )`,
+    )).orderBy(bookingsSchema.id).limit(limit);
+  const outcomes = [];
+  for (const booking of rows) {
+    try {
+      outcomes.push({ bookingId: booking.id, ...await settleCancellationRefund(booking.organizationId, booking.id) });
+    } catch {
+      outcomes.push({ bookingId: booking.id, status: 'error' });
+    }
+  }
+  return { outcomes, nextAfterId: rows.at(-1)?.id ?? afterId };
 }
 
 export function objectId(object: string | { id: string } | null | undefined) {

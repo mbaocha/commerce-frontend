@@ -19,6 +19,8 @@ const dashboardCancelSchema = z.object({
   cancellation_type: z.enum(['cancelled', 'no_show', 'rescheduled', 'user_initiated']),
   reason: z.string().optional().nullable(),
   notes: z.string().optional().nullable(),
+  approved_terms: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  quote_expires_at: z.string().datetime().optional(),
   expected_revision: z.string().datetime().optional(),
 });
 
@@ -65,6 +67,8 @@ export async function POST(request: Request, context: RouteContext) {
       notes: parsed.data.notes || null,
       userId,
       expectedRevision: parsed.data.expected_revision,
+      approvedTerms: parsed.data.approved_terms,
+      quoteExpiresAt: parsed.data.quote_expires_at,
       idempotencyKey,
     });
 

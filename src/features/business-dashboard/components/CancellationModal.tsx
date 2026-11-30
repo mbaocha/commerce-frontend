@@ -50,6 +50,9 @@ export function CancellationModal({
     bookingId: number;
     displayedRevision: string | undefined;
     provider_revision?: string;
+    quote_id?: string;
+    expires_at?: string;
+    financial_evidence?: { automatic_refund_available: boolean; refundable_amount: number; currency: string | null };
     can_cancel: boolean;
     reason?: string;
     refund_policy?: {
@@ -125,6 +128,10 @@ export function CancellationModal({
       reason,
       notes: notes || null,
       expected_revision: displayedRevision,
+      ...(cancellationType === 'cancelled' && reviewedQuote?.quote_id ? {
+        approved_terms: reviewedQuote.quote_id,
+        quote_expires_at: reviewedQuote.expires_at,
+      } : {}),
     });
 
     setIsLoading(true);
@@ -153,7 +160,7 @@ export function CancellationModal({
       if (response.ok && data.success !== false) {
         onSuccess(data.data?.cancellation?.id || data.data?.cancellation_id || undefined);
         onClose();
-      } else if (isService && response.status === 409 && data.data?.code === 'stale_revision') {
+      } else if (isService && response.status === 409 && ['stale_revision', 'changed_terms'].includes(data.data?.code)) {
         setQuote(null);
         setError('Booking has changed. Review the refreshed booking and quote before cancelling.');
         await refreshBooking.current?.();
@@ -246,6 +253,13 @@ export function CancellationModal({
                 </>
               )}
             </div>
+          )}
+
+          {reviewedQuote?.financial_evidence?.automatic_refund_available && reason !== 'no_show' && reason !== 'rescheduled' && (
+            <p className="text-sm">
+              Confirming cancellation starts the policy refund of {reviewedQuote.financial_evidence.currency}{' '}
+              {reviewedQuote.financial_evidence.refundable_amount.toFixed(2)}.
+            </p>
           )}
 
           {/* Reason for Cancellation - Required Dropdown */}

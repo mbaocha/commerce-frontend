@@ -13,6 +13,9 @@ import { db } from '@/libs/DB';
 import { bookingsSchema, cancellationsSchema, customersSchema, catalogItemsSchema, organizationsSchema } from '@/models/Schema';
 import { toProviderRevision } from '@/services/appointments';
 import { claimIdempotencyKey, completeIdempotencyKey, lockBookingRowForUpdate, readIdempotencyReceipt } from '@/services/idempotency';
+import { evaluateCancellation, freezeCancellationTerms, getCanonicalCancellationQuote } from '@/services/cancelAppointment';
+import { settleCancellationRefund } from '@/services/refund/ServiceRefund';
+import type { CanonicalCancellationQuote } from '@/types/appointment';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
 import { policyEngine } from '@/services/policy/PolicyEngine';
 // Import plugins to ensure they're registered
@@ -30,6 +33,8 @@ export interface CancelBookingInput {
   notes?: string | null;
   userId: string;
   expectedRevision?: string;
+  approvedTerms?: string;
+  quoteExpiresAt?: string;
   idempotencyKey?: string;
 }
 
@@ -71,6 +76,7 @@ export async function cancelBooking(input: CancelBookingInput): Promise<Record<s
         const requestFingerprint = createHash('sha256').update(JSON.stringify([
           input.organizationId, input.userId, input.bookingId, input.cancellationType,
           input.reason ?? null, input.notes ?? null, input.expectedRevision,
+          ...(input.approvedTerms ? [input.approvedTerms] : []),
         ])).digest('hex');
         const claim = await claimIdempotencyKey(tx, {
           organizationId: input.organizationId,
@@ -163,6 +169,26 @@ export async function cancelBooking(input: CancelBookingInput): Promise<Record<s
     // Note: We allow cancellation even after booking has started
     // The policy engine will determine refund eligibility based on timing
     // This allows businesses to cancel no-shows or mid-service cancellations
+
+    const canonicalScope = booking.bookingType === 'service' && organization.businessCategoryId === 'car_service'
+      && input.cancellationType === 'cancelled' && booking.startsAt > now && booking.bookingCode;
+    if (input.approvedTerms && !canonicalScope) {
+      throw new DashboardCancellationError('Review the current cancellation terms before cancelling.', 409, 'changed_terms');
+    }
+    const [item] = canonicalScope
+      ? await tx.select({ itemConfig: catalogItemsSchema.config }).from(catalogItemsSchema).where(and(
+          eq(catalogItemsSchema.id, booking.catalogItemId), eq(catalogItemsSchema.organizationId, booking.organizationId),
+        ))
+      : [];
+    const reviewed = canonicalScope
+      ? await evaluateCancellation(tx, { ...booking, itemConfig: item?.itemConfig }, booking.bookingCode!, now) : undefined;
+    if (reviewed) {
+      const expires = Date.parse(input.quoteExpiresAt ?? '');
+      if (!reviewed.quote.eligible || !input.approvedTerms || input.approvedTerms !== reviewed.quote.quote_id
+        || !Number.isFinite(expires) || expires <= now.getTime() || expires > Date.parse(reviewed.quote.expires_at)) {
+        throw new DashboardCancellationError('Review the current cancellation and refund terms before cancelling.', 409, 'changed_terms');
+      }
+    }
 
     // Evaluate cancellation policy
     const policyContext: PolicyContext = {
@@ -286,6 +312,13 @@ export async function cancelBooking(input: CancelBookingInput): Promise<Record<s
       cancellation = newCancellation;
     }
 
+    if (reviewed) {
+      const terms = freezeCancellationTerms(reviewed.quote, reviewed.paymentIds, cancellation.id);
+      await tx.update(bookingsSchema).set({
+        meta: sql`coalesce(${bookingsSchema.meta}, '{}'::jsonb) || ${JSON.stringify({ customer_cancellation_terms: terms })}::jsonb`,
+      }).where(eq(bookingsSchema.id, booking.id));
+    }
+
     console.log('[CancellationService] Building response data');
 
     // Build UniversalBooking for response
@@ -330,6 +363,12 @@ export async function cancelBooking(input: CancelBookingInput): Promise<Record<s
         cancellation_type: input.cancellationType,
         cancelled_at: now.toISOString(),
         refund_policy: refundPolicy,
+        ...(reviewed?.quote.financial_evidence?.automatic_refund_available ? {
+          refund_obligation: {
+            amount_minor: Math.round(reviewed.quote.financial_evidence.refundable_amount * 100),
+            currency: reviewed.quote.financial_evidence.currency,
+          },
+        } : {}),
       },
     };
     if (receiptId !== undefined) {
@@ -341,11 +380,18 @@ export async function cancelBooking(input: CancelBookingInput): Promise<Record<s
         cancellationId: cancellation.id,
         booking: universalBooking,
         policyResult: refundPolicy,
+        authoritativeRefundTerms: Boolean(reviewed),
       },
     };
   });
 
     const { response, dispatch } = result;
+    if (response.cancellation && typeof response.cancellation === 'object'
+      && 'refund_obligation' in response.cancellation && 'id' in response.cancellation
+      && typeof response.cancellation.id === 'number') {
+      await settleCancellationRefund(input.organizationId, input.bookingId, response.cancellation.id)
+        .catch(() => console.error('Policy refund dispatch deferred to Commerce reconciliation.'));
+    }
     if (!dispatch) return response;
 
     // Fetch customer and service details for notifications (outside transaction)
@@ -387,13 +433,13 @@ export async function cancelBooking(input: CancelBookingInput): Promise<Record<s
         serviceName: customerServiceRow.service.name,
         cancellationType: input.cancellationType,
         reason: input.reason || undefined,
-        refundInfo: {
+        ...(!dispatch.authoritativeRefundTerms ? { refundInfo: {
           refundType: dispatch.policyResult.refundType,
           refundAmount: dispatch.policyResult.refundType !== 'none'
             ? (dispatch.booking.paidAmount * dispatch.policyResult.refundPercentage) / 100
             : undefined,
           refundPercentage: dispatch.policyResult.refundPercentage,
-        },
+        } } : {}),
       }).catch(error => {
         console.error('[CancellationService] Failed to send WhatsApp notification:', error);
       });
@@ -450,6 +496,7 @@ export async function getCancellationQuote(
 ): Promise<{
   canCancel: boolean;
   providerRevision?: string;
+  canonical?: CanonicalCancellationQuote;
   reason?: string;
   policyResult?: {
     refundType: 'free' | 'partial' | 'none';
@@ -515,6 +562,23 @@ export async function getCancellationQuote(
   }
 
   const now = new Date();
+  if (booking.bookingType === 'service' && organization.businessCategoryId === 'car_service'
+    && booking.startsAt > now && booking.bookingCode) {
+    const result = await getCanonicalCancellationQuote({
+      organizationId, customerId: booking.customerId, bookingCode: booking.bookingCode,
+    });
+    if (!result.ok) return { canCancel: false, reason: result.message };
+    const { quote } = result;
+    return {
+      canCancel: quote.eligible, providerRevision: quote.provider_revision, canonical: quote,
+      reason: quote.eligible ? undefined : quote.policy_summary.message ?? undefined,
+      policyResult: {
+        refundType: quote.policy_summary.refund_policy_type ?? 'none',
+        refundPercentage: quote.policy_summary.refund_policy_percent ?? 0,
+        message: quote.policy_summary.message ?? undefined,
+      },
+    };
+  }
   const scheduledStart = booking.startsAt;
 
   // Note: We allow cancellation even after booking has started

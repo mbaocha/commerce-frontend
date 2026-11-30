@@ -25,9 +25,11 @@ export type CanonicalAppointment = {
   total_amount?: string;
   paid_amount?: string;
   refund_evidence?: { status: 'reconciliation_hold' } | {
-    status: 'submitted' | 'completed' | 'awaiting_operator' | 'pending' | 'not_eligible';
+    status: 'submitted' | 'completed' | 'awaiting_operator' | 'pending' | 'not_eligible' | 'failed';
     currency: string | null;
     refundable_amount: number;
+    initiated_amount: number;
+    pending_amount: number;
     submitted_amount: number;
     completed_amount: number;
   };
@@ -54,7 +56,7 @@ export type CanonicalCancellationQuote = {
     refund_policy_type: 'free' | 'partial' | 'none' | null;
     refund_policy_percent: number | null;
     message: string | null;
-    automatic_refund: false;
+    automatic_refund: boolean;
   };
   provider_revision: string;
   expires_at: string;
@@ -65,8 +67,8 @@ export type CanonicalCancellationQuote = {
     retained_amount: number | null;
     currency: string | null;
     balance_status: 'verified' | 'reconciliation_hold';
-    /** Always false in Phase C — cancel does not execute Stripe refunds. */
-    automatic_refund_available: false;
+    /** A committed cancellation creates a durable obligation for the quoted amount. */
+    automatic_refund_available: boolean;
     note: string;
   } | null;
 };
@@ -80,6 +82,7 @@ export type CanonicalCancelResult = {
   cancellation_id: number;
   cancellation_type: string;
   cancelled_at: string;
+  refund_obligation?: { amount_minor: number; currency: string };
   provider_revision: string;
   /** Phase C: notifications/refunds are not claimed as completed. */
   side_effects: {

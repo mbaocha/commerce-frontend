@@ -37,8 +37,11 @@ export async function GET(_request: Request, context: RouteContext) {
       can_cancel: quote.canCancel,
       reason: quote.reason,
       refund_policy: quote.policyResult || null,
-      automatic_refund: false,
-      note: 'Policy classification only. Dashboard refunds are a separate action.',
+      automatic_refund: quote.canonical?.policy_summary.automatic_refund ?? false,
+      quote_id: quote.canonical?.quote_id,
+      expires_at: quote.canonical?.expires_at,
+      financial_evidence: quote.canonical?.financial_evidence,
+      note: quote.canonical?.financial_evidence?.note ?? 'Dashboard refunds are a separate action.',
     });
   } catch (err) {
     if (err instanceof Error) {
