@@ -152,6 +152,7 @@ export async function findAvailableServiceSlots(
         eq(staffSchema.organizationId, params.organizationId),
         eq(staffSchema.isAvailable, true),
         eq(staffServicesSchema.serviceId, params.serviceId),
+        params.staffId === undefined ? undefined : eq(staffSchema.id, params.staffId),
       ),
     );
 

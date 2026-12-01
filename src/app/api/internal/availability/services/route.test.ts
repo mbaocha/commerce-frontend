@@ -47,6 +47,19 @@ describe('GET /api/internal/availability/services', () => {
 
   afterEach(resetInternalAuthForTests);
 
+  it('passes the optional staff ID to the service query', async () => {
+    vi.mocked(findAvailableServiceSlots).mockResolvedValue({ data: servicePayload });
+    const response = await GET(makeRequest({ ...baseParams, staff_id: '7' }));
+    expect(response.status).toBe(200);
+    expect(findAvailableServiceSlots).toHaveBeenCalledWith(expect.objectContaining({ staffId: 7 }));
+  });
+
+  it.each(['0', '-1', '1.5', '2147483648', 'unknown'])('rejects invalid staff_id %s', async (staffId) => {
+    const response = await GET(makeRequest({ ...baseParams, staff_id: staffId }));
+    expect(response.status).toBe(422);
+    expect(findAvailableServiceSlots).not.toHaveBeenCalled();
+  });
+
   it('denies an unrelated caller before querying availability', async () => {
     const response = await GET(makeRequest(baseParams, 'unrelated-service-key'));
 

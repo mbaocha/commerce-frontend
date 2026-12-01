@@ -5,14 +5,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { POST } from '@/app/api/internal/bookings/route';
 import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
+import { clock } from '@/libs/clock';
 import { connection, db } from '@/libs/DB';
 import {
+  availabilitySettingsSchema,
   bookingsSchema,
   cancellationsSchema,
   catalogItemsSchema,
   idempotencyRecordsSchema,
   organizationsSchema,
   paymentsSchema,
+  staffLeaveSchema,
   staffSchema,
 } from '@/models/Schema';
 import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
@@ -69,6 +72,54 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
   function bookings(organizationId: number) {
     return db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, organizationId));
   }
+
+  it('applies requested staff eligibility before counting covered dates', async () => {
+    const { payload, staff } = await fixture();
+    const otherTenant = await fixture();
+    const organizationId = payload.organizationId;
+    await db.update(organizationsSchema).set({ timezone: 'UTC' })
+      .where(eq(organizationsSchema.id, organizationId));
+    const [settings] = await db.select({ config: availabilitySettingsSchema.config })
+      .from(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, organizationId));
+    if (!settings) throw new Error('Availability settings fixture is missing');
+    await db.update(availabilitySettingsSchema).set({
+      config: {
+        ...settings.config,
+        business_hours: Array.from({ length: 7 }, (_, dayOfWeek) => ({
+          dayOfWeek, isOpen: true, startTime: '08:00', endTime: '18:00',
+        })),
+      },
+    }).where(eq(availabilitySettingsSchema.organizationId, organizationId));
+    await db.insert(staffLeaveSchema).values({
+      staffId: staff[1]!.id, startDate: '2026-12-01', endDate: '2026-12-03',
+    });
+    const [unlinked] = await db.insert(staffSchema).values({
+      organizationId, name: 'Unlinked', role: 'stylist', isAvailable: true,
+    }).returning();
+    const now = vi.spyOn(clock, 'now').mockReturnValue(new Date('2026-12-01T00:00:00Z'));
+    try {
+      const criteria = { organizationId, serviceId: payload.itemId, date: undefined, dateString: null };
+      const open = await findAvailableServiceSlots(criteria);
+      if (!('data' in open)) throw new Error(open.violation.message);
+      expect([...new Set(open.data.available_slots.map(slot => slot.start_time.slice(0, 10)))]).toEqual([
+        '2026-12-01', '2026-12-02', '2026-12-03',
+      ]);
+      expect(new Set(open.data.available_slots.map(slot => slot.staff.id))).toEqual(new Set([staff[0]!.id]));
+
+      const selected = await findAvailableServiceSlots({ ...criteria, staffId: staff[1]!.id });
+      if (!('data' in selected)) throw new Error(selected.violation.message);
+      expect(selected.data.available_slots[0]?.start_time.slice(0, 10)).toBe('2026-12-04');
+      expect(new Set(selected.data.available_slots.map(slot => slot.staff.id))).toEqual(new Set([staff[1]!.id]));
+
+      for (const staffId of [unlinked!.id, otherTenant.staff[0]!.id]) {
+        const result = await findAvailableServiceSlots({ ...criteria, staffId });
+        if (!('data' in result)) throw new Error(result.violation.message);
+        expect(result.data.available_slots).toEqual([]);
+      }
+    } finally {
+      now.mockRestore();
+    }
+  });
 
   it('offers and creates the same organization-local service intervals', async () => {
     const { payload, staff, options } = await fixture();

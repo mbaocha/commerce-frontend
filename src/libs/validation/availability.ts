@@ -74,6 +74,7 @@ const serviceAvailabilitySchema = z
       })
       .int('service_id must be an integer')
       .positive('service_id must be positive'),
+    staff_id: z.coerce.number().int().positive().max(2147483647).optional(),
     date: z
       .string()
       .refine((value) => {
@@ -88,6 +89,7 @@ const serviceAvailabilitySchema = z
   .transform(data => ({
     organizationId: data.organization_id,
     serviceId: data.service_id,
+    ...(data.staff_id === undefined ? {} : { staffId: data.staff_id }),
     date: data.date ? new Date(`${data.date}T00:00:00.000Z`) : undefined,
     dateString: data.date ?? null,
   }));
