@@ -37,7 +37,6 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json();
-    console.log('Received request body:', body);
 
     const { plan, priceId } = body;
 
@@ -71,15 +70,13 @@ export async function POST(req: Request) {
             }
           }
         }
-      } catch (err) {
-        console.error('Error checking existing subscription:', err);
+      } catch {
+        console.error('Error checking existing subscription');
       }
     }
 
-    console.log('Extracted plan:', plan, 'priceId:', priceId, 'userCurrency:', userCurrency, 'existingSubscriptionCurrency:', existingSubscriptionCurrency);
-
     if (!plan) {
-      console.error('Missing required field:', { plan });
+      console.error('Checkout plan is required');
       return NextResponse.json(
         { error: 'Plan is required' },
         { status: 400 },
@@ -90,8 +87,6 @@ export async function POST(req: Request) {
       console.warn(`Customer has existing subscription in ${existingSubscriptionCurrency.toUpperCase()}, but user's country suggests ${userCurrency.toUpperCase()}.`);
     }
 
-    console.log('Creating checkout session for plan:', plan, 'priceId:', priceId, 'userCurrency:', userCurrency, 'existingSubscriptionCurrency:', existingSubscriptionCurrency);
-
     // Use the price ID provided by frontend, or fallback to currency-specific price
     let finalPriceId = priceId;
 
@@ -100,15 +95,14 @@ export async function POST(req: Request) {
       try {
         const price = await stripe.prices.retrieve(finalPriceId);
         priceCurrencyFromFrontend = price.currency.toLowerCase();
-        console.log(`Frontend provided priceId ${finalPriceId} has currency ${priceCurrencyFromFrontend.toUpperCase()}`);
 
         // Check for currency mismatch with existing subscription
         if (existingSubscriptionCurrency && priceCurrencyFromFrontend !== existingSubscriptionCurrency) {
           console.warn(`Currency mismatch detected: Frontend wants ${priceCurrencyFromFrontend.toUpperCase()}, but customer has existing subscription in ${existingSubscriptionCurrency.toUpperCase()}. Will attempt to use frontend priceId and let Stripe handle the error.`);
           // Don't override - let Stripe handle the error so we can return a clear message
         }
-      } catch (err) {
-        console.error('Error validating priceId currency:', err);
+      } catch {
+        console.error('Error validating price ID currency');
         // If we can't validate, proceed anyway (might be a test mode issue)
       }
     }
@@ -132,18 +126,9 @@ export async function POST(req: Request) {
       if (!finalPriceId) {
         throw new Error(`Price ID is required for ${plan} plan. Please ensure NEXT_PUBLIC_STRIPE_${plan.toUpperCase()}_MONTHLY_PRICE_ID_${currencyToUse.toUpperCase()} is set in your environment variables.`);
       }
-
-      console.log(`Using ${currencyToUse.toUpperCase()} price ID: ${finalPriceId}`);
     }
 
     // Create Stripe checkout session
-    console.log('Creating Stripe session with:', {
-      priceId: finalPriceId,
-      mode: 'subscription',
-      success_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=onboard&session_id={CHECKOUT_SESSION_ID}&plan=${encodeURIComponent(plan)}`,
-      cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/onboarding?step=payments`,
-    });
-
     const session = await stripe.checkout.sessions.create({
       payment_method_types: ['card'],
       line_items: [
@@ -163,21 +148,14 @@ export async function POST(req: Request) {
       },
     });
 
-    console.log('Checkout session created successfully:', session.id);
-    console.log('Session URL:', session.url);
+    console.log('Checkout session created successfully');
 
     return NextResponse.json({
       sessionId: session.id,
       url: session.url,
     });
   } catch (error) {
-    console.error('Error creating checkout session:', error);
-
-    // Log more details about the error
-    if (error instanceof Error) {
-      console.error('Error message:', error.message);
-      console.error('Error stack:', error.stack);
-    }
+    console.error('Error creating checkout session');
 
     // Return more specific error information
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';

@@ -10,6 +10,7 @@
     "build-stats": "cross-env ANALYZE=true npm run build",
     "clean": "rimraf .next out coverage",
     "lint": "eslint .",
+    "lint:ci": "node --test scripts/lint-baseline.check.mjs && node scripts/lint-baseline.mjs",
     "lint:fix": "eslint . --fix",
     "check-types": "tsc --noEmit --pretty",
     "test": "vitest run",

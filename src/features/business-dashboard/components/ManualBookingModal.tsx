@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import {
   Drawer,
   DrawerBody,
   DrawerClose,
   DrawerContent,
+  DrawerDescription,
   DrawerFooter,
   DrawerHeader,
   DrawerTitle,
@@ -106,6 +107,7 @@ export function ManualBookingModal({
   onPaymentSuccess,
   defaultCountryCode,
 }: ManualBookingModalProps) {
+  const fieldId = useId();
   const firstFieldRef = useRef<HTMLInputElement>(null);
   
   // Phone input state - use hook to manage country code and local number
@@ -345,12 +347,12 @@ export function ManualBookingModal({
         <div className="flex h-full flex-col overflow-hidden">
           <DrawerHeader className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-gray-200 bg-white/90 px-6 py-5 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/90">
             <div>
-              <DrawerTitle id="manual-booking-title" className="text-xl font-semibold">
+              <DrawerTitle className="text-xl font-semibold">
                 Manual Booking
               </DrawerTitle>
-              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+              <DrawerDescription className="mt-1 text-sm text-gray-500 dark:text-gray-400">
                 Log a booking override without the customer flow. {helpText}
-              </p>
+              </DrawerDescription>
             </div>
             <DrawerClose asChild>
               <button
@@ -386,12 +388,13 @@ export function ManualBookingModal({
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="md:col-span-2">
-                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label htmlFor={`${fieldId}-customerName`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                   {form.bookingType === 'service' ? 'Contact name' : 'Customer name'}
                   {' '}
                   <span className="text-rose-500">*</span>
                 </label>
                 <input
+                  id={`${fieldId}-customerName`}
                   type="text"
                   ref={firstFieldRef}
                   value={form.customerName}
@@ -405,12 +408,13 @@ export function ManualBookingModal({
               </div>
               {form.bookingType === 'service' ? (
                 <div className="md:col-span-2">
-                  <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                  <label htmlFor={`${fieldId}-bookedForName`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                     Booking for
                     {' '}
                     <span className="text-xs text-gray-500">(optional — leave blank if same as contact)</span>
                   </label>
                   <input
+                    id={`${fieldId}-bookedForName`}
                     type="text"
                     value={form.bookedForName || ''}
                     onChange={event => onChange('bookedForName', event.target.value)}
@@ -423,10 +427,11 @@ export function ManualBookingModal({
                 </div>
               ) : null}
               <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label htmlFor={`${fieldId}-customerEmail`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                   Email <span className="text-xs text-gray-500">(optional)</span>
                 </label>
                 <input
+                  id={`${fieldId}-customerEmail`}
                   type="email"
                   value={form.customerEmail || ''}
                   onChange={event => onChange('customerEmail', event.target.value)}
@@ -438,9 +443,9 @@ export function ManualBookingModal({
                 ) : null}
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                <p className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                   Phone <span className="text-rose-500">*</span>
-                </label>
+                </p>
                 <PhoneInput
                   value={phoneInput.localNumber}
                   onChange={(localNumber) => {
@@ -475,10 +480,11 @@ export function ManualBookingModal({
               {form.bookingType === 'service' ? (
                 <>
                   <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label htmlFor={`${fieldId}-serviceName`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                       Service name
                     </label>
                     <input
+                      id={`${fieldId}-serviceName`}
                       type="text"
                       list="manual-booking-service-options"
                       value={form.serviceName}
@@ -497,10 +503,11 @@ export function ManualBookingModal({
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label htmlFor={`${fieldId}-staffName`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                       Staff member
                     </label>
                     <input
+                      id={`${fieldId}-staffName`}
                       type="text"
                       list="manual-booking-staff-options"
                       value={form.staffName}
@@ -519,10 +526,11 @@ export function ManualBookingModal({
                   </div>
 
                   <div className="md:col-span-2">
-                    <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label htmlFor={`${fieldId}-time`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                       Time slot
                     </label>
                     <select
+                      id={`${fieldId}-time`}
                       value={form.time}
                       onChange={event => onChange('time', event.target.value as ManualBookingForm['time'])}
                       className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
@@ -568,10 +576,11 @@ export function ManualBookingModal({
               ) : (
                 <>
                   <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label htmlFor={`${fieldId}-roomType`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                       Room type
                     </label>
                     <select
+                      id={`${fieldId}-roomType`}
                       value={form.roomType}
                       onChange={event => onChange('roomType', event.target.value as ManualBookingForm['roomType'])}
                       className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
@@ -587,10 +596,11 @@ export function ManualBookingModal({
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label htmlFor={`${fieldId}-checkIn`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                       Check-in
                     </label>
                     <DateInput
+                      id={`${fieldId}-checkIn`}
                       value={form.checkIn}
                       onChange={event => onChange('checkIn', event.target.value as ManualBookingForm['checkIn'])}
                       className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100"
@@ -601,10 +611,11 @@ export function ManualBookingModal({
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label htmlFor={`${fieldId}-checkOut`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                       Check-out
                     </label>
                     <DateInput
+                      id={`${fieldId}-checkOut`}
                       value={form.checkOut}
                       min={form.checkIn}
                       onChange={event => onChange('checkOut', event.target.value as ManualBookingForm['checkOut'])}
@@ -775,10 +786,11 @@ export function ManualBookingModal({
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label htmlFor={`${fieldId}-totalPrice`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                   Total price
                 </label>
                 <input
+                  id={`${fieldId}-totalPrice`}
                   type="number"
                   min="0"
                   step="0.01"
@@ -849,10 +861,10 @@ export function ManualBookingModal({
               </div>
 
               {form.bookingType === 'service' || !isHospitality ? (
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                <fieldset className="min-w-0">
+                  <legend className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
                     Status
-                  </label>
+                  </legend>
                   <div className="flex gap-2">
                     {(['completed', 'upcoming'] as const).map(statusOption => {
                       const isActive = form.status === statusOption;
@@ -860,6 +872,7 @@ export function ManualBookingModal({
                         <button
                           key={statusOption}
                           type="button"
+                          aria-pressed={isActive}
                           onClick={() => onChange('status', statusOption)}
                           className={`flex-1 rounded-md border px-3 py-2 text-sm font-medium capitalize transition ${
                             isActive
@@ -872,7 +885,7 @@ export function ManualBookingModal({
                       );
                     })}
                   </div>
-                </div>
+                </fieldset>
               ) : null}
             </div>
           </section>
