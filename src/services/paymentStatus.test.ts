@@ -13,6 +13,19 @@ vi.mock('@/libs/DB', () => ({
 
 const booking = {
   id: 506,
+  organizationId: 2,
+  customerId: 1,
+  catalogItemId: 1,
+  endsAt: new Date('2027-01-01T14:45:00Z'),
+  updatedAt: new Date('2026-11-29T12:00:00Z'),
+  notes: null,
+  bookedFor: null,
+  customerName: 'Test customer',
+  customerEmail: null,
+  customerPhone: null,
+  itemName: 'Test service',
+  staffId: null,
+  staffName: null,
   bookingCode: 'ORG2-000037',
   bookingType: 'service',
   status: 'pending',
@@ -28,7 +41,7 @@ const booking = {
     payment_required_before_confirmation: true,
     confirmation_reservation_fee: 5,
   },
-} satisfies Partial<NonNullable<Awaited<ReturnType<typeof fetchBookingWithRelations>>>>;
+} satisfies NonNullable<Awaited<ReturnType<typeof fetchBookingWithRelations>>>;
 
 function readStatus(code = 'ORG2-000037', organizationId = 2, key: string | null = 'test-secret') {
   return GET(

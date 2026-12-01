@@ -382,8 +382,8 @@ export async function saveHotelAvailabilityAction(payload: {
   }>;
   cancellationPolicy: {
     refundType: 'free' | 'partial' | 'none';
-    cancelBeforeHours: number;
-    refundPercent: number;
+    cancelBeforeHours?: number;
+    refundPercent?: number;
   };
   reschedulingPolicy: {
     type: 'always' | 'allowed_until';

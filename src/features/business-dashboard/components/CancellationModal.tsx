@@ -219,7 +219,9 @@ export function CancellationModal({
                 </div>
               )}
               <div>
-                <span className="font-medium">Service:</span> {serviceName || booking.metadata?.serviceName || `Service #${booking.serviceId}`}
+                <span className="font-medium">Service:</span>
+                {' '}
+                {serviceName || (typeof booking.metadata?.serviceName === 'string' ? booking.metadata.serviceName : null) || `Service #${booking.serviceId}`}
               </div>
               <div>
                 <span className="font-medium">Date:</span> {formatDate(booking.scheduledStart)}

@@ -80,6 +80,7 @@ type BookingMeta = {
   notes?: string | null;
   payment_required_before_confirmation?: boolean;
   confirmation_reservation_fee?: number;
+  payment_reference?: { payment_url?: string; payment_intent_id?: string };
 };
 
 type BookingRow = {

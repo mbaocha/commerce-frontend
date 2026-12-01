@@ -132,7 +132,7 @@ it('submits the displayed payment revision and requires an explicit reload after
     serviceOptions: ['Consultation'], staffOptions: ['Jo'], roomOptions: [], roomPricing: {},
     roomExtras: [], isHospitality: false,
   };
-  const record = () => screen.getByRole('button', { name: 'Record Payment', exact: true });
+  const record = () => screen.getByRole('button', { name: 'Record Payment' });
   const { rerender } = render(<EditBookingDrawer {...props} booking={booking} />);
 
   fireEvent.click(record());
@@ -177,16 +177,16 @@ it('keeps the revision reviewed in a reversal confirmation and requires a fresh 
     roomExtras: [], isHospitality: false,
   };
   const { rerender } = render(<EditBookingDrawer {...props} booking={paid} />);
-  const confirm = () => screen.getByRole('button', { name: 'Reverse Payment', exact: true });
-  const reverse = () => screen.findByRole('button', { name: 'Reverse', exact: true });
+  const confirm = () => screen.getByRole('button', { name: 'Reverse Payment' });
+  const reverse = () => screen.findByRole('button', { name: 'Reverse' });
 
   expect(await screen.findByText('stripe webhook')).toBeVisible();
-  expect(screen.getAllByRole('button', { name: 'Reverse', exact: true })).toHaveLength(1);
+  expect(screen.getAllByRole('button', { name: 'Reverse' })).toHaveLength(1);
   fireEvent.click(await reverse());
   rerender(<EditBookingDrawer {...props} booking={refreshed} />);
   await act(async () => { fireEvent.click(confirm()); });
   expect(reversePayment).toHaveBeenNthCalledWith(1, paid.bookingId, payment.id, paid.updatedAt!.toISOString());
-  expect(screen.queryByRole('button', { name: 'Reverse Payment', exact: true })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Reverse Payment' })).not.toBeInTheDocument();
   expect(await reverse()).toBeDisabled();
 
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload booking for review' })); });

@@ -4,6 +4,7 @@ import { db } from '@/libs/DB';
 import { getCanonicalAppointment, toCanonicalAppointment } from '@/services/appointments';
 
 vi.mock('@/libs/DB', () => ({ db: { select: vi.fn(), selectDistinct: vi.fn() } }));
+vi.mock('@/services/refund/ServiceRefund', () => ({ readCustomerCancellationRefund: vi.fn() }));
 vi.mock('@/utils/whatsapp-formatting', () => ({ getOrganizationTimezone: async () => 'UTC' }));
 
 const query = { organizationId: 1, customerId: 7, bookingCode: 'TEST-123' };
@@ -83,6 +84,8 @@ describe('getCanonicalAppointment financial evidence', () => {
       },
       staffId: null,
       itemCanonicalKey: null,
+      totalAmount: '34.00',
+      refundBalanceVerified: false,
       organizationCountry: null,
     };
     setRows([owned], []);

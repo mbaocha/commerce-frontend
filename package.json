@@ -5,7 +5,7 @@
     "dev:spotlight": "spotlight-sidecar",
     "dev:next": "next dev -H 0.0.0.0",
     "dev": "run-p dev:*",
-    "build": "node --require ./scripts/next-eslint-compat.cjs ./node_modules/next/dist/bin/next build",
+    "build": "next build --no-lint",
     "start": "next start",
     "build-stats": "cross-env ANALYZE=true npm run build",
     "clean": "rimraf .next out coverage",

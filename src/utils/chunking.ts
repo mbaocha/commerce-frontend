@@ -95,12 +95,13 @@ function splitRecursive(text: string, separators: string[]): string[] {
   }
 
   // Find first separator that exists in this text
-  let chosenSep = separators[separators.length - 1];
+  let chosenSep = separators[separators.length - 1] ?? '';
   let remainingSeps: string[] = [];
 
   for (let i = 0; i < separators.length; i++) {
-    if (text.includes(separators[i])) {
-      chosenSep = separators[i];
+    const separator = separators[i];
+    if (separator !== undefined && text.includes(separator)) {
+      chosenSep = separator;
       remainingSeps = separators.slice(i + 1);
       break;
     }

@@ -178,6 +178,7 @@ export async function getCanonicalAppointment(params: {
       bookingType: row.bookingType,
       bookedFor: bookingSubject,
       meta,
+      contactName: '',
     });
     if (recipient.source !== 'contact') {
       bookingSubject = { ...bookingSubject, service_recipient: recipient.name };

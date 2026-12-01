@@ -4,7 +4,7 @@
  * Logs all cancellation and refund actions for audit trail.
  */
 
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '@/libs/DB';
 import { auditLogsSchema } from '@/models/Schema';
 
@@ -65,11 +65,11 @@ export async function getAuditLogs(
   return db
     .select()
     .from(auditLogsSchema)
-    .where(
+    .where(and(
       eq(auditLogsSchema.organizationId, organizationId),
       eq(auditLogsSchema.entityType, entityType),
       eq(auditLogsSchema.entityId, entityId),
-    )
+    ))
     .orderBy(auditLogsSchema.createdAt);
 }
 

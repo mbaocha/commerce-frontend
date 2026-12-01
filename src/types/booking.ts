@@ -16,7 +16,7 @@ export type BookingStatus =
   | 'checked_in'
   | 'checked_out';
 
-export type BookingType = 'service' | 'room';
+export type BookingType = 'service' | 'room' | 'reservation';
 
 /**
  * Universal Booking interface

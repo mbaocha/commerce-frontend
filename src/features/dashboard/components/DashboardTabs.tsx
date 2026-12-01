@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 
-import type { Appointment, CustomDateRange, Period, ReportsFilter, ReportsPeriod, SettingsTab, Transaction } from '../dashboard.types';
+import type { Appointment, CustomDateRange, Period, ReportsFilter, ReportsPeriod, SettingsTab, Transaction, WalkInForm } from '../dashboard.types';
 import { LineChart, WalkInBookingModal } from './WalkInBookingModal';
 
 type DashboardTabsProps = {
@@ -16,10 +16,10 @@ type DashboardTabsProps = {
   onCollectBalance: (id: number) => void;
   onOpenWalkInModal: () => void;
   showWalkInModal: boolean;
-  walkInForm: any;
+  walkInForm: WalkInForm;
   onCloseWalkInModal: () => void;
   onSaveWalkIn: () => void;
-  onSetWalkIn: (field: string, value: string) => void;
+  onSetWalkIn: (field: keyof WalkInForm, value: string) => void;
 };
 
 export function DashboardTabs(props: DashboardTabsProps) {
@@ -289,7 +289,7 @@ export function DashboardTabs(props: DashboardTabsProps) {
         form={walkInForm}
         onClose={onCloseWalkInModal}
         onSave={onSaveWalkIn}
-        onChange={(field, value) => onSetWalkIn(field as any, value)}
+        onChange={onSetWalkIn}
       />
     </>
   );

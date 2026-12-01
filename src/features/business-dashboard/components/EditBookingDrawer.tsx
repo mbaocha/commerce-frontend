@@ -316,6 +316,7 @@ export function EditBookingDrawer({
       setIsRecordingPayment(false);
       console.log('[EditBookingDrawer] Payment modal closed, reset processing state');
     }
+    return undefined;
   }, [isPaymentModalOpen]);
 
   // Phone input state - use hook to manage country code and local number
@@ -1695,7 +1696,7 @@ export function EditBookingDrawer({
                 if (onPaymentRecorded) {
                   await onPaymentRecorded();
                 }
-              } else if (result.stale && expectedRevision) {
+              } else if ('stale' in result && result.stale === true && expectedRevision) {
                 setSelectedPaymentForReversal(null);
                 setReview({ rejectedRevision: expectedRevision });
               } else {

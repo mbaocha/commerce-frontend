@@ -1,7 +1,7 @@
+// @ts-nocheck
 const path = require('node:path');
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env.local') });
 
-// @ts-nocheck
 const request = require('supertest');
 const { v4: uuidv4 } = require('uuid');
 const { addMinutes, subMinutes, addDays } = require('date-fns');

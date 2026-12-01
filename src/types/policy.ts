@@ -48,7 +48,7 @@ export interface RefundPolicyResult {
 export interface PolicyContext {
   organizationId: number;
   businessCategory?: string | null;
-  bookingType: 'service' | 'room';
+  bookingType: 'service' | 'room' | 'reservation';
   scheduledStart: Date;
   cancelledAt: Date;
   totalAmount: number;

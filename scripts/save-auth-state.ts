@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseEnv } from 'node:util';
+import { parse } from 'dotenv';
 import type { Browser } from 'playwright-core';
 
 const BASE_URL = process.env.E2E_BASE_URL ?? 'http://localhost:3000';
@@ -26,7 +26,7 @@ async function saveSandboxAuthState() {
     throw new Error('Sandbox session output directory must be private and outside the workspace.');
   }
 
-  const settings = parseEnv(await fs.promises.readFile('.env.local', 'utf8'));
+  const settings = parse(await fs.promises.readFile('.env.local', 'utf8'));
   if (!settings.USER || !settings.PWD || !settings.CLERK_SECRET_KEY?.startsWith('sk_test_')
     || !settings.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.startsWith('pk_test_')) {
     throw new Error('Sandbox login requires USER, PWD and Clerk test keys in .env.local.');

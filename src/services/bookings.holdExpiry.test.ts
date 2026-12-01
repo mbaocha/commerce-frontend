@@ -142,7 +142,7 @@ describe('createBooking — service hold_expires_at', () => {
     expect(meta.hold_expires_at).toBe('2026-08-31T12:12:28.955Z');
     expect(new Date(meta.hold_expires_at as string).getTime() - createdAt.getTime()).toBe(15 * 60 * 1000);
     expect(result.booking.hold_expires_at).toBe(meta.hold_expires_at);
-    expect(result.booking.next_action.expires_at).toBe(meta.hold_expires_at);
+    expect('next_action' in result.booking && result.booking.next_action.expires_at).toBe(meta.hold_expires_at);
   });
 
   it('uses the exact configured organization hold duration', async () => {

@@ -36,6 +36,7 @@ if (!stripeSecretKey) {
 }
 
 const stripe = new Stripe(stripeSecretKey);
+const stripeLiveMode = /^(?:sk|rk)_live_/.test(stripeSecretKey);
 
 export const PAYMENT_INTENT_OPERATION = 'booking.payment_intent';
 const HOLD_MINUTES = 15;
@@ -433,7 +434,7 @@ async function createStripePaymentResources(params: {
     if (current.id !== session.id || current.mode !== 'payment'
       || current.metadata?.booking_id !== metadata.booking_id || current.metadata?.booking_type !== 'service'
       || current.amount_total !== issuance.amount || current.currency !== issuance.currency
-      || current.livemode !== /^(?:sk|rk)_live_/.test(stripeSecretKey)
+      || current.livemode !== stripeLiveMode
       || !current.status || !['open', 'complete', 'expired'].includes(current.status)) {
       throw new Error('Stripe Checkout association could not be verified.');
     }
