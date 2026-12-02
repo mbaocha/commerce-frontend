@@ -2,10 +2,23 @@ const VOYAGE_MODEL = 'voyage-3-lite';
 const MAX_BATCH_SIZE = 128; // Voyage recommended max items per request
 
 async function voyageEmbed(inputs: string[]): Promise<number[][]> {
-  const apiKey = process.env.VOYAGE_API_KEY;
-  if (!apiKey) throw new Error('VOYAGE_API_KEY is not set');
+  const localMeter = process.env.BOOKING_VOYAGE_METER_URL;
+  let endpoint = 'https://api.voyageai.com/v1/embeddings';
+  let apiKey = process.env.VOYAGE_API_KEY;
+  if (localMeter !== undefined) {
+    const url = new URL(localMeter);
+    if (process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1'
+      || url.origin !== `http://127.0.0.1:${url.port}`
+      || !url.port || url.href !== `${url.origin}/v1/embeddings`) {
+      throw new Error('Invalid local Voyage meter endpoint');
+    }
+    endpoint = url.href;
+    apiKey = process.env.BOOKING_VOYAGE_CAPABILITY;
+  }
+  if (!apiKey) throw new Error(localMeter === undefined ? 'VOYAGE_API_KEY is not set' : 'Local Voyage capability is not set');
 
-  const response = await fetch('https://api.voyageai.com/v1/embeddings', {
+  const response = await fetch(endpoint, {
+    ...(localMeter === undefined ? {} : { redirect: 'error' }),
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
