@@ -40,6 +40,7 @@ function buildStructuredContext(
     cancellation_policy: config?.cancellation_rules ?? null,
     rescheduling_policy: config?.rescheduling_policy ?? null,
     services: (bookingDomains && !bookingDomains.includes('service') ? [] : catalog.services).map(s => ({
+      id: s.id,
       name: s.name,
       type: s.type,
       config: s.config,

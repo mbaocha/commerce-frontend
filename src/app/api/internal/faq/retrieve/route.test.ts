@@ -3,7 +3,11 @@ import { PGlite } from '@electric-sql/pglite';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
+
 import { POST } from './route';
+
+const internalSecret = 'faq-route-test-key';
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn(), details: vi.fn(), embed: vi.fn() }));
 vi.mock('@/libs/DB', () => ({ db: { execute: mocks.execute } }));
@@ -16,6 +20,7 @@ const dialect = new PgDialect();
 async function retrieve(booking_domains?: unknown, organization_id = 1) {
   const response = await POST(new Request('http://localhost/api/internal/faq/retrieve', {
     method: 'POST',
+    headers: { 'x-internal-service-key': internalSecret },
     body: JSON.stringify({ organization_id, query: 'what services do you offer?', ...(booking_domains === undefined ? {} : { booking_domains }) }),
   }));
   return { status: response.status, ...await response.json() };
@@ -23,6 +28,7 @@ async function retrieve(booking_domains?: unknown, organization_id = 1) {
 
 describe('FAQ booking domain retrieval', () => {
   beforeAll(async () => {
+    setInternalAuthSecretForTests(internalSecret);
     await database.exec(`
       CREATE TABLE catalog_items (id int, organization_id int, type text, canonical_key text, is_active boolean);
       INSERT INTO catalog_items VALUES (1,1,'service',null,true),(2,1,'reservation','room',true),
@@ -36,7 +42,10 @@ describe('FAQ booking domain retrieval', () => {
       INSERT INTO knowledge_chunks SELECT 100+n,1,'room',2,'Room duplicate',0.02 FROM generate_series(1,6) n;
     `);
   });
-  afterAll(async () => { await database.close(); });
+  afterAll(async () => {
+    resetInternalAuthForTests();
+    await database.close();
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.embed.mockResolvedValue([1, 0]);
@@ -66,7 +75,7 @@ describe('FAQ booking domain retrieval', () => {
   it('service scope excludes rooms/extras and preserves shared facts and top-k evidence', async () => {
     const result = await retrieve(['service']);
     expect(result.status).toBe(200);
-    expect(result.data.structured_context.services).toHaveLength(1);
+    expect(result.data.structured_context.services.map((service: { id: number }) => service.id)).toEqual([1]);
     expect(result.data.structured_context.reservations).toEqual([]);
     expect(result.data.structured_context.extras).toEqual([]);
     expect(result.data.structured_context.hours).toBe('9-5');
