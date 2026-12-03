@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
-import { catalogItemsSchema, organizationsSchema } from '@/models/Schema';
+import { catalogItemsSchema } from '@/models/Schema';
 import { getOrganizationDetails } from '@/services/organizationDetails';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
 
@@ -50,18 +50,8 @@ export async function GET(request: Request, context: RouteContext) {
       ? new Date(maxUpdatedRow.maxUpdatedAt).toISOString()
       : null;
 
-    const [configuration] = await db
-      .select({
-        // Access the optional migration field without joining it into other organization responses.
-        document: sql<unknown>`to_jsonb(${organizationsSchema}) -> 'entity_configuration'`,
-      })
-      .from(organizationsSchema)
-      .where(sql`${organizationsSchema.id} = ${organizationId}`);
-
     return ok({
-      organization: configuration?.document == null
-        ? details.organization
-        : { ...details.organization, booking_domain: 'service', entity_configuration: configuration.document },
+      organization: details.organization,
       business_category_id: details.organization.businessCategoryId ?? null,
       business_type: derivedBusinessType,
       catalog_last_updated_at: catalogLastUpdated,
