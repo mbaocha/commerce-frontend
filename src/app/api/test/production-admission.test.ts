@@ -33,6 +33,8 @@ it('passes classified service and signed methods to their handlers and denies ot
   for (const [method, pathname] of [
     ['GET', '/api/internal/organizations/7/details'],
     ['POST', '/api/internal/payments/webhook'],
+    ['POST', '/api/internal/bookings/exact-create/quote'],
+    ['POST', '/api/internal/bookings/intent'],
     ['HEAD', '/api/internal/availability/services'],
   ] as const) {
     const result = await middleware(new NextRequest(`http://localhost${pathname}`, { method }), event);
@@ -40,6 +42,8 @@ it('passes classified service and signed methods to their handlers and denies ot
   }
   for (const [method, pathname] of [
     ['POST', '/api/internal/unknown'],
+    ['GET', '/api/internal/bookings/exact-create/quote'],
+    ['POST', '/api/internal/bookings/exact-create/unknown'],
     ['POST', '/fr/api/internal/unknown'],
     ['DELETE', '/api/internal/customers'],
     ['PATCH', '/api/internal/bookings/fixture'],

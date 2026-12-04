@@ -93,7 +93,7 @@ const commerceServiceRoutes: Record<string, RegExp[]> = {
     /^\/bookings\/[^/]+(?:\/(?:cancellation-quote|cancel\/quote|payment-status|payment-url|reschedule\/availability))?\/?$/,
   ],
   POST: [
-    /^\/(?:customers|faq\/retrieve|bookings(?:\/(?:intent|exact-create\/outcome))?)\/?$/,
+    /^\/(?:customers|faq\/retrieve|bookings(?:\/(?:intent|exact-create\/(?:outcome|quote)))?)\/?$/,
     /^\/bookings\/[^/]+\/(?:cancel(?:\/outcome)?|reschedule(?:\/outcome)?|payment-url)\/?$/,
   ],
   PATCH: [/^\/organizations\/[^/]+\/customers\/[^/]+\/?$/],
