@@ -99,6 +99,7 @@ const serviceBookingSchema = z
       .datetime({ offset: true, message: 'end_time must be an ISO-8601 timestamp with timezone' })
       .optional(),
     expected_end_time: z.string().datetime({ offset: true }).optional(),
+    financial_fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     addons: addonsSchema,
     booked_for: z.unknown().optional(),
     booking_subject: z.unknown().optional(),
@@ -156,6 +157,7 @@ const serviceBookingSchema = z
       ...(data.expected_end_time ? { expectedEndTime: new Date(data.expected_end_time) } : {}),
       addons: data.addons,
       bookedFor,
+      ...(data.financial_fingerprint ? { financialFingerprint: data.financial_fingerprint } : {}),
     };
   });
 

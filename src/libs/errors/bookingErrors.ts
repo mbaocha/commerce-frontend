@@ -10,6 +10,8 @@ export type BookingErrorCode =
   | 'IDEMPOTENCY_CONFLICT'
   | 'IDEMPOTENCY_IN_PROGRESS'
   | 'BOOKING_CONFLICT'
+  | 'BOOKING_FINANCIAL_TERMS_CHANGED'
+  | 'BOOKING_FINANCIAL_TERMS_UNAVAILABLE'
   | 'INVALID_DATE_RANGE'
   | 'NO_INVENTORY'
   | 'MIN_STAY_VIOLATION'
@@ -36,6 +38,8 @@ export const BOOKING_ERRORS: Record<BookingErrorCode, BookingErrorDescriptor> = 
   BOOKING_CUSTOMER_NOT_FOUND: { http: 404, message: 'Customer not found in the organization' },
   IDEMPOTENCY_CONFLICT: { http: 409, message: 'Idempotency-Key was reused with different booking details' },
   IDEMPOTENCY_IN_PROGRESS: { http: 409, message: 'An operation with this Idempotency-Key is already in progress' },
+  BOOKING_FINANCIAL_TERMS_CHANGED: { http: 409, message: 'The booking financial terms changed' },
+  BOOKING_FINANCIAL_TERMS_UNAVAILABLE: { http: 422, message: 'The booking financial terms are unavailable' },
   BOOKING_CONFLICT: { http: 409, message: 'No non-overlapping slot available in the selected time window' },
   INVALID_DATE_RANGE: { http: 422, message: 'Invalid date range' },
   NO_INVENTORY: { http: 409, message: 'No rooms available for the selected dates' },

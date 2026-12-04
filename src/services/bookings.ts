@@ -44,6 +44,9 @@ import {
   extractCatalogCurrency,
   extractServiceReservationFee,
   isServicePaymentRequiredBeforeConfirmation,
+  isServiceCheckoutCurrency,
+  resolveUnpaidServiceCurrency,
+  readApprovedServiceCurrency,
   parseServiceHoldExpiresAt,
   readPaymentRequiredBeforeConfirmation,
   readStoredConfirmationReservationFee,
@@ -198,6 +201,7 @@ function fingerprintExactServiceBooking(payload: ServiceBookingPayload, end: Dat
     staffId: payload.staffId ?? null,
     bookedFor: payload.bookedFor ?? null,
     addons: payload.addons,
+    ...(payload.financialFingerprint ? { financialFingerprint: payload.financialFingerprint } : {}),
   }, (_, value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
@@ -211,6 +215,7 @@ async function createServiceBooking(
 ): Promise<CreateBookingResult> {
   const expectedEnd = payload.expectedEndTime;
   if (!expectedEnd) {
+    if (payload.financialFingerprint) throw new BookingError('INVALID_TIME_WINDOW');
     return placeServiceBooking(payload);
   }
 
@@ -409,7 +414,7 @@ export async function lookupExactServiceCreate(payload: ServiceBookingPayload, k
     endsAt: current.endsAt.toISOString(),
     reservationFee,
     paymentRequiredBeforeConfirmation: paymentRequired,
-    currency: extractCatalogCurrency(current.itemConfig ?? {}),
+    currency: readApprovedServiceCurrency(meta) ?? extractCatalogCurrency(current.itemConfig ?? {}),
     createdAt: current.createdAt,
   });
 
@@ -431,6 +436,105 @@ export async function lookupExactServiceCreate(payload: ServiceBookingPayload, k
       }
     : booking;
   return { status: 'succeeded' as const, booking: recoveryBooking, current_status: status };
+}
+
+async function calculateServiceFinancials(
+  reader: DBClient | BookingTx, payload: ServiceBookingPayload, serviceConfig: Record<string, unknown>,
+) {
+  const addonsRecords = payload.addons.length
+    ? await reader
+      .select()
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, payload.organizationId),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'extra'),
+          inArray(
+            catalogItemsSchema.id,
+            payload.addons.map(addon => addon.id),
+          ),
+        ),
+      )
+    : [];
+
+  if (addonsRecords.length !== payload.addons.length) {
+    throw new BookingError('ADDON_INVALID', { service_id: payload.itemId });
+  }
+
+  const addonsMeta: OptionMeta[] = addonsRecords.map((record) => {
+    const payloadAddon = payload.addons.find(addon => addon.id === record.id)!;
+    return {
+      id: record.id,
+      name: record.name,
+      price: extractNumber((record.config ?? {})?.price),
+      quantity: payloadAddon.quantity ?? 1,
+    };
+  });
+
+  const basePrice = extractNumber(serviceConfig.price) ?? 0;
+  const addonsTotal = addonsMeta.reduce((sum, addon) => {
+    const price = addon.price ?? 0;
+    return sum + price * addon.quantity;
+  }, 0);
+  const reservationFee = extractServiceReservationFee(serviceConfig);
+  const paymentRequiredBeforeConfirmation = isServicePaymentRequiredBeforeConfirmation(reservationFee);
+
+  const totalAmount = roundCurrency(basePrice + addonsTotal);
+
+  return { addonsMeta, totalAmount, reservationFee, paymentRequiredBeforeConfirmation };
+}
+
+async function exactFinancialTerms(
+  tx: BookingTx,
+  payload: ServiceBookingPayload,
+  config: Record<string, unknown>,
+  { totalAmount, reservationFee, paymentRequiredBeforeConfirmation }:
+    Pick<Awaited<ReturnType<typeof calculateServiceFinancials>>,
+      'totalAmount' | 'reservationFee' | 'paymentRequiredBeforeConfirmation'>,
+) {
+  const [organization] = await tx.select({ country: organizationsSchema.country })
+    .from(organizationsSchema)
+    .where(eq(organizationsSchema.id, payload.organizationId))
+    .for(payload.financialFingerprint ? 'no key update' : 'share');
+  const currency = resolveUnpaidServiceCurrency({}, config, organization?.country ?? null);
+  if (!organization || !Intl.supportedValuesOf('currency').includes(currency)
+    || !Number.isFinite(totalAmount) || totalAmount < 0 || !Number.isFinite(reservationFee)
+    || (paymentRequiredBeforeConfirmation && !isServiceCheckoutCurrency(currency))) {
+    throw new BookingError(payload.financialFingerprint
+      ? 'BOOKING_FINANCIAL_TERMS_CHANGED' : 'BOOKING_FINANCIAL_TERMS_UNAVAILABLE');
+  }
+  const terms = {
+    total_amount: totalAmount,
+    upfront_amount: reservationFee,
+    remaining_balance: roundCurrency(Math.max(0, totalAmount - reservationFee)),
+    currency,
+    payment_required: paymentRequiredBeforeConfirmation,
+  };
+  const draft = fingerprintExactServiceBooking({
+    ...payload, financialFingerprint: undefined,
+    addons: payload.addons.map(({ id, quantity }) => ({ id, quantity: quantity ?? 1 }))
+      .sort((left, right) => left.id - right.id),
+  }, payload.expectedEndTime!);
+  const fingerprint = createHash('sha256').update(JSON.stringify([draft, terms])).digest('hex');
+  return { ...terms, fingerprint };
+}
+
+/** Read terms for the same normalized draft and tenant scope as exact create. */
+export async function quoteExactServiceBooking(payload: ServiceBookingPayload) {
+  if (!payload.expectedEndTime || payload.financialFingerprint) throw new BookingError('VALIDATION_ERROR');
+  return db.transaction(async (tx) => {
+    const scopeError = await exactServiceScopeError(tx, payload);
+    if (scopeError) throw new BookingError(scopeError);
+    const [item] = await tx.select({ config: catalogItemsSchema.config }).from(catalogItemsSchema)
+      .where(eq(catalogItemsSchema.id, payload.itemId));
+    const config = (item?.config ?? {}) as Record<string, unknown>;
+    if (payload.expectedEndTime!.getTime() - payload.startTime.getTime() !== (readServiceDuration(config) ?? 0) * 60000) {
+      throw new BookingError('BOOKING_CONFLICT');
+    }
+    const financials = await calculateServiceFinancials(tx, payload, config);
+    return exactFinancialTerms(tx, payload, config, financials);
+  });
 }
 
 async function placeServiceBooking(
@@ -508,48 +612,9 @@ async function placeServiceBooking(
   }
   const conflictWindowEnd = expectedEnd ?? windowEnd ?? new Date(windowStart.getTime() + durationMs);
 
-  const addonsRecords = payload.addons.length
-    ? await reader
-      .select()
-      .from(catalogItemsSchema)
-      .where(
-        and(
-          eq(catalogItemsSchema.organizationId, payload.organizationId),
-          eq(catalogItemsSchema.type, 'reservation'),
-          eq(catalogItemsSchema.canonicalKey, 'extra'),
-          inArray(
-            catalogItemsSchema.id,
-            payload.addons.map(addon => addon.id),
-          ),
-        ),
-      )
-    : [];
-
-  if (addonsRecords.length !== payload.addons.length) {
-    throw new BookingError('ADDON_INVALID', { service_id: payload.itemId });
-  }
-
-  const addonsMeta: OptionMeta[] = addonsRecords.map((record) => {
-    const payloadAddon = payload.addons.find(addon => addon.id === record.id)!;
-    return {
-      id: record.id,
-      name: record.name,
-      price: extractNumber((record.config ?? {})?.price),
-      quantity: payloadAddon.quantity ?? 1,
-    };
-  });
-
-  const basePrice = extractNumber((serviceItem.config ?? {})?.price) ?? 0;
-  const addonsTotal = addonsMeta.reduce((sum, addon) => {
-    const price = addon.price ?? 0;
-    return sum + price * addon.quantity;
-  }, 0);
-  const reservationFee = extractServiceReservationFee(serviceConfig);
-  const paymentRequiredBeforeConfirmation = isServicePaymentRequiredBeforeConfirmation(reservationFee);
-  const currency = extractCatalogCurrency(serviceConfig);
+  const { addonsMeta, totalAmount, reservationFee, paymentRequiredBeforeConfirmation } =
+    await calculateServiceFinancials(reader, payload, serviceConfig);
   const initialStatus = paymentRequiredBeforeConfirmation ? 'pending' : 'confirmed';
-
-  const totalAmount = roundCurrency(basePrice + addonsTotal);
 
   const availabilitySettings = transaction
     ? (await transaction.select({ config: availabilitySettingsSchema.config })
@@ -641,6 +706,17 @@ async function placeServiceBooking(
       });
     }
 
+    // Take the organization lock at the established code-allocation boundary,
+    // in the same mode as code allocation to avoid concurrent lock upgrades.
+    const quotedTerms = payload.financialFingerprint
+      ? await exactFinancialTerms(trx, payload, serviceConfig, {
+          totalAmount, reservationFee, paymentRequiredBeforeConfirmation,
+        })
+      : null;
+    if (quotedTerms && quotedTerms.fingerprint !== payload.financialFingerprint) {
+      throw new BookingError('BOOKING_FINANCIAL_TERMS_CHANGED');
+    }
+    const currency = quotedTerms?.currency ?? extractCatalogCurrency(serviceConfig);
     const code = await generateSequentialBookingCodeInTx(trx, payload.organizationId);
     const createdAt = clock.now();
     const holdExpiresAt = paymentRequiredBeforeConfirmation
@@ -654,6 +730,7 @@ async function placeServiceBooking(
       addons: addonsMeta,
       payment_required_before_confirmation: paymentRequiredBeforeConfirmation,
       confirmation_reservation_fee: reservationFee,
+      ...(quotedTerms ? { approved_service_currency: quotedTerms.currency } : {}),
     };
 
     const insertValues: typeof bookingsSchema.$inferInsert = {
@@ -705,10 +782,11 @@ async function placeServiceBooking(
       chosenEndTime: slot.end,
       holdExpiresAt,
       createdAt,
+      currency,
     };
   };
 
-  const { booking, bookingCode, chosenStartTime, chosenEndTime, holdExpiresAt, createdAt } = transaction
+  const { booking, bookingCode, chosenStartTime, chosenEndTime, holdExpiresAt, createdAt, currency } = transaction
     ? await insertBooking(transaction)
     : await db.transaction(insertBooking);
   return buildCreateServiceBookingResponse({

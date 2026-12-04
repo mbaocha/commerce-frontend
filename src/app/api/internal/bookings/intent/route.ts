@@ -51,7 +51,7 @@ export async function POST(request: Request) {
       );
     }
 
-    return ok({ payment_url: result.paymentUrl });
+    return ok({ payment_url: result.paymentUrl, ...(result.checkout ? { checkout: result.checkout } : {}) });
   } catch (err) {
     if (err instanceof SyntaxError) {
       return fail('Invalid JSON payload', 400);

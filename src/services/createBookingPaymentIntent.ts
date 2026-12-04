@@ -23,7 +23,8 @@ import {
 } from '@/services/idempotency';
 import {
   defaultCurrencyForCountry,
-  extractCatalogCurrency,
+  isServiceCheckoutCurrency,
+  resolveUnpaidServiceCurrency,
   isServicePendingHoldExpired,
   parseServiceHoldExpiresAt,
   resolveServiceConfirmationPaymentAmount,
@@ -52,8 +53,10 @@ export type CreateBookingPaymentIntentInput = {
   recoveryCustomerId?: number;
 };
 
+export type VerifiedCheckoutTerms = { amount: number; currency: string; expires_at: string };
+
 export type CreateBookingPaymentIntentOutcome =
-  | { ok: true; status: 200; paymentUrl: string; replayed: boolean }
+  | { ok: true; status: 200; paymentUrl: string; replayed: boolean; checkout?: VerifiedCheckoutTerms }
   | { ok: false; status: number; code: string; message: string };
 
 type BookingRecord = {
@@ -285,16 +288,14 @@ function resolveChargeContext(
 
   const countryCurrency = defaultCurrencyForCountry(organizationCountry).toLowerCase();
   const currency = freshServiceCheckout
-    ? extractCatalogCurrency(itemConfig)?.toLowerCase() ?? countryCurrency
+    ? resolveUnpaidServiceCurrency(booking.meta, itemConfig, organizationCountry).toLowerCase()
     : input.overrideCurrency?.toLowerCase() ?? booking.currency?.toLowerCase() ?? countryCurrency;
   if (freshServiceCheckout) {
     if (input.overrideCurrency && input.overrideCurrency.trim().toLowerCase() !== currency) {
       return { error: { ok: false, status: 422, code: 'currency_mismatch',
         message: 'The requested currency does not match this appointment.' } };
     }
-    const code = currency.toUpperCase();
-    if (!Intl.supportedValuesOf('currency').includes(code)
-      || new Intl.NumberFormat('en', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits !== 2) {
+    if (!isServiceCheckoutCurrency(currency)) {
       return { error: { ok: false, status: 422, code: 'unsupported_currency_precision',
         message: 'This appointment currency is not supported for online checkout.' } };
     }
@@ -379,7 +380,7 @@ async function persistPaymentReference(
 
 type StripePaymentResource =
   { paymentUrl: string; paymentIntentId: string }
-  | { paymentUrl: string | null; sessionId: string; account: string | null };
+  | { paymentUrl: string | null; sessionId: string; account: string | null; expiresAt: number };
 
 async function createStripePaymentResources(params: {
   booking: BookingRecord;
@@ -444,7 +445,7 @@ async function createStripePaymentResources(params: {
       const url = new URL(current.url);
       if (url.protocol === 'https:' && !url.username && !url.password) paymentUrl = current.url;
     }
-    return { sessionId: current.id, account: issuance.account, paymentUrl };
+    return { sessionId: current.id, account: issuance.account, paymentUrl, expiresAt: current.expires_at };
   }
 
   const stripeOptions: Stripe.RequestOptions = {
@@ -815,7 +816,7 @@ export async function createBookingPaymentIntent(
     const { getPaymentUrl } = await import('./paymentUrl');
     const verified = await getPaymentUrl(input.organizationId, bookingCode, customerId);
     return verified?.payment_url
-      ? { ok: true, status: 200, paymentUrl: verified.payment_url, replayed: true }
+      ? { ok: true, status: 200, paymentUrl: verified.payment_url, replayed: true, checkout: verified.checkout }
       : unavailableCheckout;
   }
   if (!('recordId' in prepared)) {
@@ -929,11 +930,22 @@ export async function createBookingPaymentIntent(
         await persistPaymentReference(tx, lockedBooking.id, lockedBooking.meta, stripeResult);
       }
 
-      if (stripeResult.paymentUrl === null) {
+      if (stripeResult.paymentUrl === null
+        || ('sessionId' in stripeResult && stripeResult.expiresAt * 1000 <= Date.now())) {
         await completeIdempotencyKey(tx, recordId, { payment_url: null });
         return unavailableCheckout;
       }
-      return completeSuccess(tx, recordId, stripeResult.paymentUrl);
+      const result = await completeSuccess(tx, recordId, stripeResult.paymentUrl);
+      if (result.ok && 'sessionId' in stripeResult && lockedBooking.holdExpiresAt) {
+        return { ...result, checkout: {
+          amount: charge.chargeAmount,
+          currency: charge.currency.toUpperCase(),
+          expires_at: new Date(Math.min(
+            stripeResult.expiresAt * 1000, lockedBooking.holdExpiresAt.getTime(),
+          )).toISOString(),
+        } };
+      }
+      return result;
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Payment reference persistence failed.';

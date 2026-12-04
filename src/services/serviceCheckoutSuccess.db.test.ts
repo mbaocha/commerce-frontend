@@ -8,7 +8,7 @@ import { connection, db } from '@/libs/DB';
 import {
   bookingsSchema, cancellationsSchema, idempotencyRecordsSchema, organizationsSchema, paymentsSchema, staffSchema, webhookEventsSchema,
 } from '@/models/Schema';
-import { createBooking } from './bookings';
+import { createBooking, quoteExactServiceBooking } from './bookings';
 import { cancelAppointmentByCode, getCanonicalCancellationQuote } from './cancelAppointment';
 import { createBookingPaymentIntent, fingerprintPaymentIntentRequest, PAYMENT_INTENT_OPERATION, paymentIntentScopeKey } from './createBookingPaymentIntent';
 import { getPaymentUrl, recoverPaymentUrl } from './paymentUrl';
@@ -364,6 +364,61 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     expect((await (await f.webhook()).json()).data).toEqual({ received: true, duplicate: true });
     expect(stripe.refund).not.toHaveBeenCalled();
     await f.assertCapacity(true);
+  });
+
+  it('returns the verified initial and replayed checkout charge after currency drift', async () => {
+    const { payload, options } = await createServiceBookingDbFixture(organizations, 5);
+    const { organizationId, customerId } = payload;
+    await db.update(organizationsSchema).set({
+      stripeConnectAccountId: 'acct_fixture', country: 'US', timezone: 'UTC',
+    }).where(eq(organizationsSchema.id, organizationId));
+    const terms = await quoteExactServiceBooking(payload);
+    const { booking } = await createBooking({ ...payload, financialFingerprint: terms.fingerprint }, options);
+    await db.update(organizationsSchema).set({ country: 'EU' }).where(eq(organizationsSchema.id, organizationId));
+    const session = {
+      id: 'cs_verified_terms', mode: 'payment', status: 'open', payment_status: 'unpaid', livemode: false,
+      metadata: { booking_id: String(booking.id), booking_type: 'service' },
+      amount_total: 500, currency: 'usd', expires_at: Math.floor(Date.now() / 1000) + 3600,
+      url: 'https://checkout.fixture.invalid/verified', payment_intent: null,
+    };
+    stripe.create.mockResolvedValue(session);
+    stripe.retrieve.mockResolvedValue(session);
+    const checkout = { amount: 5, currency: 'USD', expires_at: booking.hold_expires_at };
+    const request = { organizationId, bookingId: booking.id, requestedAmount: 5, overrideCurrency: 'USD', method: 'stripe' as const };
+    expect(await createBookingPaymentIntent(request)).toMatchObject({
+      ok: true, replayed: false, paymentUrl: session.url, checkout,
+    });
+    expect(await createBookingPaymentIntent(request)).toMatchObject({
+      ok: true, replayed: true, paymentUrl: session.url, checkout,
+    });
+    expect(await recoverPaymentUrl(organizationId, booking.booking_code, customerId)).toMatchObject({
+      checkout_status: 'available', payment_url: session.url, checkout,
+    });
+    expect(stripe.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('withholds a newly recovered link if the booking closes during verification', async () => {
+    const { payload, options } = await createServiceBookingDbFixture(organizations, 5);
+    const { organizationId, customerId } = payload;
+    await db.update(organizationsSchema).set({
+      stripeConnectAccountId: 'acct_fixture', country: 'US', timezone: 'UTC',
+    }).where(eq(organizationsSchema.id, organizationId));
+    const { booking } = await createBooking(payload, options);
+    const session = {
+      id: 'cs_closed_during_recovery', mode: 'payment', status: 'open', payment_status: 'unpaid', livemode: false,
+      metadata: { booking_id: String(booking.id), booking_type: 'service' },
+      amount_total: 500, currency: 'usd', expires_at: Math.floor(Date.now() / 1000) + 3600,
+      url: 'https://checkout.fixture.invalid/closed', payment_intent: null,
+    };
+    stripe.create.mockResolvedValue(session);
+    stripe.retrieve.mockImplementation(async () => {
+      await db.update(bookingsSchema).set({ status: 'cancelled' }).where(eq(bookingsSchema.id, booking.id));
+      return session;
+    });
+    expect(await recoverPaymentUrl(organizationId, booking.booking_code, customerId)).toEqual({
+      booking_code: booking.booking_code, checkout_status: 'unavailable', payment_url: null,
+    });
+    expect(stripe.retrieve).toHaveBeenCalledOnce();
   });
 
   it('recovers a lost Checkout response by replaying the exact owned operation', async () => {

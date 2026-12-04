@@ -5,6 +5,7 @@ import { db } from '@/libs/DB';
 import { fetchBookingWithRelations, getBookingByCode } from './bookings';
 import {
   createBookingPaymentIntent,
+  type VerifiedCheckoutTerms,
   fingerprintPaymentIntentRequest,
   PAYMENT_INTENT_OPERATION,
   paymentIntentScopeKey,
@@ -17,6 +18,7 @@ export type PaymentUrlResult = {
   payment_url: string | null;
   payment_intent_id: string | null;
   has_payment_intent: boolean;
+  checkout?: VerifiedCheckoutTerms;
 };
 
 type Booking = NonNullable<Awaited<ReturnType<typeof fetchBookingWithRelations>>>;
@@ -86,6 +88,13 @@ async function readVerifiedServiceLink(
       ? session.payment_intent : session.payment_intent?.id ?? null;
     return {
       ...result, payment_url: session.url, payment_intent_id: intent, has_payment_intent: intent !== null,
+      checkout: {
+        amount: amount / 100,
+        currency: currency.toUpperCase(),
+        expires_at: new Date(Math.min(
+          session.expires_at * 1000, parseServiceHoldExpiresAt(current.meta)!.getTime(),
+        )).toISOString(),
+      },
     };
   } catch {
     return result;
@@ -126,8 +135,9 @@ export async function recoverPaymentUrl(organizationId: number, bookingCode: str
     return { booking_code: booking.bookingCode ?? bookingCode, payment_url: null,
       checkout_status: outcome.code === 'checkout_pending' ? 'pending' : 'unavailable' };
   }
-  const verified = outcome.replayed ? { payment_url: outcome.paymentUrl }
+  const verified = outcome.replayed ? { payment_url: outcome.paymentUrl, checkout: outcome.checkout }
     : await getPaymentUrl(organizationId, bookingCode, customerId);
   return { booking_code: booking.bookingCode ?? bookingCode, payment_url: verified?.payment_url ?? null,
+    ...(verified?.checkout ? { checkout: verified.checkout } : {}),
     checkout_status: verified?.payment_url ? 'available' : 'unavailable' };
 }

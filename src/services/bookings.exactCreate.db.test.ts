@@ -4,6 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { POST } from '@/app/api/internal/bookings/route';
+import { POST as quoteRoute } from '@/app/api/internal/bookings/exact-create/quote/route';
 import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
 import { clock } from '@/libs/clock';
 import { connection, db } from '@/libs/DB';
@@ -19,7 +20,7 @@ import {
   staffSchema,
 } from '@/models/Schema';
 import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
-import { createBooking, lookupExactServiceCreate, resolveExactServiceCreate } from '@/services/bookings';
+import { createBooking, lookupExactServiceCreate, quoteExactServiceBooking, resolveExactServiceCreate } from '@/services/bookings';
 import { cancelAppointmentByCode, getCanonicalCancellationQuote, lookupCancellationOutcome } from '@/services/cancelAppointment';
 import { expireServiceCheckoutHold, reconcileServiceCheckoutHolds } from '@/services/serviceCheckoutExpiry';
 import { getOrganizationDetails } from '@/services/organizationDetails';
@@ -72,6 +73,87 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
   function bookings(organizationId: number) {
     return db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, organizationId));
   }
+
+  it.each([0, 15])('quotes and books exact terms with an upfront fee of %s', async (fee) => {
+    const { payload, options } = await fixture(fee);
+    await db.update(organizationsSchema).set({ country: 'US', timezone: 'UTC' })
+      .where(eq(organizationsSchema.id, payload.organizationId));
+    const [addon] = await db.insert(catalogItemsSchema).values({
+      organizationId: payload.organizationId, type: 'reservation', canonicalKey: 'extra',
+      name: 'Fixture add-on', config: { price: 7.5 },
+    }).returning();
+    const draft = { ...payload, addons: [{ id: addon!.id, quantity: 2 }] };
+    setInternalAuthSecretForTests('fixture-secret');
+    const body = {
+      organization_id: draft.organizationId, customer_id: draft.customerId,
+      item_id: draft.itemId, booking_type: 'service', addons: draft.addons,
+      start_time: draft.startTime.toISOString(), expected_end_time: draft.expectedEndTime.toISOString(),
+    };
+    const request = (authenticated: boolean, data = body) => new Request('http://fixture.invalid', {
+      method: 'POST', body: JSON.stringify(data), headers: authenticated ? {
+        'x-internal-service-key': 'fixture-secret',
+      } : {},
+    });
+    expect((await quoteRoute(request(false))).status).toBe(401);
+    expect((await quoteRoute(request(true, { ...body, customer_id: 2147483647 }))).status).toBe(404);
+    const response = await quoteRoute(request(true));
+    expect(response.status).toBe(200);
+    const terms = (await response.json()).data.terms;
+    expect(terms).toEqual({
+      total_amount: 75, upfront_amount: fee, remaining_balance: 75 - fee, currency: 'USD',
+      payment_required: fee > 0, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(await bookings(payload.organizationId)).toEqual([]);
+    const approved = { ...draft, financialFingerprint: terms.fingerprint };
+    const created = await createBooking(approved, options);
+    expect(created.booking).toMatchObject({
+      total_amount: 75, status: fee ? 'pending' : 'confirmed',
+      payment: { amount_due: fee, currency: 'USD', required: fee > 0 },
+    });
+    await db.update(catalogItemsSchema).set({ config: { durationMinutes: 30, price: 900, currency: 'EUR' } })
+      .where(eq(catalogItemsSchema.id, payload.itemId));
+    expect(await createBooking(approved, options)).toEqual(created);
+    expect(await lookupExactServiceCreate(approved, options.idempotencyKey)).toMatchObject({
+      status: 'succeeded', booking: { id: created.booking.id, payment: { currency: 'USD' } },
+    });
+    expect(await lookupExactServiceCreate(draft, options.idempotencyKey)).toBeNull();
+    expect(await bookings(payload.organizationId)).toHaveLength(1);
+  });
+
+  it.each([{ price: 65, reservationFee: 5 }, { price: 60, reservationFee: 0 }, { price: 60, reservationFee: 5, currency: 'EUR' }])(
+    'rejects stale exact terms before booking work: %j', async (config) => {
+      const { payload, options } = await fixture(5);
+      const before = await quoteExactServiceBooking(payload);
+      await db.update(catalogItemsSchema).set({
+        config: { durationMinutes: 30, ...config },
+      }).where(eq(catalogItemsSchema.id, payload.itemId));
+      const stale = { ...payload, financialFingerprint: before.fingerprint };
+      await expect(createBooking(stale, options)).rejects.toMatchObject({ code: 'BOOKING_FINANCIAL_TERMS_CHANGED' });
+      expect(await lookupExactServiceCreate(stale, options.idempotencyKey)).toMatchObject({
+        status: 'failed', code: 'BOOKING_FINANCIAL_TERMS_CHANGED',
+      });
+      expect(await bookings(payload.organizationId)).toEqual([]);
+      const updated = await quoteExactServiceBooking(payload);
+      expect(updated.fingerprint).not.toBe(before.fingerprint);
+      const result = await createBooking({ ...payload, financialFingerprint: updated.fingerprint }, {
+        idempotencyKey: randomUUID(),
+      });
+      expect(result.booking.total_amount).toBe(config.price);
+    },
+  );
+
+  it('serializes quote validation and code allocation for separate staff bookings', async () => {
+    const { payload, staff } = await fixture(5);
+    const drafts = staff.map(member => ({ ...payload, staffId: member.id }));
+    const approved = await Promise.all(drafts.map(async draft => ({
+      ...draft, financialFingerprint: (await quoteExactServiceBooking(draft)).fingerprint,
+    })));
+    const created = await Promise.all(approved.map(draft =>
+      createBooking(draft, { idempotencyKey: randomUUID() }),
+    ));
+    expect(new Set(created.map(result => result.booking.booking_code)).size).toBe(2);
+    expect(await bookings(payload.organizationId)).toHaveLength(2);
+  });
 
   it('applies requested staff eligibility before counting covered dates', async () => {
     const { payload, staff } = await fixture();

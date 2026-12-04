@@ -78,6 +78,17 @@ export function extractCatalogCurrency(serviceConfig: Record<string, unknown>): 
   return null;
 }
 
+export function readApprovedServiceCurrency(meta: Record<string, unknown>): string | null {
+  const currency = meta.approved_service_currency;
+  return typeof currency === 'string' && /^[A-Z]{3}$/.test(currency) ? currency : null;
+}
+
+export function isServiceCheckoutCurrency(currency: string): boolean {
+  const code = currency.toUpperCase();
+  return Intl.supportedValuesOf('currency').includes(code)
+    && new Intl.NumberFormat('en', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits === 2;
+}
+
 export function defaultCurrencyForCountry(country: string | null | undefined) {
   switch (country?.toUpperCase()) {
     case 'US': return 'USD';
@@ -85,6 +96,12 @@ export function defaultCurrencyForCountry(country: string | null | undefined) {
     case 'EU': return 'EUR';
     default: return 'GBP';
   }
+}
+
+export function resolveUnpaidServiceCurrency(
+  meta: Record<string, unknown>, config: Record<string, unknown> | null, country: string | null,
+): string {
+  return readApprovedServiceCurrency(meta) ?? extractCatalogCurrency(config ?? {}) ?? defaultCurrencyForCountry(country);
 }
 
 export function resolveServicePaymentCurrency(
@@ -100,7 +117,7 @@ export function resolveServicePaymentCurrency(
   if (currencies.size > 1) return null;
   if (currencies.size === 1) return currencies.values().next().value ?? null;
   if (Number(paidAmount) !== 0 || meta.payment_reference != null || Object.hasOwn(meta, 'checkout_issuance_started')) return null;
-  return extractCatalogCurrency(config ?? {}) ?? defaultCurrencyForCountry(country);
+  return resolveUnpaidServiceCurrency(meta, config, country);
 }
 
 export function parseServiceHoldExpiresAt(meta: Record<string, unknown>): Date | null {
