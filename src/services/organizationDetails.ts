@@ -4,6 +4,7 @@ import { db } from '@/libs/DB';
 import {
   availabilitySettingsSchema,
   catalogItemsSchema,
+  organizationEntityPublicationsSchema,
   organizationsSchema,
 } from '@/models/Schema';
 import { resolveOrganizationTimezone } from '@/utils/whatsapp-formatting';
@@ -21,12 +22,21 @@ type AvailabilityResult =
   }
   | null;
 
-export async function getOrganizationDetails(organizationId: number) {
-  const [organization] = await db
-    .select()
-    .from(organizationsSchema)
-    .where(eq(organizationsSchema.id, organizationId))
-    .limit(1);
+export async function getOrganizationDetails(organizationId: number, includePublication = false) {
+  const scope = eq(organizationsSchema.id, organizationId);
+  const [row]: {
+    organization: typeof organizationsSchema.$inferSelect;
+    publication?: typeof organizationEntityPublicationsSchema.$inferSelect | null;
+  }[] = includePublication
+    ? await db.select({
+        organization: organizationsSchema,
+        publication: organizationEntityPublicationsSchema,
+      }).from(organizationsSchema).leftJoin(
+        organizationEntityPublicationsSchema,
+        eq(organizationEntityPublicationsSchema.organizationId, organizationsSchema.id),
+      ).where(scope)
+    : await db.select({ organization: organizationsSchema }).from(organizationsSchema).where(scope);
+  const organization = row?.organization;
 
   if (!organization) {
     return null;
@@ -61,8 +71,14 @@ export async function getOrganizationDetails(organizationId: number) {
       }
     : null;
 
+  const { publication } = row;
   return {
-    organization: { ...organization, timezone: resolveOrganizationTimezone(organization) },
+    organization: {
+      ...organization,
+      timezone: resolveOrganizationTimezone(organization),
+      ...(publication?.bookingDomain && { booking_domain: publication.bookingDomain }),
+      ...(publication?.entityConfiguration && { entity_configuration: publication.entityConfiguration }),
+    },
     catalog,
     availability,
   };

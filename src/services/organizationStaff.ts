@@ -21,6 +21,7 @@ export async function getOrganizationStaff(
     role?: string;
     isAvailable?: boolean;
   },
+  executor: Pick<typeof db, "select"> = db,
 ): Promise<OrganizationStaffResult[]> {
   const conditions = [eq(staffSchema.organizationId, organizationId)];
 
@@ -32,7 +33,7 @@ export async function getOrganizationStaff(
     conditions.push(eq(staffSchema.isAvailable, options.isAvailable));
   }
 
-  const staffMembers = await db
+  const staffMembers = await executor
     .select()
     .from(staffSchema)
     .where(and(...conditions));
@@ -41,7 +42,7 @@ export async function getOrganizationStaff(
 
   // Get service assignments via junction table
   const serviceAssignments = staffIds.length > 0
-    ? await db
+    ? await executor
       .select({
         staffId: staffServicesSchema.staffId,
         serviceId: catalogItemsSchema.id,

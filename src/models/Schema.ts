@@ -168,6 +168,14 @@ export const organizationMembersSchema = pgTable('organization_members', {
   userIdx: index('org_members_user_idx').on(table.clerkUserId),
 }));
 
+export const organizationEntityPublicationsSchema = pgTable('organization_entity_publications', {
+  organizationId: integer('organization_id').primaryKey()
+    .references(() => organizationsSchema.id, { onDelete: 'cascade' }),
+  bookingDomain: text('booking_domain').$type<'service'>(),
+  revision: uuid('revision').notNull(),
+  entityConfiguration: jsonb('entity_configuration').$type<Record<string, unknown>>(),
+});
+
 export const catalogItemTypeEnum = pgEnum('catalog_item_type', ['service', 'reservation']);
 
 export const catalogItemsSchema = pgTable('catalog_items', {

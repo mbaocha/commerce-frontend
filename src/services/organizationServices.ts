@@ -21,10 +21,13 @@ export async function getOrganizationServices(
   options?: {
     category?: string;
     isActive?: boolean;
+    includeRetired?: boolean;
+    templateCategory?: string | null;
   },
-): Promise<{ services: OrganizationServicesResult[]; business_category_id: string | null }> {
+  executor: Pick<typeof db, "select"> = db,
+) {
   // Get organization to access businessCategoryId
-  const [organization] = await db
+  const [organization] = await executor
     .select({ businessCategoryId: organizationsSchema.businessCategoryId })
     .from(organizationsSchema)
     .where(eq(organizationsSchema.id, organizationId))
@@ -35,28 +38,27 @@ export async function getOrganizationServices(
     eq(catalogItemsSchema.type, 'service'),
   ];
 
-  if (options?.isActive !== undefined) {
-    conditions.push(eq(catalogItemsSchema.isActive, options.isActive));
-  } else {
-    // Default to active only
-    conditions.push(eq(catalogItemsSchema.isActive, true));
+  if (!options?.includeRetired) {
+    conditions.push(eq(catalogItemsSchema.isActive, options?.isActive ?? true));
   }
 
-  const services = await db
+  const services = await executor
     .select()
     .from(catalogItemsSchema)
     .where(and(...conditions));
 
   // Get all families for this business category to build lookup map
-  const families = organization?.businessCategoryId
-    ? listFamiliesForBusinessCategory(organization.businessCategoryId)
-    : [];
+  const categoryId = options?.templateCategory === undefined
+    ? organization?.businessCategoryId
+    : options.templateCategory;
+  const families = categoryId ? listFamiliesForBusinessCategory(categoryId) : [];
   const familyMap = new Map<string, string>();
   families.forEach((family) => {
     familyMap.set(family.id, family.display_name);
   });
 
   const mappedServices = services
+    .filter(service => !options?.includeRetired || service.isActive)
     .map((service) => {
       const config = (service.config ?? {}) as Record<string, unknown>;
 
@@ -90,5 +92,9 @@ export async function getOrganizationServices(
   return {
     services: mappedServices,
     business_category_id: organization?.businessCategoryId ?? null,
+    ...(options?.includeRetired && {
+      retired_service_ids: services.filter(service => !service.isActive)
+        .map(service => service.id).sort((first, second) => first - second),
+    }),
   };
 }

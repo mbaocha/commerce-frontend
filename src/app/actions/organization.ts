@@ -6,7 +6,7 @@ import { eq } from 'drizzle-orm';
 import { defaultConfig } from '@/config/defaults';
 import { findBusinessCategoryIdByDisplayName } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
-import { holidaysSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
+import { holidaysSchema, organizationEntityPublicationsSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import { establishStripeConnectAccount, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 import { getOrganization } from '@/utils/organization';
 import { validateOrganizationTimezone } from '@/utils/whatsapp-formatting';
@@ -167,25 +167,35 @@ export async function saveOrganization(formData: FormData) {
       const targetOrgId = existingOrg[0].id as number;
       const whereById = eq(organizationsSchema.id, targetOrgId);
 
-      const categoryIdToPersist = normalizedBusinessCategoryId ?? existingOrg[0].businessCategoryId ?? null;
-      console.log('[saveOrganization] CategoryId to persist (update):', categoryIdToPersist);
-
-      await db
-        .update(organizationsSchema)
-        .set({
+      await db.transaction(async (tx) => {
+        const [current] = await tx.select({ category: organizationsSchema.businessCategoryId })
+          .from(organizationsSchema).where(whereById).for('update');
+        if (!current) {
+          throw new Error('Organization not found');
+        }
+        const category = normalizedBusinessCategoryId ?? current.category;
+        if (category !== current.category) {
+          const [assignment] = await tx.select({ domain: organizationEntityPublicationsSchema.bookingDomain })
+            .from(organizationEntityPublicationsSchema)
+            .where(eq(organizationEntityPublicationsSchema.organizationId, targetOrgId));
+          if (assignment?.domain) {
+            throw new Error('The assigned booking template must be changed by a platform operator');
+          }
+        }
+        await tx.update(organizationsSchema).set({
           businessType,
           businessName: clearedBusinessName,
           firstName: clearedFirstName,
           lastName: clearedLastName,
-          businessCategoryId: categoryIdToPersist,
+          businessCategoryId: category,
           businessAddress,
           businessPhone,
           businessAbout,
           country: finalCountry,
           timezone,
           updatedAt: new Date(),
-        })
-        .where(whereById);
+        }).where(whereById);
+      });
 
       // Verify persisted value
       const [postUpdate] = await db

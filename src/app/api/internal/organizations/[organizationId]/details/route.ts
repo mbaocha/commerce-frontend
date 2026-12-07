@@ -33,7 +33,7 @@ export async function GET(request: Request, context: RouteContext) {
       return fail('organization_id must be a positive integer', 422);
     }
 
-    const details = await getOrganizationDetails(organizationId);
+    const details = await getOrganizationDetails(organizationId, true);
 
     if (!details) {
       return fail('Organization not found', 404);

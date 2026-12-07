@@ -33,11 +33,16 @@ export async function GET(request: Request, context: RouteContext) {
     const category = url.searchParams.get('category') ?? undefined;
     const isActiveRaw = url.searchParams.get('is_active');
     const isActive = isActiveRaw !== null ? isActiveRaw === 'true' : undefined;
+    const includeRetired = url.searchParams.get('include_retired') === 'true';
+    if (includeRetired && isActive === false) {
+      return fail('Retirement evidence requires an active services query.', 422);
+    }
 
     const [result, maxUpdatedRow] = await Promise.all([
       getOrganizationServices(organizationId, {
         category,
         isActive,
+        includeRetired,
       }),
       db
         .select({
@@ -53,8 +58,7 @@ export async function GET(request: Request, context: RouteContext) {
     return ok(
       {
         catalog_last_updated_at: catalogLastUpdated,
-        services: result.services,
-        business_category_id: result.business_category_id,
+        ...result,
       },
       200,
     );
