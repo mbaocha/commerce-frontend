@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "entities": {
+    "model_number": {
+      "type": "text",
+      "role": "booking_subject",
+      "required": true,
+      "description": "Model number on the appliance label.",
+      "clarification_question": "What is the model number on the appliance label?"
+    }
+  },
+  "service_overrides": {}
+}

@@ -4,7 +4,7 @@ import { and, eq, or } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { faqAnswersSchema, faqTemplatesSchema, knowledgeChunksSchema } from '@/models/Schema';
-import { embed } from '@/utils/embeddings';
+import { embedFaqAnswer } from '@/services/faqIndex';
 import { getOrganization } from '@/utils/organization';
 
 export async function loadFAQTemplates(businessCategory: string) {
@@ -136,14 +136,12 @@ export async function saveFAQAnswers(answers: any[]) {
         const faqId = inserted[i]?.id;
         if (!faqId || !answer.question.trim()) return null;
         try {
-          const embedText = `Q: ${answer.question.trim()}\nA: ${answer.answer.trim()}`;
-          const embedding = await embed(embedText);
+          const chunk = await embedFaqAnswer(answer.question, answer.answer);
           return {
             orgId: organization.id,
             sourceType: 'qa' as const,
             sourceId: faqId,
-            content: answer.answer.trim(),
-            embedding,
+            ...chunk,
           };
         } catch (err) {
           console.error('[saveFAQAnswers] Embedding failed for Q&A', faqId, err);
