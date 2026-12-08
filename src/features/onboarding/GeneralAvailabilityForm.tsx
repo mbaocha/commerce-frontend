@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
-import { getGlobalConfig, isTemplateFreeServiceCategory } from '@/config/globalConfig';
 
 type Mode = 'onboarding' | 'settings';
 
@@ -364,8 +363,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
     breakEnd: '',
     available: true,
   });
-  const [availableServices, setAvailableServices] = useState<Array<{ id: number; name: string; canonicalKey?: string }>>([]);
-  const [businessCategoryId, setBusinessCategoryId] = useState<string | null>(null);
+  const [availableServices, setAvailableServices] = useState<Array<{ id: number; name: string; category?: string | null }>>([]);
 
   const title = useMemo(
     () => (mode === 'onboarding' ? 'Step 3: Configure Availability & Booking Rules' : 'Availability & Booking Rules'),
@@ -558,39 +556,17 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
     setStaffForm(prev => ({ ...prev, [k]: v }));
   };
 
-  // Helper to resolve family display name from canonical key
-  const resolveFamilyLabel = (canonicalKey?: string | null): string => {
-    if (canonicalKey === 'unmapped' && isTemplateFreeServiceCategory(businessCategoryId)) {
-      return 'Custom';
-    }
-    if (!canonicalKey || !businessCategoryId) {
-      return 'Unmapped (legacy)';
-    }
-    const config = getGlobalConfig();
-    const family = (config as any)?.business_categories?.[businessCategoryId]?.families?.[canonicalKey];
-    return family?.display_name ?? canonicalKey;
-  };
-
   const openStaffModal = async () => {
-    // Load services and organization when opening modal
+    // Load services when opening modal
     try {
-      const [servicesMod, orgMod] = await Promise.all([
-        import('@/app/actions/services'),
-        import('@/app/actions/organization'),
-      ]);
-      const [servicesRes, orgRes] = await Promise.all([
-        servicesMod.loadServices(),
-        orgMod.loadOrganization(),
-      ]);
+      const { loadServices } = await import('@/app/actions/services');
+      const servicesRes = await loadServices();
       if (servicesRes?.success && Array.isArray(servicesRes.data)) {
         setAvailableServices(servicesRes.data.map((s: any) => ({
           id: s.id,
           name: s.name,
-          canonicalKey: s.canonicalKey,
+          category: s.category,
         })));
-      }
-      if (orgRes?.success && orgRes.data?.businessCategoryId) {
-        setBusinessCategoryId(orgRes.data.businessCategoryId);
       }
     } catch (error) {
       console.error('Failed to load services:', error);
@@ -605,25 +581,16 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
     if (!staffMember) {
       return;
     }
-    // Load services and organization when opening modal
+    // Load services when opening modal
     try {
-      const [servicesMod, orgMod] = await Promise.all([
-        import('@/app/actions/services'),
-        import('@/app/actions/organization'),
-      ]);
-      const [servicesRes, orgRes] = await Promise.all([
-        servicesMod.loadServices(),
-        orgMod.loadOrganization(),
-      ]);
+      const { loadServices } = await import('@/app/actions/services');
+      const servicesRes = await loadServices();
       if (servicesRes?.success && Array.isArray(servicesRes.data)) {
         setAvailableServices(servicesRes.data.map((s: any) => ({
           id: s.id,
           name: s.name,
-          canonicalKey: s.canonicalKey,
+          category: s.category,
         })));
-      }
-      if (orgRes?.success && orgRes.data?.businessCategoryId) {
-        setBusinessCategoryId(orgRes.data.businessCategoryId);
       }
     } catch (error) {
       console.error('Failed to load services:', error);
@@ -1449,10 +1416,10 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                 {availableServices.length === 0 ? (
                   <p className="text-sm text-muted-foreground">No services available. Add services first.</p>
                 ) : (() => {
-                  // Group services by canonical family
-                  const groupedServices = new Map<string, Array<{ id: number; name: string; canonicalKey?: string }>>();
+                  // Group services by business category
+                  const groupedServices = new Map<string, Array<{ id: number; name: string; category?: string | null }>>();
                   availableServices.forEach((service) => {
-                    const key = service.canonicalKey || 'unmapped';
+                    const key = service.category || 'Uncategorized';
                     if (!groupedServices.has(key)) {
                       groupedServices.set(key, []);
                     }
@@ -1470,8 +1437,8 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                   };
 
                   // Handle group-level toggle
-                  const handleGroupToggle = (familyKey: string, checked: boolean) => {
-                    const servicesInGroup = groupedServices.get(familyKey) || [];
+                  const handleGroupToggle = (category: string, checked: boolean) => {
+                    const servicesInGroup = groupedServices.get(category) || [];
                     const groupIds = servicesInGroup.map(s => s.id);
                     const currentIds = staffForm.serviceIds || [];
 
@@ -1486,8 +1453,8 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                   };
 
                   // Check if all services in a group are selected
-                  const isGroupFullySelected = (familyKey: string): boolean => {
-                    const servicesInGroup = groupedServices.get(familyKey) || [];
+                  const isGroupFullySelected = (category: string): boolean => {
+                    const servicesInGroup = groupedServices.get(category) || [];
                     if (servicesInGroup.length === 0) {
                       return false;
                     }
@@ -1496,8 +1463,8 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                   };
 
                   // Check if any services in a group are selected (for indeterminate state)
-                  const isGroupPartiallySelected = (familyKey: string): boolean => {
-                    const servicesInGroup = groupedServices.get(familyKey) || [];
+                  const isGroupPartiallySelected = (category: string): boolean => {
+                    const servicesInGroup = groupedServices.get(category) || [];
                     if (servicesInGroup.length === 0) {
                       return false;
                     }
@@ -1508,13 +1475,12 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
 
                   return (
                     <div className="max-h-96 space-y-4 overflow-y-auto rounded-md border border-input bg-background p-4">
-                      {Array.from(groupedServices.entries()).map(([familyKey, services]) => {
-                        const familyLabel = resolveFamilyLabel(familyKey);
-                        const isFullySelected = isGroupFullySelected(familyKey);
-                        const isPartiallySelected = isGroupPartiallySelected(familyKey);
+                      {Array.from(groupedServices.entries()).map(([category, services]) => {
+                        const isFullySelected = isGroupFullySelected(category);
+                        const isPartiallySelected = isGroupPartiallySelected(category);
 
                         return (
-                          <div key={familyKey} className="space-y-2">
+                          <div key={category} className="space-y-2">
                             {/* Group header with toggle */}
                             <div className="flex items-center gap-2 border-b border-border pb-1">
                               <input
@@ -1526,13 +1492,13 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                                   }
                                 }}
                                 onChange={(e) => {
-                                  handleGroupToggle(familyKey, e.target.checked);
+                                  handleGroupToggle(category, e.target.checked);
                                 }}
                                 className="size-4 rounded border-input focus:ring-2 focus:ring-primary focus:ring-offset-1"
-                                aria-label={`Select all ${familyLabel} services`}
+                                aria-label={`Select all ${category} services`}
                               />
                               <label className="text-sm font-semibold text-foreground">
-                                {familyLabel}
+                                {category}
                               </label>
                             </div>
                             {/* Individual service checkboxes */}

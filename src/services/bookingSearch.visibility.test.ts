@@ -28,7 +28,7 @@ beforeAll(async () => {
       total_amount numeric, paid_amount numeric, balance_due numeric, created_at timestamp, updated_at timestamp,
       organization_id int, meta jsonb, booking_subject jsonb, customer_id int, catalog_item_id int, staff_id int
     );
-    INSERT INTO catalog_items VALUES (1, 'Haircut', 'service', '', '{}');
+    INSERT INTO catalog_items VALUES (1, 'Haircut', 'service', 'legacy-family', '{}');
     INSERT INTO customers VALUES (7, 'Fixture', null, null), (8, 'Other', null, null);
     INSERT INTO bookings
     SELECT id, 'B' || id, 'service', status, now() + day * interval '1 day',
@@ -63,7 +63,7 @@ it('projects hold deadlines and keeps mixed and missing currencies unknown', asy
   const rows = new Map(result.appointments.map(row => [row.appointment_id, row]));
   expect(rows.get(6)).toMatchObject({ currency: null, hold_expires_at: '2000-01-01T00:00:00.000Z' });
   expect(rows.get(7)).toMatchObject({ currency: null, paid_amount: '0', hold_expires_at: '2099-01-01T00:00:00.000Z' });
-  expect(rows.get(9)).toMatchObject({ hold_expires_at: null });
+  expect(rows.get(9)).toMatchObject({ hold_expires_at: null, item: { id: 1, canonical_key: null } });
 });
 
 afterAll(async () => { await connection.end(); });

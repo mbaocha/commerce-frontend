@@ -1,0 +1,86 @@
+import { randomUUID } from 'node:crypto';
+
+import { and, eq } from 'drizzle-orm';
+import { describe, expect, it, vi } from 'vitest';
+
+import { saveServiceCategory, saveServices } from '@/app/actions/services';
+import { db } from '@/libs/DB';
+import { catalogItemsSchema, knowledgeChunksSchema, organizationEntityPublicationsSchema, organizationsSchema } from '@/models/Schema';
+
+const { getOrganization } = vi.hoisted(() => ({ getOrganization: vi.fn() }));
+vi.mock('@/utils/organization', () => ({ getOrganization }));
+vi.mock('@/utils/embeddings', () => ({
+  embedBatch: vi.fn(async (texts: string[]) => texts.map(() => [1, ...Array<number>(511).fill(0)])),
+}));
+
+const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
+  && /^dialogcart_test[a-z0-9_]*$/.test(process.env.DB_NAME ?? '')
+  && process.env.DB_HOST?.startsWith('/') === true;
+
+describe.skipIf(!isolated)('category-qualified service catalogue', () => {
+  it('serializes writes and keeps canonical IDs through renames, reassignments and rejected collisions', async () => {
+    const [tenant] = await db.insert(organizationsSchema).values({
+      userId: randomUUID(), businessName: 'Synthetic service catalogue',
+      businessCategoryId: 'dental', serviceCategories: ['General', 'Cosmetic'],
+    }).returning();
+    const [other] = await db.insert(organizationsSchema).values({ userId: randomUUID(), businessName: 'Other synthetic tenant' }).returning();
+    const organizationId = tenant!.id;
+    const otherId = other!.id;
+    getOrganization.mockResolvedValue(tenant);
+    const activeRows = () => db.select().from(catalogItemsSchema).where(and(
+      eq(catalogItemsSchema.organizationId, organizationId), eq(catalogItemsSchema.isActive, true),
+    )).orderBy(catalogItemsSchema.id);
+    const service = { name: 'Consultation', price: '55.00', duration: 30, details: 'Synthetic service description' };
+    try {
+      await expect(saveServices([
+        { ...service, category: 'General' },
+        { ...service, category: 'Cosmetic' },
+        { ...service, category: null },
+      ])).resolves.toMatchObject({ success: true });
+      const baseline = await activeRows();
+      expect(baseline.map(row => row.config.category)).toEqual(['General', 'Cosmetic', undefined]);
+      expect(baseline.every(row => row.canonicalKey === null)).toBe(true);
+
+      const request = baseline.map(row => ({ ...service, id: row.id }));
+      await expect(saveServices([...request, { ...service, name: ' consultation ' }]))
+        .resolves.toMatchObject({ success: false });
+      await expect(saveServices([...request, { ...service, name: 'Consultation (General)' }]))
+        .resolves.toMatchObject({ success: false });
+      await expect(saveServices(request.map(row => ({ ...row, category: 'General' }))))
+        .resolves.toMatchObject({ success: false });
+      await expect(saveServiceCategory('delete', 'General'))
+        .resolves.toMatchObject({ success: false, error: expect.stringContaining('Assign one to a different category') });
+      expect(await activeRows()).toEqual(baseline);
+
+      await expect(saveServiceCategory('rename', 'General', 'Orthodontics'))
+        .resolves.toMatchObject({ success: true });
+      expect((await activeRows()).map(row => [row.id, row.config.category]))
+        .toEqual([[baseline[0]!.id, 'Orthodontics'], [baseline[1]!.id, 'Cosmetic'], [baseline[2]!.id, undefined]]);
+
+      // One concurrent rename invalidates the other request's intended category.
+      const race = await Promise.all([
+        saveServiceCategory('rename', 'Cosmetic', 'Cosmetic A'),
+        saveServiceCategory('rename', 'Cosmetic', 'Cosmetic B'),
+      ]);
+      expect(race.filter(result => result.success)).toHaveLength(1);
+
+      await db.insert(organizationEntityPublicationsSchema).values({
+        organizationId: otherId, bookingDomain: 'service', revision: randomUUID(),
+      });
+      getOrganization.mockResolvedValue(other);
+      await expect(saveServices([{ ...service, id: baseline[0]!.id }]))
+        .resolves.toMatchObject({ success: false });
+      await expect(saveServices([service])).resolves.toMatchObject({ success: true });
+      expect((await activeRows()).map(row => row.id)).toEqual(baseline.map(row => row.id));
+      await vi.waitFor(async () => {
+        for (const [orgId, count] of [[organizationId, 3], [otherId, 1]] as const) {
+          const chunks = await db.select().from(knowledgeChunksSchema).where(eq(knowledgeChunksSchema.orgId, orgId));
+          expect(chunks).toHaveLength(count);
+        }
+      });
+    } finally {
+      await db.delete(organizationsSchema).where(eq(organizationsSchema.id, otherId));
+      await db.delete(organizationsSchema).where(eq(organizationsSchema.id, organizationId));
+    }
+  });
+});

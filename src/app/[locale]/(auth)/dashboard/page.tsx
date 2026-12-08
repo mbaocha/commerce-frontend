@@ -30,7 +30,6 @@ type Service = {
   duration: string;
   details: string;
   reservationFee: string;
-  canonicalKey?: string;
 };
 
 type Holiday = {
@@ -609,7 +608,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   duration: String(service.durationMinutes ?? ''),
                   details: service.details || '',
                   reservationFee: String(service.reservationFee ?? ''),
-                  canonicalKey: service.canonicalKey ?? '',
                 }));
                 console.log('[onboarding.load] mapped services len=', loadedServices.length, 'sample=', loadedServices[0]);
                 setServices(loadedServices);
@@ -1934,7 +1932,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             <>
               <ServicesForm
                 mode="onboarding"
-                businessCategoryId={formData.businessCategory}
                 country={formData.country}
                 onChange={setServices}
                 onSubmit={async (services: any[]) => {

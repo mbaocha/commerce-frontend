@@ -1,6 +1,5 @@
 import { and, eq } from 'drizzle-orm';
 
-import { listFamiliesForBusinessCategory } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { catalogItemsSchema, organizationsSchema } from '@/models/Schema';
 import { categoryLabel } from '@/utils/serviceCategory';
@@ -12,8 +11,6 @@ export type OrganizationServicesResult = {
   category: string | null;
   price: string;
   duration: number;
-  service_family: string | null; // Display name of the service family
-  service_family_id: string | null; // canonicalKey (ID)
   is_active: boolean;
 };
 
@@ -23,7 +20,6 @@ export async function getOrganizationServices(
     category?: string;
     isActive?: boolean;
     includeRetired?: boolean;
-    templateCategory?: string | null;
   },
   executor: Pick<typeof db, "select"> = db,
 ) {
@@ -48,16 +44,6 @@ export async function getOrganizationServices(
     .from(catalogItemsSchema)
     .where(and(...conditions));
 
-  // Get all families for this business category to build lookup map
-  const categoryId = options?.templateCategory === undefined
-    ? organization?.businessCategoryId
-    : options.templateCategory;
-  const families = categoryId ? listFamiliesForBusinessCategory(categoryId) : [];
-  const familyMap = new Map<string, string>();
-  families.forEach((family) => {
-    familyMap.set(family.id, family.display_name);
-  });
-
   const mappedServices = services
     .filter(service => !options?.includeRetired || service.isActive)
     .map((service) => {
@@ -69,13 +55,6 @@ export async function getOrganizationServices(
         return null;
       }
 
-      // Resolve service family display name from canonicalKey
-      const canonicalKey = service.canonicalKey;
-      const serviceFamilyId = canonicalKey ?? null;
-      const serviceFamily = canonicalKey && familyMap.has(canonicalKey)
-        ? familyMap.get(canonicalKey)!
-        : null;
-
       return {
         id: service.id,
         name: service.name ?? '',
@@ -83,8 +62,6 @@ export async function getOrganizationServices(
         category,
         price: String(config.price ?? '0'),
         duration: Number(config.durationMinutes ?? 0),
-        service_family: serviceFamily,
-        service_family_id: serviceFamilyId,
         is_active: service.isActive ?? false,
       };
     })

@@ -131,7 +131,7 @@ export async function toCanonicalAppointment(row: OwnedBookingRow): Promise<Cano
     item: {
       id: row.catalogItemId,
       name: row.itemName,
-      canonical_key: row.itemCanonicalKey,
+      canonical_key: row.bookingType === 'service' ? null : row.itemCanonicalKey,
     },
     provider_revision: toProviderRevision(row.updatedAt),
   };

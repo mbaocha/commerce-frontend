@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { catalogItemsSchema, knowledgeChunksSchema, organizationsSchema } from '@/models/Schema';
-import { categoryKey, categoryLabel, normalizeCategory } from '@/utils/serviceCategory';
+import { categoryKey, categoryLabel, normalizeCategory, servicePhraseKey } from '@/utils/serviceCategory';
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -15,6 +15,36 @@ export function categoryLabels(stored: string[], services: { config: Record<stri
     }
   }
   return [...labels.values()].sort((first, second) => first.localeCompare(second));
+}
+
+type ServiceLabel = { name: string; category: unknown };
+
+export function qualifyServiceName(name: string, category: unknown): string {
+  return `${name.trim()} (${categoryLabel(category)?.trim() ?? 'Uncategorized'})`;
+}
+
+export function serviceLabelConflict(services: ServiceLabel[]): string | null {
+  const names = new Map<string, ServiceLabel[]>();
+  for (const service of services) {
+    const key = servicePhraseKey(service.name);
+    const group = names.get(key) ?? [];
+    group.push(service);
+    names.set(key, group);
+  }
+
+  const qualified = new Set<string>();
+  for (const group of names.values()) {
+    if (group.length < 2) continue;
+    for (const service of group) {
+      const label = qualifyServiceName(service.name, service.category);
+      const key = servicePhraseKey(label);
+      if (qualified.has(key) || names.has(key)) {
+        return `Services cannot be distinguished using “${label}”. Assign one to a different category or change its name, then try again.`;
+      }
+      qualified.add(key);
+    }
+  }
+  return null;
 }
 
 export const organizationServiceScope = (organizationId: number) => and(
@@ -78,6 +108,15 @@ export async function changeServiceCategory(
       const label = categoryLabel(service.config.category);
       return label !== null && categoryKey(label) === previousKey;
     }).map(service => service.id);
+
+    if (affectedIds.length) {
+      const affected = new Set(affectedIds);
+      const conflict = serviceLabelConflict(services.filter(service => service.isActive).map(service => ({
+        name: service.name,
+        category: affected.has(service.id) ? proposed : service.config.category,
+      })));
+      if (conflict) throw new Error(conflict);
+    }
 
     const stored = organization.serviceCategories.filter(label => categoryKey(label) !== previousKey);
     const next = proposed === null ? stored : [...stored, proposed];

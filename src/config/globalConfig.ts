@@ -119,30 +119,10 @@ export function findBusinessCategoryIdByDisplayName(
   return null;
 }
 
-export function isTemplateFreeServiceCategory(categoryId: string | null | undefined): boolean {
+export function selectVerticalTemplate(categoryId: string | null | undefined): string | null {
   const category = categoryId ? getBusinessCategory(categoryId) : undefined;
-  return category?.business_type === 'services'
-    && !!category.families
-    && Object.keys(category.families).length === 0;
-}
-
-export type BusinessFamilySummary = {
-  id: string;
-  display_name: string;
-};
-
-export function listFamiliesForBusinessCategory(
-  categoryId: string | null | undefined,
-): BusinessFamilySummary[] {
-  if (!categoryId) {
-    return [];
+  if (category?.business_type === 'services' && !('vertical_template' in category && category.vertical_template)) {
+    return null;
   }
-  const category = getBusinessCategory(categoryId);
-  if (!category?.families) {
-    return [];
-  }
-  return Object.entries(category.families).map(([id, family]) => ({
-    id,
-    display_name: family.display_name,
-  }));
+  return categoryId ?? null;
 }

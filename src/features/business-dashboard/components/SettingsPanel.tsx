@@ -2,7 +2,6 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 
-import { isTemplateFreeServiceCategory } from '@/config/globalConfig';
 import FAQsForm from '@/features/onboarding/FAQsForm';
 import GeneralAvailabilityForm from '@/features/onboarding/GeneralAvailabilityForm';
 import GuestRequirementsForm from '@/features/onboarding/GuestRequirementsForm';
@@ -30,7 +29,6 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
   const [businessCategoryId, setBusinessCategoryId] = useState<string | null>(null);
   const [availabilitySettings, setAvailabilitySettings] = useState<any>(null);
   const [isLoadingCategory, setIsLoadingCategory] = useState(true);
-  const [hasMissingCanonicals, setHasMissingCanonicals] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -40,17 +38,14 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
         const [
           { loadOrganization },
           { hasHotelSettings },
-          { loadServices },
         ] = await Promise.all([
           import('@/app/actions/organization'),
           import('@/app/actions/availability-settings'),
-          import('@/app/actions/services'),
         ]);
 
-        const [orgResult, hotelSettingsResult, servicesResult] = await Promise.all([
+        const [orgResult, hotelSettingsResult] = await Promise.all([
           loadOrganization(),
           hasHotelSettings(),
-          loadServices(),
         ]);
 
         if (isMounted && orgResult.success && orgResult.data?.businessCategoryId) {
@@ -61,19 +56,6 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
           setAvailabilitySettings(hotelSettingsResult.hasHotelSettings ? { config: { hotel_settings: {} } } : null);
         }
 
-        const derivedType = getBusinessTypeForOrg({
-          businessCategoryId: orgResult?.data?.businessCategoryId ?? null,
-        });
-        if (isMounted) {
-          if (derivedType === 'services' && servicesResult.success && Array.isArray(servicesResult.data)) {
-            const missing = servicesResult.data.some(
-              (svc: any) => !svc.canonicalKey || String(svc.canonicalKey).trim() === '',
-            );
-            setHasMissingCanonicals(missing);
-          } else {
-            setHasMissingCanonicals(false);
-          }
-        }
       } catch (error) {
         console.error('[SettingsPanel] Error loading data:', error);
       } finally {
@@ -100,35 +82,6 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
   const isHospitality = useMemo(() => {
     return derivedBusinessType === 'reservations';
   }, [derivedBusinessType]);
-
-  const blockAdvancedConfig = derivedBusinessType === 'services'
-    && !isTemplateFreeServiceCategory(businessCategoryId)
-    && hasMissingCanonicals;
-
-  const availabilityContent = useMemo(() => {
-    if (blockAdvancedConfig) {
-      return (
-        <div className="rounded-md border border-border bg-muted/40 p-4 text-sm text-muted-foreground">
-          Map all services to canonical families to enable availability configuration.
-        </div>
-      );
-    }
-    if (isHospitality) {
-      return <HotelAvailabilityForm mode="settings" />;
-    }
-    return <GeneralAvailabilityForm mode="settings" />;
-  }, [blockAdvancedConfig, isHospitality]);
-
-  const guestRequirementsContent = useMemo(() => {
-    if (blockAdvancedConfig) {
-      return (
-        <div className="rounded-md border border-border bg-muted/40 p-4 text-sm text-muted-foreground">
-          Map all services to canonical families to enable guest requirements.
-        </div>
-      );
-    }
-    return <GuestRequirementsForm mode="settings" />;
-  }, [blockAdvancedConfig]);
 
   // Check if hotel_settings exists (more accurate than just category)
   const hasHotelSettings = availabilitySettings?.config?.hotel_settings !== undefined;
@@ -174,12 +127,6 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
         </nav>
       </div>
       <div className="flex-1 rounded-lg border border-border bg-card p-6">
-        {blockAdvancedConfig && (
-          <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-            <div className="font-semibold">Resolve missing service types</div>
-            <div>Some services are missing a service type. Availability, staff, and booking-related settings are disabled until all services are mapped.</div>
-          </div>
-        )}
         {isLoadingCategory
           ? (
               <div className="py-8 text-center">
@@ -199,8 +146,8 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
                       )
                     : <ServicesForm mode="settings" />
                 )}
-                {activeTab === 'availability' && availabilityContent}
-                {activeTab === 'guest-requirements' && hasHotelSettings && guestRequirementsContent}
+                {activeTab === 'availability' && (isHospitality ? <HotelAvailabilityForm mode="settings" /> : <GeneralAvailabilityForm mode="settings" />)}
+                {activeTab === 'guest-requirements' && hasHotelSettings && <GuestRequirementsForm mode="settings" />}
                 {activeTab === 'billing-subscription' && <PaymentMethodsForm mode="settings" />}
                 {activeTab === 'payment-options' && <PaymentOptionsForm />}
                 {activeTab === 'stripe-connect' && <PayoutsForm />}

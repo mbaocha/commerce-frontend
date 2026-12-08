@@ -4,9 +4,8 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { and, eq, inArray } from 'drizzle-orm';
 
-import { isTemplateFreeServiceCategory, listFamiliesForBusinessCategory } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
-import { bookingsSchema, catalogItemsSchema, knowledgeChunksSchema, organizationsSchema } from '@/models/Schema';
+import { bookingsSchema, catalogItemsSchema, knowledgeChunksSchema, organizationEntityPublicationsSchema, organizationsSchema } from '@/models/Schema';
 import {
   categoryLabels,
   changeServiceCategory,
@@ -14,6 +13,7 @@ import {
   lockServiceCatalogue,
   organizationServiceScope,
   serviceChunkScope,
+  serviceLabelConflict,
 } from '@/services/serviceCategories';
 import { embedBatch } from '@/utils/embeddings';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
@@ -29,30 +29,15 @@ export async function saveServices(services: any[]) {
 
     const result = await db.transaction(async (tx) => {
       const organization = await lockServiceCatalogue(tx, authenticated.id);
-      if (!organization.businessCategoryId) {
-        return {
-          success: false,
-          error: 'Set a business category before saving services.',
-        };
-      }
-
       const derivedBusinessType = getBusinessTypeForOrg(organization);
-      if (derivedBusinessType && derivedBusinessType !== 'services') {
-        return {
-          success: false,
-          error: 'This organization is not configured for services.',
-        };
-      }
-
-      const templateFree = isTemplateFreeServiceCategory(organization.businessCategoryId);
-      const allowedFamilies = listFamiliesForBusinessCategory(organization.businessCategoryId);
-      const allowedFamilyKeys = new Set(allowedFamilies.map(f => f.id));
-
-      if (!templateFree && allowedFamilyKeys.size === 0) {
-        return {
-          success: false,
-          error: 'No service families available for this business category. Please update global config or category.',
-        };
+      if (derivedBusinessType !== 'services') {
+        const [assignment] = derivedBusinessType === 'reservations' ? [] : await tx
+          .select({ domain: organizationEntityPublicationsSchema.bookingDomain })
+          .from(organizationEntityPublicationsSchema)
+          .where(eq(organizationEntityPublicationsSchema.organizationId, organization.id));
+        if (assignment?.domain !== 'service') {
+          return { success: false, error: 'This organization is not configured for services.' };
+        }
       }
 
       // Get existing services
@@ -84,13 +69,7 @@ export async function saveServices(services: any[]) {
           const durationStr = String(service?.duration ?? service?.durationMinutes ?? '').trim();
           const details = String(service?.details ?? '').trim();
           const reservationFeeStr = String(service?.reservationFee ?? '').trim();
-          const canonicalKeyRaw = typeof service?.canonicalKey === 'string' ? service.canonicalKey : '';
-          const canonicalKey = canonicalKeyRaw.trim();
-          const id = service?.id ? Number.parseInt(String(service.id), 10) : null;
-          // Drop an existing family when the organization switches to custom services.
-          const obsoleteFamily = templateFree && id !== null
-            && existingById.get(id)?.canonicalKey === canonicalKey;
-
+          const id = service?.id == null ? null : Number(service.id);
           const previous = id === null ? undefined : existingById.get(id);
           let category = previous?.config.category;
           if (service?.category !== undefined) {
@@ -115,28 +94,23 @@ export async function saveServices(services: any[]) {
             durationStr,
             details,
             reservationFeeStr,
-            canonicalKey: obsoleteFamily ? '' : canonicalKey,
           };
         })
         // Keep services even if price/duration are empty to avoid unintended deletions;
         // only drop rows with no name.
         .filter(s => s.name !== '');
 
-      // Validate service types against this category's configured families.
-      for (const svc of servicesToSave) {
-        if (!templateFree && !svc.canonicalKey) {
-          return {
-            success: false,
-            error: 'Select a service type for each service.',
-          };
-        }
-        if (svc.canonicalKey && !allowedFamilyKeys.has(svc.canonicalKey)) {
-          return {
-            success: false,
-            error: `"${svc.name}" has an invalid service type ("${svc.canonicalKey}"). Edit that service and select a valid type.`,
-          };
-        }
+      const incomingIds = servicesToSave.flatMap(service => service.id === null ? [] : [service.id]);
+      if (new Set(incomingIds).size !== incomingIds.length || incomingIds.some(id => !existingById.has(id))) {
+        return { success: false, error: 'Select distinct services from this catalogue.' };
       }
+      const retained = existingServices.filter(service =>
+        service.isActive && !incomingIds.includes(service.id) && referencedIds.has(service.id));
+      const conflict = serviceLabelConflict([
+        ...servicesToSave,
+        ...retained.map(service => ({ name: service.name, category: service.config.category })),
+      ]);
+      if (conflict) return { success: false, error: conflict };
 
       const servicesToInsert: (typeof catalogItemsSchema.$inferInsert)[] = [];
       for (const service of servicesToSave) {
@@ -147,10 +121,8 @@ export async function saveServices(services: any[]) {
             durationMinutes: Number.parseInt(service.durationStr, 10) || 0,
             details: service.details,
             reservationFee: Number.parseFloat(service.reservationFeeStr) || 0,
-            canonical_id: service.canonicalKey || null,
             ...(service.category === undefined ? {} : { category: service.category }),
           },
-          canonicalKey: service.canonicalKey || null,
           isActive: true,
         };
         if (service.id) {
@@ -165,11 +137,8 @@ export async function saveServices(services: any[]) {
       }
 
       // Soft-delete services that are no longer in the list, BUT only if they're not referenced by appointments
-      const incomingIds = new Set(
-        servicesToSave.map(s => s.id).filter((id): id is number => id !== null),
-      );
       const servicesToDelete = existingServices
-        .filter(existing => !incomingIds.has(existing.id))
+        .filter(existing => !incomingIds.includes(existing.id))
         .filter(existing => !referencedIds.has(existing.id));
 
       if (servicesToDelete.length > 0) {
@@ -309,7 +278,6 @@ export async function loadServices() {
           details: config.details ?? '',
           reservationFee: config.reservationFee ?? '',
           category: categoryLabel(config.category),
-          canonicalKey: (service.canonicalKey ?? config.canonical_id ?? ''),
         };
       }),
     };

@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
-import { isTemplateFreeServiceCategory } from '@/config/globalConfig';
+import { selectVerticalTemplate } from '@/config/globalConfig';
 import { connection, db } from '@/libs/DB';
 import { organizationEntityPublicationsSchema as publications, organizationsSchema } from '@/models/Schema';
 import { getOrganizationServices } from '@/services/organizationServices';
@@ -76,9 +76,9 @@ async function readState(tx: Tx, organizationId: number) {
   return state;
 }
 
-async function readCatalogue(tx: Tx, organizationId: number, category: string | null) {
+async function readCatalogue(tx: Tx, organizationId: number) {
   const { services, retired_service_ids } = await getOrganizationServices(
-    organizationId, { includeRetired: true, templateCategory: category }, tx,
+    organizationId, { includeRetired: true }, tx,
   );
   if (!retired_service_ids) {
     throw new Error('Authoritative retirement evidence is missing');
@@ -146,7 +146,7 @@ async function main() {
     const needsValidation = request.action === 'publish' || request.action === 'activate'
       || (request.action === 'set_assignment' && request.booking_domain === 'service');
     const category = request.action === 'set_assignment' ? request.business_category_id : state.business_category_id;
-    return { state, category, catalogue: needsValidation ? await readCatalogue(tx, organizationId, category) : null };
+    return { state, category, catalogue: needsValidation ? await readCatalogue(tx, organizationId) : null };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
   const bookingDomain = request.action === 'activate' ? 'service'
@@ -164,7 +164,7 @@ async function main() {
   const retired = original.catalogue ? validate({
     ...original.catalogue,
     booking_domain: bookingDomain,
-    business_category_id: isTemplateFreeServiceCategory(category) ? null : category,
+    business_category_id: selectVerticalTemplate(category),
     entity_configuration: document,
   }) : [];
 
@@ -178,7 +178,7 @@ async function main() {
       .where(eq(organizationsSchema.id, organizationId)).for('update');
     const state = await readState(tx, organizationId);
     if (!isDeepStrictEqual(state, original.state)
-      || (original.catalogue && !isDeepStrictEqual(await readCatalogue(tx, organizationId, category), original.catalogue))) {
+      || (original.catalogue && !isDeepStrictEqual(await readCatalogue(tx, organizationId), original.catalogue))) {
       throw new Error('Authoritative publication inputs changed');
     }
     if (request.action === 'set_assignment' && category !== state.business_category_id) {

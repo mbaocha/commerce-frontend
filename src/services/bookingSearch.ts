@@ -298,7 +298,7 @@ export async function searchBookings(
     const item = {
       id: booking.itemId,
       name: booking.itemName,
-      canonical_key: booking.itemCanonicalKey ?? '',
+      canonical_key: booking.itemType === 'reservation' ? booking.itemCanonicalKey ?? '' : '',
       domain: booking.bookingType as 'service' | 'reservation',
     };
 
@@ -329,7 +329,7 @@ export async function searchBookings(
       item: {
         id: booking.itemId,
         name: booking.itemName,
-        canonical_key: booking.itemCanonicalKey,
+        canonical_key: booking.itemType === 'reservation' ? booking.itemCanonicalKey : null,
       },
       provider_revision: toProviderRevision(booking.updatedAt),
       ...(input.include_inquiry_facts

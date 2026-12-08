@@ -34,6 +34,8 @@ import {
   resolveBookedForColumnUpdate,
   resolveBookedForCreate,
 } from '@/services/serviceRecipient';
+import { lockServiceCatalogue, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
+import { servicePhraseKey } from '@/utils/serviceCategory';
 import { extractCatalogCurrency } from '@/services/serviceBookingLifecycle';
 import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
@@ -3374,6 +3376,39 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
   }
 }
 
+async function findOrCreateManualService(tx: SchedulingTx, organizationId: number, name: string, price: number) {
+  await lockServiceCatalogue(tx, organizationId);
+  const services = await tx.select().from(catalogItemsSchema).where(and(
+    organizationServiceScope(organizationId), eq(catalogItemsSchema.isActive, true),
+  ));
+  const key = servicePhraseKey(name);
+  const matches = services.filter(service => servicePhraseKey(service.name) === key);
+  if (matches.length === 1) return { id: matches[0]!.id };
+  const nameCounts = new Map<string, number>();
+  for (const service of services) {
+    const phrase = servicePhraseKey(service.name);
+    nameCounts.set(phrase, (nameCounts.get(phrase) ?? 0) + 1);
+  }
+  const qualified = services.filter(service => (
+    (nameCounts.get(servicePhraseKey(service.name)) ?? 0) > 1
+      && servicePhraseKey(qualifyServiceName(service.name, service.config.category)) === key
+  ));
+  if (matches.length > 1 || qualified.length > 1) {
+    return { error: 'Multiple active services have that name. Enter the service name with its category in parentheses.' };
+  }
+  if (qualified.length === 1) return { id: qualified[0]!.id };
+  const conflict = serviceLabelConflict([
+    ...services.map(service => ({ name: service.name, category: service.config.category })),
+    { name, category: null },
+  ]);
+  if (conflict) return { error: conflict };
+
+  const [created] = await tx.insert(catalogItemsSchema).values({
+    organizationId, type: 'service', name, config: { price }, isActive: true,
+  }).returning({ id: catalogItemsSchema.id });
+  return created ?? { error: 'Failed to create catalog item' };
+}
+
 async function applyBookingEdit(
   booking: typeof bookingsSchema.$inferSelect,
   organization: NonNullable<Awaited<ReturnType<typeof getOrganization>>>,
@@ -3588,13 +3623,17 @@ async function applyBookingEdit(
     }
   }
 
-  // Update catalog item (service/room) if provided
-  if (payload.serviceName || payload.roomType) {
-    const itemName = booking.bookingType === 'service'
-      ? (payload.serviceName?.trim() || 'Manual service')
-      : (payload.roomType?.trim() || 'Manual room');
-    const itemType = booking.bookingType === 'service' ? 'service' : 'reservation';
-    const itemCanonical = booking.bookingType === 'service' ? null : 'room';
+  if (tx && booking.bookingType === 'service' && payload.serviceName) {
+    const result = await findOrCreateManualService(
+      tx, organization.id, payload.serviceName.trim() || 'Manual service',
+      payload.totalPrice || parseNumeric(booking.totalAmount),
+    );
+    if ('error' in result) return { success: false, error: result.error };
+    updates.catalogItemId = result.id;
+  } else if (booking.bookingType === 'room' && (payload.serviceName || payload.roomType)) {
+    const itemName = payload.roomType?.trim() || 'Manual room';
+    const itemType = 'reservation';
+    const itemCanonical = 'room';
 
     const [existingItem] = await executor
       .select()
@@ -3604,7 +3643,7 @@ async function applyBookingEdit(
           eq(catalogItemsSchema.organizationId, organization.id),
           eq(catalogItemsSchema.type, itemType),
           eq(catalogItemsSchema.name, itemName),
-          itemCanonical ? eq(catalogItemsSchema.canonicalKey, itemCanonical) : undefined,
+          eq(catalogItemsSchema.canonicalKey, itemCanonical),
         ),
       )
       .limit(1);
@@ -3621,11 +3660,9 @@ async function applyBookingEdit(
         .values({
           organizationId: organization.id,
           type: itemType,
-          ...(itemCanonical ? { canonicalKey: itemCanonical } : {}),
+          canonicalKey: itemCanonical,
           name: itemName,
-          config: booking.bookingType === 'room'
-            ? { pricePerNight: payload.totalPrice || parseNumeric(booking.totalAmount) }
-            : { price: payload.totalPrice || parseNumeric(booking.totalAmount) },
+          config: { pricePerNight: payload.totalPrice || parseNumeric(booking.totalAmount) },
           isActive: true,
           createdAt: now,
           updatedAt: now,
@@ -3855,47 +3892,50 @@ export async function createManualBooking(payload: ManualBookingPayload) {
 
     // 2. Find or create catalog item (service or room)
     let catalogItemId: number;
-    const itemName = payload.bookingType === 'service'
-      ? (payload.serviceName?.trim() || 'Manual service')
-      : (payload.roomType?.trim() || 'Manual room');
-    const itemType = payload.bookingType === 'service' ? 'service' : 'reservation';
-    const itemCanonical = payload.bookingType === 'service' ? null : 'room';
-
-    const [existingItem] = await db
-      .select()
-      .from(catalogItemsSchema)
-      .where(
-        and(
-          eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, itemType),
-          eq(catalogItemsSchema.name, itemName),
-          itemCanonical ? eq(catalogItemsSchema.canonicalKey, itemCanonical) : undefined,
-        ),
-      )
-      .limit(1);
-
-    if (existingItem) {
-      catalogItemId = existingItem.id;
+    if (payload.bookingType === 'service') {
+      const result = await db.transaction(tx => findOrCreateManualService(
+        tx, organization.id, payload.serviceName?.trim() || 'Manual service', payload.totalPrice,
+      ));
+      if ('error' in result) return { success: false, error: result.error };
+      catalogItemId = result.id;
     } else {
-      const [newItem] = await db
-        .insert(catalogItemsSchema)
-        .values({
-          organizationId: organization.id,
-          type: itemType,
-          ...(itemCanonical ? { canonicalKey: itemCanonical } : {}),
-          name: itemName,
-          config: payload.bookingType === 'room'
-            ? { pricePerNight: payload.totalPrice }
-            : { price: payload.totalPrice },
-          isActive: true,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .returning();
-      if (!newItem) {
-        return { success: false, error: 'Failed to create catalog item' };
+      const itemName = payload.roomType?.trim() || 'Manual room';
+      const itemType = 'reservation';
+      const itemCanonical = 'room';
+      const [existingItem] = await db
+        .select()
+        .from(catalogItemsSchema)
+        .where(
+          and(
+            eq(catalogItemsSchema.organizationId, organization.id),
+            eq(catalogItemsSchema.type, itemType),
+            eq(catalogItemsSchema.name, itemName),
+            eq(catalogItemsSchema.canonicalKey, itemCanonical),
+          ),
+        )
+        .limit(1);
+
+      if (existingItem) {
+        catalogItemId = existingItem.id;
+      } else {
+        const [newItem] = await db
+          .insert(catalogItemsSchema)
+          .values({
+            organizationId: organization.id,
+            type: itemType,
+            canonicalKey: itemCanonical,
+            name: itemName,
+            config: { pricePerNight: payload.totalPrice },
+            isActive: true,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .returning();
+        if (!newItem) {
+          return { success: false, error: 'Failed to create catalog item' };
+        }
+        catalogItemId = newItem.id;
       }
-      catalogItemId = newItem.id;
     }
 
     // 3. Find staff if service booking

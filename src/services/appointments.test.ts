@@ -47,6 +47,18 @@ function setRows(bookings: Array<typeof row>, currencies: Array<{ currency: stri
 describe('getCanonicalAppointment financial evidence', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it('keeps subtype keys on reservations and omits legacy service-family values', async () => {
+    const legacyService = { ...row, itemCanonicalKey: 'haircut' };
+    setRows([legacyService], []);
+    expect((await getCanonicalAppointment(query))?.item)
+      .toEqual({ id: row.catalogItemId, name: row.itemName, canonical_key: null });
+
+    const room = { ...row, bookingType: 'room', itemCanonicalKey: 'room' };
+    setRows([room], []);
+    expect((await getCanonicalAppointment(query))?.item)
+      .toEqual({ id: row.catalogItemId, name: row.itemName, canonical_key: 'room' });
+  });
+
   it('returns booked amounts, payment currency and persisted hold evidence', async () => {
     setRows([row], [{ currency: 'GBP' }]);
     expect(await getCanonicalAppointment(query)).toMatchObject({

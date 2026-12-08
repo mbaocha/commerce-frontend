@@ -506,143 +506,19 @@
     "beauty_and_wellness": {
       "display_name": "beauty & wellness",
       "business_type": "services",
-      "families": {
-        "haircut": {
-          "token": "servicefamilytoken",
-          "display_name": "Haircut",
-          "description": "Hair cutting and styling services for head hair",
-          "synonym": [
-            "haircut",
-            "hair trim",
-            "fade",
-            "layered cut"
-          ]
-        },
-        "beard_grooming": {
-          "token": "servicefamilytoken",
-          "display_name": "Beard Grooming",
-          "description": "Beard trimming, shaping, and grooming services",
-          "synonym": [
-            "beard trim",
-            "beard grooming",
-            "beard shaping"
-          ]
-        },
-        "shaving": {
-          "token": "servicefamilytoken",
-          "display_name": "Shaving",
-          "description": "Facial shaving services",
-          "synonym": [
-            "clean shave",
-            "razor shave"
-          ]
-        },
-        "hair_coloring": {
-          "token": "servicefamilytoken",
-          "display_name": "Hair Coloring",
-          "description": "Hair dyeing and coloring services",
-          "synonym": [
-            "hair colouring",
-            "hair coloring",
-            "hair dye",
-            "coloring",
-            "highlights"
-          ]
-        },
-        "massage": {
-          "token": "servicefamilytoken",
-          "display_name": "Massage",
-          "description": "Therapeutic and relaxation massage services",
-          "synonym": [
-            "massage",
-            "full body massage",
-            "body massage",
-            "swedish massage",
-            "deep tissue massage"
-          ]
-        },
-        "facial": {
-          "token": "servicefamilytoken",
-          "display_name": "Facial",
-          "description": "Facial skin treatment services",
-          "synonym": [
-            "facial",
-            "skin treatment"
-          ]
-        },
-        "manicure_pedicure": {
-          "token": "servicefamilytoken",
-          "display_name": "Manicure & Pedicure",
-          "description": "Combined hand and foot grooming services",
-          "synonym": [
-            "mani pedi",
-            "manicure and pedicure",
-            "mani-pedi",
-            "manicure & pedicure"
-          ]
-        },
-        "manicure": {
-          "token": "servicefamilytoken",
-          "display_name": "Manicure",
-          "description": "Hand and nail grooming services",
-          "synonym": [
-            "manicure",
-            "nail care"
-          ]
-        },
-        "pedicure": {
-          "token": "servicefamilytoken",
-          "display_name": "Pedicure",
-          "description": "Foot and toenail grooming services",
-          "synonym": [
-            "pedicure",
-            "foot care"
-          ]
-        },
-        "waxing": {
-          "token": "servicefamilytoken",
-          "display_name": "Waxing",
-          "description": "Hair removal services using wax",
-          "synonym": [
-            "waxing",
-            "hair removal"
-          ]
-        },
-        "threading": {
-          "token": "servicefamilytoken",
-          "display_name": "Threading",
-          "description": "Hair removal using thread, usually for eyebrows or facial hair",
-          "synonym": [
-            "eyebrow threading",
-            "eyebrows threading",
-            "threading"
-          ]
-        },
-        "spa_treatment": {
-          "token": "servicefamilytoken",
-          "display_name": "Spa Treatment",
-          "description": "General spa and wellness treatments",
-          "synonym": [
-            "spa treatment",
-            "body treatment"
-          ]
-        }
-      }
+      "vertical_template": true
     },
     "dental": {
       "display_name": "Dental",
-      "business_type": "services",
-      "families": {}
+      "business_type": "services"
     },
     "photography": {
       "display_name": "Photography",
-      "business_type": "services",
-      "families": {}
+      "business_type": "services"
     },
     "other_services": {
       "display_name": "Other Services",
-      "business_type": "services",
-      "families": {}
+      "business_type": "services"
     },
     "hospitality": {
       "display_name": "Hospitality & Accommodation",
@@ -676,58 +552,7 @@
     "car_service": {
       "display_name": "Car Service",
       "business_type": "services",
-      "families": {
-        "oil_change": {
-          "token": "servicefamilytoken",
-          "display_name": "Oil Change",
-          "description": "Engine oil and filter replacement",
-          "synonym": [
-            "oil change",
-            "oil service",
-            "lube"
-          ]
-        },
-        "full_service": {
-          "token": "servicefamilytoken",
-          "display_name": "Full Service",
-          "description": "Scheduled multi-point vehicle service",
-          "synonym": [
-            "full service",
-            "major service",
-            "annual service"
-          ]
-        },
-        "brake_service": {
-          "token": "servicefamilytoken",
-          "display_name": "Brake Service",
-          "description": "Brake inspection, pads, and related work",
-          "synonym": [
-            "brakes",
-            "brake inspection",
-            "brake pads"
-          ]
-        },
-        "tyre_service": {
-          "token": "servicefamilytoken",
-          "display_name": "Tyre Service",
-          "description": "Tyre fitting, rotation, and repair",
-          "synonym": [
-            "tyres",
-            "tires",
-            "puncture repair"
-          ]
-        },
-        "diagnostics": {
-          "token": "servicefamilytoken",
-          "display_name": "Diagnostics",
-          "description": "Vehicle fault finding and ECU diagnostics",
-          "synonym": [
-            "diagnostics",
-            "fault codes",
-            "engine light"
-          ]
-        }
-      }
+      "vertical_template": true
     }
   }
 }

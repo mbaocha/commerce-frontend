@@ -9,6 +9,7 @@ import {
   knowledgeChunksSchema, organizationEntityPublicationsSchema, organizationsSchema,
   staffSchema, staffServicesSchema,
 } from '@/models/Schema';
+import { organizationServiceScope, serviceLabelConflict } from '@/services/serviceCategories';
 import { buildDefaultAvailabilityConfig, getAvailabilitySettings } from '@/services/availabilitySettings';
 import { embedFaqAnswer } from '@/services/faqIndex';
 
@@ -72,6 +73,8 @@ async function lockTemplateFree(tx: Tx, organizationId: number) {
 }
 
 async function prepareInitialization(request: Initial) {
+  const conflict = serviceLabelConflict(request.services.map(row => ({ name: row.name, category: null })));
+  if (conflict) throw new Error(conflict);
   const names = new Set(request.services.map(row => row.name.toLowerCase()));
   const covered = new Set(request.staff.flatMap(member => member.services.map(value => value.toLowerCase())));
   if (names.size !== request.services.length
@@ -151,12 +154,15 @@ async function replaceService(tx: Tx, request: Extract<Command, { action: 'repla
     and(eq(bookingsSchema.organizationId, organizationId), eq(bookingsSchema.catalogItemId, current.id)),
   ).limit(1);
   if (booking) throw new Error('An appointment still references this service');
-  const [nameConflict] = await tx.select({ id: catalogItemsSchema.id }).from(catalogItemsSchema).where(and(
-    eq(catalogItemsSchema.organizationId, organizationId), eq(catalogItemsSchema.type, 'service'),
-    eq(catalogItemsSchema.isActive, true), sql`${catalogItemsSchema.id} <> ${current.id}`,
-    sql`lower(${catalogItemsSchema.name}) = lower(${request.replacement.name})`,
-  )).limit(1);
-  if (nameConflict) throw new Error('An active service already has the replacement name');
+  const others = await tx.select().from(catalogItemsSchema).where(and(
+    organizationServiceScope(organizationId), eq(catalogItemsSchema.isActive, true),
+    sql`${catalogItemsSchema.id} <> ${current.id}`,
+  ));
+  const conflict = serviceLabelConflict([
+    ...others.map(row => ({ name: row.name, category: row.config.category })),
+    { name: request.replacement.name, category: null },
+  ]);
+  if (conflict) throw new Error(conflict);
   await tx.update(catalogItemsSchema).set({ isActive: false, updatedAt: new Date() }).where(scope);
   const [replacement] = await tx.insert(catalogItemsSchema).values(catalogueRow(organizationId, request.replacement))
     .returning({ id: catalogItemsSchema.id });

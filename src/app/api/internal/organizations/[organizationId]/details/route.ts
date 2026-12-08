@@ -1,7 +1,7 @@
 import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { sql } from 'drizzle-orm';
 
-import { isTemplateFreeServiceCategory } from '@/config/globalConfig';
+import { selectVerticalTemplate } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { catalogItemsSchema } from '@/models/Schema';
@@ -56,7 +56,7 @@ export async function GET(request: Request, context: RouteContext) {
       organization: {
         ...details.organization,
         // Core reads this legacy field as a template identifier.
-        businessCategoryId: isTemplateFreeServiceCategory(categoryId) ? null : categoryId,
+        businessCategoryId: selectVerticalTemplate(categoryId),
       },
       business_category_id: categoryId,
       business_type: derivedBusinessType,

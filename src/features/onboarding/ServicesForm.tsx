@@ -2,11 +2,6 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 
-import {
-  getBusinessTypeForCategory,
-  isTemplateFreeServiceCategory,
-  listFamiliesForBusinessCategory,
-} from '@/config/globalConfig';
 import { formatPrice, getCurrencyFromCountry, getCurrencySymbol } from '@/utils/currency';
 import { categoryKey } from '@/utils/serviceCategory';
 
@@ -19,13 +14,11 @@ export type Service = {
   duration: string;
   details: string;
   reservationFee: string;
-  canonicalKey?: string;
   category?: string | null;
 };
 
 type ServicesFormProps = {
   initialServices?: Service[];
-  businessCategoryId?: string;
   mode?: Mode;
   onChange?: (services: Service[]) => void;
   onSubmit?: (services: Service[]) => Promise<void> | void;
@@ -77,7 +70,7 @@ function CategoryNameForm({ name, onSave, onCancel }: {
 }
 
 export default function ServicesForm(props: ServicesFormProps) {
-  const { initialServices, mode = 'settings', onChange, onSubmit, country: countryProp, businessCategoryId: categoryProp } = props;
+  const { initialServices, mode = 'settings', onChange, onSubmit, country: countryProp } = props;
 
   const [services, setServices] = useState<Service[]>(initialServices || []);
   const [categories, setCategories] = useState<string[]>([]);
@@ -86,14 +79,6 @@ export default function ServicesForm(props: ServicesFormProps) {
   const [categoryEditor, setCategoryEditor] = useState<{ location: 'service' | 'settings'; name?: string } | null>(null);
   const categoryId = useId();
   const categoryFilterId = useId();
-  const [loadedCategoryId, setLoadedCategoryId] = useState<string | null>(null);
-  const businessCategoryId = categoryProp ?? loadedCategoryId;
-  const businessType = getBusinessTypeForCategory(businessCategoryId);
-  const familyOptions = useMemo(
-    () => businessType === 'services' ? listFamiliesForBusinessCategory(businessCategoryId) : [],
-    [businessType, businessCategoryId],
-  );
-
   useEffect(() => {
     if (initialServices) {
       onChange?.(initialServices.map(service => servicePayload(service)));
@@ -129,7 +114,6 @@ export default function ServicesForm(props: ServicesFormProps) {
     duration: '',
     details: '',
     reservationFee: '',
-    canonicalKey: '',
   });
 
   // Update country when prop changes
@@ -142,7 +126,6 @@ export default function ServicesForm(props: ServicesFormProps) {
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      // Always load organization to get businessCategoryId for family loading
       try {
         const orgMod = await import('@/app/actions/organization');
         const orgResult = await orgMod.loadOrganization();
@@ -161,7 +144,6 @@ export default function ServicesForm(props: ServicesFormProps) {
             }
           }
 
-          setLoadedCategoryId(orgResult.data.businessCategoryId ?? null);
         }
       } catch (error) {
         console.error('Error loading organization:', error);
@@ -197,7 +179,6 @@ export default function ServicesForm(props: ServicesFormProps) {
             duration: String((s.durationMinutes ?? s.duration) ?? ''),
             details: s.details ?? '',
             reservationFee: String(s.reservationFee ?? ''),
-            canonicalKey: s.canonicalKey ?? '',
             category: s.category ?? null,
           }));
           setServices(mappedServices);
@@ -231,34 +212,6 @@ export default function ServicesForm(props: ServicesFormProps) {
   const setField = (field: keyof Service, value: string) => {
     setForm(prev => ({ ...prev, [field]: value }));
   };
-
-  const resolveFamilyLabel = (key?: string | null) => {
-    if (!key) {
-      return 'Unmapped (legacy)';
-    }
-    const match = familyOptions.find(f => f.id === key);
-    return match?.display_name ?? key;
-  };
-
-  const templateFree = isTemplateFreeServiceCategory(businessCategoryId);
-  const requiresCanonical = useMemo(
-    () => businessType === 'services' && familyOptions.length > 0,
-    [businessType, familyOptions.length],
-  );
-
-  const validFamilyKeySet = useMemo(
-    () => new Set(familyOptions.map(f => f.id)),
-    [familyOptions],
-  );
-
-  const servicesMissingCanonical = useMemo(
-    () => services.filter(s =>
-      !s.canonicalKey
-      || s.canonicalKey.trim() === ''
-      || (familyOptions.length > 0 && !validFamilyKeySet.has(s.canonicalKey)),
-    ),
-    [services, familyOptions, validFamilyKeySet],
-  );
 
   const refreshCategories = async () => {
     try {
@@ -306,7 +259,6 @@ export default function ServicesForm(props: ServicesFormProps) {
       duration: '',
       details: '',
       reservationFee: '',
-      canonicalKey: '',
     });
     setEditingIndex(null);
     setShowForm(true);
@@ -324,17 +276,11 @@ export default function ServicesForm(props: ServicesFormProps) {
       duration: '',
       details: '',
       reservationFee: '',
-      canonicalKey: '',
     });
     setShowForm(true);
   };
 
   const saveService = async () => {
-    if (requiresCanonical && !form.canonicalKey) {
-      setError('Select a service type to continue.');
-      return;
-    }
-
     const updated = editingIndex !== null
       ? services.map((s, i) => i === editingIndex ? servicePayload(form, categoryChanged) : servicePayload(s))
       : [...services.map(s => servicePayload(s)), servicePayload(form, true)];
@@ -360,7 +306,6 @@ export default function ServicesForm(props: ServicesFormProps) {
           duration: String((s.durationMinutes ?? s.duration) ?? ''),
           details: s.details ?? '',
           reservationFee: String(s.reservationFee ?? ''),
-          canonicalKey: s.canonicalKey ?? '',
             category: s.category ?? null,
         }));
         setServices(mappedServices);
@@ -375,7 +320,6 @@ export default function ServicesForm(props: ServicesFormProps) {
         duration: '',
         details: '',
         reservationFee: '',
-        canonicalKey: '',
       });
       setEditingIndex(null);
       setShowForm(false);
@@ -409,7 +353,6 @@ export default function ServicesForm(props: ServicesFormProps) {
             duration: String((s.durationMinutes ?? s.duration) ?? ''),
             details: s.details ?? '',
             reservationFee: String(s.reservationFee ?? ''),
-            canonicalKey: s.canonicalKey ?? '',
             category: s.category ?? null,
           }));
           setServices(mappedServices);
@@ -431,17 +374,6 @@ export default function ServicesForm(props: ServicesFormProps) {
     setError(null);
     setSuccess(null);
     try {
-      if (requiresCanonical) {
-        const invalid = services.find(
-          s => !s.canonicalKey || s.canonicalKey.trim() === '' || !validFamilyKeySet.has(s.canonicalKey),
-        );
-        if (invalid) {
-          setIsLoading(false);
-          setError(`"${invalid.name || 'A service'}" has an invalid or missing service type. Edit it and select a valid type.`);
-          return;
-        }
-      }
-
       if (onSubmit) {
         await onSubmit(services.map(s => servicePayload(s)));
       } else {
@@ -464,22 +396,6 @@ export default function ServicesForm(props: ServicesFormProps) {
 
   return (
     <div className="rounded-lg border border-border bg-card p-6">
-      {!templateFree && servicesMissingCanonical.length > 0 && (
-        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-          <div className="flex items-start gap-2">
-            <span className="mt-0.5 text-lg">⚠️</span>
-            <div>
-              <div className="font-semibold">Action needed: add service types</div>
-              <div>
-                {servicesMissingCanonical.length}
-                {' '}
-                service(s) are missing a service type. Select a type for each service before configuring bookings.
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {mode === 'onboarding' && subtitle && (
         <header className="mb-6">
           <h1 className="text-xl font-semibold text-foreground">{title}</h1>
@@ -538,7 +454,6 @@ export default function ServicesForm(props: ServicesFormProps) {
           <thead className="bg-muted">
             <tr className="border-b border-border">
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Service</th>
-              {!templateFree && <th className="px-3 py-2 text-left font-medium text-muted-foreground">Type</th>}
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Category</th>
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Price</th>
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Duration (mins)</th>
@@ -560,18 +475,6 @@ export default function ServicesForm(props: ServicesFormProps) {
               return (
                 <tr key={rowKey}>
                   <td className="px-3 py-2 text-card-foreground">{s.name || 'Service name'}</td>
-                  {!templateFree && (
-                    <td className="px-3 py-2 text-card-foreground">
-                      <div className="flex items-center gap-2">
-                        <span>{resolveFamilyLabel(s.canonicalKey)}</span>
-                        {(!s.canonicalKey || (familyOptions.length > 0 && !validFamilyKeySet.has(s.canonicalKey!))) && (
-                          <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold uppercase text-amber-700">
-                            {s.canonicalKey ? 'Invalid type' : 'Missing type'}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                  )}
                   <td className="px-3 py-2 text-card-foreground">{s.category || uncategorized}</td>
                   <td className="px-3 py-2 text-card-foreground">{s.price ? formatPrice(Number.parseFloat(s.price) * 100, userCurrency) : 'Price'}</td>
                   <td className="px-3 py-2 text-card-foreground">{s.duration ? `${s.duration} mins` : 'Duration'}</td>
@@ -653,38 +556,6 @@ export default function ServicesForm(props: ServicesFormProps) {
                 )}
               </div>
 
-              {!templateFree && (
-                <div>
-                  <label className="mb-1 block text-sm font-medium" htmlFor="service-family">
-                    Service Type
-                    {familyOptions.length > 0 && <span className="text-red-500">*</span>}
-                  </label>
-                  <select
-                    id="service-family"
-                    value={form.canonicalKey || ''}
-                    onChange={event => setField('canonicalKey', event.target.value)}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2"
-                    disabled={familyOptions.length === 0}
-                  >
-                    <option value="">
-                      {!businessCategoryId || !businessType || businessType !== 'services'
-                        ? 'Set business category to load types'
-                        : 'Select service type'}
-                    </option>
-                    {familyOptions.map(option => (
-                      <option key={option.id} value={option.id}>
-                        {option.display_name}
-                      </option>
-                    ))}
-                  </select>
-                  {familyOptions.length === 0 && (
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Service types load automatically from your business category. Legacy services remain usable.
-                    </p>
-                  )}
-                </div>
-
-              )}
               <div>
                 <label className="mb-1 block text-sm font-medium" htmlFor="service-price">Price</label>
                 <input id="service-price" type="number" value={form.price} onChange={event => setField('price', event.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter price" />

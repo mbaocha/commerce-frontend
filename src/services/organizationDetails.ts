@@ -53,7 +53,11 @@ export async function getOrganizationDetails(organizationId: number, includePubl
     );
 
   const catalog: CatalogGroup = {
-    services: catalogItems.filter(item => item.type === 'service'),
+    services: catalogItems.filter(item => item.type === 'service').map((item) => {
+      const config = { ...item.config };
+      delete config.canonical_id;
+      return { ...item, canonicalKey: null, config };
+    }),
     room_types: catalogItems.filter(item => item.type === 'reservation' && item.canonicalKey === 'room'),
     extras: catalogItems.filter(item => item.type === 'reservation' && item.canonicalKey === 'extra'),
   };
