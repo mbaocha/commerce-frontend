@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 
+import { isTemplateFreeServiceCategory } from '@/config/globalConfig';
 import FAQsForm from '@/features/onboarding/FAQsForm';
 import GeneralAvailabilityForm from '@/features/onboarding/GeneralAvailabilityForm';
 import GuestRequirementsForm from '@/features/onboarding/GuestRequirementsForm';
@@ -100,7 +101,9 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
     return derivedBusinessType === 'reservations';
   }, [derivedBusinessType]);
 
-  const blockAdvancedConfig = derivedBusinessType === 'services' && hasMissingCanonicals;
+  const blockAdvancedConfig = derivedBusinessType === 'services'
+    && !isTemplateFreeServiceCategory(businessCategoryId)
+    && hasMissingCanonicals;
 
   const availabilityContent = useMemo(() => {
     if (blockAdvancedConfig) {

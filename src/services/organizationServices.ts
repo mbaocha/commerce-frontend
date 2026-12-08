@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { listFamiliesForBusinessCategory } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { catalogItemsSchema, organizationsSchema } from '@/models/Schema';
+import { categoryLabel } from '@/utils/serviceCategory';
 
 export type OrganizationServicesResult = {
   id: number;
@@ -63,7 +64,7 @@ export async function getOrganizationServices(
       const config = (service.config ?? {}) as Record<string, unknown>;
 
       // Filter by category if provided
-      const category = (config.category as string) ?? null;
+      const category = categoryLabel(config.category);
       if (options?.category && category !== options.category) {
         return null;
       }

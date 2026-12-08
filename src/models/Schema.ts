@@ -127,6 +127,7 @@ export const organizationsSchema = pgTable('organizations', {
   firstName: varchar('first_name', { length: 100 }), // For individuals
   lastName: varchar('last_name', { length: 100 }), // For individuals
   businessCategoryId: varchar('business_category_id', { length: 100 }),
+  serviceCategories: jsonb('service_categories').$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
   businessAddress: text('business_address'),
   businessPhone: varchar('business_phone', { length: 50 }),
   businessAbout: text('business_about'),

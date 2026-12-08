@@ -1,159 +1,146 @@
 'use server';
 
+import { isDeepStrictEqual } from 'node:util';
+
 import { and, eq, inArray } from 'drizzle-orm';
 
 import { isTemplateFreeServiceCategory, listFamiliesForBusinessCategory } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
-import { bookingsSchema, catalogItemsSchema, knowledgeChunksSchema } from '@/models/Schema';
+import { bookingsSchema, catalogItemsSchema, knowledgeChunksSchema, organizationsSchema } from '@/models/Schema';
+import {
+  categoryLabels,
+  changeServiceCategory,
+  invalidateServiceChunks,
+  lockServiceCatalogue,
+  organizationServiceScope,
+  serviceChunkScope,
+} from '@/services/serviceCategories';
 import { embedBatch } from '@/utils/embeddings';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
 import { getOrganization } from '@/utils/organization';
+import { categoryKey, categoryLabel } from '@/utils/serviceCategory';
 
 export async function saveServices(services: any[]) {
   try {
-    const organization = await getOrganization();
-    if (!organization) {
+    const authenticated = await getOrganization();
+    if (!authenticated) {
       return { success: false, error: 'Organization not found' };
     }
 
-    if (!organization.businessCategoryId) {
-      return {
-        success: false,
-        error: 'Set a business category before saving services.',
-      };
-    }
+    const result = await db.transaction(async (tx) => {
+      const organization = await lockServiceCatalogue(tx, authenticated.id);
+      if (!organization.businessCategoryId) {
+        return {
+          success: false,
+          error: 'Set a business category before saving services.',
+        };
+      }
 
-    const derivedBusinessType = getBusinessTypeForOrg(organization);
-    if (derivedBusinessType && derivedBusinessType !== 'services') {
-      return {
-        success: false,
-        error: 'This organization is not configured for services.',
-      };
-    }
+      const derivedBusinessType = getBusinessTypeForOrg(organization);
+      if (derivedBusinessType && derivedBusinessType !== 'services') {
+        return {
+          success: false,
+          error: 'This organization is not configured for services.',
+        };
+      }
 
-    const templateFree = isTemplateFreeServiceCategory(organization.businessCategoryId);
-    const allowedFamilies = listFamiliesForBusinessCategory(organization.businessCategoryId);
-    const allowedFamilyKeys = new Set(allowedFamilies.map(f => f.id));
+      const templateFree = isTemplateFreeServiceCategory(organization.businessCategoryId);
+      const allowedFamilies = listFamiliesForBusinessCategory(organization.businessCategoryId);
+      const allowedFamilyKeys = new Set(allowedFamilies.map(f => f.id));
 
-    if (!templateFree && allowedFamilyKeys.size === 0) {
-      return {
-        success: false,
-        error: 'No service families available for this business category. Please update global config or category.',
-      };
-    }
+      if (!templateFree && allowedFamilyKeys.size === 0) {
+        return {
+          success: false,
+          error: 'No service families available for this business category. Please update global config or category.',
+        };
+      }
 
-    // Get existing services
-    const existingServices = await db
-      .select()
-      .from(catalogItemsSchema)
-      .where(
-        and(
-          eq(catalogItemsSchema.organizationId, organization.id),
-          eq(catalogItemsSchema.type, 'service'),
-        ),
+      // Get existing services
+      const existingServices = await tx.select().from(catalogItemsSchema).where(organizationServiceScope(organization.id));
+      const labels = new Map(categoryLabels(organization.serviceCategories, existingServices).map(label => [categoryKey(label), label]));
+      const changedCategories: number[] = [];
+
+      // Get services that are referenced by appointments (cannot be deleted)
+      const referencedServiceIds = await tx
+        .selectDistinct({ catalogItemId: bookingsSchema.catalogItemId })
+        .from(bookingsSchema)
+        .where(
+          and(
+            eq(bookingsSchema.organizationId, organization.id),
+            eq(bookingsSchema.bookingType, 'service'),
+          ),
+        );
+
+      const referencedIds = new Set(
+        referencedServiceIds.map(r => r.catalogItemId).filter((id): id is number => id !== null),
       );
 
-    // Get services that are referenced by appointments (cannot be deleted)
-    const referencedServiceIds = await db
-      .selectDistinct({ catalogItemId: bookingsSchema.catalogItemId })
-      .from(bookingsSchema)
-      .where(
-        and(
-          eq(bookingsSchema.organizationId, organization.id),
-          eq(bookingsSchema.bookingType, 'service'),
-        ),
-      );
+      // Normalize and filter incoming services
+      const existingById = new Map(existingServices.map(service => [service.id, service]));
+      const servicesToSave = services
+        .map((service: any) => {
+          const name = String(service?.name ?? '').trim();
+          const priceStr = String(service?.price ?? '').trim();
+          const durationStr = String(service?.duration ?? service?.durationMinutes ?? '').trim();
+          const details = String(service?.details ?? '').trim();
+          const reservationFeeStr = String(service?.reservationFee ?? '').trim();
+          const canonicalKeyRaw = typeof service?.canonicalKey === 'string' ? service.canonicalKey : '';
+          const canonicalKey = canonicalKeyRaw.trim();
+          const id = service?.id ? Number.parseInt(String(service.id), 10) : null;
+          // Drop an existing family when the organization switches to custom services.
+          const obsoleteFamily = templateFree && id !== null
+            && existingById.get(id)?.canonicalKey === canonicalKey;
 
-    const referencedIds = new Set(
-      referencedServiceIds.map(r => r.catalogItemId).filter((id): id is number => id !== null),
-    );
-
-    // Build lookup for revive (case-insensitive)
-    const existingByName = new Map<string, any>();
-    existingServices.forEach((s) => {
-      existingByName.set((s.name ?? '').toLowerCase(), s);
-    });
-
-    // Normalize and filter incoming services
-    const existingById = new Map(existingServices.map(service => [service.id, service]));
-    const servicesToSave = services
-      .map((service: any) => {
-        const name = String(service?.name ?? '').trim();
-        const priceStr = String(service?.price ?? '').trim();
-        const durationStr = String(service?.duration ?? service?.durationMinutes ?? '').trim();
-        const details = String(service?.details ?? '').trim();
-        const reservationFeeStr = String(service?.reservationFee ?? '').trim();
-        const canonicalKeyRaw = typeof service?.canonicalKey === 'string' ? service.canonicalKey : '';
-        const canonicalKey = canonicalKeyRaw.trim();
-        const id = service?.id ? Number.parseInt(String(service.id), 10) : null;
-        // Drop an existing family when the organization switches to custom services.
-        const obsoleteFamily = templateFree && id !== null
-          && existingById.get(id)?.canonicalKey === canonicalKey;
-
-        // Revive instead of recreate if an inactive service with same name exists
-        let reviveId: number | null = null;
-        if (!service?.id && name) {
-          const match = existingByName.get(name.toLowerCase());
-          if (match && match.isActive === false) {
-            reviveId = match.id;
+          const previous = id === null ? undefined : existingById.get(id);
+          let category = previous?.config.category;
+          if (service?.category !== undefined) {
+            if (service.category === null) {
+              category = undefined;
+            } else {
+              category = typeof service.category === 'string' ? labels.get(categoryKey(service.category)) : undefined;
+              if (category === undefined) {
+                throw new Error('Please select an existing category or Uncategorized.');
+              }
+            }
           }
+          if (previous && category !== previous.config.category) {
+            changedCategories.push(previous.id);
+          }
+
+          return {
+            id,
+            category,
+            name,
+            priceStr,
+            durationStr,
+            details,
+            reservationFeeStr,
+            canonicalKey: obsoleteFamily ? '' : canonicalKey,
+          };
+        })
+        // Keep services even if price/duration are empty to avoid unintended deletions;
+        // only drop rows with no name.
+        .filter(s => s.name !== '');
+
+      // Validate service types against this category's configured families.
+      for (const svc of servicesToSave) {
+        if (!templateFree && !svc.canonicalKey) {
+          return {
+            success: false,
+            error: 'Select a service type for each service.',
+          };
         }
-
-        return {
-          id,
-          reviveId,
-          name,
-          priceStr,
-          durationStr,
-          details,
-          reservationFeeStr,
-          canonicalKey: obsoleteFamily ? '' : canonicalKey,
-        };
-      })
-      // Keep services even if price/duration are empty to avoid unintended deletions;
-      // only drop rows with no name.
-      .filter(s => s.name !== '');
-
-    // Validate service types against this category's configured families.
-    for (const svc of servicesToSave) {
-      if (!templateFree && !svc.canonicalKey) {
-        return {
-          success: false,
-          error: 'Select a service type for each service.',
-        };
+        if (svc.canonicalKey && !allowedFamilyKeys.has(svc.canonicalKey)) {
+          return {
+            success: false,
+            error: `"${svc.name}" has an invalid service type ("${svc.canonicalKey}"). Edit that service and select a valid type.`,
+          };
+        }
       }
-      if (svc.canonicalKey && !allowedFamilyKeys.has(svc.canonicalKey)) {
-        return {
-          success: false,
-          error: `"${svc.name}" has an invalid service type ("${svc.canonicalKey}"). Edit that service and select a valid type.`,
-        };
-      }
-    }
 
-    const servicesToInsert = servicesToSave
-      .filter(s => !s.id) // New services without ID
-      .map(s => ({
-        organizationId: organization.id,
-        name: s.name,
-        type: 'service' as const,
-        config: {
-          price: Number.parseFloat(s.priceStr) || 0,
-          durationMinutes: Number.parseInt(s.durationStr, 10) || 0,
-          details: s.details,
-          reservationFee: Number.parseFloat(s.reservationFeeStr) || 0,
-          canonical_id: s.canonicalKey || null,
-        },
-        canonicalKey: s.canonicalKey || null,
-        isActive: true,
-      }));
-
-    const servicesToUpdate = servicesToSave.filter(s => s.id); // Existing services with ID
-
-    // Update existing services
-    for (const service of servicesToUpdate) {
-      await db
-        .update(catalogItemsSchema)
-        .set({
+      const servicesToInsert: (typeof catalogItemsSchema.$inferInsert)[] = [];
+      for (const service of servicesToSave) {
+        const fields = {
           name: service.name,
           config: {
             price: Number.parseFloat(service.priceStr) || 0,
@@ -161,138 +148,136 @@ export async function saveServices(services: any[]) {
             details: service.details,
             reservationFee: Number.parseFloat(service.reservationFeeStr) || 0,
             canonical_id: service.canonicalKey || null,
+            ...(service.category === undefined ? {} : { category: service.category }),
           },
           canonicalKey: service.canonicalKey || null,
           isActive: true,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(catalogItemsSchema.id, service.id!),
-            eq(catalogItemsSchema.organizationId, organization.id),
-            eq(catalogItemsSchema.type, 'service'),
-          ),
-        );
-    }
+        };
+        if (service.id) {
+          await tx.update(catalogItemsSchema).set({ ...fields, updatedAt: new Date() })
+            .where(and(eq(catalogItemsSchema.id, service.id), organizationServiceScope(organization.id)));
+        } else {
+          servicesToInsert.push({ ...fields, organizationId: organization.id, type: 'service' });
+        }
+      }
+      if (servicesToInsert.length) {
+        await tx.insert(catalogItemsSchema).values(servicesToInsert);
+      }
 
-    // Insert new services (or revive existing inactive)
-    if (servicesToInsert.length > 0) {
-      const toRevive = servicesToInsert.filter(s => (s as any).reviveId);
-      for (const revive of toRevive) {
-        const reviveId = (revive as any).reviveId as number;
-        await db
+      // Soft-delete services that are no longer in the list, BUT only if they're not referenced by appointments
+      const incomingIds = new Set(
+        servicesToSave.map(s => s.id).filter((id): id is number => id !== null),
+      );
+      const servicesToDelete = existingServices
+        .filter(existing => !incomingIds.has(existing.id))
+        .filter(existing => !referencedIds.has(existing.id));
+
+      if (servicesToDelete.length > 0) {
+        const idsToDelete = servicesToDelete.map(s => s.id);
+        await tx
           .update(catalogItemsSchema)
           .set({
-            name: revive.name,
-            type: 'service',
-            config: revive.config,
-            canonicalKey: revive.canonicalKey,
-            isActive: true,
+            isActive: false,
             updatedAt: new Date(),
           })
-          .where(
-            and(
-              eq(catalogItemsSchema.id, reviveId),
-              eq(catalogItemsSchema.organizationId, organization.id),
-              eq(catalogItemsSchema.type, 'service'),
-            ),
-          );
+          .where(and(organizationServiceScope(organization.id), inArray(catalogItemsSchema.id, idsToDelete)));
       }
 
-      const toInsert = servicesToInsert.filter(s => !(s as any).reviveId);
-      if (toInsert.length > 0) {
-        await db.insert(catalogItemsSchema).values(toInsert);
-      }
+      await invalidateServiceChunks(tx, organization.id, changedCategories);
+      return { success: true, message: 'Services saved successfully' };
+    });
+    if (result.success) {
+      refreshServiceIndex(authenticated.id);
     }
-
-    // Soft-delete services that are no longer in the list, BUT only if they're not referenced by appointments
-    const incomingIds = new Set(
-      servicesToSave.map(s => s.id).filter((id): id is number => id !== null),
-    );
-    const servicesToDelete = existingServices
-      .filter(existing => !incomingIds.has(existing.id))
-      .filter(existing => !referencedIds.has(existing.id));
-
-    if (servicesToDelete.length > 0) {
-      const idsToDelete = servicesToDelete.map(s => s.id);
-      await db
-        .update(catalogItemsSchema)
-        .set({
-          isActive: false,
-          updatedAt: new Date(),
-        })
-        .where(inArray(catalogItemsSchema.id, idsToDelete));
-    }
-
-    // Re-index service descriptions into knowledge_chunks (non-blocking)
-    indexServiceChunks(organization.id).catch(err =>
-      console.error('[saveServices] Embedding failed (non-blocking):', err),
-    );
-
-    return {
-      success: true,
-      message: 'Services saved successfully',
-    };
+    return result;
   } catch (error) {
     console.error('Error saving services:', error);
     return {
       success: false,
-      error: 'Failed to save services',
+      error: error instanceof Error && error.message === 'Please select an existing category or Uncategorized.'
+        ? error.message
+        : 'Failed to save services',
     };
   }
 }
 
-async function indexServiceChunks(orgId: number) {
-  const activeServices = await db
-    .select()
-    .from(catalogItemsSchema)
-    .where(
-      and(
-        eq(catalogItemsSchema.organizationId, orgId),
-        eq(catalogItemsSchema.isActive, true),
-        eq(catalogItemsSchema.type, 'service'),
-      ),
-    );
-
-  const withDetails = activeServices.filter((s) => {
-    const details = ((s.config ?? {}) as Record<string, any>).details;
-    return typeof details === 'string' && details.trim().length > 0;
-  });
-
-  // Clear existing service chunks for this org
-  await db
-    .delete(knowledgeChunksSchema)
-    .where(
-      and(
-        eq(knowledgeChunksSchema.orgId, orgId),
-        eq(knowledgeChunksSchema.sourceType, 'service'),
-      ),
-    );
-
-  if (withDetails.length === 0) return;
-
-  const rows = withDetails.map((service) => {
-    const cfg = (service.config ?? {}) as Record<string, any>;
-    const details = (cfg.details as string).trim();
-    const parts: string[] = [`Service: ${service.name}`];
-    if (cfg.category) parts.push(`Category: ${cfg.category}`);
-    if (cfg.price) parts.push(`Price: ${cfg.price}`);
-    return { service, details, embedText: `[${parts.join(' | ')}]\n${details}` };
-  });
-
-  try {
-    const embeddings = await embedBatch(rows.map(r => r.embedText));
-    const valid = rows.map((r, i) => ({
-      orgId,
-      sourceType: 'service' as const,
-      sourceId: r.service.id,
-      content: r.details,
-      embedding: embeddings[i]!,
-    }));
-    if (valid.length > 0) await db.insert(knowledgeChunksSchema).values(valid);
-  } catch (err) {
-    console.error('[indexServiceChunks] Batch embedding failed:', err);
+export async function loadServiceCategories() {
+  const organization = await getOrganization();
+  if (!organization) {
+    return { success: false as const, error: 'Organization not found' };
   }
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select({ categories: organizationsSchema.serviceCategories })
+      .from(organizationsSchema).where(eq(organizationsSchema.id, organization.id));
+    const services = await tx.select({ config: catalogItemsSchema.config })
+      .from(catalogItemsSchema).where(organizationServiceScope(organization.id));
+    return { success: true as const, categories: categoryLabels(row?.categories ?? [], services) };
+  }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+}
+
+export async function saveServiceCategory(operation: 'create' | 'rename' | 'delete', name: string, newName?: string) {
+  try {
+    const organization = await getOrganization();
+    if (!organization) {
+      return { success: false as const, error: 'Organization not found' };
+    }
+    const { reindex, ...result } = await changeServiceCategory(organization.id, operation, name, newName);
+    if (reindex) {
+      refreshServiceIndex(organization.id);
+    }
+    return { success: true as const, ...result };
+  } catch (error) {
+    return { success: false as const, error: error instanceof Error && !('query' in error)
+      ? error.message
+      : 'Could not save category' };
+  }
+}
+
+function refreshServiceIndex(organizationId: number) {
+  void indexServiceChunks(organizationId).catch(error =>
+    console.error('[services] Service index refresh failed:', error),
+  );
+}
+
+async function indexServiceChunks(organizationId: number) {
+  async function readRows(executor: Pick<typeof db, 'select'>) {
+    const services = await executor.select({
+      id: catalogItemsSchema.id,
+      name: catalogItemsSchema.name,
+      config: catalogItemsSchema.config,
+    }).from(catalogItemsSchema)
+      .where(and(organizationServiceScope(organizationId), eq(catalogItemsSchema.isActive, true)))
+      .orderBy(catalogItemsSchema.id);
+    return services.flatMap(({ id, name, config }) => {
+      if (typeof config.details !== 'string' || !config.details.trim()) {
+        return [];
+      }
+      const details = config.details.trim();
+      const parts = [`Service: ${name}`];
+      if (config.category) parts.push(`Category: ${config.category}`);
+      if (config.price) parts.push(`Price: ${config.price}`);
+      return [{ id, details, embedText: `[${parts.join(' | ')}]\n${details}` }];
+    });
+  }
+
+  const rows = await readRows(db);
+  const embeddings = rows.length ? await embedBatch(rows.map(row => row.embedText)) : [];
+  await db.transaction(async (tx) => {
+    await lockServiceCatalogue(tx, organizationId);
+    if (!isDeepStrictEqual(rows, await readRows(tx))) {
+      return;
+    }
+    await tx.delete(knowledgeChunksSchema).where(serviceChunkScope(organizationId));
+    if (rows.length) {
+      await tx.insert(knowledgeChunksSchema).values(rows.map((row, index) => ({
+        orgId: organizationId,
+        sourceType: 'service' as const,
+        sourceId: row.id,
+        content: row.details,
+        embedding: embeddings[index]!,
+      })));
+    }
+  });
 }
 
 export async function loadServices() {
@@ -323,6 +308,7 @@ export async function loadServices() {
           duration: config.durationMinutes ?? '',
           details: config.details ?? '',
           reservationFee: config.reservationFee ?? '',
+          category: categoryLabel(config.category),
           canonicalKey: (service.canonicalKey ?? config.canonical_id ?? ''),
         };
       }),
