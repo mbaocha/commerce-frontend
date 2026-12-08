@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
-import { getGlobalConfig } from '@/config/globalConfig';
+import { getGlobalConfig, isTemplateFreeServiceCategory } from '@/config/globalConfig';
 
 type Mode = 'onboarding' | 'settings';
 
@@ -560,6 +560,9 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
 
   // Helper to resolve family display name from canonical key
   const resolveFamilyLabel = (canonicalKey?: string | null): string => {
+    if (canonicalKey === 'unmapped' && isTemplateFreeServiceCategory(businessCategoryId)) {
+      return 'Custom';
+    }
     if (!canonicalKey || !businessCategoryId) {
       return 'Unmapped (legacy)';
     }

@@ -119,6 +119,13 @@ export function findBusinessCategoryIdByDisplayName(
   return null;
 }
 
+export function isTemplateFreeServiceCategory(categoryId: string | null | undefined): boolean {
+  const category = categoryId ? getBusinessCategory(categoryId) : undefined;
+  return category?.business_type === 'services'
+    && !!category.families
+    && Object.keys(category.families).length === 0;
+}
+
 export type BusinessFamilySummary = {
   id: string;
   display_name: string;

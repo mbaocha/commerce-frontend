@@ -1934,6 +1934,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
             <>
               <ServicesForm
                 mode="onboarding"
+                businessCategoryId={formData.businessCategory}
                 country={formData.country}
                 onChange={setServices}
                 onSubmit={async (services: any[]) => {

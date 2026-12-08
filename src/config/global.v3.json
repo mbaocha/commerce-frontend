@@ -629,6 +629,21 @@
         }
       }
     },
+    "dental": {
+      "display_name": "Dental",
+      "business_type": "services",
+      "families": {}
+    },
+    "photography": {
+      "display_name": "Photography",
+      "business_type": "services",
+      "families": {}
+    },
+    "other_services": {
+      "display_name": "Other Services",
+      "business_type": "services",
+      "families": {}
+    },
     "hospitality": {
       "display_name": "Hospitality & Accommodation",
       "business_type": "reservations",

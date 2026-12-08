@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { isTemplateFreeServiceCategory } from '@/config/globalConfig';
 import { connection, db } from '@/libs/DB';
 import { organizationEntityPublicationsSchema as publications, organizationsSchema } from '@/models/Schema';
 import { getOrganizationServices } from '@/services/organizationServices';
@@ -154,7 +155,7 @@ async function main() {
   const retired = original.catalogue ? validate({
     ...original.catalogue,
     booking_domain: bookingDomain,
-    business_category_id: category,
+    business_category_id: isTemplateFreeServiceCategory(category) ? null : category,
     entity_configuration: document,
   }) : [];
 

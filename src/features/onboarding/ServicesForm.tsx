@@ -3,10 +3,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
-  type BusinessFamilySummary,
-  getGlobalConfig,
+  getBusinessTypeForCategory,
+  isTemplateFreeServiceCategory,
+  listFamiliesForBusinessCategory,
 } from '@/config/globalConfig';
-import { getBusinessTypeForOrg } from '@/utils/businessType';
 import { formatPrice, getCurrencyFromCountry, getCurrencySymbol } from '@/utils/currency';
 
 type Mode = 'onboarding' | 'settings';
@@ -23,6 +23,7 @@ export type Service = {
 
 type ServicesFormProps = {
   initialServices?: Service[];
+  businessCategoryId?: string;
   mode?: Mode;
   onChange?: (services: Service[]) => void;
   onSubmit?: (services: Service[]) => Promise<void> | void;
@@ -30,12 +31,16 @@ type ServicesFormProps = {
 };
 
 export default function ServicesForm(props: ServicesFormProps) {
-  const { initialServices, mode = 'settings', onChange, onSubmit, country: countryProp } = props;
+  const { initialServices, mode = 'settings', onChange, onSubmit, country: countryProp, businessCategoryId: categoryProp } = props;
 
   const [services, setServices] = useState<Service[]>(initialServices || []);
-  const [familyOptions, setFamilyOptions] = useState<BusinessFamilySummary[]>([]);
-  const [businessType, setBusinessType] = useState<string | null>(null);
-  const [businessCategoryId, setBusinessCategoryId] = useState<string | null>(null);
+  const [loadedCategoryId, setLoadedCategoryId] = useState<string | null>(null);
+  const businessCategoryId = categoryProp ?? loadedCategoryId;
+  const businessType = getBusinessTypeForCategory(businessCategoryId);
+  const familyOptions = useMemo(
+    () => businessType === 'services' ? listFamiliesForBusinessCategory(businessCategoryId) : [],
+    [businessType, businessCategoryId],
+  );
 
   useEffect(() => {
     if (initialServices) {
@@ -110,21 +115,7 @@ export default function ServicesForm(props: ServicesFormProps) {
             }
           }
 
-          // Always derive business type and load families if applicable
-          const derivedType = getBusinessTypeForOrg(orgResult.data) ?? null;
-          setBusinessType(derivedType);
-          setBusinessCategoryId(orgResult.data.businessCategoryId ?? null);
-          if (derivedType === 'services' && orgResult.data.businessCategoryId) {
-            const config = getGlobalConfig();
-            const families = (config as any)?.business_categories?.[orgResult.data.businessCategoryId]?.families ?? {};
-            const options: BusinessFamilySummary[] = Object.entries(families).map(([id, def]: [string, any]) => ({
-              id,
-              display_name: def.display_name,
-            }));
-            setFamilyOptions(options);
-          } else {
-            setFamilyOptions([]);
-          }
+          setLoadedCategoryId(orgResult.data.businessCategoryId ?? null);
         }
       } catch (error) {
         console.error('Error loading organization:', error);
@@ -240,6 +231,7 @@ export default function ServicesForm(props: ServicesFormProps) {
     return match?.display_name ?? key;
   };
 
+  const templateFree = isTemplateFreeServiceCategory(businessCategoryId);
   const requiresCanonical = useMemo(
     () => businessType === 'services' && familyOptions.length > 0,
     [businessType, familyOptions.length],
@@ -437,7 +429,7 @@ export default function ServicesForm(props: ServicesFormProps) {
 
   return (
     <div className="rounded-lg border border-border bg-card p-6">
-      {servicesMissingCanonical.length > 0 && (
+      {!templateFree && servicesMissingCanonical.length > 0 && (
         <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
           <div className="flex items-start gap-2">
             <span className="mt-0.5 text-lg">⚠️</span>
@@ -466,7 +458,7 @@ export default function ServicesForm(props: ServicesFormProps) {
           <thead className="bg-muted">
             <tr className="border-b border-border">
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Service</th>
-              <th className="px-3 py-2 text-left font-medium text-muted-foreground">Type</th>
+              {!templateFree && <th className="px-3 py-2 text-left font-medium text-muted-foreground">Type</th>}
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Price</th>
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Duration (mins)</th>
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">Payment</th>
@@ -483,16 +475,18 @@ export default function ServicesForm(props: ServicesFormProps) {
               return (
                 <tr key={rowKey}>
                   <td className="px-3 py-2 text-card-foreground">{s.name || 'Service name'}</td>
-                  <td className="px-3 py-2 text-card-foreground">
-                    <div className="flex items-center gap-2">
-                      <span>{resolveFamilyLabel(s.canonicalKey)}</span>
-                      {(!s.canonicalKey || (familyOptions.length > 0 && !validFamilyKeySet.has(s.canonicalKey!))) && (
-                        <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold uppercase text-amber-700">
-                          {s.canonicalKey ? 'Invalid type' : 'Missing type'}
-                        </span>
-                      )}
-                    </div>
-                  </td>
+                  {!templateFree && (
+                    <td className="px-3 py-2 text-card-foreground">
+                      <div className="flex items-center gap-2">
+                        <span>{resolveFamilyLabel(s.canonicalKey)}</span>
+                        {(!s.canonicalKey || (familyOptions.length > 0 && !validFamilyKeySet.has(s.canonicalKey!))) && (
+                          <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold uppercase text-amber-700">
+                            {s.canonicalKey ? 'Invalid type' : 'Missing type'}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                  )}
                   <td className="px-3 py-2 text-card-foreground">{s.price ? formatPrice(Number.parseFloat(s.price) * 100, userCurrency) : 'Price'}</td>
                   <td className="px-3 py-2 text-card-foreground">{s.duration ? `${s.duration} mins` : 'Duration'}</td>
                   <td className="px-3 py-2 text-card-foreground">
@@ -544,36 +538,38 @@ export default function ServicesForm(props: ServicesFormProps) {
                 <input id="service-name" type="text" value={form.name} onChange={event => setField('name', event.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter service name" />
               </div>
 
-              <div>
-                <label className="mb-1 block text-sm font-medium" htmlFor="service-family">
-                  Service Type
-                  {familyOptions.length > 0 && <span className="text-red-500">*</span>}
-                </label>
-                <select
-                  id="service-family"
-                  value={form.canonicalKey || ''}
-                  onChange={event => setField('canonicalKey', event.target.value)}
-                  className="w-full rounded-md border border-input bg-background px-3 py-2"
-                  disabled={familyOptions.length === 0}
-                >
-                  <option value="">
-                    {!businessCategoryId || !businessType || businessType !== 'services'
-                      ? 'Set business category to load types'
-                      : 'Select service type'}
-                  </option>
-                  {familyOptions.map(option => (
-                    <option key={option.id} value={option.id}>
-                      {option.display_name}
+              {!templateFree && (
+                <div>
+                  <label className="mb-1 block text-sm font-medium" htmlFor="service-family">
+                    Service Type
+                    {familyOptions.length > 0 && <span className="text-red-500">*</span>}
+                  </label>
+                  <select
+                    id="service-family"
+                    value={form.canonicalKey || ''}
+                    onChange={event => setField('canonicalKey', event.target.value)}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2"
+                    disabled={familyOptions.length === 0}
+                  >
+                    <option value="">
+                      {!businessCategoryId || !businessType || businessType !== 'services'
+                        ? 'Set business category to load types'
+                        : 'Select service type'}
                     </option>
-                  ))}
-                </select>
-                {familyOptions.length === 0 && (
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Service types load automatically from your business category. Legacy services remain usable.
-                  </p>
-                )}
-              </div>
+                    {familyOptions.map(option => (
+                      <option key={option.id} value={option.id}>
+                        {option.display_name}
+                      </option>
+                    ))}
+                  </select>
+                  {familyOptions.length === 0 && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Service types load automatically from your business category. Legacy services remain usable.
+                    </p>
+                  )}
+                </div>
 
+              )}
               <div>
                 <label className="mb-1 block text-sm font-medium" htmlFor="service-price">Price</label>
                 <input id="service-price" type="number" value={form.price} onChange={event => setField('price', event.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter price" />

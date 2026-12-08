@@ -1,6 +1,7 @@
 import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { sql } from 'drizzle-orm';
 
+import { isTemplateFreeServiceCategory } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { catalogItemsSchema } from '@/models/Schema';
@@ -50,9 +51,14 @@ export async function GET(request: Request, context: RouteContext) {
       ? new Date(maxUpdatedRow.maxUpdatedAt).toISOString()
       : null;
 
+    const categoryId = details.organization.businessCategoryId ?? null;
     return ok({
-      organization: details.organization,
-      business_category_id: details.organization.businessCategoryId ?? null,
+      organization: {
+        ...details.organization,
+        // Core reads this legacy field as a template identifier.
+        businessCategoryId: isTemplateFreeServiceCategory(categoryId) ? null : categoryId,
+      },
+      business_category_id: categoryId,
       business_type: derivedBusinessType,
       catalog_last_updated_at: catalogLastUpdated,
       catalog: details.catalog,

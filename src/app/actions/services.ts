@@ -2,7 +2,7 @@
 
 import { and, eq, inArray } from 'drizzle-orm';
 
-import { listFamiliesForBusinessCategory } from '@/config/globalConfig';
+import { isTemplateFreeServiceCategory, listFamiliesForBusinessCategory } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { bookingsSchema, catalogItemsSchema, knowledgeChunksSchema } from '@/models/Schema';
 import { embedBatch } from '@/utils/embeddings';
@@ -31,12 +31,11 @@ export async function saveServices(services: any[]) {
       };
     }
 
-    const allowedFamilies = organization.businessCategoryId
-      ? listFamiliesForBusinessCategory(organization.businessCategoryId)
-      : [];
+    const templateFree = isTemplateFreeServiceCategory(organization.businessCategoryId);
+    const allowedFamilies = listFamiliesForBusinessCategory(organization.businessCategoryId);
     const allowedFamilyKeys = new Set(allowedFamilies.map(f => f.id));
 
-    if (allowedFamilyKeys.size === 0) {
+    if (!templateFree && allowedFamilyKeys.size === 0) {
       return {
         success: false,
         error: 'No service families available for this business category. Please update global config or category.',
@@ -76,6 +75,7 @@ export async function saveServices(services: any[]) {
     });
 
     // Normalize and filter incoming services
+    const existingById = new Map(existingServices.map(service => [service.id, service]));
     const servicesToSave = services
       .map((service: any) => {
         const name = String(service?.name ?? '').trim();
@@ -84,7 +84,11 @@ export async function saveServices(services: any[]) {
         const details = String(service?.details ?? '').trim();
         const reservationFeeStr = String(service?.reservationFee ?? '').trim();
         const canonicalKeyRaw = typeof service?.canonicalKey === 'string' ? service.canonicalKey : '';
-        const canonicalKey = canonicalKeyRaw?.trim() || '';
+        const canonicalKey = canonicalKeyRaw.trim();
+        const id = service?.id ? Number.parseInt(String(service.id), 10) : null;
+        // Drop an existing family when the organization switches to custom services.
+        const obsoleteFamily = templateFree && id !== null
+          && existingById.get(id)?.canonicalKey === canonicalKey;
 
         // Revive instead of recreate if an inactive service with same name exists
         let reviveId: number | null = null;
@@ -96,29 +100,29 @@ export async function saveServices(services: any[]) {
         }
 
         return {
-          id: service?.id ? Number.parseInt(String(service.id)) : null,
+          id,
           reviveId,
           name,
           priceStr,
           durationStr,
           details,
           reservationFeeStr,
-          canonicalKey,
+          canonicalKey: obsoleteFamily ? '' : canonicalKey,
         };
       })
       // Keep services even if price/duration are empty to avoid unintended deletions;
       // only drop rows with no name.
       .filter(s => s.name !== '');
 
-    // Validate canonical families (required for all saves)
+    // Validate service types against this category's configured families.
     for (const svc of servicesToSave) {
-      if (!svc.canonicalKey) {
+      if (!templateFree && !svc.canonicalKey) {
         return {
           success: false,
           error: 'Select a service type for each service.',
         };
       }
-      if (!allowedFamilyKeys.has(svc.canonicalKey)) {
+      if (svc.canonicalKey && !allowedFamilyKeys.has(svc.canonicalKey)) {
         return {
           success: false,
           error: `"${svc.name}" has an invalid service type ("${svc.canonicalKey}"). Edit that service and select a valid type.`,
