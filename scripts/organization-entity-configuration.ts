@@ -18,16 +18,23 @@ const writeScope = { ...requestScope, expected_revision: z.string().uuid().nulla
 const jsonMap = z.custom<Record<string, unknown>>(
   value => value !== null && typeof value === 'object' && !Array.isArray(value),
 );
+const publicationDocument = z.object({
+  schema_version: z.literal(1),
+  entities: jsonMap,
+  service_overrides: jsonMap,
+}).strict();
 const commandSchema = z.discriminatedUnion('action', [
   z.object({ ...requestScope, action: z.literal('inspect') }).strict(),
   z.object({
     ...writeScope,
     action: z.literal('publish'),
-    document: z.object({
-      schema_version: z.literal(1),
-      entities: jsonMap,
-      service_overrides: jsonMap,
-    }).strict(),
+    document: publicationDocument,
+  }).strict(),
+  z.object({
+    ...writeScope,
+    action: z.literal('activate'),
+    expected_revision: writeScope.expected_revision.default(null),
+    document: publicationDocument.optional(),
   }).strict(),
   z.object({ ...writeScope, action: z.literal('remove') }).strict(),
   z.object({
@@ -136,17 +143,19 @@ async function main() {
     if (state.revision !== request.expected_revision) {
       throw new Error('Stale expected revision');
     }
-    const needsValidation = request.action === 'publish'
+    const needsValidation = request.action === 'publish' || request.action === 'activate'
       || (request.action === 'set_assignment' && request.booking_domain === 'service');
     const category = request.action === 'set_assignment' ? request.business_category_id : state.business_category_id;
     return { state, category, catalogue: needsValidation ? await readCatalogue(tx, organizationId, category) : null };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-  const bookingDomain = request.action === 'set_assignment' ? request.booking_domain : original.state.booking_domain;
+  const bookingDomain = request.action === 'activate' ? 'service'
+    : request.action === 'set_assignment' ? request.booking_domain : original.state.booking_domain;
   const { category } = original;
   const revision = randomUUID();
   const body = request.action === 'publish' ? request.document
-    : request.action === 'set_assignment' ? original.state.entity_configuration
+    : request.action === 'activate' ? request.document ?? original.state.entity_configuration
+      : request.action === 'set_assignment' ? original.state.entity_configuration
       : null;
   if (body && !bookingDomain) {
     throw new Error('A published configuration requires an explicit service assignment');

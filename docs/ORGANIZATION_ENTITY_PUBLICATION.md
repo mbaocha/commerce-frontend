@@ -36,3 +36,34 @@ All commands include numeric `organization_id` and `action`. The `inspect` actio
 After success, verify the current document through the authenticated organization details route. A stale token or changed authoritative input requires fresh inspection before preparing another write. Catalogue commit locks have a two-second acquisition timeout. No commit locks are held during validator execution.
 
 GET `/api/internal/organizations/{id}/services?include_retired=true` adds `retired_service_ids` to the active service response. The IDs come from inactive service rows belonging to the requested organization. An override can apply again when its original ID becomes active. A replacement service uses its own ID.
+
+## Activate an existing organization
+
+Send one `activate` command to assign the service domain and optionally publish a
+document in the same validated transaction. The command keeps the stored business
+category. For an organization with no publication revision, omit
+`expected_revision`. Otherwise, supply the revision from `inspect`.
+Omitting `document` preserves any existing publication.
+
+```sh
+jq -n --argjson id "$ORG_ID" '{action:"activate", organization_id:$id}' |
+  ./node_modules/.bin/tsx scripts/organization-entity-configuration.ts
+```
+
+To include a document, supply `--slurpfile document configuration.json` to
+`jq` and use
+`{action:"activate", organization_id:$id, document:$document[0]}`.
+Verify the assignment and document through authenticated organization details.
+
+For one local Core checkout, generate the manifest from the same source and
+interpreter used by the local Core process:
+
+```sh
+export DIALOGCART_SERVING_VALIDATOR_MANIFEST="$(mktemp)"
+(cd ../dialogcart/src &&
+  ../.venv/bin/python -B -m core.config.validate_entity_publication --local-manifest
+) > "$DIALOGCART_SERVING_VALIDATOR_MANIFEST"
+```
+
+For a deployed environment, use the release-controlled manifest with fingerprints
+from the serving inventory.
