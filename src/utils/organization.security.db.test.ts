@@ -79,6 +79,56 @@ describe.skipIf(!isolated)('Commerce organization authorization', () => {
     }
   });
 
+  it('applies a profile patch only to the matching tenant and preserves other persisted fields', async () => {
+    const actor = `profile_${randomUUID()}`;
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const [target, other] = await db.insert(organizationsSchema).values([
+      {
+        userId: actor, clerkOrgId: `org_${randomUUID()}`, businessType: 'company',
+        businessName: 'Profile fixture', businessCategoryId: 'dental', businessAddress: 'Synthetic address',
+        businessPhone: '+447700900123', businessAbout: 'Original description',
+        country: 'GB', timezone: 'Europe/London', onboardingCompletedAt: new Date(),
+      },
+      { userId: actor, clerkOrgId: `org_${randomUUID()}`, businessName: 'Other profile' },
+    ]).returning();
+    try {
+      await db.insert(organizationMembersSchema).values([
+        { organizationId: target!.id, clerkUserId: actor, role: 'owner' },
+        { organizationId: other!.id, clerkUserId: actor, role: 'owner' },
+      ]);
+      auth.mockResolvedValue({ userId: actor, orgId: target!.clerkOrgId });
+      const patch = new FormData();
+      patch.set('businessAbout', 'New description');
+      patch.set('businessName', 'Forged business name');
+      patch.set('country', 'US');
+      patch.set('businessCategoryId', 'car_service');
+      expect(await saveOrganization(patch, other!.id)).toMatchObject({ success: false });
+      expect(await saveOrganization(patch)).toMatchObject({ success: false });
+      expect(await saveOrganization(patch, target!.id)).toMatchObject({
+        success: true,
+        data: {
+          businessName: target!.businessName, businessCategoryId: 'dental',
+          country: 'GB', timezone: 'Europe/London', businessAddress: 'Synthetic address',
+          businessPhone: '+447700900123', businessAbout: 'New description',
+        },
+      });
+      const clear = new FormData();
+      clear.set('businessPhone', '');
+      expect(await saveOrganization(clear, target!.id)).toMatchObject({ success: true });
+      const [saved] = await db.select().from(organizationsSchema).where(eq(organizationsSchema.id, target!.id));
+      expect(saved).toMatchObject({
+        businessPhone: '', businessAbout: 'New description', businessName: target!.businessName,
+        businessCategoryId: target!.businessCategoryId, country: target!.country,
+        timezone: target!.timezone, businessAddress: target!.businessAddress,
+      });
+      const [untouched] = await db.select().from(organizationsSchema).where(eq(organizationsSchema.id, other!.id));
+      expect(untouched).toEqual(other);
+    } finally {
+      error.mockRestore();
+      await db.delete(organizationsSchema).where(inArray(organizationsSchema.id, [target!.id, other!.id]));
+    }
+  });
+
   it('denies an ambiguous owner before Stripe dispatch but permits genuine pre-tenant checkout', async () => {
     const actor = `operator_${randomUUID()}`;
     const firstTime = `new_${randomUUID()}`;

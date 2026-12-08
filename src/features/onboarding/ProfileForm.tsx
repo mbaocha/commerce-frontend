@@ -26,6 +26,24 @@ type ProfileFormProps = {
   onSubmit?: (data: ProfileFormData) => Promise<void> | void;
 };
 
+type StoredProfile = {
+  [Field in Exclude<keyof ProfileFormData, 'businessCategory'>]: string | null;
+} & { businessCategoryId: string | null };
+
+function toFormData(profile: StoredProfile): ProfileFormData {
+  return {
+    businessType: profile.businessType === 'individual' ? 'individual' : 'company',
+    businessName: profile.businessName ?? '',
+    firstName: profile.firstName ?? '',
+    lastName: profile.lastName ?? '',
+    businessCategory: profile.businessCategoryId ?? '',
+    businessPhone: profile.businessPhone ?? '',
+    businessAbout: profile.businessAbout ?? '',
+    country: profile.country ?? 'GB',
+    timezone: profile.timezone ?? '',
+  };
+}
+
 export default function ProfileForm(props: ProfileFormProps) {
   const { initialData, mode = 'settings', onChange, onSubmit } = props;
 
@@ -44,11 +62,7 @@ export default function ProfileForm(props: ProfileFormProps) {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
 
-  // Cache key for profile data
-  const cacheKey = 'profile_form_data';
-  const cacheTimestampKey = 'profile_form_timestamp';
-  const cacheTTL = 30000; // 30 seconds
-  const hasLoadedRef = useRef(false);
+  const [savedProfile, setSavedProfile] = useState<{ id: number; data: ProfileFormData } | null>(null);
   const lastInitialSerializedRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -87,37 +101,7 @@ export default function ProfileForm(props: ProfileFormProps) {
             return prev;
           });
         }
-        hasLoadedRef.current = true;
         return;
-      }
-
-      // If initialData is undefined or empty, load from database (unless already loaded)
-
-      // Check cache first (only in settings mode to avoid remount refetch)
-      if (mode === 'settings' && typeof window !== 'undefined') {
-        const cachedData = sessionStorage.getItem(cacheKey);
-        const cachedTimestamp = sessionStorage.getItem(cacheTimestampKey);
-
-        if (cachedData && cachedTimestamp) {
-          const age = Date.now() - Number.parseInt(cachedTimestamp, 10);
-          if (age < cacheTTL && !cancelled) {
-            try {
-              const parsed = JSON.parse(cachedData);
-              setFormData(parsed);
-              setIsLoading(false);
-              hasLoadedRef.current = true;
-              console.log('[ProfileForm] using cached data');
-              return; // Skip API call
-            } catch (e) {
-              console.error('Error parsing cached profile data:', e);
-            }
-          }
-        }
-
-        // Prevent duplicate loads if already loaded in this session
-        if (hasLoadedRef.current) {
-          return;
-        }
       }
 
       setIsLoading(true);
@@ -125,35 +109,18 @@ export default function ProfileForm(props: ProfileFormProps) {
       try {
         const mod = await import('@/app/actions/organization');
         const res = await mod.loadOrganization();
-        console.log('ProfileForm loadOrganization result:', res);
+        if (!res.success) {
+          throw new Error(res.error || 'Failed to load profile data');
+        }
         if (!cancelled) {
-          if (res?.success && res.data) {
-            const loadedData = {
-              businessType: (res.data.businessType as 'individual' | 'company') || 'company',
-              businessName: res.data.businessName || '',
-              firstName: res.data.firstName || '',
-              lastName: res.data.lastName || '',
-              businessCategory: res.data.businessCategoryId || '',
-              businessPhone: res.data.businessPhone || '',
-              businessAbout: res.data.businessAbout || '',
-              country: res.data.country || 'GB',
-              timezone: res.data.timezone || '',
-            };
-            setFormData(loadedData);
-            hasLoadedRef.current = true;
-
-            // Cache the data
-            if (mode === 'settings' && typeof window !== 'undefined') {
-              try {
-                sessionStorage.setItem(cacheKey, JSON.stringify(loadedData));
-                sessionStorage.setItem(cacheTimestampKey, Date.now().toString());
-              } catch (e) {
-                console.error('Error caching profile data:', e);
-              }
+          if (res.data) {
+            const data = toFormData(res.data);
+            setFormData(data);
+            if (mode === 'settings') {
+              setSavedProfile({ id: res.data.id, data });
             }
-          } else if (res?.success && !res.data) {
-            // Organization doesn't exist yet - keep default values
-            console.log('ProfileForm: No organization found, keeping default values');
+          } else if (mode === 'settings') {
+            setError('No organization profile found.');
           }
         }
       } catch (e: any) {
@@ -193,7 +160,6 @@ export default function ProfileForm(props: ProfileFormProps) {
       const matchingTimezone = getCountryTimezones(value).find(option => option === timezone);
       updated.timezone = getBusinessTimezone(value, matchingTimezone);
     }
-    console.log(`[ProfileForm] handleInputChange: ${field} = ${value}`);
     setFormData(updated);
     if (onChange) {
       console.log('[ProfileForm] Calling onChange with updated data, country:', updated.country);
@@ -210,22 +176,24 @@ export default function ProfileForm(props: ProfileFormProps) {
         await onSubmit({ ...formData, timezone });
         setSaveStatus('saved');
         setTimeout(() => setSaveStatus('idle'), 2000);
-      } else {
+      } else if (savedProfile) {
         const formDataToSend = new FormData();
-        formDataToSend.append('businessType', formData.businessType);
-        formDataToSend.append('businessName', formData.businessName);
-        formDataToSend.append('firstName', formData.firstName || '');
-        formDataToSend.append('lastName', formData.lastName || '');
-        formDataToSend.append('businessCategoryId', formData.businessCategory);
-        formDataToSend.append('businessPhone', formData.businessPhone);
-        formDataToSend.append('businessAbout', formData.businessAbout);
-        formDataToSend.append('country', formData.country);
-        formDataToSend.append('timezone', timezone);
+        for (const field of ['businessPhone', 'businessAbout'] as const) {
+          if (formData[field] !== savedProfile.data[field]) {
+            formDataToSend.set(field, formData[field]);
+          }
+        }
+        if (timezone !== getBusinessTimezone(savedProfile.data.country, savedProfile.data.timezone)) {
+          formDataToSend.set('timezone', timezone);
+        }
 
         const mod = await import('@/app/actions/organization');
-        const result = await mod.saveOrganization(formDataToSend);
+        const result = await mod.saveOrganization(formDataToSend, savedProfile.id);
 
-        if (result.success) {
+        if (result.success && result.data) {
+          const data = toFormData(result.data);
+          setFormData(data);
+          setSavedProfile({ id: savedProfile.id, data });
           setSaveStatus('saved');
           setTimeout(() => setSaveStatus('idle'), 2000);
         } else {
@@ -341,7 +309,7 @@ export default function ProfileForm(props: ProfileFormProps) {
               )}
 
           <div>
-            <label htmlFor="bizCategory" className="block text-sm font-medium text-card-foreground">Service Category</label>
+            <label htmlFor="bizCategory" className="block text-sm font-medium text-card-foreground">Business Category</label>
             <select
               id="bizCategory"
               value={formData.businessCategory}
@@ -431,7 +399,7 @@ export default function ProfileForm(props: ProfileFormProps) {
         <div className="mt-6">
           <button
             onClick={save}
-            disabled={isLoading || !timezone}
+            disabled={isLoading || !timezone || (!onSubmit && !savedProfile)}
             className="rounded-md bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isLoading ? 'Saving...' : 'Save Changes'}

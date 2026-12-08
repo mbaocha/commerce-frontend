@@ -1035,21 +1035,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       setIsLoading(true);
       setSaveStatus('saving');
 
-      const fd = new FormData();
-      fd.append('businessType', formData.businessType);
-      fd.append('businessName', formData.businessName);
-      fd.append('firstName', formData.firstName || '');
-      fd.append('lastName', formData.lastName || '');
-      fd.append('businessCategoryId', formData.businessCategory || '');
-      fd.append('businessPhone', formData.businessPhone || '');
-      fd.append('businessAbout', formData.businessAbout || '');
-
-      const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
-      const orgResult = await saveOrgAction(fd);
-      if (!orgResult.success) {
-        throw new Error(orgResult.error);
-      }
-
       const { saveServices: saveServicesAction } = await import('@/app/actions/services');
       const result = await saveServicesAction(services);
       if (!result.success) {
@@ -1114,24 +1099,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
       setServices(updatedServices);
 
-      // Persist to database immediately
-      // First ensure organization exists
-      const formDataToSend = new FormData();
-      formDataToSend.append('businessType', formData.businessType);
-      formDataToSend.append('businessName', formData.businessName);
-      formDataToSend.append('firstName', formData.firstName || '');
-      formDataToSend.append('lastName', formData.lastName || '');
-      formDataToSend.append('businessCategoryId', formData.businessCategory);
-      formDataToSend.append('businessPhone', formData.businessPhone);
-      formDataToSend.append('businessAbout', formData.businessAbout);
-      formDataToSend.append('country', formData.country || 'GB');
-      const timezone = getBusinessTimezone(formData.country || 'GB', formData.timezone);
-      if (timezone) formDataToSend.append('timezone', timezone);
-
-      const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
-      await saveOrgAction(formDataToSend);
-
-      // Now save services to database
       const { saveServices: saveServicesAction } = await import('@/app/actions/services');
       const result = await saveServicesAction(updatedServices);
 
@@ -1805,22 +1772,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   try {
                     setIsLoading(true);
                     setSaveStatus('saving');
-                    console.log('[RoomTypeForm onSubmit] formData.businessCategory:', formData.businessCategory);
-                    const fd = new FormData();
-                    fd.append('businessType', formData.businessType);
-                    fd.append('businessName', formData.businessName);
-                    fd.append('firstName', formData.firstName || '');
-                    fd.append('lastName', formData.lastName || '');
-                    fd.append('businessCategoryId', formData.businessCategory || '');
-                    fd.append('businessPhone', formData.businessPhone || '');
-                    fd.append('businessAbout', formData.businessAbout || '');
-                    fd.append('country', formData.country || 'GB');
-                    console.log('[RoomTypeForm onSubmit] Sending businessCategoryId to server:', fd.get('businessCategoryId'));
-                    const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
-                    const orgResult = await saveOrgAction(fd);
-                    if (!orgResult.success) {
-                      throw new Error(orgResult.error);
-                    }
                     const { saveRoomTypes: saveRoomTypesAction } = await import('@/app/actions/room-types');
                     const { saveRoomExtras: saveRoomExtrasAction } = await import('@/app/actions/room-extras');
                     // Ensure currency is derived from country for each room
@@ -1873,20 +1824,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     try {
                       setIsLoading(true);
                       setSaveStatus('saving');
-                      const fd = new FormData();
-                      fd.append('businessType', formData.businessType);
-                      fd.append('businessName', formData.businessName);
-                      fd.append('firstName', formData.firstName || '');
-                      fd.append('lastName', formData.lastName || '');
-                      fd.append('businessCategoryId', formData.businessCategory || '');
-                      fd.append('businessPhone', formData.businessPhone || '');
-                      fd.append('businessAbout', formData.businessAbout || '');
-                      fd.append('country', formData.country || 'GB');
-                      const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
-                      const orgResult = await saveOrgAction(fd);
-                      if (!orgResult.success) {
-                        throw new Error(orgResult.error);
-                      }
                       const { saveRoomTypes: saveRoomTypesAction } = await import('@/app/actions/room-types');
                       const { saveRoomExtras: saveRoomExtrasAction } = await import('@/app/actions/room-extras');
                       const { getCurrencyFromCountry } = await import('@/utils/currency');
@@ -1938,20 +1875,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   try {
                     setIsLoading(true);
                     setSaveStatus('saving');
-                    const fd = new FormData();
-                    fd.append('businessType', formData.businessType);
-                    fd.append('businessName', formData.businessName);
-                    fd.append('firstName', formData.firstName || '');
-                    fd.append('lastName', formData.lastName || '');
-                    fd.append('businessCategoryId', formData.businessCategory || '');
-                    fd.append('businessPhone', formData.businessPhone || '');
-                    fd.append('businessAbout', formData.businessAbout || '');
-                    fd.append('country', formData.country || 'GB');
-                    const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
-                    const orgResult = await saveOrgAction(fd);
-                    if (!orgResult.success) {
-                      throw new Error(orgResult.error);
-                    }
                     const { saveServices: saveServicesAction } = await import('@/app/actions/services');
                     const result = await saveServicesAction(services);
                     if (!result.success) {
@@ -2227,22 +2150,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   try {
                     setIsLoading(true);
                     setSaveStatus('saving');
-                    console.log('[HotelAvailabilityForm onSubmit] formData.businessCategory:', formData.businessCategory);
-                    const fd = new FormData();
-                    fd.append('businessType', formData.businessType);
-                    fd.append('businessName', formData.businessName);
-                    fd.append('firstName', formData.firstName || '');
-                    fd.append('lastName', formData.lastName || '');
-                    fd.append('businessCategoryId', formData.businessCategory || '');
-                    fd.append('businessPhone', formData.businessPhone || '');
-                    fd.append('businessAbout', formData.businessAbout || '');
-                    fd.append('country', formData.country || 'GB');
-                    console.log('[HotelAvailabilityForm onSubmit] Sending businessCategoryId to server:', fd.get('businessCategoryId'));
-                    const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
-                    const orgResult = await saveOrgAction(fd);
-                    if (!orgResult.success) {
-                      throw new Error(orgResult.error);
-                    }
 
                     // Save hotel availability using new consolidated availability_settings table
                     const { saveHotelAvailabilityAction } = await import('@/app/actions/availability-settings');
@@ -2310,22 +2217,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   try {
                     setIsLoading(true);
                     setSaveStatus('saving');
-                    console.log('[GeneralAvailabilityForm onSubmit] formData.businessCategory:', formData.businessCategory);
-                    const fd = new FormData();
-                    fd.append('businessType', formData.businessType);
-                    fd.append('businessName', formData.businessName);
-                    fd.append('firstName', formData.firstName || '');
-                    fd.append('lastName', formData.lastName || '');
-                    fd.append('businessCategoryId', formData.businessCategory || '');
-                    fd.append('businessPhone', formData.businessPhone || '');
-                    fd.append('businessAbout', formData.businessAbout || '');
-                    fd.append('country', formData.country || 'GB');
-                    console.log('[GeneralAvailabilityForm onSubmit] Sending businessCategoryId to server:', fd.get('businessCategoryId'));
-                    const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
-                    const orgResult = await saveOrgAction(fd);
-                    if (!orgResult.success) {
-                      throw new Error(orgResult.error);
-                    }
 
                     // Save availability settings using new consolidated table
                     const { saveAvailabilitySettingsAction } = await import('@/app/actions/availability-settings');

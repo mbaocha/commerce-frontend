@@ -58,7 +58,7 @@ async function checkIfUserHasDefaultData(organizationId: number) {
   }
 }
 
-export async function saveOrganization(formData: FormData) {
+export async function saveOrganization(formData: FormData, settingsOrganizationId?: number) {
   // saveOrganization
   try {
     const { userId, orgId, orgRole } = await auth();
@@ -66,16 +66,21 @@ export async function saveOrganization(formData: FormData) {
       throw new Error('Unauthorized');
     }
 
-    const businessType = formData.get('businessType') as string;
-    const businessName = formData.get('businessName') as string;
-    const firstName = formData.get('firstName') as string;
-    const lastName = formData.get('lastName') as string;
-    const businessCategoryId = formData.get('businessCategoryId') as string | null;
-    const businessCategoryDisplayName = formData.get('businessCategory') as string | null;
-    const businessAddress = formData.get('businessAddress') as string;
-    const businessPhone = formData.get('businessPhone') as string;
-    const businessAbout = formData.get('businessAbout') as string;
-    const country = formData.get('country') as string | null;
+    const fromSettings = settingsOrganizationId !== undefined;
+    const readText = (field: string) => {
+      const value = formData.get(field);
+      return typeof value === 'string' ? value : undefined;
+    };
+    const businessType = fromSettings ? undefined : readText('businessType');
+    const businessName = fromSettings ? undefined : readText('businessName');
+    const firstName = fromSettings ? undefined : readText('firstName');
+    const lastName = fromSettings ? undefined : readText('lastName');
+    const businessCategoryId = fromSettings ? undefined : readText('businessCategoryId');
+    const businessCategoryDisplayName = fromSettings ? null : readText('businessCategory') ?? null;
+    const businessAddress = fromSettings ? undefined : readText('businessAddress');
+    const businessPhone = readText('businessPhone');
+    const businessAbout = readText('businessAbout');
+    const country = fromSettings ? undefined : readText('country');
     const requestedTimezone = formData.get('timezone');
     let timezone: string | undefined;
     if (typeof requestedTimezone === 'string' && requestedTimezone.trim()) {
@@ -86,10 +91,6 @@ export async function saveOrganization(formData: FormData) {
       }
     }
 
-    // Debug logging for country field
-    console.log('[saveOrganization] Country from formData:', country);
-    console.log('[saveOrganization] Country type:', typeof country, 'is null?', country === null, 'is empty?', country === '');
-
     // Normalize country: treat empty string as null, so we can preserve existing value
     const normalizedCountry = (country && country.trim() !== '') ? country : null;
     // Resolve category ID: prefer explicit businessCategoryId, fall back to translating display name
@@ -97,20 +98,6 @@ export async function saveOrganization(formData: FormData) {
       ? businessCategoryId
       : findBusinessCategoryIdByDisplayName(businessCategoryDisplayName);
     const normalizedBusinessCategoryId = resolvedCategoryId || null;
-
-    /* debug: received org data */
-    /*
-    console.log('Received organization data:', {
-      businessType,
-      businessName,
-      firstName,
-      lastName,
-      businessCategory,
-      businessAddress,
-      businessPhone,
-      businessAbout,
-    });
-    */
 
     // Clear fields based on business type selection
     // If individual/sole trader: clear company/business name
@@ -154,27 +141,27 @@ export async function saveOrganization(formData: FormData) {
       }
     }
 
-    if (existingOrg.length > 0 && existingOrg[0]) {
-      // Preserve existing country if not provided in form data
-      const existingCountry = existingOrg[0].country;
-      const finalCountry = normalizedCountry || existingCountry || 'GB';
+    const existing = existingOrg[0];
+    if (fromSettings && existing?.id !== settingsOrganizationId) {
+      return { success: false, error: 'The active organization has changed. Reload the profile before saving.' };
+    }
 
-      console.log('[saveOrganization] Existing country:', existingCountry);
-      console.log('[saveOrganization] Normalized country from form:', normalizedCountry);
-      console.log('[saveOrganization] Final country to save:', finalCountry);
-
-      // Update existing organization — always target by numeric primary key for reliability
-      const targetOrgId = existingOrg[0].id as number;
+    let savedOrganization: typeof organizationsSchema.$inferSelect;
+    if (existing) {
+      const targetOrgId = existing.id;
       const whereById = eq(organizationsSchema.id, targetOrgId);
 
-      await db.transaction(async (tx) => {
-        const [current] = await tx.select({ category: organizationsSchema.businessCategoryId })
+      savedOrganization = await db.transaction(async (tx) => {
+        const [current] = await tx.select()
           .from(organizationsSchema).where(whereById).for('update');
         if (!current) {
           throw new Error('Organization not found');
         }
-        const category = normalizedBusinessCategoryId ?? current.category;
-        if (category !== current.category) {
+        if (!fromSettings && current.onboardingCompletedAt) {
+          throw new Error('Use Settings to edit a completed organization profile');
+        }
+        const category = normalizedBusinessCategoryId ?? current.businessCategoryId;
+        if (category !== current.businessCategoryId) {
           const [assignment] = await tx.select({ domain: organizationEntityPublicationsSchema.bookingDomain })
             .from(organizationEntityPublicationsSchema)
             .where(eq(organizationEntityPublicationsSchema.organizationId, targetOrgId));
@@ -182,7 +169,7 @@ export async function saveOrganization(formData: FormData) {
             throw new Error('The assigned booking template must be changed by a platform operator');
           }
         }
-        await tx.update(organizationsSchema).set({
+        const [saved] = await tx.update(organizationsSchema).set({
           businessType,
           businessName: clearedBusinessName,
           firstName: clearedFirstName,
@@ -191,27 +178,18 @@ export async function saveOrganization(formData: FormData) {
           businessAddress,
           businessPhone,
           businessAbout,
-          country: finalCountry,
+          country: normalizedCountry ?? undefined,
           timezone,
           updatedAt: new Date(),
-        }).where(whereById);
+        }).where(whereById).returning();
+        if (!saved) {
+          throw new Error('Organization not found');
+        }
+        return saved;
       });
 
-      // Verify persisted value
-      const [postUpdate] = await db
-        .select()
-        .from(organizationsSchema)
-        .where(whereById)
-        .limit(1);
-      console.log('[saveOrganization] Post-update businessCategoryId in DB:', postUpdate?.businessCategoryId);
-
-      // Check if this existing user needs default data initialization
-      if (existingOrg.length > 0 && existingOrg[0]) {
-        const hasDefaultData = await checkIfUserHasDefaultData(existingOrg[0].id);
-        if (!hasDefaultData) {
-          // init default data for existing user
-          await initializeDefaultData(existingOrg[0].id);
-        }
+      if (!fromSettings && !await checkIfUserHasDefaultData(targetOrgId)) {
+        await initializeDefaultData(targetOrgId);
       }
     } else {
       // Create new organization - use provided country or default to GB
@@ -224,9 +202,11 @@ export async function saveOrganization(formData: FormData) {
         };
       }
 
-      console.log('[saveOrganization] CategoryId to persist (insert):', normalizedBusinessCategoryId);
+      if (clearedBusinessName === undefined) {
+        return { success: false, error: 'Submit the organization profile before continuing.' };
+      }
 
-      await db
+      const [created] = await db
         .insert(organizationsSchema)
         .values({
           clerkOrgId: orgId || undefined, // Store Clerk org ID if available
@@ -241,56 +221,36 @@ export async function saveOrganization(formData: FormData) {
           businessAbout,
           country: finalCountry,
           timezone,
+        }).returning();
+      if (!created) {
+        throw new Error('Organization not found');
+      }
+      savedOrganization = created;
+
+      await initializeDefaultData(created.id);
+      if (orgId) {
+        await db.insert(organizationMembersSchema).values({
+          organizationId: created.id,
+          clerkUserId: userId,
+          role: 'owner',
         });
-
-      // created org
-
-      // Get the created organization to initialize default data
-      // Use INSERT result or query by userId
-      const [newOrg] = await db
-        .select()
-        .from(organizationsSchema)
-        .where(orgId
-          ? eq(organizationsSchema.clerkOrgId, orgId)
-          : eq(organizationsSchema.userId, userId))
-        .limit(1);
-
-      // Initialize default data for new organization
-      if (newOrg) {
-        await initializeDefaultData(newOrg.id);
-
-        // If we have a Clerk orgId, also create the membership record
-        if (orgId && userId) {
-          await db.insert(organizationMembersSchema).values({
-            organizationId: newOrg.id,
-            clerkUserId: userId,
-            role: 'owner',
-          });
-        }
       }
     }
-
-    // Get the final country value (preserved from existing or newly set)
-    const finalCountry = (existingOrg.length > 0 && existingOrg[0])
-      ? (normalizedCountry || existingOrg[0].country || 'GB')
-      : (normalizedCountry || 'GB');
-    // Fetch final org to return accurate category
-    const finalOrg = await getOrganization();
 
     return {
       success: true,
       message: 'Organization data saved successfully',
       data: {
-        businessType,
-        businessName: clearedBusinessName,
-        firstName: clearedFirstName,
-        lastName: clearedLastName,
-        businessCategoryId: finalOrg?.businessCategoryId ?? normalizedBusinessCategoryId ?? null,
-        businessAddress,
-        businessPhone,
-        businessAbout,
-        country: finalCountry,
-        timezone: finalOrg?.timezone ?? null,
+        businessType: savedOrganization.businessType,
+        businessName: savedOrganization.businessName,
+        firstName: savedOrganization.firstName,
+        lastName: savedOrganization.lastName,
+        businessCategoryId: savedOrganization.businessCategoryId,
+        businessAddress: savedOrganization.businessAddress,
+        businessPhone: savedOrganization.businessPhone,
+        businessAbout: savedOrganization.businessAbout,
+        country: savedOrganization.country,
+        timezone: savedOrganization.timezone,
       },
     };
   } catch (error) {

@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuth } from '@clerk/nextjs';
 import React, { useEffect, useMemo, useState } from 'react';
 
 import FAQsForm from '@/features/onboarding/FAQsForm';
@@ -26,6 +27,7 @@ type SettingsPanelProps = {
 const DEFAULT_CONTAINER_CLASSES = 'flex space-x-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl';
 
 export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPanelProps) {
+  const { orgId, userId } = useAuth();
   const [businessCategoryId, setBusinessCategoryId] = useState<string | null>(null);
   const [availabilitySettings, setAvailabilitySettings] = useState<any>(null);
   const [isLoadingCategory, setIsLoadingCategory] = useState(true);
@@ -135,7 +137,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
             )
           : (
               <>
-                {activeTab === 'profile' && <ProfileForm mode="settings" />}
+                {activeTab === 'profile' && <ProfileForm key={JSON.stringify([userId, orgId])} mode="settings" />}
                 {activeTab === 'services' && (
                   isHospitality
                     ? (
