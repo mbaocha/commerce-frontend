@@ -7,6 +7,9 @@ import { ENABLED_COUNTRIES } from '@/config/countries';
 
 import ProfileForm, { type ProfileFormData } from './ProfileForm';
 
+const loadOrganization = vi.hoisted(() => vi.fn());
+vi.mock('@/app/actions/organization', () => ({ loadOrganization }));
+
 const initialData: ProfileFormData = {
   businessType: 'company',
   businessName: 'Example Studio',
@@ -17,8 +20,32 @@ const initialData: ProfileFormData = {
 };
 
 beforeEach(() => {
+  loadOrganization.mockReset();
   vi.spyOn(console, 'log').mockImplementation(() => {});
   return () => vi.restoreAllMocks();
+});
+
+it('waits for the stored profile before showing inputs in Settings', async () => {
+  loadOrganization.mockResolvedValue({
+    success: true,
+    data: { ...initialData, id: 42, businessCategoryId: 'dental', businessAbout: 'Stored description' },
+  });
+  render(<ProfileForm mode="settings" />);
+
+  expect(screen.getByRole('status')).toHaveTextContent('Loading profile');
+  expect(screen.queryByLabelText('Business Name')).not.toBeInTheDocument();
+  expect(await screen.findByLabelText('Business Name')).toHaveValue('Example Studio');
+  expect(screen.getByLabelText('Tell us about your business')).toHaveValue('Stored description');
+});
+
+it('shows a load error without suggesting the profile is empty', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  loadOrganization.mockResolvedValue({ success: false, error: 'Failed to load profile data' });
+  render(<ProfileForm mode="settings" />);
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load profile data');
+  expect(screen.queryByLabelText('Business Name')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Save Changes' })).not.toBeInTheDocument();
 });
 
 describe('business timezone selection', () => {

@@ -208,6 +208,12 @@ export default function ProfileForm(props: ProfileFormProps) {
     }
   };
 
+  if (mode === 'settings' && !initialData && !onSubmit && !savedProfile) {
+    return error
+      ? <p role="alert" className="text-sm text-red-600">{error}</p>
+      : <p role="status" className="text-sm text-muted-foreground">Loading profile...</p>;
+  }
+
   return (
     <div className="rounded-lg border border-border bg-card p-6">
       {mode === 'onboarding' && subtitle && (
