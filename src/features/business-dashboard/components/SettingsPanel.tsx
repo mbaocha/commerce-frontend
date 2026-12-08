@@ -152,7 +152,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
                 {activeTab === 'guest-requirements' && hasHotelSettings && <GuestRequirementsForm mode="settings" />}
                 {activeTab === 'billing-subscription' && <PaymentMethodsForm mode="settings" />}
                 {activeTab === 'payment-options' && <PaymentOptionsForm />}
-                {activeTab === 'stripe-connect' && <PayoutsForm />}
+                {activeTab === 'stripe-connect' && <PayoutsForm key={JSON.stringify([userId, orgId])} />}
                 {activeTab === 'faqs' && <KnowledgeDocuments />}
               </>
             )}

@@ -9,6 +9,15 @@ import { getOrganization } from '@/utils/organization';
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_ENV !== 'production';
 
+function onboardingStatus(account: Stripe.Account) {
+  return {
+    details_submitted: account.details_submitted,
+    charges_enabled: account.charges_enabled,
+    payouts_enabled: account.payouts_enabled,
+    card_payments_active: account.capabilities?.card_payments === 'active',
+  };
+}
+
 // Helper function to format phone number to E.164 format
 // Stripe requires phone numbers in E.164 format (e.g., +14155552671)
 function formatPhoneForStripe(phone: string | null | undefined, country: string = 'GB'): string | undefined {
@@ -394,11 +403,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       accountId: finalAccountId,
       clientSecret: accountSession.client_secret,
-      accountStatus: {
-        details_submitted: retrievedAccount.details_submitted,
-        charges_enabled: retrievedAccount.charges_enabled,
-        payouts_enabled: retrievedAccount.payouts_enabled,
-      },
+      accountStatus: onboardingStatus(retrievedAccount),
     });
   } catch (error) {
     console.error('Stripe embedded onboarding error:', error instanceof Error ? error.message : error);
@@ -443,11 +448,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json({
       accountId,
-      accountStatus: {
-        details_submitted: retrievedAccount.details_submitted,
-        charges_enabled: retrievedAccount.charges_enabled,
-        payouts_enabled: retrievedAccount.payouts_enabled,
-      },
+      accountStatus: onboardingStatus(retrievedAccount),
     });
   } catch (error) {
     console.error('Stripe embedded onboarding status error:', error instanceof Error ? error.message : error);

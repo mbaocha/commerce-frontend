@@ -1,182 +1,203 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
+import type { StripeOnboardingStatus } from '@/components/StripeEmbeddedOnboarding';
 import StripeEmbeddedOnboarding from '@/components/StripeEmbeddedOnboarding';
 
-type Status = 'loading' | 'not-started' | 'incomplete' | 'payments-only' | 'complete' | 'error';
+type Session = {
+  accountId: string;
+  clientSecret: string;
+  accountStatus: StripeOnboardingStatus;
+};
+
+const onboardingUrl = '/api/stripe/embedded-onboarding';
 
 export default function PayoutsForm() {
-  const [status, setStatus] = useState<Status>('loading');
   const [accountId, setAccountId] = useState<string | null>(null);
-  const [clientSecret, setClientSecret] = useState<string>('');
-  const [showForm, setShowForm] = useState(false);
+  const [accountStatus, setAccountStatus] = useState<StripeOnboardingStatus | null>(null);
+  const [statusCheck, setStatusCheck] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [statusRetry, setStatusRetry] = useState(0);
+  const [session, setSession] = useState<Session | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const startRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => () => startRequest.current?.abort(), []);
 
   useEffect(() => {
+    if (session) {
+      return;
+    }
+    const request = new AbortController();
+    const { signal } = request;
+
     async function checkStatus() {
       try {
         const { loadOrganization } = await import('@/app/actions/organization');
-        const orgResult = await loadOrganization();
-        const savedAccountId = orgResult.data?.stripeConnectAccountId;
-
-        if (!savedAccountId) {
-          setStatus('not-started');
+        const result = await loadOrganization();
+        if (signal.aborted) {
           return;
         }
+        if (!result.success || !result.data) {
+          throw new Error('Could not load organization');
+        }
+        const savedAccountId = result.data.stripeConnectAccountId;
+        let status: StripeOnboardingStatus | null = null;
 
-        setAccountId(savedAccountId);
-
-        const res = await fetch(`/api/stripe/embedded-onboarding?accountId=${savedAccountId}`);
-        if (res.ok) {
-          const data = await res.json();
-          const { payouts_enabled, charges_enabled, details_submitted } = data.accountStatus ?? {};
-          if (payouts_enabled) {
-            setStatus('complete');
-          } else if (charges_enabled || details_submitted) {
-            setStatus('payments-only');
-          } else {
-            setStatus('incomplete');
+        if (savedAccountId) {
+          const res = await fetch(`${onboardingUrl}?${new URLSearchParams({ accountId: savedAccountId })}`, {
+            cache: 'no-store',
+            signal: AbortSignal.any?.([signal, AbortSignal.timeout(10_000)]) ?? signal,
+          });
+          if (!res.ok) {
+            throw new Error('Could not load Stripe account status');
           }
-        } else {
-          setStatus('incomplete');
+          const data = await res.json() as { accountStatus: StripeOnboardingStatus };
+          status = data.accountStatus;
+        }
+
+        if (!signal.aborted) {
+          setAccountId(savedAccountId ?? null);
+          setAccountStatus(status);
+          setStatusCheck('ready');
         }
       } catch {
-        setStatus('error');
+        if (!signal.aborted) {
+          setStatusCheck('error');
+        }
       }
     }
-    checkStatus();
-  }, []);
+
+    void checkStatus();
+    return () => request.abort();
+  }, [session, statusRetry]);
 
   const startOrResume = async () => {
+    if (startRequest.current) {
+      return;
+    }
+    const request = new AbortController();
+    startRequest.current = request;
     setIsStarting(true);
     setErrorMsg('');
     try {
-      const res = await fetch('/api/stripe/embedded-onboarding', {
+      const res = await fetch(onboardingUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ accountId: accountId ?? undefined }),
+        signal: AbortSignal.any?.([request.signal, AbortSignal.timeout(15_000)]) ?? request.signal,
       });
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to start payout setup');
+        throw new Error('Session request failed');
       }
-      // Save account ID immediately so we can resume if user abandons KYC
-      if (data.accountId && data.accountId !== accountId) {
-        const { saveStripeConnectAccount } = await import('@/app/actions/organization');
-        await saveStripeConnectAccount(data.accountId, 'pending').catch(() => {});
+      const data = await res.json() as Session;
+      if (!data.accountId || (accountId && data.accountId !== accountId) || !data.clientSecret || !data.accountStatus) {
+        throw new Error('Invalid session response');
+      }
+      if (request.signal.aborted) {
+        return;
       }
       setAccountId(data.accountId);
-      setClientSecret(data.clientSecret);
-      setShowForm(true);
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Something went wrong');
+      setAccountStatus(data.accountStatus);
+      if (!data.accountStatus.payouts_enabled) {
+        setSession(data);
+      }
+    } catch {
+      if (!request.signal.aborted) {
+        setErrorMsg('Could not start Stripe onboarding. Try again. If the problem persists, contact support.');
+      }
     } finally {
-      setIsStarting(false);
+      startRequest.current = null;
+      if (!request.signal.aborted) {
+        setIsStarting(false);
+      }
     }
   };
 
-  const handleComplete = async () => {
-    if (accountId) {
-      const { saveStripeConnectAccount } = await import('@/app/actions/organization');
-      await saveStripeConnectAccount(accountId, 'active').catch(() => {});
-    }
-    setShowForm(false);
-    setStatus('complete');
-  };
-
-  const handleError = (error: string) => {
+  const closeOnboarding = useCallback(() => {
+    setStatusCheck('loading');
+    setSession(null);
+  }, []);
+  const handleError = useCallback((error: string) => {
     setErrorMsg(error);
-    setShowForm(false);
-  };
+    closeOnboarding();
+  }, [closeOnboarding]);
 
-  if (status === 'loading') {
-    return <p className="text-sm text-muted-foreground">Loading payout status...</p>;
+  if (statusCheck === 'loading') {
+    return <p role="status" className="text-sm text-muted-foreground">Loading payout status…</p>;
   }
 
-  if (showForm && clientSecret) {
+  if (statusCheck === 'error') {
+    return (
+      <div className="space-y-3">
+        <p role="alert">Could not load the current Stripe payout status.</p>
+        <button
+          type="button"
+          className="text-sm underline"
+          onClick={() => {
+            setStatusCheck('loading');
+            setStatusRetry(attempt => attempt + 1);
+          }}
+        >
+          Retry status check
+        </button>
+      </div>
+    );
+  }
+
+  if (session) {
     return (
       <div>
-        <h2 className="mb-4 text-lg font-semibold text-foreground">Set Up Payouts</h2>
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-foreground">Set Up Payouts</h2>
+          <button type="button" className="text-sm underline" onClick={closeOnboarding}>Close onboarding</button>
+        </div>
         <StripeEmbeddedOnboarding
-          clientSecret={clientSecret}
-          accountId={accountId ?? undefined}
-          onComplete={handleComplete}
+          accountId={session.accountId}
+          clientSecret={session.clientSecret}
+          detailsSubmitted={session.accountStatus.details_submitted}
+          onStatus={setAccountStatus}
+          onClose={closeOnboarding}
           onError={handleError}
         />
       </div>
     );
   }
 
-  if (status === 'complete') {
-    return (
-      <div className="rounded-lg border border-green-200 bg-green-50 p-6">
-        <div className="flex items-center space-x-3">
-          <div className="flex size-10 items-center justify-center rounded-full bg-green-100">
-            <svg className="size-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
-          </div>
-          <div>
-            <h3 className="font-semibold text-green-900">Payouts Active</h3>
-            <p className="text-sm text-green-700">Your account is verified. Customer payments will transfer to your bank account.</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const payoutsEnabled = accountStatus?.payouts_enabled === true;
+  const paymentsEnabled = accountStatus?.charges_enabled && accountStatus.card_payments_active;
+  const detailsSubmitted = accountStatus?.details_submitted === true;
 
-  if (status === 'payments-only') {
-    return (
-      <div className="space-y-4">
-        <div className="rounded-lg border border-amber-200 bg-amber-50 p-6">
-          <div className="flex items-start space-x-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-amber-100">
-              <svg className="size-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M12 3a9 9 0 110 18A9 9 0 0112 3z" />
-              </svg>
+  return (
+    <div className="space-y-4">
+      <h2 className="text-lg font-semibold text-foreground">{payoutsEnabled ? 'Payouts Active' : 'Payout Setup'}</h2>
+      {accountStatus
+        ? (
+            <div className="space-y-1 text-sm text-muted-foreground">
+              <p>{`Stripe card payments: ${paymentsEnabled ? 'Enabled' : 'Unavailable'}`}</p>
+              <p>{`Onboarding details: ${detailsSubmitted ? 'Submitted' : 'Not submitted'}`}</p>
+              <p>{`Bank payouts: ${payoutsEnabled ? 'Enabled' : 'Unavailable'}`}</p>
             </div>
-            <div>
-              <h3 className="font-semibold text-amber-900">Verification Required for Payouts</h3>
-              <p className="mt-1 text-sm text-amber-800">
-                You can collect payments from customers, but payouts to your bank are on hold until you complete identity verification.
-              </p>
-            </div>
-          </div>
-        </div>
-        {errorMsg && (
-          <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errorMsg}</div>
-        )}
+          )
+        : (
+            <p className="text-sm text-muted-foreground">
+              Verify your identity with Stripe to enable payouts to your bank account.
+            </p>
+          )}
+      {errorMsg && (
+        <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errorMsg}</p>
+      )}
+      {!payoutsEnabled && (
         <button
           type="button"
           onClick={startOrResume}
           disabled={isStarting}
           className="rounded-md bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
         >
-          {isStarting ? 'Starting...' : 'Complete Verification'}
+          {isStarting ? 'Starting…' : errorMsg ? 'Retry Stripe onboarding' : detailsSubmitted ? 'Review Stripe onboarding' : 'Verify Identity'}
         </button>
-      </div>
-    );
-  }
-
-  return (
-    <div>
-      <h2 className="mb-1 text-lg font-semibold text-foreground">Payout Setup</h2>
-      <p className="mb-6 text-sm text-muted-foreground">
-        Verify your identity with Stripe to enable payouts to your bank account. This is a one-time process and takes a few minutes.
-      </p>
-      {errorMsg && (
-        <div className="mb-4 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errorMsg}</div>
       )}
-      <button
-        type="button"
-        onClick={startOrResume}
-        disabled={isStarting}
-        className="rounded-md bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
-      >
-        {isStarting ? 'Starting...' : 'Verify Identity'}
-      </button>
     </div>
   );
 }
