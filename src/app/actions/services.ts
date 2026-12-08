@@ -43,7 +43,7 @@ export async function saveServices(services: any[]) {
       // Get existing services
       const existingServices = await tx.select().from(catalogItemsSchema).where(organizationServiceScope(organization.id));
       const labels = new Map(categoryLabels(organization.serviceCategories, existingServices).map(label => [categoryKey(label), label]));
-      const changedCategories: number[] = [];
+      const changedIndexInputs: number[] = [];
 
       // Get services that are referenced by appointments (cannot be deleted)
       const referencedServiceIds = await tx
@@ -82,8 +82,13 @@ export async function saveServices(services: any[]) {
               }
             }
           }
-          if (previous && category !== previous.config.category) {
-            changedCategories.push(previous.id);
+          if (previous && (
+            name !== previous.name
+            || details !== previous.config.details
+            || category !== previous.config.category
+            || (Number.parseFloat(priceStr) || 0) !== previous.config.price
+          )) {
+            changedIndexInputs.push(previous.id);
           }
 
           return {
@@ -152,7 +157,7 @@ export async function saveServices(services: any[]) {
           .where(and(organizationServiceScope(organization.id), inArray(catalogItemsSchema.id, idsToDelete)));
       }
 
-      await invalidateServiceChunks(tx, organization.id, changedCategories);
+      await invalidateServiceChunks(tx, organization.id, changedIndexInputs);
       return { success: true, message: 'Services saved successfully' };
     });
     if (result.success) {

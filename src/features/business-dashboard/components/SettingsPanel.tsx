@@ -3,7 +3,7 @@
 import { useAuth } from '@clerk/nextjs';
 import React, { useEffect, useMemo, useState } from 'react';
 
-import FAQsForm from '@/features/onboarding/FAQsForm';
+import KnowledgeDocuments from '@/features/onboarding/KnowledgeDocuments';
 import GeneralAvailabilityForm from '@/features/onboarding/GeneralAvailabilityForm';
 import GuestRequirementsForm from '@/features/onboarding/GuestRequirementsForm';
 import HotelAvailabilityForm from '@/features/onboarding/HotelAvailabilityForm';
@@ -153,7 +153,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
                 {activeTab === 'billing-subscription' && <PaymentMethodsForm mode="settings" />}
                 {activeTab === 'payment-options' && <PaymentOptionsForm />}
                 {activeTab === 'stripe-connect' && <PayoutsForm />}
-                {activeTab === 'faqs' && <FAQsForm mode="settings" businessCategoryId={businessCategoryId} />}
+                {activeTab === 'faqs' && <KnowledgeDocuments />}
               </>
             )}
       </div>

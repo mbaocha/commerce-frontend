@@ -35,25 +35,6 @@ import {
 // Tested and compatible with Next.js Boilerplate
 
 // Custom vector type for pgvector (768 dimensions for gte-base embeddings)
-const vector = customType<{ data: number[] | null; driverData: string | null }>({
-  dataType: () => 'vector(768)',
-  toDriver: (value: number[] | null) => {
-    if (!value) {
-      return null;
-    }
-    return `[${value.join(',')}]`;
-  },
-  fromDriver: (value: string | null) => {
-    if (!value) {
-      return null;
-    }
-    // Parse '[0.1,0.2,0.3]' to number[]
-    const cleaned = value.replace(/[[\]]/g, '');
-    return cleaned.split(',').map(Number.parseFloat);
-  },
-});
-
-// 512-dimensional vector for Voyage-3-lite embeddings (knowledge_chunks)
 const vector512 = customType<{ data: number[]; driverData: string }>({
   dataType: () => 'vector(512)',
   toDriver: (value: number[]) => `[${value.join(',')}]`,
@@ -368,53 +349,6 @@ export const cancellationRulesSchema = mysqlTable('cancellation_rules', {
 });
 */
 
-// FAQ Templates - Standard questions that businesses answer
-export const faqTemplatesSchema = pgTable('faq_templates', {
-  id: serial('id').primaryKey(),
-  question: text('question').notNull(),
-  scope: varchar('scope', { length: 20 }).notNull(), // 'global', 'category'
-  category: varchar('category', { length: 100 }), // 'general', 'payments', 'services', 'policies'
-  businessCategory: varchar('business_category', { length: 100 }), // 'salon', 'restaurant', 'clinic'
-  displayOrder: integer('display_order').default(0),
-  isActive: boolean('is_active').default(true).notNull(),
-  placeholderHint: text('placeholder_hint'), // Help text for businesses
-  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
-}, (table) => {
-  return {
-    scopeIdx: index('scope_idx').on(table.scope),
-    businessCategoryIdx: index('business_category_idx').on(table.businessCategory),
-  };
-});
-
-// FAQ Answers - Each business's responses to templates + custom FAQs
-// question is always stored for all FAQs (both template-based and custom)
-// This makes faq_answers a complete, per-organization FAQ table ready for vector search
-export const faqAnswersSchema = pgTable('faq_answers', {
-  id: serial('id').primaryKey(),
-  organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  faqTemplateId: integer('faq_template_id').references(() => faqTemplatesSchema.id, { onDelete: 'set null' }),
-  question: text('question').notNull(), // Always stored for vector search compatibility
-  answer: text('answer').notNull(),
-  category: varchar('category', { length: 100 }),
-  displayOrder: integer('display_order').default(0),
-  isVisible: boolean('is_visible').default(true).notNull(),
-  embedding: vector('embedding'), // 384-dimensional embedding for vector search
-  answerVariants: jsonb('answer_variants').default('[]').notNull(), // WhatsApp-friendly variants
-  tone: varchar('tone', { length: 50 }), // Optional tone for answer variants
-  emojiLevel: varchar('emoji_level', { length: 20 }), // Optional emoji level for variants
-  createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),
-}, (table) => {
-  return {
-    organizationTemplateUnique: uniqueIndex('organization_template_unique').on(
-      table.organizationId,
-      table.faqTemplateId,
-    ),
-    organizationIdx: index('organization_idx').on(table.organizationId),
-  };
-});
-
 // Customers - Store customer information for appointments
 export const customersSchema = pgTable('customers', {
   id: serial('id').primaryKey(),
@@ -659,11 +593,11 @@ export const knowledgeDocumentsSchema = pgTable('knowledge_documents', {
   orgStatusIdx: index('knowledge_documents_org_status_idx').on(table.orgId, table.status),
 }));
 
-// Knowledge Chunks - Unified vector store for Q&A, documents, and service descriptions
+// Knowledge Chunks - Unified vector store for documents and catalogue descriptions
 export const knowledgeChunksSchema = pgTable('knowledge_chunks', {
   id: serial('id').primaryKey(),
   orgId: integer('org_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
-  sourceType: varchar('source_type', { length: 20 }).notNull(), // 'qa' | 'document' | 'service' | 'room'
+  sourceType: varchar('source_type', { length: 20 }).notNull(), // 'document' | 'service' | 'room'
   sourceId: integer('source_id').notNull(),
   content: text('content').notNull(),
   embedding: vector512('embedding').notNull(),

@@ -1455,7 +1455,7 @@ const DashboardDemoPage = () => {
                       : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                   }`}
                 >
-                  FAQs
+                  Knowledge Base
                 </button>
               </nav>
             </div>
@@ -1524,10 +1524,10 @@ const DashboardDemoPage = () => {
 
               {activeSettingsTab === 'faqs' && (
                 <div>
-                  <h3 className="mb-4 text-lg font-semibold text-foreground">FAQ Settings</h3>
+                  <h3 className="mb-4 text-lg font-semibold text-foreground">Knowledge Base</h3>
                   <p className="text-muted-foreground">Manage frequently asked questions and answers.</p>
                   <div className="mt-4 rounded-md bg-muted p-4">
-                    <p className="text-sm text-muted-foreground">This would contain the same form as the FAQs step in onboarding.</p>
+                    <p className="text-sm text-muted-foreground">Upload supplementary business documents in Knowledge Base settings.</p>
                   </div>
                 </div>
               )}

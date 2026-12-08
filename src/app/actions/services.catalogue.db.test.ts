@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 
+import { embedBatch } from '@/utils/embeddings';
+
 import { saveServiceCategory, saveServices } from '@/app/actions/services';
 import { db } from '@/libs/DB';
 import { catalogItemsSchema, knowledgeChunksSchema, organizationEntityPublicationsSchema, organizationsSchema } from '@/models/Schema';
@@ -77,6 +79,26 @@ describe.skipIf(!isolated)('category-qualified service catalogue', () => {
           const chunks = await db.select().from(knowledgeChunksSchema).where(eq(knowledgeChunksSchema.orgId, orgId));
           expect(chunks).toHaveLength(count);
         }
+      });
+      getOrganization.mockResolvedValue(other);
+      const [existing] = await db.select().from(catalogItemsSchema)
+        .where(eq(catalogItemsSchema.organizationId, otherId));
+      let finishEmbedding!: (vectors: number[][]) => void;
+      const embedding = new Promise<number[][]>((resolve) => { finishEmbedding = resolve; });
+      vi.mocked(embedBatch).mockReturnValueOnce(embedding);
+      try {
+        const updated = { ...service, id: existing!.id, name: 'Dental consultation', price: '60', details: 'Updated description' };
+        await expect(saveServices([updated])).resolves.toMatchObject({ success: true });
+        const [current] = await db.select().from(catalogItemsSchema).where(eq(catalogItemsSchema.id, existing!.id));
+        expect(current).toMatchObject({ name: 'Dental consultation', config: { price: 60, details: 'Updated description' } });
+        expect(await db.select().from(knowledgeChunksSchema).where(eq(knowledgeChunksSchema.orgId, otherId))).toEqual([]);
+      } finally {
+        finishEmbedding([[1, ...Array<number>(511).fill(0)]]);
+      }
+      await vi.waitFor(async () => {
+        const [chunk] = await db.select().from(knowledgeChunksSchema).where(eq(knowledgeChunksSchema.orgId, otherId));
+        expect(chunk?.content).toBe('Updated description');
+        expect(chunk?.sourceId).toBe(existing!.id);
       });
     } finally {
       await db.delete(organizationsSchema).where(eq(organizationsSchema.id, otherId));

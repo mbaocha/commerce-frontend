@@ -1,6 +1,5 @@
 const CHUNK_SIZE = 800;
 const OVERLAP = 100;
-const MIN_CHUNK_LENGTH = 80;
 const SEPARATORS = ['\n\n', '\n', '. ', ' '];
 
 export interface TextChunk {
@@ -12,7 +11,9 @@ export interface TextChunk {
 
 function isHeading(line: string): boolean {
   const t = line.trim();
-  if (!t || t.length > 80) return false;
+  if (!t) return false;
+  if (t.endsWith('?') && t.length <= 240) return true;
+  if (t.length > 80) return false;
   if (/^#{1,4}\s+\S/.test(t)) return true;
   if (t.length >= 4 && t.length <= 60 && t === t.toUpperCase() && /[A-Z]/.test(t) && !/[,.]$/.test(t)) return true;
   if (/^[A-Z][^.!?]{2,50}:$/.test(t)) return true;
@@ -35,7 +36,9 @@ function detectSections(text: string): Section[] {
   let bodyLines: string[] = [];
 
   for (const line of lines) {
-    if (isHeading(line)) {
+    const startsAnswer = heading?.endsWith('?') && !bodyLines.some(part => part.trim())
+      && !line.trim().endsWith('?') && !/^#{1,4}\s/.test(line.trim());
+    if (!startsAnswer && isHeading(line)) {
       const body = bodyLines.join('\n').trim();
       if (body) sections.push({ heading, body });
       heading = cleanHeading(line);
@@ -69,7 +72,7 @@ function mergeSplits(splits: string[], separator: string): string[] {
 
     if (wouldBe > CHUNK_SIZE && current.length > 0) {
       const chunk = current.join(separator).trim();
-      if (chunk.length >= MIN_CHUNK_LENGTH) chunks.push(chunk);
+      if (chunk) chunks.push(chunk);
 
       // Retain trailing pieces that fit within overlap for context continuity
       while (current.length > 1 && joinedLength(current, separator) > OVERLAP) {
@@ -82,7 +85,7 @@ function mergeSplits(splits: string[], separator: string): string[] {
 
   if (current.length > 0) {
     const chunk = current.join(separator).trim();
-    if (chunk.length >= MIN_CHUNK_LENGTH) chunks.push(chunk);
+    if (chunk) chunks.push(chunk);
   }
 
   return chunks;
@@ -91,7 +94,7 @@ function mergeSplits(splits: string[], separator: string): string[] {
 function splitRecursive(text: string, separators: string[]): string[] {
   const trimmed = text.trim();
   if (trimmed.length <= CHUNK_SIZE) {
-    return trimmed.length >= MIN_CHUNK_LENGTH ? [trimmed] : [];
+    return trimmed ? [trimmed] : [];
   }
 
   // Find first separator that exists in this text
@@ -126,7 +129,7 @@ function splitRecursive(text: string, separators: string[]): string[] {
         // No more separators — force-split by character
         for (let i = 0; i < split.length; i += CHUNK_SIZE - OVERLAP) {
           const chunk = split.slice(i, i + CHUNK_SIZE).trim();
-          if (chunk.length >= MIN_CHUNK_LENGTH) result.push(chunk);
+          if (chunk) result.push(chunk);
         }
       }
     }
@@ -150,11 +153,9 @@ export function chunkText(text: string, docName?: string): TextChunk[] {
 
   for (const section of sections) {
     const rawChunks = splitRecursive(section.body, SEPARATORS);
-    for (const content of rawChunks) {
-      const parts: string[] = [];
-      if (docName) parts.push(`Document: ${docName}`);
-      if (section.heading) parts.push(`Section: ${section.heading}`);
-      const prefix = parts.length ? `[${parts.join(' | ')}]\n` : '';
+    for (const body of rawChunks) {
+      const content = section.heading ? `${section.heading}\n${body}` : body;
+      const prefix = docName ? `[Document: ${docName}]\n` : '';
       results.push({ content, embedText: prefix + content });
     }
   }

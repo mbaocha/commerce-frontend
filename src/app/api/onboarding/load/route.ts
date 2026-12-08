@@ -23,8 +23,6 @@ export async function GET() {
       staffResult,
       servicesResult,
       paymentsResult,
-      faqTemplatesResult,
-      faqAnswersResult,
     ] = await Promise.all([
       import('@/app/actions/organization').then(m => m.loadOrganization()),
       import('@/app/actions/availability-settings').then(m => m.loadAvailabilitySettingsAction()),
@@ -32,8 +30,6 @@ export async function GET() {
       import('@/app/actions/staff').then(m => m.loadStaff()),
       import('@/app/actions/services').then(m => m.loadServices()),
       import('@/app/actions/payments').then(m => m.loadPayments()),
-      import('@/app/actions/faqs').then(m => m.loadFAQTemplates('general')),
-      import('@/app/actions/faqs').then(m => m.loadFAQAnswers()),
     ]);
     const availabilityData = availabilityResult?.success && availabilityResult?.data ? availabilityResult.data : null;
     console.log('[batch-load] services count:', Array.isArray(servicesResult?.data) ? servicesResult.data.length : 0);
@@ -60,8 +56,6 @@ export async function GET() {
         services: servicesResult?.data ?? [],
         cancellationRules: availabilityData?.cancellationRules ?? null,
         payments: paymentsResult?.data ?? null,
-        faqTemplates: faqTemplatesResult?.data ?? [],
-        faqAnswers: faqAnswersResult?.data ?? [],
       },
     });
   } catch (error) {

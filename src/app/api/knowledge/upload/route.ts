@@ -1,11 +1,11 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { knowledgeChunksSchema, knowledgeDocumentsSchema } from '@/models/Schema';
 import { chunkText } from '@/utils/chunking';
 import { embedBatch } from '@/utils/embeddings';
-import { storeFile } from '@/utils/storage';
+import { deleteFile, storeFile } from '@/utils/storage';
 import { extractText } from '@/utils/text-extraction';
 import { getOrganization } from '@/utils/organization';
 
@@ -47,69 +47,62 @@ export async function POST(request: Request) {
     // Store file on disk
     const fileUrl = await storeFile(organization.id, file.name, buffer);
 
-    // Create knowledge_documents row (status: processing)
-    const [doc] = await db
-      .insert(knowledgeDocumentsSchema)
-      .values({
-        orgId: organization.id,
-        name: file.name,
-        fileUrl,
-        fileType,
-        fileSizeBytes: file.size,
-        status: 'processing',
-      })
-      .returning();
+    const [doc] = await db.insert(knowledgeDocumentsSchema).values({
+      orgId: organization.id,
+      name: file.name,
+      fileUrl,
+      fileType,
+      fileSizeBytes: file.size,
+      status: 'processing',
+    }).returning().catch(async (error) => {
+      await deleteFile(fileUrl).catch(cleanup => console.error('[knowledge/upload] Failed to clean up upload', cleanup));
+      throw error;
+    });
 
     if (!doc) {
+      await deleteFile(fileUrl);
       return fail('Failed to create document record', 500);
     }
 
-    // Extract → chunk → embed → insert (synchronous for local dev)
+    const scope = and(
+      eq(knowledgeDocumentsSchema.id, doc.id),
+      eq(knowledgeDocumentsSchema.orgId, organization.id),
+      eq(knowledgeDocumentsSchema.status, 'processing'),
+    );
+    let failure = 'Could not extract text from this file.';
     try {
-      const text = await extractText(buffer, fileType);
-      const chunks = chunkText(text, file.name);
-
-      if (chunks.length === 0) {
-        await db
-          .update(knowledgeDocumentsSchema)
-          .set({ status: 'failed', error: 'No text could be extracted from this file', updatedAt: new Date() })
-          .where(eq(knowledgeDocumentsSchema.id, doc.id));
-
-        return ok({ document: { ...doc, status: 'failed' } });
+      const chunks = chunkText(await extractText(buffer, fileType), file.name);
+      if (!chunks.length) {
+        failure = 'No text could be extracted from this file.';
+        throw new Error(failure);
       }
 
-      // Embed all chunks in one API call; store clean content
-      const embeddings = await embedBatch(chunks.map(c => c.embedText));
-      const chunkRows = chunks.map((chunk, i) => ({
-        orgId: organization.id,
-        sourceType: 'document' as const,
-        sourceId: doc.id,
-        content: chunk.content,
-        embedding: embeddings[i]!,
-      }));
+      failure = 'Could not index this document. Try uploading it again.';
+      const embeddings = await embedBatch(chunks.map(chunk => chunk.embedText));
+      const updated = await db.transaction(async (tx) => {
+        const [current] = await tx.select({ id: knowledgeDocumentsSchema.id })
+          .from(knowledgeDocumentsSchema).where(scope).for('update');
+        if (!current) return null;
 
-      await db.insert(knowledgeChunksSchema).values(chunkRows);
-
-      // Mark indexed
-      const [updated] = await db
-        .update(knowledgeDocumentsSchema)
-        .set({ status: 'indexed', chunkCount: chunkRows.length, updatedAt: new Date() })
-        .where(eq(knowledgeDocumentsSchema.id, doc.id))
-        .returning();
-
-      return ok({ document: updated });
+        await tx.insert(knowledgeChunksSchema).values(chunks.map((chunk, index) => ({
+          orgId: organization.id,
+          sourceType: 'document',
+          sourceId: doc.id,
+          content: chunk.content,
+          embedding: embeddings[index]!,
+        })));
+        const [published] = await tx.update(knowledgeDocumentsSchema)
+          .set({ status: 'indexed', chunkCount: chunks.length, updatedAt: new Date() })
+          .where(scope).returning();
+        return published;
+      });
+      return updated ? ok({ document: updated }) : fail('Document was removed during processing', 409);
     } catch (processingErr) {
       console.error('[knowledge/upload] Processing failed:', processingErr);
-      const errMsg = processingErr instanceof Error ? processingErr.message : 'Processing failed';
-
-      await db
-        .update(knowledgeDocumentsSchema)
-        .set({ status: 'failed', error: errMsg, updatedAt: new Date() })
-        .where(eq(knowledgeDocumentsSchema.id, doc.id));
-
-      return ok({
-        document: { ...doc, status: 'failed', error: errMsg },
-      });
+      const [failed] = await db.update(knowledgeDocumentsSchema)
+        .set({ status: 'failed', error: failure, updatedAt: new Date() })
+        .where(scope).returning();
+      return failed ? ok({ document: failed }) : fail('Document was removed during processing', 409);
     }
   } catch (err) {
     console.error('[POST /api/knowledge/upload]', err);

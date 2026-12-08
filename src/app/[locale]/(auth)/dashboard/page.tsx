@@ -104,7 +104,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const [redirectCountdown, setRedirectCountdown] = useState<number | null>(null);
   const [redirecting, setRedirecting] = useState(false);
 
-  // Auto-redirect from success tab to FAQ setup
+  // Auto-redirect from success tab to Knowledge Base
   useEffect(() => {
     if (currentStep === 'success' && !redirecting && redirectCountdown === null) {
       setRedirectCountdown(7); // Start with 7 seconds
@@ -180,7 +180,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   const registerGeneralAvailabilitySave = useCallback((fn: () => void) => setTriggerGeneralAvailabilitySave(() => fn), []);
   const [hotelAvailability, setHotelAvailability] = useState<any | null>(null);
   const [orgStripeAccountId, setOrgStripeAccountId] = useState<string | null>(null);
-  // const _FAQsForm = require('@/features/onboarding/FAQsForm').default;
   const PaymentMethodsForm = require('@/features/onboarding/PaymentMethodsForm').default;
   // Track hospitality room types in onboarding
   const [roomTypes, setRoomTypes] = useState<any[]>([]);
@@ -475,10 +474,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // Only run once on mount
 
-  // FAQ state - template-based system
-  const [_faqTemplates, setFaqTemplates] = useState<any[]>([]);
-  const [_faqAnswers, setFaqAnswers] = useState<{ [key: number]: string }>({}); // templateId -> answer
-  const [_customFAQs, setCustomFAQs] = useState<Array<{ question: string; answer: string; category: string }>>([]);
 
   const [isLoading, setIsLoading] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -616,7 +611,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               if (d.cancellationRules) {
                 setCancellationRules(d.cancellationRules);
               }
-              // FAQ data kept as is in forms
             }
           } finally {
             setIsBootstrapping(false);
@@ -746,51 +740,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           setServices(loadedServices);
         }
 
-        // Load FAQ templates and answers
-        const businessCategory = formData.businessCategory || 'general';
-        const [faqTemplatesResult, faqAnswersResult] = await Promise.all([
-          cachedRequest('loadFAQTemplates', async () => {
-            const { loadFAQTemplates } = await import('@/app/actions/faqs');
-            return loadFAQTemplates(businessCategory);
-          }),
-          cachedRequest('loadFAQAnswers', async () => {
-            const { loadFAQAnswers } = await import('@/app/actions/faqs');
-            return loadFAQAnswers();
-          }),
-        ]);
-
-        if (!isMounted) {
-          return;
-        } // Check if component is still mounted
-
-        if (faqTemplatesResult.success) {
-          setFaqTemplates(faqTemplatesResult.data || []);
-        }
-
-        if (faqAnswersResult.success && faqAnswersResult.data) {
-          // Convert answers array to map for easy lookup
-          const answersMap: { [key: number]: string } = {};
-          const customFAQsList: Array<{ question: string; answer: string; category: string }> = [];
-
-          faqAnswersResult.data.forEach((answer: any) => {
-            if (answer.faqTemplateId) {
-              // Template-based answer
-              answersMap[answer.faqTemplateId] = answer.answer;
-            } else {
-              // Custom FAQ
-              customFAQsList.push({
-                question: answer.question,
-                answer: answer.answer,
-                category: answer.category || 'general',
-              });
-            }
-          });
-
-          setFaqAnswers(answersMap);
-          if (customFAQsList.length > 0) {
-            setCustomFAQs(customFAQsList);
-          }
-        }
       } catch (error) {
         console.error('Error loading data:', error);
         if (!isMounted) {
@@ -801,8 +750,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         setBookingRules(defaultConfig.bookingRules);
         setHolidays([]);
         setStaff([]);
-        setFaqTemplates([]);
-        setFaqAnswers({});
       } finally {
         if (isMounted) {
           console.log('Setting isLoadingData to false');
@@ -3131,7 +3078,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                       <div className="flex-1">
                         <h4 className="mb-1 text-sm font-semibold text-blue-900">One Final Step</h4>
                         <p className="text-sm leading-relaxed text-blue-800">
-                          Complete your business profile by setting up your FAQ responses. This helps customers understand your services and policies.
+                          Add supplementary reference documents in the Knowledge Base.
                         </p>
                         {redirectCountdown !== null && redirectCountdown > 0 && !redirecting && (
                           <div className="mt-3 flex items-center space-x-2 rounded-md border border-blue-200 bg-white/70 p-2">
@@ -3151,7 +3098,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                               <span className="absolute text-xs font-bold text-blue-700">{redirectCountdown}</span>
                             </div>
                             <p className="text-sm font-medium text-blue-700">
-                              Redirecting to FAQ Setup in
+                              Redirecting to Knowledge Base in
                               {' '}
                               {redirectCountdown}
                               {' '}
@@ -3180,7 +3127,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     }}
                     className="group inline-flex w-full items-center justify-center rounded-md bg-primary px-6 py-3 font-medium text-primary-foreground shadow-md transition-all duration-200 hover:bg-primary/90 hover:shadow-lg md:w-auto"
                   >
-                    <span>Complete FAQ Setup</span>
+                    <span>Complete Knowledge Base</span>
                     <svg className="ml-2 size-4 transition-transform group-hover:translate-x-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
                     </svg>
@@ -3198,7 +3145,6 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           </section>
         )}
 
-        {/* FAQs removed from onboarding; available in Business Dashboard → Settings → FAQ Setup */}
       </main>
     </div>
   );

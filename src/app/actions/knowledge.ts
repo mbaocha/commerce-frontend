@@ -34,39 +34,32 @@ export async function deleteDocument(docId: number) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    const [doc] = await db
-      .select()
-      .from(knowledgeDocumentsSchema)
-      .where(
-        and(
-          eq(knowledgeDocumentsSchema.id, docId),
-          eq(knowledgeDocumentsSchema.orgId, organization.id),
-        ),
-      )
-      .limit(1);
+    const scope = and(
+      eq(knowledgeDocumentsSchema.id, docId),
+      eq(knowledgeDocumentsSchema.orgId, organization.id),
+    );
+    const doc = await db.transaction(async (tx) => {
+      const [current] = await tx.select({ fileUrl: knowledgeDocumentsSchema.fileUrl })
+        .from(knowledgeDocumentsSchema).where(scope).for('update');
+      if (!current) return null;
 
-    if (!doc) {
-      return { success: false, error: 'Document not found' };
+      await tx.delete(knowledgeChunksSchema).where(and(
+        eq(knowledgeChunksSchema.orgId, organization.id),
+        eq(knowledgeChunksSchema.sourceType, 'document'),
+        eq(knowledgeChunksSchema.sourceId, docId),
+      ));
+      await tx.delete(knowledgeDocumentsSchema).where(scope);
+      return current;
+    });
+    if (!doc) return { success: false, error: 'Document not found' };
+
+    try {
+      await deleteFile(doc.fileUrl);
+      return { success: true };
+    } catch (error) {
+      console.error('[deleteDocument] Failed to remove stored file for document', docId, error);
+      return { success: true, warning: 'The document is no longer searchable, but storage cleanup failed.' };
     }
-
-    // Delete chunks first, then file, then record
-    await db
-      .delete(knowledgeChunksSchema)
-      .where(
-        and(
-          eq(knowledgeChunksSchema.orgId, organization.id),
-          eq(knowledgeChunksSchema.sourceType, 'document'),
-          eq(knowledgeChunksSchema.sourceId, docId),
-        ),
-      );
-
-    await deleteFile(doc.fileUrl);
-
-    await db
-      .delete(knowledgeDocumentsSchema)
-      .where(eq(knowledgeDocumentsSchema.id, docId));
-
-    return { success: true };
   } catch (err) {
     console.error('[deleteDocument]', err);
     return { success: false, error: 'Failed to delete document' };

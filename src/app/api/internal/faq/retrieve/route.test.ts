@@ -10,7 +10,7 @@ import { POST } from './route';
 const internalSecret = 'faq-route-test-key';
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn(), details: vi.fn(), embed: vi.fn() }));
-vi.mock('@/libs/DB', () => ({ db: { execute: mocks.execute } }));
+vi.mock('@/libs/DB', () => ({ db: { execute: mocks.execute, select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve([]), { limit: async () => [] }) }) }) } }));
 vi.mock('@/services/organizationDetails', () => ({ getOrganizationDetails: mocks.details }));
 vi.mock('@/utils/embeddings', () => ({ embed: mocks.embed }));
 
@@ -30,16 +30,23 @@ describe('FAQ booking domain retrieval', () => {
   beforeAll(async () => {
     setInternalAuthSecretForTests(internalSecret);
     await database.exec(`
-      CREATE TABLE catalog_items (id int, organization_id int, type text, canonical_key text, is_active boolean);
-      INSERT INTO catalog_items VALUES (1,1,'service',null,true),(2,1,'reservation','room',true),
-        (3,1,'reservation','extra',true),(4,1,'service',null,false),(5,2,'service',null,true);
+      CREATE TABLE catalog_items (id int, organization_id int, type text, canonical_key text, is_active boolean, config jsonb);
+      INSERT INTO catalog_items VALUES (1,1,'service',null,true,'{"price":50,"details":"Salon","duration_minutes":40}'),(2,1,'reservation','room',true,'{"description":"Room"}'),
+        (3,1,'reservation','extra',true,'{}'),(4,1,'service',null,false,'{}'),(5,2,'service',null,true,'{}');
+      CREATE TABLE knowledge_documents (id int, org_id int, status text);
+      INSERT INTO knowledge_documents VALUES (10,1,'indexed'),(11,1,'indexed'),
+        (12,2,'indexed'),(13,1,'processing'),(14,1,'failed');
       CREATE TABLE knowledge_chunks (id int, org_id int, source_type text, source_id int, content text, distance float);
       INSERT INTO knowledge_chunks VALUES
         (1,1,'service',1,'Salon',0.1),(2,1,'room',2,'Room',0.01),
-        (3,1,'qa',10,'Opening hours',0.15),(4,1,'document',11,'Policies',0.16),
+        (3,1,'document',10,'Parking instructions',0.15),(4,1,'document',11,'Policies',0.16),
         (5,2,'service',5,'Other organization',0.001),(6,1,'service',4,'Inactive service',0.001),
-        (7,1,'service',5,'Wrong organization catalog reference',0.001);
-      INSERT INTO knowledge_chunks SELECT 100+n,1,'room',2,'Room duplicate',0.02 FROM generate_series(1,6) n;
+        (7,1,'service',5,'Wrong organization catalog reference',0.001),
+        (8,1,'document',12,'Foreign document',0.001),(9,1,'document',13,'Processing document',0.001),
+        (10,1,'document',14,'Failed document',0.001),(11,1,'document',15,'Deleted document',0.001),
+        (12,1,'qa',10,'Legacy QA must be excluded',0.001),
+        (13,1,'room',2,'Stale description',0.001);
+      INSERT INTO knowledge_chunks SELECT 100+n,1,'room',2,'Room',0.02 FROM generate_series(1,6) n;
     `);
   });
   afterAll(async () => {
@@ -47,6 +54,7 @@ describe('FAQ booking domain retrieval', () => {
     await database.close();
   });
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     mocks.embed.mockResolvedValue([1, 0]);
     mocks.details.mockImplementation(async (organizationId: number) => {
@@ -80,7 +88,7 @@ describe('FAQ booking domain retrieval', () => {
     expect(result.data.structured_context.extras).toEqual([]);
     expect(result.data.structured_context.hours).toBe('9-5');
     expect(result.data.structured_context.cancellation_policy).toBe('Cancellation policy');
-    expect(result.data.chunks.map((c: any) => c.content)).toEqual(['Salon', 'Opening hours', 'Policies']);
+    expect(result.data.chunks.map((c: any) => c.content)).toEqual(['Salon', 'Parking instructions', 'Policies']);
   });
 
   it('reservation scope excludes salon services and includes rooms and extras', async () => {
@@ -113,6 +121,26 @@ describe('FAQ booking domain retrieval', () => {
     expect(data.chunks.map((c: any) => c.id)).toEqual([1, 3, 4]);
     expect(mocks.details).toHaveBeenCalledWith(1);
     expect((await retrieve(['service'], 99)).status).toBe(404);
+  });
+
+  it('keeps current structured facts when the embedding provider fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.embed.mockRejectedValueOnce(new Error('provider unavailable'));
+    const { data, status } = await retrieve(['service']);
+    expect(status).toBe(200);
+    expect(data.retrieval_status).toBe('unavailable');
+    expect(data.chunks).toEqual([]);
+    expect(data.structured_context.services[0].config).toMatchObject({ price: 50, durationMinutes: 40 });
+    expect(consoleError).toHaveBeenCalled();
+  });
+
+  it('distinguishes vector failure from a genuine miss', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.execute.mockRejectedValueOnce(new Error('vector query failed'));
+    expect((await retrieve(['service'])).data.retrieval_status).toBe('unavailable');
+    mocks.execute.mockResolvedValueOnce({ rows: [] });
+    expect((await retrieve(['service'])).data.retrieval_status).toBe('miss');
+    expect(consoleError).toHaveBeenCalledTimes(1);
   });
 
   it.each([[], ['hotel'], ['service', 'invalid'], 'service', null])('rejects invalid booking_domains %j', async (domains) => {

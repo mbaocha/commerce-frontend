@@ -14,7 +14,7 @@ export default function Test() {
     { id: 'availability', label: '3. Availability' },
     { id: 'whatsapp', label: '4. WhatsApp' },
     { id: 'payments', label: '5. Payments' },
-    { id: 'faq', label: '6. FAQs' },
+    { id: 'faq', label: '6. Knowledge Base' },
   ];
 
   return (

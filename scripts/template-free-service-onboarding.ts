@@ -5,13 +5,12 @@ import { z } from 'zod';
 
 import { connection, db } from '@/libs/DB';
 import {
-  availabilitySettingsSchema, bookingsSchema, catalogItemsSchema, faqAnswersSchema,
-  knowledgeChunksSchema, organizationEntityPublicationsSchema, organizationsSchema,
+  availabilitySettingsSchema, bookingsSchema, catalogItemsSchema,
+  organizationEntityPublicationsSchema, organizationsSchema,
   staffSchema, staffServicesSchema,
 } from '@/models/Schema';
 import { organizationServiceScope, serviceLabelConflict } from '@/services/serviceCategories';
 import { buildDefaultAvailabilityConfig, getAvailabilitySettings } from '@/services/availabilitySettings';
-import { embedFaqAnswer } from '@/services/faqIndex';
 
 const id = z.number().int().positive().max(2147483647);
 const name = z.string().trim().min(1).max(255);
@@ -34,10 +33,6 @@ const commandSchema = z.discriminatedUnion('action', [
       ...workHours, day: z.number().int().min(0).max(6),
     }).strict()).min(1).max(7),
     booking_window_hours: z.number().int().min(1).max(2160),
-    faqs: z.array(z.object({
-      question: z.string().trim().min(1).max(500),
-      answer: z.string().trim().min(1).max(2000),
-    }).strict()).min(1).max(20),
   }).strict(),
   z.object({ ...scope, action: z.literal('replace_service'), service_id: id, replacement: service }).strict(),
   z.object({ ...scope, action: z.literal('set_eligibility'), staff_id: id, service_ids: z.array(id).max(30) }).strict(),
@@ -72,7 +67,7 @@ async function lockTemplateFree(tx: Tx, organizationId: number) {
   await assertTemplateFree(tx, organizationId);
 }
 
-async function prepareInitialization(request: Initial) {
+function validateInitialization(request: Initial) {
   const conflict = serviceLabelConflict(request.services.map(row => ({ name: row.name, category: null })));
   if (conflict) throw new Error(conflict);
   const names = new Set(request.services.map(row => row.name.toLowerCase()));
@@ -85,12 +80,6 @@ async function prepareInitialization(request: Initial) {
     throw new Error('Invalid or incomplete service eligibility or opening hours');
   }
 
-  const chunks = await Promise.all(request.faqs.map(entry => embedFaqAnswer(entry.question, entry.answer)));
-  if (chunks.some(({ embedding }) => embedding.length !== 512 || embedding.some(value => !Number.isFinite(value))
-    || !embedding.some(value => value !== 0))) {
-    throw new Error('FAQ indexing requires a valid 512-dimensional embedding');
-  }
-  return chunks;
 }
 
 async function assertPristine(reader: Pick<typeof db, 'select'>, organizationId: number) {
@@ -98,14 +87,12 @@ async function assertPristine(reader: Pick<typeof db, 'select'>, organizationId:
     .where(eq(catalogItemsSchema.organizationId, organizationId)).limit(1);
   const [existingStaff] = await reader.select({ id: staffSchema.id }).from(staffSchema)
     .where(eq(staffSchema.organizationId, organizationId)).limit(1);
-  const [existingFaq] = await reader.select({ id: faqAnswersSchema.id }).from(faqAnswersSchema)
-    .where(eq(faqAnswersSchema.organizationId, organizationId)).limit(1);
-  if (existing || existingStaff || existingFaq || await getAvailabilitySettings(organizationId, reader)) {
-    throw new Error('Onboarding requires an empty catalogue, staff, FAQ and availability records');
+  if (existing || existingStaff || await getAvailabilitySettings(organizationId, reader)) {
+    throw new Error('Onboarding requires an empty catalogue, staff and availability records');
   }
 }
 
-async function initialize(tx: Tx, request: Initial, chunks: Awaited<ReturnType<typeof prepareInitialization>>) {
+async function initialize(tx: Tx, request: Initial) {
   const organizationId = request.organization_id;
   await assertPristine(tx, organizationId);
 
@@ -130,14 +117,7 @@ async function initialize(tx: Tx, request: Initial, chunks: Awaited<ReturnType<t
   config.booking_rules = { earliestBookingHours: 0, latestBookingHours: request.booking_window_hours };
   await tx.insert(availabilitySettingsSchema).values({ id: randomUUID(), organizationId, config });
 
-  for (const [index, faq] of request.faqs.entries()) {
-    const [answer] = await tx.insert(faqAnswersSchema).values({ organizationId, ...faq })
-      .returning({ id: faqAnswersSchema.id });
-    await tx.insert(knowledgeChunksSchema).values({
-      orgId: organizationId, sourceType: 'qa', sourceId: answer!.id, ...chunks[index]!,
-    });
-  }
-  return { services, staff_ids: staffIds, indexed_faqs: chunks.length };
+  return { services, staff_ids: staffIds };
 }
 
 async function replaceService(tx: Tx, request: Extract<Command, { action: 'replace_service' }>) {
@@ -219,13 +199,12 @@ async function main() {
       SELECT bool_and(has_table_privilege(current_user, name, permission)) AS allowed
       FROM (VALUES ('public.organizations', 'UPDATE'), ('public.catalog_items', 'INSERT'),
         ('public.staff', 'INSERT'), ('public.staff_services', 'INSERT'),
-        ('public.availability_settings', 'INSERT'), ('public.faq_answers', 'INSERT'),
-        ('public.knowledge_chunks', 'INSERT')) AS grants(name, permission)
+        ('public.availability_settings', 'INSERT')) AS grants(name, permission)
     `);
     if (grants?.allowed !== true) throw new Error('Commerce onboarding table grants are required');
     await assertPristine(db, organizationId);
   }
-  const chunks = request.action === 'initialize' ? await prepareInitialization(request) : [];
+  if (request.action === 'initialize') validateInitialization(request);
   return db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
     // Phase 7 takes its catalogue locks before the organization lock.
@@ -233,7 +212,7 @@ async function main() {
     if (request.action === 'replace_service') return replaceService(tx, request);
     if (request.action === 'initialize') {
       await lockTemplateFree(tx, organizationId);
-      return initialize(tx, request, chunks);
+      return initialize(tx, request);
     }
     return setEligibility(tx, request);
   });

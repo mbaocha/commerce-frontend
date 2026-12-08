@@ -89,7 +89,7 @@ function runIntlWithoutActionRewrite(request: NextRequest) {
 const commerceServiceRoutes: Record<string, RegExp[]> = {
   GET: [
     /^\/(?:availability\/(?:services|staff)|customers\/[^/]+\/financial-summary)\/?$/,
-    /^\/organizations\/[^/]+\/(?:details|services|staff|faqs|customers|bookings\/search)\/?$/,
+    /^\/organizations\/[^/]+\/(?:details|services|staff|customers|bookings\/search)\/?$/,
     /^\/bookings\/[^/]+(?:\/(?:cancellation-quote|cancel\/quote|payment-status|payment-url|reschedule\/availability))?\/?$/,
   ],
   POST: [
@@ -135,7 +135,7 @@ export default function middleware(
     ? pathname.slice(firstSegment.length + 1)
     : pathname;
   if (process.env.NODE_ENV === 'production'
-    && /^\/(?:test|config-test|dashboard-preview|dashboard-demo|api\/test|api\/init-faqs)\/?$/.test(unlocalizedPath)) {
+    && /^\/(?:test|config-test|dashboard-preview|dashboard-demo|api\/test)\/?$/.test(unlocalizedPath)) {
     return new NextResponse(null, { status: 404 });
   }
 
