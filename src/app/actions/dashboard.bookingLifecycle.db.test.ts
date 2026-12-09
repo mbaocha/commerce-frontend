@@ -533,6 +533,61 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     expect(await records(booking)).toEqual(before);
   });
 
+  it.each(['GBP', 'USD', 'NGN', 'EUR'])('uses approved %s for consecutive offline credits across dashboard paths', async currency => {
+    const { booking } = await reviewedBooking();
+    await db.update(catalogItemsSchema).set({ config: { currency: 'CAD' } }).where(eq(catalogItemsSchema.id, booking.catalogItemId));
+    await db.update(bookingsSchema).set({ meta: { approved_service_currency: currency } }).where(eq(bookingsSchema.id, booking.id));
+    await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });
+    await db.insert(paymentsSchema).values({
+      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
+      amount: '5.00', amountMinor: 500, currency: 'CAD', status: 'succeeded', paymentDate: new Date(),
+      raw: { reconciliation_required: true },
+    });
+    await db.update(bookingsSchema).set({ status: 'checked_in' }).where(eq(bookingsSchema.id, booking.id));
+    await expect(checkOutBooking(booking.id, { damageFees: 0, balanceCollected: 20 })).resolves.toMatchObject({ success: true });
+    const after = await records(booking);
+    expect(after.booking).toMatchObject({ paidAmount: '30.00', balanceDue: '30.00' });
+    expect(after.payments).toEqual([
+      expect.objectContaining({ amount: '10.00', currency }),
+      expect.objectContaining({ amount: '5.00', currency: 'CAD' }),
+      expect.objectContaining({ amount: '20.00', currency }),
+    ]);
+  });
+
+  it('keeps the approved currency after reversing all credited money', async () => {
+    const { booking } = await reviewedBooking();
+    await db.update(catalogItemsSchema).set({ config: { currency: 'CAD' } }).where(eq(catalogItemsSchema.id, booking.catalogItemId));
+    await db.update(bookingsSchema).set({ meta: { approved_service_currency: 'EUR' } }).where(eq(bookingsSchema.id, booking.id));
+    await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });
+    const before = await records(booking);
+    expect(before.payments[0]).toMatchObject({ amount: '10.00', currency: 'EUR' });
+    await expect(reversePayment(booking.id, before.payments[0]!.id, toProviderRevision(before.booking!.updatedAt)))
+      .resolves.toMatchObject({ success: true, data: { paidAmount: 0, balanceDue: 60 } });
+    await expect(recordCheckInPayment(booking.id, 20, 'cash')).resolves.toMatchObject({ success: true });
+    expect((await records(booking)).payments).toEqual([
+      expect.objectContaining({ amount: '10.00', currency: 'EUR' }),
+      expect.objectContaining({ amount: '-10.00', currency: 'EUR' }),
+      expect.objectContaining({ amount: '20.00', currency: 'EUR' }),
+    ]);
+  });
+
+  it.each(['CAD', null])('preserves collection fallback with historical credit in %s', async currency => {
+    const { booking } = await reviewedBooking();
+    await db.update(catalogItemsSchema).set({ config: { currency: 'CAD' } }).where(eq(catalogItemsSchema.id, booking.catalogItemId));
+    await db.update(bookingsSchema).set({
+      paidAmount: '5.00', balanceDue: '55.00', meta: { approved_service_currency: 'EUR' },
+    }).where(eq(bookingsSchema.id, booking.id));
+    await db.insert(paymentsSchema).values({
+      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
+      amount: '5.00', amountMinor: 500, currency, status: 'succeeded', paymentDate: new Date(),
+    });
+    await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });
+    expect((await records(booking)).payments).toEqual([
+      expect.objectContaining({ amount: '5.00', currency }),
+      expect.objectContaining({ amount: '10.00', currency: 'CAD' }),
+    ]);
+  });
+
   async function bookingWithPayment() {
     const { booking } = await reviewedBooking();
     await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });

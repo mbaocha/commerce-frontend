@@ -36,7 +36,7 @@ import {
 } from '@/services/serviceRecipient';
 import { lockServiceCatalogue, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
 import { servicePhraseKey } from '@/utils/serviceCategory';
-import { extractCatalogCurrency } from '@/services/serviceBookingLifecycle';
+import { readApprovedServiceCurrency, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
 import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
@@ -816,9 +816,12 @@ function checkoutBlocksManualPayment(meta: Record<string, unknown> | null, paidA
     && 'stripe_account' in last && 'stripe_account' in reference && last.stripe_account === reference.stripe_account);
 }
 
-function serviceManualPaymentCurrency(
-  meta: Record<string, unknown> | null, config: Record<string, unknown> | null, country: string | null,
+async function serviceManualPaymentCurrency(
+  executor: Pick<SchedulingTx, 'select'>,
+  booking: { id: number; paidAmount: string; meta: Record<string, unknown> | null; itemConfig: Record<string, unknown> | null },
+  organization: { id: number; country: string | null },
 ) {
+  const { meta, itemConfig } = booking;
   const snapshot = meta?.checkout_issuance;
   const settled = meta?.last_payment_event;
   for (const evidence of [settled, snapshot]) {
@@ -827,9 +830,25 @@ function serviceManualPaymentCurrency(
       return evidence.currency.toUpperCase();
     }
   }
-  const fallback = country?.toUpperCase();
-  return extractCatalogCurrency(config ?? {})
-    ?? ({ US: 'USD', NG: 'NGN', EU: 'EUR' } as Record<string,string>)[fallback ?? ''] ?? 'GBP';
+  const fallback = resolveUnpaidServiceCurrency({}, itemConfig, organization.country);
+  const approved = readApprovedServiceCurrency(meta ?? {});
+  if (!approved || approved === fallback) return fallback;
+
+  const credited = await executor.selectDistinct({ currency: paymentsSchema.currency })
+    .from(paymentsSchema)
+    .where(and(
+      eq(paymentsSchema.organizationId, organization.id),
+      eq(paymentsSchema.bookingId, booking.id),
+      eq(paymentsSchema.bookingType, 'service'),
+      eq(paymentsSchema.status, 'succeeded'),
+      gt(paymentsSchema.amount, '0'),
+      sql`coalesce(${paymentsSchema.raw}->>'reconciliation_required', 'false') <> 'true'`,
+      sql`coalesce(${paymentsSchema.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
+    ))
+    .limit(2);
+
+  const matchesApproved = credited.length === 1 && credited[0]?.currency === approved;
+  return matchesApproved || (credited.length === 0 && Number(booking.paidAmount) === 0) ? approved : fallback;
 }
 
 async function recordDashboardPayment(
@@ -876,7 +895,7 @@ async function recordDashboardPayment(
       .limit(1);
 
     const applyPayment = async (
-      executor: Pick<SchedulingTx, 'update' | 'insert'>,
+      executor: Pick<SchedulingTx, 'select' | 'update' | 'insert'>,
       booking: Awaited<ReturnType<typeof readBooking>>[number] | undefined,
     ) => {
       if (!booking) {
@@ -947,7 +966,7 @@ async function recordDashboardPayment(
         amount: paymentAmount.toFixed(2),
         amountMinor: Math.round(paymentAmount * 100),
         currency: booking.bookingType === 'service'
-          ? serviceManualPaymentCurrency(booking.meta, booking.itemConfig, organization.country) : 'USD',
+          ? await serviceManualPaymentCurrency(executor, booking, organization) : 'USD',
         paymentMethod: paymentMethod || 'offline',
         paymentDate: now,
         reference: `${kind === 'check-in' ? 'CHECKIN' : 'CHECKOUT'}-${bookingId}-${Date.now()}`,
@@ -1348,7 +1367,7 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
           amount: balanceCollected.toFixed(2),
           amountMinor: Math.round(balanceCollected * 100),
           ...(booking.bookingType === 'service'
-            ? { currency: serviceManualPaymentCurrency(booking.meta, booking.itemConfig, organization.country) } : {}),
+            ? { currency: await serviceManualPaymentCurrency(tx, booking, organization) } : {}),
           paymentMethod: payload.paymentMethod ?? 'cash',
           paymentDate: now,
           notes: 'Balance collected at checkout',
