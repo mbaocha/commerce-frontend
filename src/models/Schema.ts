@@ -153,7 +153,6 @@ export const organizationMembersSchema = pgTable('organization_members', {
 export const organizationEntityPublicationsSchema = pgTable('organization_entity_publications', {
   organizationId: integer('organization_id').primaryKey()
     .references(() => organizationsSchema.id, { onDelete: 'cascade' }),
-  bookingDomain: text('booking_domain').$type<'service'>(),
   revision: uuid('revision').notNull(),
   entityConfiguration: jsonb('entity_configuration').$type<Record<string, unknown>>(),
 });
