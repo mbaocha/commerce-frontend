@@ -10,10 +10,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
 
 type Payment = {
   id: number;
   amount: number;
+  currency: string | null;
   paymentMethod: string;
   source: string | null;
   notes: string | null;
@@ -48,13 +50,6 @@ export function ReversePaymentModal({
     }
   };
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-    }).format(amount);
-  };
-
   if (!payment) return null;
 
   return (
@@ -73,7 +68,7 @@ export function ReversePaymentModal({
               <div className="flex justify-between">
                 <span className="text-gray-600 dark:text-gray-400">Amount:</span>
                 <span className="font-medium text-gray-900 dark:text-gray-100">
-                  {formatCurrency(payment.amount)}
+                  {formatPersistedPaymentAmount(payment.amount, payment.currency)}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -98,12 +93,6 @@ export function ReversePaymentModal({
                     }
                     if (parsed.receipt_url) {
                       parts.push(`Receipt: ${parsed.receipt_url}`);
-                    }
-                    if (parsed.amount_received) {
-                      const amount = typeof parsed.amount_received === 'number' 
-                        ? parsed.amount_received / 100 
-                        : parsed.amount_received;
-                      parts.push(`Amount received: ${formatCurrency(amount)}`);
                     }
                     if (parsed.currency) {
                       parts.push(`Currency: ${parsed.currency.toUpperCase()}`);

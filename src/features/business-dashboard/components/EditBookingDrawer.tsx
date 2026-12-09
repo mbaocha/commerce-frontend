@@ -201,6 +201,7 @@ export function EditBookingDrawer({
     expectedRevision?: string;
     id: number;
     amount: number;
+    currency: string | null;
     paymentMethod: string;
     source: string | null;
     notes: string | null;
