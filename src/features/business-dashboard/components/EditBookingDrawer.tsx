@@ -23,10 +23,28 @@ import { PHONE_COUNTRIES, PhoneInput, usePhoneInput } from '@/components/ui/Phon
 import { normalizeToE164, parseE164 } from '@/utils/phone';
 import { formatUserName } from '@/utils/user';
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
-import { buildDashboardBookedForNameUpdate, parseStoredBookedFor } from '@/services/serviceRecipient';
+import { bookingSubjectDisplayFields, buildDashboardBookedForNameUpdate, parseStoredBookedFor } from '@/services/serviceRecipient';
 
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { ReversePaymentModal } from './ReversePaymentModal';
+
+function BookingSubjectDetails({ snapshot }: { snapshot: BookingSubjectSnapshot | null | undefined }) {
+  const fields = bookingSubjectDisplayFields(snapshot);
+  if (!fields.length) return null;
+  return (
+    <section aria-label="Booking information" className="rounded-lg border border-border bg-muted/20 p-4">
+      <h4 className="mb-3 text-sm font-semibold text-foreground">Booking information</h4>
+      <dl className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+        {fields.map(field => (
+          <div key={field.key} className="min-w-0">
+            <dt className="break-words text-xs font-medium text-muted-foreground">{field.label}</dt>
+            <dd className="break-words whitespace-pre-wrap text-sm text-foreground">{field.value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
 
 // SchedulerBooking type - must match the one in BusinessDashboard2.tsx
 export type SchedulerBookingStatus = 'upcoming' | 'checked_in' | 'completed' | 'cancelled' | 'no-show';
@@ -881,6 +899,8 @@ export function EditBookingDrawer({
                 )}
               </div>
             </div>
+
+            {booking.bookingType === 'service' && <BookingSubjectDetails snapshot={booking.bookedFor} />}
 
             {/* Booking Details Section - Dimmed when cancelled */}
             <div className={(booking.status === 'cancelled' || booking.status === 'no-show') ? 'pointer-events-none opacity-50' : ''}>
