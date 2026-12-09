@@ -2,6 +2,7 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 
+import BookingRequirementsEditor from '@/features/business-dashboard/components/BookingRequirementsEditor';
 import { formatPrice, getCurrencyFromCountry, getCurrencySymbol } from '@/utils/currency';
 import { categoryKey } from '@/utils/serviceCategory';
 
@@ -90,6 +91,8 @@ export default function ServicesForm(props: ServicesFormProps) {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [requirementsOpen, setRequirementsOpen] = useState(false);
+  const [refreshServiceId, setRefreshServiceId] = useState<number | null>(null);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   // Track if country has been loaded to prevent flicker
   const countryLoadedRef = useRef(false);
@@ -249,6 +252,7 @@ export default function ServicesForm(props: ServicesFormProps) {
   };
 
   const openForm = () => {
+    setRequirementsOpen(false);
     setError(null);
     setCategoryChanged(false);
     setCategoryEditor(null);
@@ -265,6 +269,7 @@ export default function ServicesForm(props: ServicesFormProps) {
   };
 
   const editService = (index: number) => {
+    setRequirementsOpen(false);
     setError(null);
     setCategoryChanged(false);
     setCategoryEditor(null);
@@ -280,7 +285,35 @@ export default function ServicesForm(props: ServicesFormProps) {
     setShowForm(true);
   };
 
-  const saveService = async () => {
+  const refreshSavedService = async (serviceId?: number) => {
+    setError(null);
+    try {
+      const { loadServices } = await import('@/app/actions/services');
+      const result = await loadServices();
+      if (!result.success || !Array.isArray(result.data)) throw new Error('Refresh failed');
+      const mapped = result.data.map(row => ({
+        id: row.id,
+        name: row.name ?? '',
+        price: String(row.price ?? ''),
+        duration: String(row.durationMinutes ?? ''),
+        details: row.details ?? '',
+        reservationFee: String(row.reservationFee ?? ''),
+        category: row.category ?? null,
+      }));
+      const index = serviceId == null ? -1 : mapped.findIndex(row => row.id === serviceId);
+      if (serviceId != null && index === -1) throw new Error('Saved service unavailable');
+      setServices(mapped);
+      onChange?.(mapped.map(service => servicePayload(service)));
+      if (index >= 0) setEditingIndex(index);
+      setRefreshServiceId(null);
+      return true;
+    } catch {
+      if (serviceId != null) setError('The service was saved. Refresh the service list before making further catalogue changes.');
+      return false;
+    }
+  };
+
+  const saveService = async (openRequirements = false) => {
     const updated = editingIndex !== null
       ? services.map((s, i) => i === editingIndex ? servicePayload(form, categoryChanged) : servicePayload(s))
       : [...services.map(s => servicePayload(s)), servicePayload(form, true)];
@@ -291,27 +324,28 @@ export default function ServicesForm(props: ServicesFormProps) {
       // Persist immediately when user clicks Add/Update in the modal
       const mod = await import('@/app/actions/services');
       const res = await mod.saveServices(updated);
-      if (!(res as any)?.success) {
-        throw new Error((res as any)?.error || 'Failed to save services');
+      if (!res.success) {
+        throw new Error(res.error || 'Failed to save services');
+      }
+      const newServiceId = editingIndex === null && res.createdServiceIds?.length === 1
+        ? res.createdServiceIds[0]
+        : undefined;
+      if (newServiceId) {
+        const saved = { ...form, id: newServiceId };
+        setForm(saved);
+        setRequirementsOpen(openRequirements);
+        setEditingIndex(services.length);
+        setServices([...services, saved]);
       }
 
+      if (newServiceId) setRefreshServiceId(newServiceId);
+      const refreshed = await refreshSavedService(newServiceId);
+      if (!refreshed && newServiceId) return;
 
-      // Reload services from database to get fresh data with IDs
-      const servicesRes = await mod.loadServices();
-      if (servicesRes?.success && Array.isArray(servicesRes.data)) {
-        const mappedServices = (servicesRes.data || []).map((s: any) => ({
-          id: s.id,
-          name: s.name ?? '',
-          price: String(s.price ?? ''),
-          duration: String((s.durationMinutes ?? s.duration) ?? ''),
-          details: s.details ?? '',
-          reservationFee: String(s.reservationFee ?? ''),
-            category: s.category ?? null,
-        }));
-        setServices(mappedServices);
-        onChange?.(mappedServices.map(service => servicePayload(service)));
+      if (newServiceId && openRequirements) {
+        setSuccess('Service added. You can now set its booking requirements.');
+        return;
       }
-
       setSuccess(editingIndex !== null ? 'Service updated' : 'Service added');
       // Reset form and close modal
       setForm({
@@ -599,11 +633,36 @@ export default function ServicesForm(props: ServicesFormProps) {
             </div>
 
             {error && <p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}
+            {refreshServiceId !== null && (
+              <button type="button" disabled={isLoading} className="rounded-md border border-border px-3 py-2 text-sm"
+                onClick={async () => {
+                  setIsLoading(true);
+                  try {
+                    await refreshSavedService(refreshServiceId);
+                  } finally {
+                    setIsLoading(false);
+                  }
+                }}>
+                Refresh service list
+              </button>
+            )}
+            {mode === 'settings' && (
+              form.id ? <BookingRequirementsEditor key={form.id} serviceId={form.id} initiallyOpen={requirementsOpen} /> : (
+                <details className="rounded-lg border border-border p-4">
+                  <summary className="cursor-pointer text-sm font-medium">Booking requirements</summary>
+                  <p className="mt-2 text-sm text-muted-foreground">Save this service before adding its booking requirements.</p>
+                  <button type="button" className="mt-2 rounded-md border border-border px-3 py-2 text-sm"
+                    disabled={isLoading || categoryEditor?.location === 'service'} onClick={() => void saveService(true)}>
+                    Save service and add requirements
+                  </button>
+                </details>
+              )
+            )}
             <div className="mt-6 flex gap-3">
-              <button type="button" onClick={saveService} disabled={isLoading || categoryEditor?.location === 'service'} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
+              <button type="button" onClick={() => void saveService()} disabled={isLoading || refreshServiceId !== null || categoryEditor?.location === 'service'} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
                 {isLoading ? 'Saving...' : (editingIndex !== null ? 'Update Service' : 'Add Service')}
               </button>
-              <button type="button" onClick={() => setShowForm(false)} disabled={isLoading} className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50">
+              <button type="button" onClick={() => setShowForm(false)} disabled={isLoading || refreshServiceId !== null} className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50">
                 Cancel
               </button>
             </div>

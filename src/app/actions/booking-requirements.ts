@@ -10,6 +10,7 @@ import { db } from '@/libs/DB';
 import { organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import {
   inspectPublication,
+  inspectPublicationAuthoring,
   PublicationError,
   publicationDocument,
   validatePublication,
@@ -69,6 +70,10 @@ async function action<T>(work: (owner: Awaited<ReturnType<typeof authorizedOwner
 
 export async function readBookingRequirements() {
   return action(owner => inspectPublication(owner.organizationId));
+}
+
+export async function readBookingRequirementsEditor() {
+  return action(owner => inspectPublicationAuthoring(owner.organizationId));
 }
 
 export async function validateBookingRequirements(document: unknown, expectedRevision: unknown) {

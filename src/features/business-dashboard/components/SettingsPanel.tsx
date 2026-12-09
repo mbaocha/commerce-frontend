@@ -16,6 +16,8 @@ import RoomTypeForm from '@/features/onboarding/RoomTypeForm';
 import ServicesForm from '@/features/onboarding/ServicesForm';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
 
+import BookingRequirementsEditor from './BookingRequirementsEditor';
+
 import type { SettingsTab } from '../business-dashboard.types';
 
 type SettingsPanelProps = {
@@ -24,7 +26,7 @@ type SettingsPanelProps = {
   onSelectTab: (tab: SettingsTab) => void;
 };
 
-const DEFAULT_CONTAINER_CLASSES = 'flex space-x-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl';
+const DEFAULT_CONTAINER_CLASSES = 'flex flex-col gap-4 lg:flex-row lg:gap-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl';
 
 export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPanelProps) {
   const { orgId, userId } = useAuth();
@@ -90,7 +92,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
 
   return (
     <div className={className ?? DEFAULT_CONTAINER_CLASSES}>
-      <div className="w-64 rounded-lg border border-border bg-card p-4">
+      <div className="w-full shrink-0 rounded-lg lg:w-64 border border-border bg-card p-4">
         <h3 className="mb-4 text-lg font-semibold text-foreground">Settings</h3>
         <nav className="space-y-2">
           {([
@@ -128,7 +130,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
           ))}
         </nav>
       </div>
-      <div className="flex-1 rounded-lg border border-border bg-card p-6">
+      <div className="min-w-0 flex-1 rounded-lg border border-border bg-card p-6">
         {isLoadingCategory
           ? (
               <div className="py-8 text-center">
@@ -137,7 +139,12 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
             )
           : (
               <>
-                {activeTab === 'profile' && <ProfileForm key={JSON.stringify([userId, orgId])} mode="settings" />}
+                {activeTab === 'profile' && (
+                  <div className="space-y-6">
+                    <ProfileForm key={JSON.stringify([userId, orgId])} mode="settings" />
+                    {!isHospitality && <BookingRequirementsEditor key={JSON.stringify([userId, orgId])} />}
+                  </div>
+                )}
                 {activeTab === 'services' && (
                   isHospitality
                     ? (
@@ -146,7 +153,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
                           <RoomExtrasForm mode="settings" />
                         </div>
                       )
-                    : <ServicesForm mode="settings" />
+                    : <ServicesForm key={JSON.stringify([userId, orgId])} mode="settings" />
                 )}
                 {activeTab === 'availability' && (isHospitality ? <HotelAvailabilityForm mode="settings" /> : <GeneralAvailabilityForm mode="settings" />)}
                 {activeTab === 'guest-requirements' && hasHotelSettings && <GuestRequirementsForm mode="settings" />}

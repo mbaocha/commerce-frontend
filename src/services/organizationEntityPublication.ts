@@ -39,11 +39,32 @@ const manifestSchema = z.object({
   python: absolutePath,
   serving_artifacts: z.array(fingerprint).min(1),
 }).strict();
+const conditionSchema = z.record(z.array(z.string()));
+const authoringSchema = z.object({
+  definitions: z.array(z.object({
+    name: z.string(),
+    type: z.enum(['text', 'enum', 'catalog']),
+    origin: z.enum(['platform', 'vertical', 'business']),
+    enabled: z.boolean().optional(),
+    applicable: z.boolean().optional(),
+    required: z.boolean().optional(),
+    display_label: z.string().optional(),
+    description: z.string().optional(),
+    values: z.array(z.object({ value: z.string(), description: z.string().optional() })).optional(),
+    applicable_when: conditionSchema.nullish(),
+    required_when: conditionSchema.nullish(),
+  })),
+  limits: z.object({
+    custom_fields: z.number().int(), enum_values: z.number().int(),
+    enum_value_bytes: z.number().int(), description_bytes: z.number().int(),
+  }),
+});
 const validationSchema = z.object({
   valid: z.literal(true),
   schema_version: z.literal(1),
   artifact: fingerprint,
   retired_override_service_ids: z.array(z.array(z.number().int().positive())).length(1),
+  authoring: authoringSchema.optional(),
 }).strict();
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -107,17 +128,17 @@ async function servingManifest() {
   }
 }
 
-async function validate(snapshot: object) {
+async function validate(snapshot: object, authoring = false) {
   try {
     const manifest = await servingManifest();
     const result = await new Promise<{ stdout: string; exitCode: number | string | null }>((resolve, reject) => {
       const child = execFile(
-        manifest.python, ['-B', '-m', 'core.config.validate_entity_publication'],
+        manifest.python, ['-B', '-m', 'core.config.validate_entity_publication', ...(authoring ? ['--authoring-view'] : [])],
         {
           cwd: join(manifest.release_root, 'src'),
           env: { NODE_ENV: 'production', PYTHONNOUSERSITE: '1' },
           timeout: 15000,
-          maxBuffer: 64 * 1024,
+          maxBuffer: authoring ? 2 * 1024 * 1024 : 64 * 1024,
           encoding: 'utf8',
         },
         (error, stdout) => {
@@ -149,7 +170,7 @@ async function validate(snapshot: object) {
     if (evidence.artifact !== manifest.serving_artifacts[0]) {
       throw validatorFailure();
     }
-    return { retired: evidence.retired_override_service_ids[0], manifest };
+    return { retired: evidence.retired_override_service_ids[0], manifest, authoring: evidence.authoring };
   } catch (failure) {
     if (failure instanceof PublicationError) {
       throw failure;
@@ -161,6 +182,13 @@ async function validate(snapshot: object) {
 export async function inspectPublication(organizationId: number) {
   const state = await db.transaction(tx => readState(tx, organizationId), { accessMode: 'read only' });
   return { organization_id: organizationId, ...state };
+}
+
+export async function inspectPublicationAuthoring(organizationId: number) {
+  const state = await inspectPublication(organizationId);
+  const { authoring } = await validate(state, true);
+  if (!authoring) throw validatorFailure();
+  return { ...state, ...authoring };
 }
 
 export async function validatePublication(

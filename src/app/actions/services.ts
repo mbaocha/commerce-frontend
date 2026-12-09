@@ -24,14 +24,14 @@ export async function saveServices(services: any[]) {
   try {
     const authenticated = await getOrganization();
     if (!authenticated) {
-      return { success: false, error: 'Organization not found' };
+      return { success: false as const, error: 'Organization not found' };
     }
 
     const result = await db.transaction(async (tx) => {
       const organization = await lockServiceCatalogue(tx, authenticated.id);
       const derivedBusinessType = getBusinessTypeForOrg(organization);
       if (derivedBusinessType !== 'services') {
-        return { success: false, error: 'This organization is not configured for services.' };
+        return { success: false as const, error: 'This organization is not configured for services.' };
       }
 
       // Get existing services
@@ -101,7 +101,7 @@ export async function saveServices(services: any[]) {
 
       const incomingIds = servicesToSave.flatMap(service => service.id === null ? [] : [service.id]);
       if (new Set(incomingIds).size !== incomingIds.length || incomingIds.some(id => !existingById.has(id))) {
-        return { success: false, error: 'Select distinct services from this catalogue.' };
+        return { success: false as const, error: 'Select distinct services from this catalogue.' };
       }
       const retained = existingServices.filter(service =>
         service.isActive && !incomingIds.includes(service.id) && referencedIds.has(service.id));
@@ -109,7 +109,7 @@ export async function saveServices(services: any[]) {
         ...servicesToSave,
         ...retained.map(service => ({ name: service.name, category: service.config.category })),
       ]);
-      if (conflict) return { success: false, error: conflict };
+      if (conflict) return { success: false as const, error: conflict };
 
       const servicesToInsert: (typeof catalogItemsSchema.$inferInsert)[] = [];
       for (const service of servicesToSave) {
@@ -131,9 +131,9 @@ export async function saveServices(services: any[]) {
           servicesToInsert.push({ ...fields, organizationId: organization.id, type: 'service' });
         }
       }
-      if (servicesToInsert.length) {
-        await tx.insert(catalogItemsSchema).values(servicesToInsert);
-      }
+      const created = servicesToInsert.length
+        ? await tx.insert(catalogItemsSchema).values(servicesToInsert).returning({ id: catalogItemsSchema.id })
+        : [];
 
       // Soft-delete services that are no longer in the list, BUT only if they're not referenced by appointments
       const servicesToDelete = existingServices
@@ -152,7 +152,7 @@ export async function saveServices(services: any[]) {
       }
 
       await invalidateServiceChunks(tx, organization.id, changedIndexInputs);
-      return { success: true, message: 'Services saved successfully' };
+      return { success: true as const, message: 'Services saved successfully', createdServiceIds: created.map(row => row.id) };
     });
     if (result.success) {
       refreshServiceIndex(authenticated.id);
@@ -161,7 +161,7 @@ export async function saveServices(services: any[]) {
   } catch (error) {
     console.error('Error saving services:', error);
     return {
-      success: false,
+      success: false as const,
       error: error instanceof Error && error.message === 'Please select an existing category or Uncategorized.'
         ? error.message
         : 'Failed to save services',
