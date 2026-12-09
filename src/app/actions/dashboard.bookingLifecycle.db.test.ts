@@ -518,13 +518,30 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       payment,
       expect.objectContaining({
         organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
-        amount: '-10.00', amountMinor: -1000, paymentMethod: 'reversal', createdBy: actor,
+        amount: '-10.00', amountMinor: -1000, currency: payment.currency,
+        paymentMethod: 'reversal', createdBy: actor,
         raw: { source: 'payment_reversal', reversed_payment_id: payment.id },
       }),
     ]);
     await expect(reversePayment(booking.id, payment.id, nextRevision))
       .resolves.toMatchObject({ success: false, error: 'Payment has already been reversed' });
     expect(await records(booking)).toEqual(after);
+  });
+
+  it.each(['USD', 'NGN', 'EUR', null])('persists original %s currency evidence on the linked reversal', async currency => {
+    const { booking, payment, revision } = await bookingWithPayment();
+    await db.update(paymentsSchema).set({ currency }).where(eq(paymentsSchema.id, payment.id));
+
+    await expect(reversePayment(booking.id, payment.id, revision))
+      .resolves.toMatchObject({ success: true, data: { paidAmount: 0, balanceDue: 60 } });
+    expect((await records(booking)).payments).toEqual([
+      expect.objectContaining({ id: payment.id, amountMinor: 1000, currency }),
+      expect.objectContaining({
+        amountMinor: -1000,
+        currency,
+        raw: { source: 'payment_reversal', reversed_payment_id: payment.id },
+      }),
+    ]);
   });
 
   it('waits for a competing credit, rejects the superseded confirmation and preserves the credit after fresh review', async () => {

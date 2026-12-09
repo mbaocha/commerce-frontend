@@ -4529,6 +4529,7 @@ export async function reversePayment(bookingId: number, paymentId: number, expec
         .select({
           id: paymentsSchema.id,
           amount: paymentsSchema.amount,
+          currency: paymentsSchema.currency,
           paymentMethod: paymentsSchema.paymentMethod,
           raw: paymentsSchema.raw,
         })
@@ -4620,7 +4621,7 @@ export async function reversePayment(bookingId: number, paymentId: number, expec
         bookingId,
         amount: reversalAmount.toFixed(2),
         amountMinor: reversalAmountMinor,
-        currency: 'USD',
+        currency: originalPayment.currency,
         paymentMethod: 'reversal',
         paymentDate: now,
         reference: `REVERSAL-${paymentId}-${Date.now()}`,
