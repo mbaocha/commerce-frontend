@@ -36,6 +36,7 @@ import {
 } from '@/services/serviceRecipient';
 import { lockServiceCatalogue, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
 import { servicePhraseKey } from '@/utils/serviceCategory';
+import { type ReportPeriod, reportDateRange } from '@/services/reportDateRange';
 import { readApprovedServiceCurrency, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
 import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
@@ -1785,7 +1786,7 @@ const reportPaymentBookingScope = and(
 );
 
 export async function getReportsData(
-  period: 'today' | 'last7days' | 'last30days' | 'custom' | 'latest',
+  period: ReportPeriod,
   customStartDate?: string,
   customEndDate?: string,
   page: number = 1,
@@ -1814,24 +1815,10 @@ export async function getReportsData(
       };
     }
 
-    const today = startOfDay(new Date());
-    let startDate = today;
-    let endDate = addDays(today, 1);
-
-    // Default to last 30 days if period is not specified
-    if (period === 'last7days') {
-      startDate = addDays(today, -6);
-      endDate = addDays(today, 1);
-    } else if (period === 'last30days' || !period) {
-      startDate = addDays(today, -29);
-      endDate = addDays(today, 1);
-    } else if (period === 'custom' && customStartDate && customEndDate) {
-      startDate = startOfDay(new Date(customStartDate));
-      endDate = addDays(startOfDay(new Date(customEndDate)), 1);
-    } else if (period === 'latest') {
-      startDate = addDays(today, -1);
-      endDate = addDays(today, 1);
-    }
+    const timezone = resolveOrganizationTimezone(organization);
+    const range = reportDateRange(period, timezone, new Date(), customStartDate, customEndDate);
+    if (!range) return { success: false, error: 'Choose a valid report date range.' };
+    const { startDate, endDate } = range;
 
     // Build where conditions for filters
     // Map the filter value back to raw database values for searching
@@ -1961,13 +1948,13 @@ export async function getReportsData(
     // Process payment rows
     paymentRows.forEach((row) => {
       const paymentDate = row.paymentDate instanceof Date ? row.paymentDate : new Date(row.paymentDate ?? Date.now());
-      const [transactionDate] = paymentDate.toISOString().split('T');
+      const transactionDate = scheduleDate(paymentDate, timezone);
       const serviceName = row.serviceName ?? 'Unknown';
       const amount = parseNumeric(row.amount ?? 0);
 
       transactions.push({
         id: row.paymentId,
-        date: transactionDate ?? '',
+        date: transactionDate,
         service: serviceName,
         method: mapPaymentMethod(row.paymentMethod),
         amount,
@@ -2064,12 +2051,12 @@ export async function getReportsData(
         const cancelledDate = cancellation.cancelledAt instanceof Date
           ? cancellation.cancelledAt
           : new Date(cancellation.cancelledAt ?? Date.now());
-        const [cancelledDateStr] = cancelledDate.toISOString().split('T');
+        const cancelledDateStr = scheduleDate(cancelledDate, timezone);
 
         const refundMethod = cancellation.refundMethod?.startsWith('stripe_') ? 'stripe' : cancellation.refundMethod;
         transactions.push({
           id: cancellation.cancellationId,
-          date: cancelledDateStr ?? '',
+          date: cancelledDateStr,
           service: cancellation.serviceName ?? 'Unknown',
           method: mapPaymentMethod(cancellation.bookingType === 'service'
             ? refundMethod
@@ -2128,7 +2115,7 @@ export async function getReportsData(
 
 // Export function that fetches all filtered data server-side
 export async function exportReportsData(
-  period: 'today' | 'last7days' | 'last30days' | 'custom' | 'latest',
+  period: ReportPeriod,
   customStartDate?: string,
   customEndDate?: string,
   filters?: {
@@ -2146,23 +2133,10 @@ export async function exportReportsData(
       };
     }
 
-    const today = startOfDay(new Date());
-    let startDate = today;
-    let endDate = addDays(today, 1);
-
-    if (period === 'last7days') {
-      startDate = addDays(today, -6);
-      endDate = addDays(today, 1);
-    } else if (period === 'last30days' || !period) {
-      startDate = addDays(today, -29);
-      endDate = addDays(today, 1);
-    } else if (period === 'custom' && customStartDate && customEndDate) {
-      startDate = startOfDay(new Date(customStartDate));
-      endDate = addDays(startOfDay(new Date(customEndDate)), 1);
-    } else if (period === 'latest') {
-      startDate = addDays(today, -1);
-      endDate = addDays(today, 1);
-    }
+    const timezone = resolveOrganizationTimezone(organization);
+    const range = reportDateRange(period, timezone, new Date(), customStartDate, customEndDate);
+    if (!range) return { success: false, error: 'Choose a valid report date range.' };
+    const { startDate, endDate } = range;
 
     // Map the filter value back to raw database values for searching
     const getRawPaymentMethodValues = (mappedValue: string | null | undefined): string[] => {
@@ -2241,13 +2215,13 @@ export async function exportReportsData(
 
     paymentRows.forEach((row) => {
       const paymentDate = row.paymentDate instanceof Date ? row.paymentDate : new Date(row.paymentDate ?? Date.now());
-      const [transactionDate] = paymentDate.toISOString().split('T');
+      const transactionDate = scheduleDate(paymentDate, timezone);
       const serviceName = row.serviceName ?? 'Unknown';
       const amount = parseNumeric(row.amount ?? 0);
 
       transactions.push({
         id: row.paymentId,
-        date: transactionDate ?? '',
+        date: transactionDate,
         service: serviceName,
         method: mapPaymentMethod(row.paymentMethod),
         amount,
@@ -2320,12 +2294,12 @@ export async function exportReportsData(
         const cancelledDate = cancellation.cancelledAt instanceof Date
           ? cancellation.cancelledAt
           : new Date(cancellation.cancelledAt ?? Date.now());
-        const [cancelledDateStr] = cancelledDate.toISOString().split('T');
+        const cancelledDateStr = scheduleDate(cancelledDate, timezone);
 
         const refundMethod = cancellation.refundMethod?.startsWith('stripe_') ? 'stripe' : cancellation.refundMethod;
         transactions.push({
           id: cancellation.cancellationId,
-          date: cancelledDateStr ?? '',
+          date: cancelledDateStr,
           service: cancellation.serviceName ?? 'Unknown',
           method: mapPaymentMethod(cancellation.bookingType === 'service'
             ? refundMethod

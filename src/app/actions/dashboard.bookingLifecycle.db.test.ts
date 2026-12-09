@@ -149,6 +149,47 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     expect(exported.data).toEqual(expect.arrayContaining(expected));
   });
 
+  it('shares exact business-local report and export boundaries across a DST transition', async () => {
+    const { booking } = await reviewedBooking();
+    await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
+      .where(eq(organizationsSchema.id, booking.organizationId));
+    const payment = {
+      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
+      currency: 'GBP', status: 'succeeded',
+    };
+    await db.insert(paymentsSchema).values([
+      { ...payment, amount: '1.00', paymentDate: new Date('2026-03-08T07:59:59.999Z') },
+      { ...payment, amount: '2.00', paymentDate: new Date('2026-03-08T08:00:00.000Z') },
+      { ...payment, amount: '3.00', paymentDate: new Date('2026-03-09T06:59:59.999Z') },
+      { ...payment, amount: '4.00', paymentDate: new Date('2026-03-09T07:00:00.000Z') },
+    ]);
+    await db.insert(cancellationsSchema).values({
+      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
+      cancellationType: 'cancelled', refundStatus: 'processed', refundCurrency: 'GBP',
+      refundAmount: '5.00', refundAmountMinor: 500,
+      cancelledAt: new Date('2026-03-08T07:00:00.000Z'),
+      processedAt: new Date('2026-03-09T06:30:00.000Z'),
+    });
+
+    const range = ['custom', '2026-03-08', '2026-03-08'] as const;
+    const report = await getReportsData(...range);
+    const exported = await exportReportsData(...range);
+    const expected = [
+      expect.objectContaining({ type: 'Payment', amount: 2, date: '2026-03-08' }),
+      expect.objectContaining({ type: 'Payment', amount: 3, date: '2026-03-08' }),
+      expect.objectContaining({ type: 'Refund', amount: 5, date: '2026-03-08' }),
+    ];
+    expect(report.data?.pagination.totalCount).toBe(3);
+    expect(report.data?.transactions).toHaveLength(3);
+    expect(report.data?.transactions).toEqual(expect.arrayContaining(expected));
+    expect(exported.data).toHaveLength(3);
+    expect(exported.data).toEqual(expect.arrayContaining(expected));
+
+    const invalid = ['custom', '2026-02-30', '2026-03-08'] as const;
+    await expect(getReportsData(...invalid)).resolves.toMatchObject({ success: false });
+    await expect(exportReportsData(...invalid)).resolves.toMatchObject({ success: false });
+  });
+
   it('preserves recent and booking payment currency for matching tenant and booking type only', async () => {
     const { booking } = await reviewedBooking();
     const member = await auth();
