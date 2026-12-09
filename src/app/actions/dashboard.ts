@@ -2768,12 +2768,13 @@ export async function getLatestPayments(limit = 3) {
         bookingId: bookingsSchema.id,
         paymentDate: paymentsSchema.paymentDate,
         amount: paymentsSchema.amount,
+        currency: paymentsSchema.currency,
         paymentMethod: paymentsSchema.paymentMethod,
         serviceName: catalogItemsSchema.name,
         customerName: customersSchema.name,
       })
       .from(paymentsSchema)
-      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(bookingsSchema, reportPaymentBookingScope)
       .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
       .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
       .where(
@@ -2790,6 +2791,7 @@ export async function getLatestPayments(limit = 3) {
       customer: row.customerName ?? 'Unknown',
       method: mapPaymentMethod(row.paymentMethod),
       amount: parseNumeric(row.amount),
+      currency: row.currency,
       paymentDate: row.paymentDate instanceof Date ? row.paymentDate : new Date(row.paymentDate ?? Date.now()),
     }));
 
@@ -2845,7 +2847,7 @@ export async function getPaymentsWithFilters(
     const [countResult] = await db
       .select({ count: sql<number>`count(*)` })
       .from(paymentsSchema)
-      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(bookingsSchema, reportPaymentBookingScope)
       .where(whereConditions);
 
     const total = Number(countResult?.count ?? 0);
@@ -2857,6 +2859,7 @@ export async function getPaymentsWithFilters(
         bookingId: bookingsSchema.id,
         paymentDate: paymentsSchema.paymentDate,
         amount: paymentsSchema.amount,
+        currency: paymentsSchema.currency,
         paymentMethod: paymentsSchema.paymentMethod,
         serviceName: catalogItemsSchema.name,
         customerName: customersSchema.name,
@@ -2865,7 +2868,7 @@ export async function getPaymentsWithFilters(
         customerId: customersSchema.id,
       })
       .from(paymentsSchema)
-      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(bookingsSchema, reportPaymentBookingScope)
       .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
       .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
       .where(whereConditions)
@@ -2887,6 +2890,7 @@ export async function getPaymentsWithFilters(
       customer: row.customerName ?? 'Unknown',
       method: mapPaymentMethod(row.paymentMethod),
       amount: parseNumeric(row.amount),
+      currency: row.currency,
       paymentDate: row.paymentDate instanceof Date ? row.paymentDate : new Date(row.paymentDate ?? Date.now()),
       serviceName: row.serviceName,
       bookingCode: row.bookingCode,
@@ -4361,7 +4365,7 @@ export async function getBookingPayments(bookingId: number) {
 
     // Verify booking belongs to organization
     const [booking] = await db
-      .select({ id: bookingsSchema.id, status: bookingsSchema.status })
+      .select({ id: bookingsSchema.id, status: bookingsSchema.status, bookingType: bookingsSchema.bookingType })
       .from(bookingsSchema)
       .where(
         and(
@@ -4399,6 +4403,7 @@ export async function getBookingPayments(bookingId: number) {
         and(
           eq(paymentsSchema.organizationId, organization.id),
           eq(paymentsSchema.bookingId, bookingId),
+          eq(paymentsSchema.bookingType, booking.bookingType),
         ),
       )
       .orderBy(paymentsSchema.paymentDate);
@@ -4470,6 +4475,7 @@ export async function getBookingPayments(bookingId: number) {
       amount: parseNumeric(payment.amount),
       amountMinor: payment.amountMinor,
       currency: payment.currency || 'USD',
+      persistedCurrency: payment.currency,
       paymentMethod: payment.paymentMethod || 'offline',
       paymentDate: payment.paymentDate,
       stripePaymentIntentId: payment.stripePaymentIntentId,

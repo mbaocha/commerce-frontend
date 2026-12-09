@@ -2,6 +2,7 @@
 
 'use client';
 
+import { formatPersistedPaymentAmount } from './formatPersistedPaymentAmount';
 import { formatInTimeZone } from 'date-fns-tz';
 import { nextScheduleDate, scheduleDate, scheduleDayStart } from '@/services/scheduleTime';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -101,6 +102,7 @@ type DashboardCard = {
 };
 
 type LatestPayment = {
+  currency: string | null;
   id: number;
   customer: string;
   method: string;
@@ -404,6 +406,7 @@ type GroupedPayment = {
     customerName: string;
     method: string;
     amount: number;
+    currency: string | null;
     timestamp: string;
   }>;
 };
@@ -432,6 +435,7 @@ const groupPaymentsByDay = (payments: LatestPayment[]): GroupedPayment[] => {
         customerName: payment.customer || 'Unknown',
         method: payment.method || 'Other',
         amount: payment.amount || 0,
+        currency: payment.currency,
         timestamp,
       });
     } catch {
@@ -1702,6 +1706,7 @@ function RecentPaymentsWidget({
         customerName: payment.customer, // Add customerName for compatibility
         method: payment.method,
         amount: payment.amount,
+        currency: payment.currency,
         paymentDate: payment.paymentDate,
         timestamp: formatPaymentTimestamp(payment.paymentDate),
       }));
@@ -1828,7 +1833,7 @@ function RecentPaymentsWidget({
                           {/* Amount */}
                           <div className="text-right">
                             <div className="text-xs font-semibold text-gray-900 dark:text-gray-50">
-                              {formatCurrency(payment.amount)}
+                              {formatPersistedPaymentAmount(payment.amount, payment.currency)}
                             </div>
                           </div>
                         </div>
@@ -5236,6 +5241,7 @@ export default function BusinessDashboard2() {
           customer: p.customer,
           method: p.method,
           amount: p.amount,
+          currency: p.currency,
           paymentDate: p.paymentDate,
         }));
         setLatestPayments(payments);
@@ -6083,6 +6089,7 @@ export default function BusinessDashboard2() {
           customer: p.customer,
           method: p.method,
           amount: p.amount,
+          currency: p.currency,
           paymentDate: p.paymentDate,
         }));
         setLatestPayments(payments);
@@ -6197,6 +6204,7 @@ export default function BusinessDashboard2() {
             customer: p.customer,
             method: p.method,
             amount: p.amount,
+            currency: p.currency,
             paymentDate: p.paymentDate,
           }));
 
@@ -6307,7 +6315,7 @@ export default function BusinessDashboard2() {
         if (paymentResult.success && paymentResult.data) setPaymentStats(paymentResult.data);
         if (latestPaymentsResult.success && Array.isArray(latestPaymentsResult.data)) {
           setLatestPayments(latestPaymentsResult.data.map((p: any) => ({
-            id: p.id, customer: p.customer, method: p.method, amount: p.amount, paymentDate: p.paymentDate,
+            id: p.id, customer: p.customer, method: p.method, amount: p.amount, currency: p.currency, paymentDate: p.paymentDate,
           })));
         }
         if (paymentCountsResult.success && paymentCountsResult.data) setPaymentCounts(paymentCountsResult.data);
@@ -6416,6 +6424,7 @@ export default function BusinessDashboard2() {
               customer: p.customer,
               method: p.method,
               amount: p.amount,
+              currency: p.currency,
               paymentDate: p.paymentDate,
             }));
 

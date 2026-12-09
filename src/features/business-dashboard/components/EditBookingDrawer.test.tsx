@@ -158,15 +158,19 @@ it('keeps the revision reviewed in a reversal confirmation and requires a fresh 
   const paid = { ...booking, paidAmount: 10, balanceDue: 50 };
   const refreshed = { ...paid, updatedAt: new Date('2031-01-02T09:00:00Z') };
   const payment = {
-    id: 7, amount: 10, amountMinor: 1000, currency: 'USD', paymentMethod: 'cash',
+    id: 7, amount: 10, amountMinor: 1000, currency: 'GBP', persistedCurrency: 'GBP', paymentMethod: 'cash',
     paymentDate: booking.start, createdAt: booking.start, status: 'succeeded',
     stripePaymentIntentId: null, reference: null, source: null, reversedPaymentId: null, reconciliationRequired: false, notes: null, createdBy: null, updatedBy: null,
   };
   const evidence = {
-    ...payment, id: 8, amount: 5, amountMinor: 500, paymentMethod: 'stripe',
+    ...payment, id: 8, amount: 5, amountMinor: 500, persistedCurrency: null, paymentMethod: 'stripe',
     stripePaymentIntentId: 'pi_confirmed', source: 'stripe_webhook', reconciliationRequired: true,
   };
-  vi.mocked(getBookingPayments).mockResolvedValue({ success: true, data: [payment, evidence] });
+  const reversal = {
+    ...payment, id: 9, amount: -3, amountMinor: -300, persistedCurrency: 'EUR',
+    source: 'reversal', reversedPaymentId: 6,
+  };
+  vi.mocked(getBookingPayments).mockResolvedValue({ success: true, data: [payment, evidence, reversal] });
   vi.mocked(reversePayment)
     .mockResolvedValueOnce({ success: false, stale: true, error: 'Booking has changed.' })
     .mockResolvedValueOnce({ success: true, data: { paidAmount: 0, balanceDue: 60, payments: [] } });
@@ -181,6 +185,9 @@ it('keeps the revision reviewed in a reversal confirmation and requires a fresh 
   const reverse = () => screen.findByRole('button', { name: 'Reverse' });
 
   expect(await screen.findByText('stripe webhook')).toBeVisible();
+  expect(screen.getByText('10.00 GBP')).toBeVisible();
+  expect(screen.getByText('5.00 (currency unavailable)')).toBeVisible();
+  expect(screen.getByText('-3.00 EUR')).toBeVisible();
   expect(screen.getAllByRole('button', { name: 'Reverse' })).toHaveLength(1);
   fireEvent.click(await reverse());
   rerender(<EditBookingDrawer {...props} booking={refreshed} />);

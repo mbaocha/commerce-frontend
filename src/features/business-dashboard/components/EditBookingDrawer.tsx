@@ -1,5 +1,6 @@
 'use client';
 
+import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
 import { formatInTimeZone } from 'date-fns-tz';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
@@ -176,6 +177,7 @@ export function EditBookingDrawer({
     source: string | null;
     notes: string | null;
     reversedPaymentId: number | null;
+    currency: string | null;
     reconciliationRequired: boolean;
     createdBy: string | null;
     updatedBy: string | null;
@@ -225,6 +227,7 @@ export function EditBookingDrawer({
         const paymentsData = result.data.map(p => ({
           id: p.id,
           amount: p.amount,
+          currency: p.persistedCurrency,
           paymentMethod: p.paymentMethod,
           paymentDate: p.paymentDate instanceof Date ? p.paymentDate : new Date(p.paymentDate),
           source: p.source,
@@ -1324,7 +1327,7 @@ export function EditBookingDrawer({
                           <div className="flex items-center justify-between">
                             <span className={`text-sm font-medium ${isReversal ? 'text-red-600 dark:text-red-400' : 'text-foreground'}`}>
                               {isReversal ? '-' : ''}
-                              {formatCurrency(Math.abs(payment.amount))}
+                              {formatPersistedPaymentAmount(Math.abs(payment.amount), payment.currency)}
                             </span>
                             <span className="text-xs text-muted-foreground">
                               {payment.paymentDate.toLocaleDateString()}

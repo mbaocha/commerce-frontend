@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, checkOutBooking, exportReportsData, getBookingPayments, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, checkOutBooking, exportReportsData, getBookingPayments, getLatestPayments, getPaymentsWithFilters, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
@@ -147,6 +147,50 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const exported = await exportReportsData('today');
     expect(exported.data).toHaveLength(expected.length);
     expect(exported.data).toEqual(expect.arrayContaining(expected));
+  });
+
+  it('preserves recent and booking payment currency for matching tenant and booking type only', async () => {
+    const { booking } = await reviewedBooking();
+    const member = await auth();
+    const { booking: otherBooking } = await reviewedBooking();
+    auth.mockResolvedValue(member);
+
+    const payment = {
+      organizationId: booking.organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      paymentDate: new Date(),
+      paymentMethod: 'cash',
+    };
+    await db.insert(paymentsSchema).values([
+      { ...payment, amount: '9.25', currency: 'GBP' },
+      { ...payment, amount: '8.00', currency: 'EUR' },
+      { ...payment, amount: '-5.00', currency: null },
+      { ...payment, amount: '101.00', currency: 'USD', organizationId: otherBooking.organizationId },
+      { ...payment, amount: '102.00', currency: 'USD', bookingType: 'room' },
+    ]);
+
+    const expected = [
+      expect.objectContaining({ amount: 9.25, currency: 'GBP' }),
+      expect.objectContaining({ amount: 8, currency: 'EUR' }),
+      expect.objectContaining({ amount: -5, currency: null }),
+    ];
+    const latest = await getLatestPayments();
+    expect(latest.data).toHaveLength(3);
+    expect(latest.data).toEqual(expect.arrayContaining(expected));
+
+    const filtered = await getPaymentsWithFilters(20, 0, 'all');
+    expect(filtered.total).toBe(3);
+    expect(filtered.data).toHaveLength(3);
+    expect(filtered.data).toEqual(expect.arrayContaining(expected));
+
+    const history = await getBookingPayments(booking.id);
+    expect(history.data).toHaveLength(3);
+    expect(history.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ amount: 9.25, persistedCurrency: 'GBP' }),
+      expect.objectContaining({ amount: 8, persistedCurrency: 'EUR' }),
+      expect.objectContaining({ amount: -5, persistedCurrency: null }),
+    ]));
   });
 
   const relatedEdits = {
