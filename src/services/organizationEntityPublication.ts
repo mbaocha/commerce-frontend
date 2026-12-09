@@ -1,0 +1,254 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+
+import { eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
+
+import { db } from '@/libs/DB';
+import { organizationEntityPublicationsSchema as publications, organizationsSchema } from '@/models/Schema';
+import { getOrganizationServices } from '@/services/organizationServices';
+import { getOrganizationStaff } from '@/services/organizationStaff';
+
+const requestScope = { organization_id: z.number().int().positive().max(2147483647) };
+const writeScope = { ...requestScope, expected_revision: z.string().uuid().nullable() };
+const jsonMap = z.custom<Record<string, unknown>>(
+  value => value !== null && typeof value === 'object' && !Array.isArray(value),
+);
+export const publicationDocument = z.object({
+  schema_version: z.literal(1),
+  entities: jsonMap,
+  service_overrides: jsonMap,
+}).strict();
+export const commandSchema = z.discriminatedUnion('action', [
+  z.object({ ...requestScope, action: z.literal('inspect') }).strict(),
+  z.object({
+    ...writeScope,
+    action: z.literal('publish'),
+    document: publicationDocument,
+  }).strict(),
+  z.object({ ...writeScope, action: z.literal('remove') }).strict(),
+]);
+
+const fingerprint = z.string().regex(/^[a-f0-9]{64}$/);
+const absolutePath = z.string().refine(isAbsolute);
+const manifestSchema = z.object({
+  release_root: absolutePath,
+  python: absolutePath,
+  serving_artifacts: z.array(fingerprint).min(1),
+}).strict();
+const validationSchema = z.object({
+  valid: z.literal(true),
+  schema_version: z.literal(1),
+  artifact: fingerprint,
+  retired_override_service_ids: z.array(z.array(z.number().int().positive())).length(1),
+}).strict();
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function readState(tx: Tx, organizationId: number) {
+  const [state] = await tx.select({
+    business_category_id: organizationsSchema.businessCategoryId,
+    revision: publications.revision,
+    entity_configuration: publications.entityConfiguration,
+  }).from(organizationsSchema).leftJoin(
+    publications, eq(publications.organizationId, organizationsSchema.id),
+  ).where(eq(organizationsSchema.id, organizationId));
+  if (!state) {
+    throw new Error('Organization does not exist');
+  }
+  return state;
+}
+
+async function readCatalogue(tx: Tx, organizationId: number) {
+  const { services, retired_service_ids } = await getOrganizationServices(
+    organizationId, { includeRetired: true }, tx,
+  );
+  if (!retired_service_ids) {
+    throw new Error('Authoritative retirement evidence is missing');
+  }
+  const staff = await getOrganizationStaff(organizationId, { isAvailable: true }, tx);
+  for (const person of staff) {
+    person.services.sort((a, b) => a.id - b.id);
+  }
+  return {
+    services: services.sort((a, b) => a.id - b.id),
+    retired_service_ids,
+    staff: staff.sort((a, b) => a.id - b.id),
+  };
+}
+
+export class PublicationError extends Error {
+  constructor(readonly code: 'forbidden' | 'stale' | 'changed' | 'invalid' | 'validator', message: string) {
+    super(message);
+  }
+}
+
+type PublicationDocument = z.infer<typeof publicationDocument>;
+type Command = z.infer<typeof commandSchema>;
+type Owner = { userId: string; clerkOrgId: string };
+
+function validatorFailure() {
+  return new PublicationError('validator', 'Publication validator is currently unavailable');
+}
+
+async function servingManifest() {
+  try {
+    const manifestPath = absolutePath.parse(process.env.DIALOGCART_SERVING_VALIDATOR_MANIFEST);
+    const manifest = manifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')));
+    if (new Set(manifest.serving_artifacts).size !== 1) {
+      throw validatorFailure();
+    }
+    return manifest;
+  } catch {
+    throw validatorFailure();
+  }
+}
+
+async function validate(snapshot: object) {
+  try {
+    const manifest = await servingManifest();
+    const result = await new Promise<{ stdout: string; exitCode: number | string | null }>((resolve, reject) => {
+      const child = execFile(
+        manifest.python, ['-B', '-m', 'core.config.validate_entity_publication'],
+        {
+          cwd: join(manifest.release_root, 'src'),
+          env: { NODE_ENV: 'production', PYTHONNOUSERSITE: '1' },
+          timeout: 15000,
+          maxBuffer: 64 * 1024,
+          encoding: 'utf8',
+        },
+        (error, stdout) => {
+          if (error && error.code !== 1) {
+            reject(validatorFailure());
+          } else {
+            resolve({ stdout, exitCode: error?.code ?? null });
+          }
+        },
+      );
+      child.stdin?.on('error', () => reject(validatorFailure()));
+      child.stdin?.end(JSON.stringify([snapshot]));
+    });
+    const raw: unknown = JSON.parse(result.stdout);
+    if (result.exitCode === 1) {
+      const invalid = z.object({ valid: z.literal(false), reason: z.string() }).parse(raw);
+      const messages: Record<string, string> = {
+        'Invalid or duplicate enum entry': 'Use unique answer choices within the supported text limits.',
+        'Missing enum values': 'Add answer choices within the supported limits.',
+        'Unknown or disabled enum controller': 'Choose an available multiple-choice requirement for the condition.',
+        'Cyclic entity conditions': 'Remove the circular dependency between requirements.',
+        'Too many enabled custom entity fields': 'Disable or remove some custom booking requirements.',
+        'Too many potentially applicable booking subject fields': 'Reduce the number of booking details for that service.',
+        'Unverified service identity': 'Reload the service list and retry with an active or retained service.',
+      };
+      throw new PublicationError('invalid', messages[invalid.reason] ?? 'Review the booking requirements and try again.');
+    }
+    const evidence = validationSchema.parse(raw);
+    if (evidence.artifact !== manifest.serving_artifacts[0]) {
+      throw validatorFailure();
+    }
+    return { retired: evidence.retired_override_service_ids[0], manifest };
+  } catch (failure) {
+    if (failure instanceof PublicationError) {
+      throw failure;
+    }
+    throw validatorFailure();
+  }
+}
+
+export async function inspectPublication(organizationId: number) {
+  const state = await db.transaction(tx => readState(tx, organizationId), { accessMode: 'read only' });
+  return { organization_id: organizationId, ...state };
+}
+
+export async function validatePublication(
+  organizationId: number, expectedRevision: string | null, input: PublicationDocument,
+) {
+  const document = { ...input, revision: randomUUID() };
+  const original = await publicationSnapshot(organizationId, expectedRevision, true);
+  const { retired } = await validate({
+    ...original.catalogue,
+    business_category_id: original.state.business_category_id,
+    entity_configuration: document,
+  });
+  return { retired_override_service_ids: retired };
+}
+
+async function publicationSnapshot(organizationId: number, expectedRevision: string | null, withCatalogue: boolean) {
+  return db.transaction(async (tx) => {
+    const state = await readState(tx, organizationId);
+    if (state.revision !== expectedRevision) {
+      throw new PublicationError('stale', 'Stale expected revision');
+    }
+    const catalogue = withCatalogue ? await readCatalogue(tx, organizationId) : null;
+    return { state, catalogue };
+  }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+}
+
+export async function writePublication(
+  request: Exclude<Command, { action: 'inspect' }>,
+  owner?: Owner,
+  executor: typeof db = db,
+) {
+  const organizationId = request.organization_id;
+  const original = await publicationSnapshot(organizationId, request.expected_revision, request.action === 'publish');
+  const revision = randomUUID();
+  const document = request.action === 'publish' ? { ...request.document, revision } : null;
+  const validated = original.catalogue ? await validate({
+    ...original.catalogue,
+    business_category_id: original.state.business_category_id,
+    entity_configuration: document,
+  }) : null;
+
+  await executor.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+    if (owner) {
+      const lock = await tx.execute(sql`SELECT public.lock_owner_entity_publication(
+        ${organizationId}, ${owner.userId}, ${owner.clerkOrgId}, ${document !== null}
+      ) AS authorized`);
+      if (lock.rows[0]?.authorized !== true) {
+        throw new PublicationError('forbidden', 'Only the owner can manage booking requirements');
+      }
+    } else {
+      if (original.catalogue) {
+        await tx.execute(sql`LOCK TABLE public.catalog_items, public.staff, public.staff_services IN SHARE MODE`);
+      }
+      await tx.select({ id: organizationsSchema.id }).from(organizationsSchema)
+        .where(eq(organizationsSchema.id, organizationId)).for('update');
+    }
+
+    const state = await readState(tx, organizationId);
+    if (state.revision !== request.expected_revision) {
+      throw new PublicationError('stale', 'Stale expected revision');
+    }
+    if (!isDeepStrictEqual(state, original.state)
+      || (original.catalogue && !isDeepStrictEqual(await readCatalogue(tx, organizationId), original.catalogue))) {
+      throw new PublicationError('changed', 'Authoritative publication inputs changed');
+    }
+
+    if (validated && !isDeepStrictEqual(validated.manifest, await servingManifest())) {
+      throw validatorFailure();
+    }
+    if (owner) {
+      const committed = await tx.execute(sql`SELECT public.commit_owner_entity_publication(
+        ${organizationId}, ${owner.userId}, ${owner.clerkOrgId}, ${request.expected_revision}::uuid,
+        ${revision}::uuid, ${document === null ? null : JSON.stringify(document)}::jsonb
+      ) AS status`);
+      const status = committed.rows[0]?.status;
+      if (status !== 'published') {
+        throw new PublicationError(
+          status === 'forbidden' ? 'forbidden' : status === 'stale' ? 'stale' : 'invalid',
+          'Publication was rejected',
+        );
+      }
+    } else {
+      const values = { revision, entityConfiguration: document };
+      await tx.insert(publications).values({ organizationId, ...values })
+        .onConflictDoUpdate({ target: publications.organizationId, set: values });
+    }
+  });
+
+  return { organization_id: organizationId, revision, retired_override_service_ids: validated?.retired ?? [] };
+}
