@@ -189,7 +189,7 @@ export function EditBookingDrawer({
   const [refundRecords, setRefundRecords] = useState<Array<{
     id: number;
     amount: number;
-    currency: string;
+    currency: string | null;
     processedAt: Date;
     refundMethod: string;
     updatedBy: string | null;
@@ -1406,8 +1406,7 @@ export function EditBookingDrawer({
                       <div className="flex-1 space-y-1">
                         <div className="flex items-center justify-between">
                           <span className="text-sm font-medium text-red-600 dark:text-red-400">
-                            -
-                            {formatCurrency(refund.amount)}
+                            {formatPersistedPaymentAmount(-refund.amount, refund.currency)}
                           </span>
                           <span className="text-xs text-muted-foreground">
                             {refund.processedAt.toLocaleDateString()}

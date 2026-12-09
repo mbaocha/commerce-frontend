@@ -5105,7 +5105,7 @@ export async function getBookingRefundRecords(bookingId: number) {
       data: refunds.map(refund => ({
         id: refund.id,
         amount: Number.parseFloat(refund.refundAmount || '0'),
-        currency: refund.refundCurrency || 'USD',
+        currency: refund.refundCurrency,
         processedAt: refund.processedAt || new Date(),
         refundMethod: refund.refundMethod || 'manual',
         updatedBy: refund.updatedBy || null,
