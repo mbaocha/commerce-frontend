@@ -283,7 +283,7 @@ export default function BookingRequirementsEditor({ serviceId, initiallyOpen = f
       <summary className="cursor-pointer text-base font-semibold">Booking requirements</summary>
       {active && (
         <div className="mt-4 space-y-4">
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
           {status && <p role="status" className="text-sm">{status}</p>}
           {busy && <p role="status" className="text-sm text-muted-foreground">{snapshot ? 'Working…' : 'Loading requirements…'}</p>}
           {!snapshot && !busy && <button type="button" className={button} onClick={() => void load()}>Try again</button>}
