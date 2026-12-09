@@ -227,46 +227,16 @@ export function BusinessDashboard() {
   const fetchWebhookEvents = async ({
     cursor,
     append = false,
-    skipCache = false,
   }: {
     cursor?: number;
     append?: boolean;
-    skipCache?: boolean;
   } = {}) => {
-    if (!skipCache && !append && cursor === undefined && typeof window !== 'undefined') {
-      const cachedData = sessionStorage.getItem(WEBHOOKS_CACHE_KEY);
-      const cachedTimestamp = sessionStorage.getItem(WEBHOOKS_CACHE_TIMESTAMP_KEY);
-      if (cachedData && cachedTimestamp) {
-        const age = Date.now() - Number.parseInt(cachedTimestamp, 10);
-        if (age < CACHE_TTL) {
-          try {
-            const parsed = JSON.parse(cachedData);
-            setWebhookEvents(parsed.events || []);
-            setWebhookNextCursor(parsed.nextCursor);
-            setWebhookLoading(false);
-            return;
-          } catch (error) {
-            console.warn('[BusinessDashboard] Failed to parse cached webhook events', error);
-          }
-        }
-      }
-    }
-
     setWebhookLoading(true);
     try {
       const result = await listWebhookEvents({ limit: 100, cursor });
       if (result.success && result.data) {
-        setWebhookEvents((prev) => {
-          const combined = append ? [...prev, ...result.data.events] : result.data.events;
-          if (typeof window !== 'undefined') {
-            sessionStorage.setItem(
-              WEBHOOKS_CACHE_KEY,
-              JSON.stringify({ events: combined, nextCursor: result.data.nextCursor }),
-            );
-            sessionStorage.setItem(WEBHOOKS_CACHE_TIMESTAMP_KEY, Date.now().toString());
-          }
-          return combined;
-        });
+        const events = result.data.events;
+        setWebhookEvents(previous => append ? [...previous, ...events] : events);
         setWebhookNextCursor(result.data.nextCursor);
       } else {
         showToast(result.error || 'Couldn’t load Stripe events.', 'error');
@@ -338,72 +308,8 @@ export function BusinessDashboard() {
   const [reportsSummary, setReportsSummary] = useState({ totalRevenue: 0, appointments: 0, refunds: 0 });
   const [reportsLoading, setReportsLoading] = useState(false);
 
-  // Cache keys for dashboard data
-  const CACHE_KEY = 'business_dashboard_data_v2';
-  const CACHE_TIMESTAMP_KEY = 'business_dashboard_timestamp';
-  const CACHE_TTL = 30000; // 30 seconds cache
-  const REFUNDS_CACHE_KEY = 'BUSINESS_DASHBOARD_REFUNDS_CACHE';
-  const REFUNDS_CACHE_TIMESTAMP_KEY = 'BUSINESS_DASHBOARD_REFUNDS_CACHE_TS';
-  const WEBHOOKS_CACHE_KEY = 'BUSINESS_DASHBOARD_WEBHOOKS_CACHE';
-  const WEBHOOKS_CACHE_TIMESTAMP_KEY = 'BUSINESS_DASHBOARD_WEBHOOKS_CACHE_TS';
-
-  // Fetch dashboard data on mount (with cache check)
   useEffect(() => {
     const loadDashboardData = async () => {
-      // Check cache first to avoid refetch on remount
-      if (typeof window !== 'undefined') {
-        const cachedData = sessionStorage.getItem(CACHE_KEY);
-        const cachedTimestamp = sessionStorage.getItem(CACHE_TIMESTAMP_KEY);
-
-        if (cachedData && cachedTimestamp) {
-          const age = Date.now() - Number.parseInt(cachedTimestamp, 10);
-          if (age < CACHE_TTL) {
-            // Use cached data
-            try {
-              const parsed = JSON.parse(cachedData);
-              setCompletedAppointments(parsed.completed || []);
-              setUpcomingAppointments(parsed.upcoming || []);
-              setCancelledAppointments(parsed.cancelled || []);
-              setDashboardStats(parsed.stats || {
-                todayRevenue: 0,
-                revenueChange: 0,
-                activeStaffCount: 0,
-                todayAppointmentsCount: 0,
-                completedCount: 0,
-                upcomingCount: 0,
-                outstandingBalancesAmount: 0,
-                outstandingBalancesCount: 0,
-                cancellationsCount: 0,
-                noShowCount: 0,
-                cancelledCount: 0,
-              });
-              setPaymentStats(parsed.paymentStats || {
-                todayRevenue: 0,
-                todayChange: 0,
-                last7DaysRevenue: 0,
-                last7DaysChange: 0,
-                thisMonthRevenue: 0,
-                thisMonthChange: 0,
-                pendingPayments: 0,
-                pendingPaymentsCount: 0,
-                todayRefunds: 0,
-                todayRefundsCount: 0,
-                pendingRefunds: 0,
-                pendingRefundsCount: 0,
-                revenueByService: [],
-                revenueByMethod: [],
-                revenueTrends: { daily: [], weekly: [], monthly: [] },
-              });
-              setLoading(false);
-              return; // Skip API call if cache is valid
-            } catch (e) {
-              console.error('Error parsing cached data:', e);
-              // Fall through to fetch fresh data
-            }
-          }
-        }
-      }
-
       setLoading(true);
       try {
         const [result, paymentResult] = await Promise.all([getDashboardData(), getPaymentStatistics()]);
@@ -422,21 +328,6 @@ export function BusinessDashboard() {
 
           if (paymentResult.success && paymentResult.data) {
             setPaymentStats(paymentResult.data);
-
-            if (typeof window !== 'undefined') {
-              try {
-                sessionStorage.setItem(CACHE_KEY, JSON.stringify({
-                  completed,
-                  upcoming,
-                  cancelled,
-                  stats: result.data.stats,
-                  paymentStats: paymentResult.data,
-                }));
-                sessionStorage.setItem(CACHE_TIMESTAMP_KEY, Date.now().toString());
-              } catch (e) {
-                console.error('Error caching dashboard data:', e);
-              }
-            }
           }
         }
       } catch (error) {
@@ -457,36 +348,12 @@ export function BusinessDashboard() {
     let isCancelled = false;
 
     const loadRefunds = async () => {
-      if (typeof window !== 'undefined') {
-        const cachedData = sessionStorage.getItem(REFUNDS_CACHE_KEY);
-        const cachedTimestamp = sessionStorage.getItem(REFUNDS_CACHE_TIMESTAMP_KEY);
-        if (cachedData && cachedTimestamp) {
-          const age = Date.now() - Number.parseInt(cachedTimestamp, 10);
-          if (age < CACHE_TTL) {
-            try {
-              const parsed = JSON.parse(cachedData);
-              if (!isCancelled) {
-                setRefunds(parsed);
-                setRefundsLoading(false);
-              }
-              return;
-            } catch (error) {
-              console.warn('[BusinessDashboard] Failed to parse cached refunds', error);
-            }
-          }
-        }
-      }
-
       setRefundsLoading(true);
       try {
         const result = await getRefundQueue();
         if (!isCancelled) {
           if (result.success && result.data) {
             setRefunds(result.data);
-            if (typeof window !== 'undefined') {
-              sessionStorage.setItem(REFUNDS_CACHE_KEY, JSON.stringify(result.data));
-              sessionStorage.setItem(REFUNDS_CACHE_TIMESTAMP_KEY, Date.now().toString());
-            }
           } else {
             showToast(result.error || 'Couldn’t load refunds.', 'error');
           }
@@ -516,7 +383,7 @@ export function BusinessDashboard() {
     }
     if (!paymentHealthLoadedRef.current) {
       paymentHealthLoadedRef.current = true;
-      fetchWebhookEvents({ skipCache: false });
+      fetchWebhookEvents();
     }
   }, [activeSection]);
 
@@ -524,7 +391,7 @@ export function BusinessDashboard() {
     if (!showAdvancedReconciliation) {
       return;
     }
-    fetchWebhookEvents({ skipCache: false });
+    fetchWebhookEvents();
   }, [showAdvancedReconciliation]);
 
   const [transactions, setTransactions] = useState<Transaction[]>([
@@ -559,7 +426,6 @@ export function BusinessDashboard() {
       }));
     }
     if (result.success || stale) {
-      sessionStorage.removeItem(CACHE_KEY);
       const dashboardResult = await getDashboardData();
       if (dashboardResult.success && dashboardResult.data) {
         const completedRaw = (dashboardResult.data.completedAppointments || []) as any[];
@@ -641,11 +507,6 @@ export function BusinessDashboard() {
       });
     }
 
-    if (typeof window !== 'undefined') {
-      sessionStorage.removeItem(REFUNDS_CACHE_KEY);
-      sessionStorage.removeItem(REFUNDS_CACHE_TIMESTAMP_KEY);
-    }
-
     showToast('Refund marked as processed.');
   };
 
@@ -676,20 +537,20 @@ export function BusinessDashboard() {
     const next = !showAdvancedReconciliation;
     setShowAdvancedReconciliation(next);
     if (next && webhookEvents.length === 0) {
-      fetchWebhookEvents({ skipCache: true });
+      fetchWebhookEvents();
     }
   };
 
   const handleRefreshWebhooks = () => {
     paymentHealthLoadedRef.current = true;
-    fetchWebhookEvents({ skipCache: true });
+    fetchWebhookEvents();
   };
 
   const handleLoadMoreWebhooks = () => {
     if (!webhookNextCursor) {
       return;
     }
-    fetchWebhookEvents({ cursor: webhookNextCursor, append: true, skipCache: true });
+    fetchWebhookEvents({ cursor: webhookNextCursor, append: true });
   };
 
   const handleBookingSearchChange = <Field extends keyof BookingSearchState>(
