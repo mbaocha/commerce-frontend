@@ -1,7 +1,10 @@
 'use client';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
 import React, { useState } from 'react';
 
 import { DateInput } from '@/components/ui/date-input';
+import { getI18nPath } from '@/utils/Helpers';
 import type {
   Appointment,
   Period,
@@ -9,11 +12,9 @@ import type {
   ReportsFilter,
   ReportsPeriod,
   SettingsTab,
-  WalkInForm,
   WebhookEvent,
 } from '../business-dashboard.types';
 import SettingsPanel from './SettingsPanel';
-import { WalkInModal } from './WalkInModal';
 
 const PROGRESS_WIDTH_CLASSES = [
   'w-[0%]',
@@ -146,12 +147,6 @@ export function BusinessDashboardTabs(props: {
   customDateRange: { startDate: string; endDate: string };
   handleCustomDateChange: (field: 'startDate' | 'endDate', value: string) => void;
   handleCustomSearch: () => void;
-  showWalkInModal: boolean;
-  walkInForm: WalkInForm;
-  onOpenWalkInModal: () => void;
-  onCloseWalkInModal: () => void;
-  onSaveWalkIn: () => void;
-  onSetWalkIn: (field: keyof WalkInForm, value: string) => void;
   getFilteredTransactions: () => Array<{ id: number; date: string; service: string; method: string; amount: number; type: string }>;
   getFilteredSummary: () => { totalRevenue: number; appointments: number; refunds: number };
   exportToCSV: (period: ReportsPeriod, filter: ReportsFilter, custom: { startDate: string; endDate: string }) => void;
@@ -201,12 +196,6 @@ export function BusinessDashboardTabs(props: {
     customDateRange,
     handleCustomDateChange,
     handleCustomSearch: _handleCustomSearch,
-    showWalkInModal,
-    walkInForm,
-    onOpenWalkInModal,
-    onCloseWalkInModal,
-    onSaveWalkIn,
-    onSetWalkIn,
     getFilteredTransactions,
     getFilteredSummary,
     exportToCSV,
@@ -214,6 +203,7 @@ export function BusinessDashboardTabs(props: {
     reportsSummary,
   } = props;
 
+  const { locale } = useParams<{ locale: string }>();
   const [webhookDetail, setWebhookDetail] = useState<WebhookEvent | null>(null);
 
   const filteredRefunds = refunds[refundFilter] ?? [];
@@ -537,7 +527,6 @@ export function BusinessDashboardTabs(props: {
               </div>
             )}
 
-        <WalkInModal isOpen={showWalkInModal} form={walkInForm} onClose={onCloseWalkInModal} onSave={onSaveWalkIn} onChange={onSetWalkIn} />
 
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div className={sectionCardClasses}>
@@ -786,12 +775,12 @@ export function BusinessDashboardTabs(props: {
       <div className={paymentsClasses}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold text-foreground">Financials</h2>
-          <button
-            onClick={onOpenWalkInModal}
+          <Link
+            href={getI18nPath('/business-dashboard/v2', locale)}
             className="rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground hover:bg-primary/90"
           >
-            + Walk‑in Booking/Payment
-          </button>
+            Manual bookings
+          </Link>
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2">

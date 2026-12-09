@@ -24,17 +24,6 @@ export type Appointment = {
   reason?: string;
 };
 
-export type WalkInForm = {
-  customer: string;
-  service: string;
-  staff: string;
-  time: string;
-  totalPrice: string;
-  reservationFee: string;
-  status: 'completed' | 'upcoming';
-  method: PaymentMethod;
-};
-
 export type ManualBookingType = 'service' | 'room';
 export type ManualBookingStatus = 'completed' | 'upcoming' | 'checked_in';
 

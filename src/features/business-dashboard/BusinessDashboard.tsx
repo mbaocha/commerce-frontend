@@ -22,7 +22,6 @@ import type {
   ReportsPeriod,
   SettingsTab,
   Transaction,
-  WalkInForm,
   WebhookEvent,
 } from './business-dashboard.types';
 import { BookingSearchBar } from './components/BookingSearchBar';
@@ -539,59 +538,12 @@ export function BusinessDashboard() {
 
   const [revenuePeriod, setRevenuePeriod] = useState<Period>('daily');
 
-  const [showWalkInModal, setShowWalkInModal] = useState(false);
-  const [walkInForm, setWalkInForm] = useState<WalkInForm>({ customer: '', service: '', staff: '', time: '', totalPrice: '', reservationFee: '', status: 'completed', method: 'cash' });
-
   const mismatchedEvents = webhookEvents.filter(event => !(event.matched ?? Boolean(event.matchedBookingCode)));
   const paymentHealthSummary = {
     outstandingCount: mismatchedEvents.length,
     lastSyncedAt: webhookEvents[0]?.received_at ?? null,
   };
   const paymentHealthLoading = webhookLoading && webhookEvents.length === 0;
-
-  const openWalkInModal = () => {
-    setWalkInForm({ customer: '', service: '', staff: '', time: '', totalPrice: '', reservationFee: '', status: 'completed', method: 'cash' });
-    setShowWalkInModal(true);
-  };
-  const onSetWalkIn = (field: keyof WalkInForm, value: string) => setWalkInForm(prev => ({ ...prev, [field]: value }));
-  const onCloseWalkInModal = () => setShowWalkInModal(false);
-  const onSaveWalkIn = () => {
-    const id = Date.now();
-    const totalAmountNum = Math.max(0, Number.parseFloat(walkInForm.totalPrice || '0'));
-    const reservationFeeNum = Math.max(0, Number.parseFloat(walkInForm.reservationFee || '0'));
-    const balanceNum = Math.max(0, totalAmountNum - reservationFeeNum);
-    const newAppt: Appointment = {
-      id,
-      time: walkInForm.time || 'Now',
-      customer: walkInForm.customer || 'Walk-in',
-      service: walkInForm.service || 'Service',
-      staff: walkInForm.staff || '',
-      totalAmount: `$${totalAmountNum}`,
-      reservationFee: `$${reservationFeeNum}`,
-      balance: `$${balanceNum}`,
-      paymentStatus: balanceNum === 0 ? 'paid-in-full' : reservationFeeNum > 0 ? 'partial-payment' : 'no-payment',
-      status: walkInForm.status,
-    };
-    if (walkInForm.status === 'completed') {
-      setCompletedAppointments(prev => [...prev, newAppt]);
-    } else {
-      setUpcomingAppointments(prev => [...prev, newAppt]);
-    }
-    setTransactions(prev => [
-      {
-        id,
-        title: `Payment #${id.toString().slice(-4)}`,
-        customer: `${newAppt.customer} - ${newAppt.service}`,
-        amount: reservationFeeNum,
-        status: 'Completed',
-        method: walkInForm.method,
-        type: 'payment',
-        category: 'payments',
-      },
-      ...prev,
-    ]);
-    setShowWalkInModal(false);
-  };
 
   const handleRevertNoShow = async (appointmentId: number, expectedRevision?: string) => {
     const result = await revertNoShow(appointmentId, expectedRevision);
@@ -1021,12 +973,6 @@ export function BusinessDashboard() {
             customDateRange={customDateRange}
             handleCustomDateChange={handleCustomDateChange}
             handleCustomSearch={handleCustomSearch}
-            showWalkInModal={showWalkInModal}
-            walkInForm={walkInForm}
-            onOpenWalkInModal={openWalkInModal}
-            onCloseWalkInModal={onCloseWalkInModal}
-            onSaveWalkIn={onSaveWalkIn}
-            onSetWalkIn={onSetWalkIn}
             getFilteredTransactions={getFilteredTransactions}
             getFilteredSummary={getFilteredSummary}
             exportToCSV={exportToCSV}

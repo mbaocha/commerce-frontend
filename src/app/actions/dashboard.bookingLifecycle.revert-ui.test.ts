@@ -20,7 +20,7 @@ vi.mock('@/app/actions/dashboard', () => ({
 vi.mock('@/app/actions/payments-dashboard', () => ({}));
 vi.mock('next/navigation', () => {
   const searchParams = new URLSearchParams();
-  return { useSearchParams: () => searchParams };
+  return { useSearchParams: () => searchParams, useParams: () => ({ locale: 'en' }) };
 });
 vi.mock('@/components/DashboardFooter', () => ({ DashboardFooter: () => null }));
 vi.mock('@/components/DashboardNavigationTabs', () => ({ DashboardNavigationTabs: () => null }));
