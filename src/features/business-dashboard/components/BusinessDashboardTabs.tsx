@@ -454,7 +454,7 @@ export function BusinessDashboardTabs(props: {
   };
 
   const baseSectionClasses = 'space-y-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl';
-  const settingsBaseClasses = 'flex space-x-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl';
+  const settingsBaseClasses = 'flex flex-col gap-4 lg:flex-row lg:gap-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl';
 
   const dashboardClasses = getSectionClasses(activeSection === 'dashboard', baseSectionClasses);
   const paymentsClasses = getSectionClasses(activeSection === 'payments', baseSectionClasses);
