@@ -26,7 +26,7 @@ type SettingsPanelProps = {
   onSelectTab: (tab: SettingsTab) => void;
 };
 
-const DEFAULT_CONTAINER_CLASSES = 'flex flex-col gap-4 lg:flex-row lg:gap-6 relative z-10 bg-card border border-border rounded-xl p-6 shadow-xl';
+const DEFAULT_CONTAINER_CLASSES = 'flex flex-col gap-4 lg:flex-row lg:gap-6 relative z-10 bg-card border border-border rounded-xl p-4 shadow-xl sm:p-6';
 
 export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPanelProps) {
   const { orgId, userId } = useAuth();
@@ -130,7 +130,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
           ))}
         </nav>
       </div>
-      <div className="min-w-0 flex-1 rounded-lg border border-border bg-card p-6">
+      <div className="min-w-0 flex-1 rounded-lg border border-border bg-card p-4 sm:p-6">
         {isLoadingCategory
           ? (
               <div className="py-8 text-center">
