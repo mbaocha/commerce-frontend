@@ -218,7 +218,6 @@ async function publicationSnapshot(organizationId: number, expectedRevision: str
 export async function writePublication(
   request: Exclude<Command, { action: 'inspect' }>,
   owner?: Owner,
-  executor: typeof db = db,
 ) {
   const organizationId = request.organization_id;
   const original = await publicationSnapshot(organizationId, request.expected_revision, request.action === 'publish');
@@ -230,7 +229,7 @@ export async function writePublication(
     entity_configuration: document,
   }) : null;
 
-  await executor.transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
     if (owner) {
       const lock = await tx.execute(sql`SELECT public.lock_owner_entity_publication(

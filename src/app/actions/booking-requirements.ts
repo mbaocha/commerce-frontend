@@ -2,8 +2,6 @@
 
 import { auth } from '@clerk/nextjs/server';
 import { and, eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
 import { z } from 'zod';
 
 import { db } from '@/libs/DB';
@@ -18,17 +16,6 @@ import {
 } from '@/services/organizationEntityPublication';
 
 const revisionSchema = z.string().uuid().nullable();
-let publisher: typeof db | undefined;
-
-function publicationExecutor() {
-  const connectionString = process.env.DIALOGCART_OWNER_PUBLICATION_DATABASE_URL;
-  if (!connectionString) {
-    throw new PublicationError('validator', 'Booking requirements publication is currently unavailable');
-  }
-  publisher ??= drizzle(new Pool({ connectionString, max: 3, connectionTimeoutMillis: 5000 }));
-  return publisher;
-}
-
 async function authorizedOwner() {
   const { userId, orgId } = await auth();
   if (!userId || !orgId) {
@@ -84,12 +71,12 @@ export async function publishBookingRequirements(document: unknown, expectedRevi
   return action(owner => writePublication({
     action: 'publish', organization_id: owner.organizationId,
     expected_revision: revisionSchema.parse(expectedRevision), document: draft(document),
-  }, owner, publicationExecutor()));
+  }, owner));
 }
 
 export async function removeBookingRequirements(expectedRevision: unknown) {
   return action(owner => writePublication({
     action: 'remove', organization_id: owner.organizationId,
     expected_revision: revisionSchema.parse(expectedRevision),
-  }, owner, publicationExecutor()));
+  }, owner));
 }

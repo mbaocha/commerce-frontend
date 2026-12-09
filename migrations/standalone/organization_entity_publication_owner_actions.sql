@@ -1,4 +1,4 @@
--- Only a dedicated publication connection should receive EXECUTE on these routines.
+-- Grant EXECUTE only to the trusted Commerce runtime role.
 CREATE OR REPLACE FUNCTION public.lock_owner_entity_publication(
     target_org integer, operator_id text, active_clerk_org text,
     lock_catalogue boolean

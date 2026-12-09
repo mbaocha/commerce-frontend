@@ -3,7 +3,7 @@
   "version": "1.7.6",
   "scripts": {
     "dev:spotlight": "spotlight-sidecar",
-    "dev:next": "next dev -H 0.0.0.0",
+    "dev:next": "bash scripts/dev-next.sh",
     "dev": "run-p dev:*",
     "build": "next build --no-lint",
     "start": "next start",

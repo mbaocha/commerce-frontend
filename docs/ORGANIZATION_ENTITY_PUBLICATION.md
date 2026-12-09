@@ -17,13 +17,15 @@ Grant the Commerce application role SELECT on `public.organization_entity_public
 
 ## Owner actions
 
-Apply the [owner publication routines](../migrations/standalone/organization_entity_publication_owner_actions.sql) after the existing publication migrations. Keep the normal web role at SELECT-only on publication and keep platform operator credentials separate. Use a dedicated connection in server-only `DIALOGCART_OWNER_PUBLICATION_DATABASE_URL`. Its role needs SELECT on organizations, organization_members, catalog_items, staff, staff_services and organization_entity_publications, and EXECUTE on the two migrated owner routines. Direct publication DML and UPDATE rights on authoritative input tables are unnecessary. Keep PUBLIC execution revoked.
+Apply the [owner publication routines](../migrations/standalone/organization_entity_publication_owner_actions.sql) after the existing publication migrations. Owner actions use the existing Commerce runtime role and connection pool. Grant that role SELECT on the publication table and EXECUTE on the two routines, with its existing read access to authoritative inputs. Keep publication table and routine ownership under a restricted non-login role. The runtime role must have no membership in that role and no direct publication DML or TRUNCATE privileges. Keep PUBLIC execution revoked and platform operator credentials separate.
 
 The actions derive the organization and operator from the active Clerk session and check Commerce owner membership. The write transaction rechecks that mapping and membership under lock, holds the target catalogue and staff rows stable, compares the authoritative snapshot and revision, then commits the exact validated document. The operator CLI retains its separate privileges and lock behavior. A conflict requires the owner to reload the current requirements.
 
+Commerce trusts its runtime SQL principal to invoke publication routines. A caller with arbitrary SQL access as that principal can invoke the routines without the application's Clerk session verification or Core semantic validation. The routines enforce the current organization mapping and Commerce owner membership, revision and document envelope, and direct publication-table writes remain denied. Owner requests and ordinary Commerce requests share the pool, so saturation can delay both.
+
 ## Release validator
 
-For publishing, set `DIALOGCART_SERVING_VALIDATOR_MANIFEST` to the absolute path of a release-controlled JSON manifest with `release_root`, `python` and `serving_artifacts`. Use the immutable serving Core release and its deployed Linux Python interpreter and dependencies. Compute each serving release's artifact fingerprint in its `src` directory with its interpreter using `-B -m core.config.validate_entity_publication --fingerprint`. Collect those fingerprints from the serving release inventory. Pause admission and drain in-flight publication writes before changing serving releases or their validator manifest. The commit path verifies the manifest again after acquiring its locks. A changed or mixed fingerprint closes publication until the release validator and all serving Core releases converge. Keep publication paused when the deployment inventory cannot establish validator compatibility.
+The Booking Requirements editors, draft validation and publication use `DIALOGCART_SERVING_VALIDATOR_MANIFEST`. Set it to the absolute path of a release-controlled JSON manifest with `release_root`, `python` and `serving_artifacts`. Use the immutable serving Core release and its deployed Linux Python interpreter and dependencies. Compute each serving release's artifact fingerprint in its `src` directory with its interpreter using `-B -m core.config.validate_entity_publication --fingerprint`. Collect those fingerprints from the serving release inventory. Pause admission and drain in-flight publication writes before changing serving releases or their validator manifest. The commit path verifies the manifest again after acquiring its locks. A changed or mixed fingerprint closes publication until the release validator and all serving Core releases converge. Keep publication paused when the deployment inventory cannot establish validator compatibility.
 
 ## Operator commands
 
@@ -42,17 +44,22 @@ After success, verify the current document through the authenticated organizatio
 
 GET `/api/internal/organizations/{id}/services?include_retired=true` adds `retired_service_ids` to the active service response. The IDs come from inactive service rows belonging to the requested organization. An override can apply again when its original ID becomes active. A replacement service uses its own ID.
 
-## Local validator manifest
+## Local owner publication setup
 
-For one local Core checkout, generate the manifest from the same source and
-interpreter used by the local Core process:
+The existing local `dcart` database needs the publication table and validated classification-based document constraint from the migrations above. Stop Commerce before changing the privileges. From the Commerce directory, run the one-time bootstrap as the local PostgreSQL administrator. Set `web_role` to the existing Commerce `DB_USER` that owns the publication table.
 
-```sh
-export DIALOGCART_SERVING_VALIDATOR_MANIFEST="$(mktemp)"
-(cd ../dialogcart/src &&
-  ../.venv/bin/python -B -m core.config.validate_entity_publication --local-manifest
-) > "$DIALOGCART_SERVING_VALIDATOR_MANIFEST"
+```bash
+cd ~/projects/dialogcart/commerce-frontend
+sudo -u postgres psql -X -d dcart --set=web_role=testuser \
+  --file=./scripts/local-owner-publication.sql
 ```
 
-For a deployed environment, use the release-controlled manifest with fingerprints
-from the serving inventory.
+The bootstrap installs the accepted owner routines, transfers publication table and routine ownership to a non-login role, and grants the existing runtime role SELECT on the publication table and EXECUTE on the routines. Start Commerce with its existing database settings. For a database already provisioned with the previous split, have the administrator apply the runtime grants and ownership checks above, and retire the superseded login after switching Commerce to the shared pool.
+
+## Local validator manifest
+
+Run `npm run dev` from Commerce with `../dialogcart/.venv/bin/python` installed. Development startup generates a private validator manifest from the sibling checkout and pins that manifest for the lifetime of Next.js. Restart Commerce after edits that change the Core artifact. If running Core for local chat, use the same checkout and interpreter with `.venv/bin/python run.py core` and restart Core after those edits. The editors and publication can run without Core and NLU HTTP services.
+
+For an explicit validator release, export `DIALOGCART_SERVING_VALIDATOR_MANIFEST` in the launch shell before starting Commerce. For a deployed environment, use the release-controlled manifest with fingerprints from the serving inventory.
+
+Open **Settings → Booking Requirements** for business-wide requirements or **Settings → Services → Edit → Booking requirements** for a saved service. The actions use the active organization and verify Commerce owner membership.
