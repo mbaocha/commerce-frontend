@@ -156,7 +156,7 @@ export default function ReportsSection({
   const renderRow = useCallback((transaction: ReportTransaction, index: number) => {
     return (
       <div
-        key={transaction.id}
+        key={`${transaction.type}:${transaction.id}`}
         className={`flex items-center border-b border-gray-200 px-4 py-3 text-sm transition-colors hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 ${
           index % 2 === 0 ? 'bg-white dark:bg-zinc-900' : 'bg-gray-50/50 dark:bg-zinc-900/40'
         }`}

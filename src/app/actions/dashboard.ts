@@ -5,7 +5,8 @@
 import { auth } from '@clerk/nextjs/server';
 import { addDays, format, startOfDay, subDays } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
-import { and, desc, eq, gt, gte, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
+import { type SQLWrapper, and, desc, eq, gt, gte, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 
 import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
 import { db } from '@/libs/DB';
@@ -1866,17 +1867,142 @@ const reportPaymentBookingScope = and(
   eq(paymentsSchema.bookingType, bookingsSchema.bookingType),
 );
 
+type ReportFilters = {
+  paymentMethod?: string | null;
+  serviceType?: string | null;
+  status?: 'completed' | 'refunded' | null;
+};
+
+const onlinePaymentMethod = /stripe|dialog|online/;
+const transferPaymentMethod = /transfer|pos|card/;
+
+function reportLedgerSelection(
+  organizationId: number, startDate: Date, endDate: Date, filters?: ReportFilters,
+) {
+  const paymentMethod = reportLedgerMethod(paymentsSchema.paymentMethod);
+  const roomPaymentMethod = db.select({ method: paymentsSchema.paymentMethod })
+    .from(paymentsSchema)
+    .where(and(
+      eq(paymentsSchema.bookingId, dashboardRefundRecords.bookingId),
+      eq(paymentsSchema.organizationId, dashboardRefundRecords.organizationId),
+      eq(paymentsSchema.bookingType, dashboardRefundRecords.bookingType),
+    ))
+    .orderBy(desc(paymentsSchema.paymentDate), desc(paymentsSchema.id))
+    .limit(1);
+  const refundMethod = reportLedgerMethod(sql`case when ${dashboardRefundRecords.bookingType} = 'service'
+    then ${dashboardRefundRecords.refundMethod} else (${roomPaymentMethod}) end`);
+  const selectedMethod = filters?.paymentMethod ? mapPaymentMethod(filters.paymentMethod) : undefined;
+  const scopedBooking = and(
+    eq(bookingsSchema.organizationId, organizationId),
+    inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+    filters?.serviceType ? eq(catalogItemsSchema.name, filters.serviceType) : undefined,
+  );
+  const customer = {
+    service: sql<string>`${catalogItemsSchema.name}`.as('service_name'),
+    customer: sql<string>`${customersSchema.name}`.as('customer_name'),
+    customerEmail: customersSchema.email,
+    customerPhone: customersSchema.phone,
+    bookingReference: bookingsSchema.bookingCode,
+  };
+
+  const payments = db.select({
+    id: paymentsSchema.id,
+    eventAt: sql`${paymentsSchema.paymentDate}`.mapWith(paymentsSchema.paymentDate).as('event_at'),
+    type: sql<ReportTransaction['type']>`'Payment'::text`.as('entry_type'),
+    method: paymentMethod.as('method'),
+    amount: paymentsSchema.amount,
+    currency: paymentsSchema.currency,
+    status: paymentsSchema.status,
+    ...customer,
+  })
+    .from(paymentsSchema)
+    .innerJoin(bookingsSchema, reportPaymentBookingScope)
+    .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+    .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+    .where(and(
+      scopedBooking,
+      gte(paymentsSchema.paymentDate, startDate),
+      lt(paymentsSchema.paymentDate, endDate),
+      selectedMethod ? eq(paymentMethod, selectedMethod) : undefined,
+      filters?.status === 'completed' ? eq(paymentsSchema.status, 'succeeded') : undefined,
+      filters?.status === 'refunded' ? sql`false` : undefined,
+    ));
+
+  const refunds = db.select({
+    id: dashboardRefundRecords.id,
+    eventAt: sql`${dashboardRefundRecords.transactionAt}`.mapWith(paymentsSchema.paymentDate).as('event_at'),
+    type: sql<ReportTransaction['type']>`'Refund'::text`.as('entry_type'),
+    method: refundMethod.as('method'),
+    amount: sql<string>`case when ${dashboardRefundRecords.bookingType} = 'service'
+      then ${dashboardRefundRecords.refundAmount} else ${bookingsSchema.paidAmount} end`,
+    currency: sql<string | null>`case when ${dashboardRefundRecords.bookingType} = 'service'
+      then ${dashboardRefundRecords.refundCurrency} end`,
+    status: sql<string | null>`case when ${dashboardRefundRecords.bookingType} = 'service'
+      then ${dashboardRefundRecords.refundStatus} end`,
+    ...customer,
+  })
+    .from(dashboardRefundRecords)
+    .innerJoin(bookingsSchema, and(
+      eq(dashboardRefundRecords.bookingId, bookingsSchema.id),
+      eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
+      eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
+    ))
+    .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
+    .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+    .where(and(
+      scopedBooking,
+      gte(dashboardRefundRecords.transactionAt, startDate),
+      lt(dashboardRefundRecords.transactionAt, endDate),
+      or(
+        and(eq(dashboardRefundRecords.bookingType, 'service'), eq(dashboardRefundRecords.refundStatus, 'processed')),
+        and(eq(dashboardRefundRecords.bookingType, 'room'), gt(bookingsSchema.paidAmount, '0')),
+      ),
+      selectedMethod ? eq(refundMethod, selectedMethod) : undefined,
+      filters?.status === 'completed' ? sql`false` : undefined,
+    ));
+
+  return unionAll(payments, refunds).as('report_ledger');
+}
+
+function reportLedgerMethod(raw: SQLWrapper) {
+  const method = sql`lower(coalesce(${raw}, ''))`;
+  return sql<string>`case
+    when ${method} ~ ${onlinePaymentMethod.source} then 'online'
+    when ${method} ~ ${transferPaymentMethod.source} then 'transfer/pos'
+    else 'cash' end`;
+}
+
+function orderedReportLedger(ledger: ReturnType<typeof reportLedgerSelection>, executor: Pick<SchedulingTx, 'select'> = db) {
+  return executor.select().from(ledger).orderBy(desc(ledger.eventAt), ledger.type, desc(ledger.id));
+}
+
+type ReportLedgerRow = Awaited<ReturnType<typeof orderedReportLedger>>[number];
+
+function reportTransaction(row: ReportLedgerRow, timezone: string): ReportTransaction {
+  return {
+    id: row.id,
+    date: scheduleDate(row.eventAt ?? new Date(), timezone),
+    service: row.service ?? 'Unknown',
+    method: row.method,
+    amount: parseNumeric(row.amount),
+    type: row.type,
+    currency: row.currency,
+    status: row.status,
+    customer: row.customer ?? 'Unknown',
+    customerEmail: row.customerEmail,
+    customerPhone: row.customerPhone,
+    bookingReference: row.bookingReference ?? String(row.id),
+    category: row.type === 'Payment' ? 'payments' : 'cancellations',
+  };
+}
+
 export async function getReportsData(
   period: ReportPeriod,
   customStartDate?: string,
   customEndDate?: string,
   page: number = 1,
   pageSize: number = 25,
-  filters?: {
-    paymentMethod?: string | null;
-    serviceType?: string | null;
-    status?: 'completed' | 'refunded' | null;
-  },
+  filters?: ReportFilters,
 ) {
   try {
     const organization = await getOrganization();
@@ -1886,12 +2012,6 @@ export async function getReportsData(
         data: {
           ...defaultReportsData(),
           pagination: { page: 1, pageSize, totalCount: 0, totalPages: 0 },
-          analytics: {
-            totalRevenue: 0,
-            totalCount: 0,
-            averageTransactionValue: 0,
-            paymentMethodDistribution: [],
-          },
         },
       };
     }
@@ -1899,287 +2019,42 @@ export async function getReportsData(
     const timezone = resolveOrganizationTimezone(organization);
     const range = reportDateRange(period, timezone, new Date(), customStartDate, customEndDate);
     if (!range) return { success: false, error: 'Choose a valid report date range.' };
-    const { startDate, endDate } = range;
+    const ledger = reportLedgerSelection(organization.id, range.startDate, range.endDate, filters);
+    const [[count], rows, analyticsRows] = await db.transaction(tx => Promise.all([
+      tx.select({ count: sql<string>`count(*)` }).from(ledger),
+      orderedReportLedger(ledger, tx).limit(pageSize).offset((page - 1) * pageSize),
+      tx.select({
+        method: ledger.method,
+        amount: sql<string>`sum(${ledger.amount})`,
+        count: sql<string>`count(*)`,
+      }).from(ledger).where(eq(ledger.type, 'Payment')).groupBy(ledger.method),
+    ]), { isolationLevel: 'repeatable read', accessMode: 'read only' });
+    const totalCount = Number(count?.count ?? 0);
+    const transactions = rows.map(row => reportTransaction(row, timezone));
 
-    // Build where conditions for filters
-    // Map the filter value back to raw database values for searching
-    const getRawPaymentMethodValues = (mappedValue: string | null | undefined): string[] => {
-      if (!mappedValue) {
-        return [];
-      }
-      const lower = mappedValue.toLowerCase();
-      if (lower === 'online') {
-        return ['stripe', 'dialogcart', 'dialog', 'online'];
-      }
-      if (lower === 'transfer/pos' || lower === 'transfer' || lower === 'pos') {
-        return ['transfer', 'pos', 'card'];
-      }
-      if (lower === 'cash') {
-        return ['cash'];
-      }
-      return [lower];
-    };
-
-    const rawPaymentMethods = filters?.paymentMethod ? getRawPaymentMethodValues(filters.paymentMethod) : [];
-    const paymentMethodFilter = rawPaymentMethods.length > 0
-      ? or(...rawPaymentMethods.map(method =>
-        sql`LOWER(${paymentsSchema.paymentMethod}) = ${method.toLowerCase()}`,
-      ))
-      : undefined;
-
-    const serviceTypeFilter = filters?.serviceType
-      ? eq(catalogItemsSchema.name, filters.serviceType)
-      : undefined;
-
-    const statusFilter = filters?.status
-      ? filters.status === 'completed'
-        ? eq(paymentsSchema.status, 'succeeded')
-        : filters.status === 'refunded'
-          ? sql`FALSE` // Exclude payments when filtering for refunds only
-          : undefined
-      : undefined;
-
-    const baseWhereConditions = [
-      eq(bookingsSchema.organizationId, organization.id),
-      inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-      gte(paymentsSchema.paymentDate, startDate),
-      lt(paymentsSchema.paymentDate, endDate),
-      inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-      paymentMethodFilter,
-      serviceTypeFilter,
-      statusFilter,
-    ].filter(Boolean);
-
-    // Get total count for pagination (only count payments if not filtering for refunds)
-    const paymentCount = filters?.status === 'refunded'
-      ? 0
-      : Number(
-        (
-          await db
-            .select({ count: sql<number>`COUNT(*)` })
-            .from(paymentsSchema)
-            .innerJoin(bookingsSchema, reportPaymentBookingScope)
-            .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-            .where(and(...baseWhereConditions))
-        )[0]?.count ?? 0,
-      );
-
-    // Handle refunds if status filter includes refunded
-    const refundWhereConditions = [
-      eq(dashboardRefundRecords.organizationId, organization.id),
-      inArray(dashboardRefundRecords.bookingType, DASHBOARD_BOOKING_TYPES),
-      gte(dashboardRefundRecords.transactionAt, startDate),
-      lt(dashboardRefundRecords.transactionAt, endDate),
-      or(
-        and(eq(dashboardRefundRecords.bookingType, 'service'), eq(dashboardRefundRecords.refundStatus, 'processed')),
-        and(eq(dashboardRefundRecords.bookingType, 'room'), sql`(${bookingsSchema.paidAmount})::numeric > 0`),
-      ),
-    ].filter(Boolean);
-
-    // Get refund count for pagination
-    const refundCount = (!filters?.status || filters.status === 'refunded')
-      ? Number(
-        (
-          await db
-            .select({ count: sql<number>`COUNT(*)` })
-            .from(dashboardRefundRecords)
-            .innerJoin(bookingsSchema, and(
-              eq(dashboardRefundRecords.bookingId, bookingsSchema.id),
-              eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
-              eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
-            ))
-            .where(and(...refundWhereConditions))
-        )[0]?.count ?? 0,
-      )
-      : 0;
-
-    // Calculate total count (payments + refunds) and pagination
-    const totalCount = paymentCount + refundCount;
-    const totalPages = Math.ceil(totalCount / pageSize);
-    const offset = (page - 1) * pageSize;
-
-    // Fetch paginated payment rows (only if not filtering for refunds)
-    const paymentRows = filters?.status === 'refunded'
-      ? []
-      : await db
-        .select({
-          paymentId: paymentsSchema.id,
-          paymentDate: paymentsSchema.paymentDate,
-          amount: paymentsSchema.amount,
-          paymentMethod: paymentsSchema.paymentMethod,
-          currency: paymentsSchema.currency,
-          serviceName: catalogItemsSchema.name,
-          customerName: customersSchema.name,
-          customerEmail: customersSchema.email,
-          customerPhone: customersSchema.phone,
-          bookingCode: bookingsSchema.bookingCode,
-          status: paymentsSchema.status,
-        })
-        .from(paymentsSchema)
-        .innerJoin(bookingsSchema, reportPaymentBookingScope)
-        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-        .where(and(...baseWhereConditions))
-        .orderBy(desc(paymentsSchema.paymentDate))
-        .limit(pageSize)
-        .offset(offset);
-
-    const transactions: ReportTransaction[] = [];
-
-    // Process payment rows
-    paymentRows.forEach((row) => {
-      const paymentDate = row.paymentDate instanceof Date ? row.paymentDate : new Date(row.paymentDate ?? Date.now());
-      const transactionDate = scheduleDate(paymentDate, timezone);
-      const serviceName = row.serviceName ?? 'Unknown';
-      const amount = parseNumeric(row.amount ?? 0);
-
-      transactions.push({
-        id: row.paymentId,
-        date: transactionDate,
-        service: serviceName,
-        method: mapPaymentMethod(row.paymentMethod),
-        amount,
-        type: 'Payment',
-        currency: row.currency,
-        status: row.status,
-        customer: row.customerName ?? 'Unknown',
-        customerEmail: row.customerEmail ?? null,
-        customerPhone: row.customerPhone ?? null,
-        bookingReference: row.bookingCode ?? String(row.paymentId),
-        category: 'payments',
-      });
-    });
-
-    // Fetch analytics data (all matching transactions, not paginated)
-    const analyticsRows = await db
-      .select({
-        amount: paymentsSchema.amount,
-        paymentMethod: paymentsSchema.paymentMethod,
-        status: paymentsSchema.status,
-      })
-      .from(paymentsSchema)
-      .innerJoin(bookingsSchema, reportPaymentBookingScope)
-      .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-      .where(and(...baseWhereConditions));
-
-    // Calculate analytics
-    const totalRevenue = analyticsRows.reduce((sum, row) => sum + parseNumeric(row.amount ?? 0), 0);
-    const analyticsTotalCount = analyticsRows.length;
-    const averageTransactionValue = analyticsTotalCount > 0 ? totalRevenue / analyticsTotalCount : 0;
-
-    // Payment method distribution
-    const methodDistributionMap = new Map<string, number>();
-    analyticsRows.forEach((row) => {
-      const method = mapPaymentMethod(row.paymentMethod);
-      const amount = parseNumeric(row.amount ?? 0);
-      methodDistributionMap.set(method, (methodDistributionMap.get(method) ?? 0) + amount);
-    });
-
-    const paymentMethodDistribution = Array.from(methodDistributionMap.entries())
-      .map(([method, amount]) => ({
-        method,
-        amount,
-        percentage: totalRevenue > 0 ? Math.round((amount / totalRevenue) * 100) : 0,
-      }))
-      .sort((a, b) => b.amount - a.amount);
-
-    // Fetch refunds if status filter includes refunded
-    if (!filters?.status || filters.status === 'refunded') {
-      const cancellationRows = await db
-        .select({
-          cancellationId: dashboardRefundRecords.id,
-          cancelledAt: dashboardRefundRecords.transactionAt,
-          paidAmount: sql<string>`CASE WHEN ${dashboardRefundRecords.bookingType} = 'service'
-            THEN ${dashboardRefundRecords.refundAmount} ELSE ${bookingsSchema.paidAmount} END`,
-          bookingType: dashboardRefundRecords.bookingType,
-          refundMethod: dashboardRefundRecords.refundMethod,
-          currency: dashboardRefundRecords.refundCurrency,
-          status: dashboardRefundRecords.refundStatus,
-          serviceName: catalogItemsSchema.name,
-          bookingId: bookingsSchema.id,
-          customerName: customersSchema.name,
-          customerEmail: customersSchema.email,
-          customerPhone: customersSchema.phone,
-          bookingCode: bookingsSchema.bookingCode,
-        })
-        .from(dashboardRefundRecords)
-        .innerJoin(bookingsSchema, and(
-          eq(dashboardRefundRecords.bookingId, bookingsSchema.id),
-          eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
-          eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
-        ))
-        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-        .where(and(...refundWhereConditions))
-        .orderBy(desc(dashboardRefundRecords.transactionAt), desc(dashboardRefundRecords.id))
-        .limit(pageSize)
-        .offset(offset);
-
-      for (const cancellation of cancellationRows) {
-        const [paymentMethodRow] = cancellation.bookingType === 'service' ? [] : await db
-          .select({ paymentMethod: paymentsSchema.paymentMethod })
-          .from(paymentsSchema)
-          .where(
-            and(
-              eq(paymentsSchema.bookingId, cancellation.bookingId),
-              eq(paymentsSchema.organizationId, organization.id),
-              eq(paymentsSchema.bookingType, cancellation.bookingType),
-            ),
-          )
-          .orderBy(desc(paymentsSchema.paymentDate))
-          .limit(1);
-
-        const cancelledDate = cancellation.cancelledAt instanceof Date
-          ? cancellation.cancelledAt
-          : new Date(cancellation.cancelledAt ?? Date.now());
-        const cancelledDateStr = scheduleDate(cancelledDate, timezone);
-
-        const refundMethod = cancellation.refundMethod?.startsWith('stripe_') ? 'stripe' : cancellation.refundMethod;
-        transactions.push({
-          id: cancellation.cancellationId,
-          date: cancelledDateStr,
-          service: cancellation.serviceName ?? 'Unknown',
-          method: mapPaymentMethod(cancellation.bookingType === 'service'
-            ? refundMethod
-            : paymentMethodRow?.paymentMethod ?? null),
-          amount: parseNumeric(cancellation.paidAmount),
-          type: 'Refund',
-          currency: cancellation.bookingType === 'service' ? cancellation.currency : null,
-          status: cancellation.bookingType === 'service' ? cancellation.status : null,
-          customer: cancellation.customerName ?? 'Unknown',
-          customerEmail: cancellation.customerEmail ?? null,
-          customerPhone: cancellation.customerPhone ?? null,
-          bookingReference: cancellation.bookingCode ?? String(cancellation.cancellationId),
-          category: 'cancellations',
-        });
-      }
-    }
-
-    // Sort transactions by date (most recent first)
-    transactions.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-    const paymentsOnly = transactions.filter(tx => tx.type === 'Payment');
-    const refundsOnly = transactions.filter(tx => tx.type === 'Refund');
+    const totalRevenue = analyticsRows.reduce((sum, row) => sum + parseNumeric(row.amount), 0);
+    const totalPayments = analyticsRows.reduce((sum, row) => sum + Number(row.count), 0);
+    const paymentMethodDistribution = analyticsRows.map(({ method, amount }) => ({
+      method,
+      amount: parseNumeric(amount),
+      percentage: totalRevenue > 0 ? Math.round((parseNumeric(amount) / totalRevenue) * 100) : 0,
+    })).sort((a, b) => b.amount - a.amount);
+    const pagePayments = transactions.filter(row => row.type === 'Payment');
 
     return {
       success: true,
       data: {
         transactions,
-        pagination: {
-          page,
-          pageSize,
-          totalCount,
-          totalPages,
-        },
+        pagination: { page, pageSize, totalCount, totalPages: Math.ceil(totalCount / pageSize) },
         summary: {
-          totalRevenue: paymentsOnly.reduce((sum, tx) => sum + tx.amount, 0),
-          appointments: paymentsOnly.length,
-          refunds: refundsOnly.length,
+          totalRevenue: pagePayments.reduce((sum, row) => sum + row.amount, 0),
+          appointments: pagePayments.length,
+          refunds: transactions.length - pagePayments.length,
         },
         analytics: {
           totalRevenue,
-          totalCount: analyticsTotalCount,
-          averageTransactionValue,
+          totalCount: totalPayments,
+          averageTransactionValue: totalPayments > 0 ? totalRevenue / totalPayments : 0,
           paymentMethodDistribution,
         },
       },
@@ -2194,216 +2069,23 @@ export async function getReportsData(
   }
 }
 
-// Export function that fetches all filtered data server-side
 export async function exportReportsData(
   period: ReportPeriod,
   customStartDate?: string,
   customEndDate?: string,
-  filters?: {
-    paymentMethod?: string | null;
-    serviceType?: string | null;
-    status?: 'completed' | 'refunded' | null;
-  },
+  filters?: ReportFilters,
 ) {
   try {
     const organization = await getOrganization();
-    if (!organization) {
-      return {
-        success: true,
-        data: [],
-      };
-    }
+    if (!organization) return { success: true, data: [] };
 
     const timezone = resolveOrganizationTimezone(organization);
     const range = reportDateRange(period, timezone, new Date(), customStartDate, customEndDate);
     if (!range) return { success: false, error: 'Choose a valid report date range.' };
-    const { startDate, endDate } = range;
+    const ledger = reportLedgerSelection(organization.id, range.startDate, range.endDate, filters);
+    const rows = await orderedReportLedger(ledger);
 
-    // Map the filter value back to raw database values for searching
-    const getRawPaymentMethodValues = (mappedValue: string | null | undefined): string[] => {
-      if (!mappedValue) {
-        return [];
-      }
-      const lower = mappedValue.toLowerCase();
-      if (lower === 'online') {
-        return ['stripe', 'dialogcart', 'dialog', 'online'];
-      }
-      if (lower === 'transfer/pos' || lower === 'transfer' || lower === 'pos') {
-        return ['transfer', 'pos', 'card'];
-      }
-      if (lower === 'cash') {
-        return ['cash'];
-      }
-      return [lower];
-    };
-
-    const rawPaymentMethods = filters?.paymentMethod ? getRawPaymentMethodValues(filters.paymentMethod) : [];
-    const paymentMethodFilter = rawPaymentMethods.length > 0
-      ? or(...rawPaymentMethods.map(method =>
-        sql`LOWER(${paymentsSchema.paymentMethod}) = ${method.toLowerCase()}`,
-      ))
-      : undefined;
-
-    const serviceTypeFilter = filters?.serviceType
-      ? eq(catalogItemsSchema.name, filters.serviceType)
-      : undefined;
-
-    const statusFilter = filters?.status
-      ? filters.status === 'completed'
-        ? eq(paymentsSchema.status, 'succeeded')
-        : filters.status === 'refunded'
-          ? sql`FALSE` // Exclude payments when filtering for refunds only
-          : undefined
-      : undefined;
-
-    const baseWhereConditions = [
-      eq(bookingsSchema.organizationId, organization.id),
-      inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-      gte(paymentsSchema.paymentDate, startDate),
-      lt(paymentsSchema.paymentDate, endDate),
-      inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-      paymentMethodFilter,
-      serviceTypeFilter,
-      statusFilter,
-    ].filter(Boolean);
-
-    // Fetch all matching transactions (no pagination)
-    // Only fetch payments if status filter is NOT 'refunded'
-    const paymentRows = filters?.status === 'refunded'
-      ? []
-      : await db
-        .select({
-          paymentId: paymentsSchema.id,
-          paymentDate: paymentsSchema.paymentDate,
-          amount: paymentsSchema.amount,
-          paymentMethod: paymentsSchema.paymentMethod,
-          currency: paymentsSchema.currency,
-          serviceName: catalogItemsSchema.name,
-          customerName: customersSchema.name,
-          customerEmail: customersSchema.email,
-          customerPhone: customersSchema.phone,
-          bookingCode: bookingsSchema.bookingCode,
-          status: paymentsSchema.status,
-        })
-        .from(paymentsSchema)
-        .innerJoin(bookingsSchema, reportPaymentBookingScope)
-        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-        .where(and(...baseWhereConditions))
-        .orderBy(desc(paymentsSchema.paymentDate));
-
-    const transactions: ReportTransaction[] = [];
-
-    paymentRows.forEach((row) => {
-      const paymentDate = row.paymentDate instanceof Date ? row.paymentDate : new Date(row.paymentDate ?? Date.now());
-      const transactionDate = scheduleDate(paymentDate, timezone);
-      const serviceName = row.serviceName ?? 'Unknown';
-      const amount = parseNumeric(row.amount ?? 0);
-
-      transactions.push({
-        id: row.paymentId,
-        date: transactionDate,
-        service: serviceName,
-        method: mapPaymentMethod(row.paymentMethod),
-        amount,
-        type: 'Payment',
-        currency: row.currency,
-        status: row.status,
-        customer: row.customerName ?? 'Unknown',
-        customerEmail: row.customerEmail ?? null,
-        customerPhone: row.customerPhone ?? null,
-        bookingReference: row.bookingCode ?? String(row.paymentId),
-        category: 'payments',
-      });
-    });
-
-    // Include refunds if status filter is 'refunded' or no status filter (show all)
-    if (!filters?.status || filters.status === 'refunded') {
-      const refundWhereConditions = [
-        eq(dashboardRefundRecords.organizationId, organization.id),
-        inArray(dashboardRefundRecords.bookingType, DASHBOARD_BOOKING_TYPES),
-        gte(dashboardRefundRecords.transactionAt, startDate),
-        lt(dashboardRefundRecords.transactionAt, endDate),
-        or(
-          and(eq(dashboardRefundRecords.bookingType, 'service'), eq(dashboardRefundRecords.refundStatus, 'processed')),
-          and(eq(dashboardRefundRecords.bookingType, 'room'), sql`(${bookingsSchema.paidAmount})::numeric > 0`),
-        ),
-      ].filter(Boolean);
-
-      const cancellationRows = await db
-        .select({
-          cancellationId: dashboardRefundRecords.id,
-          cancelledAt: dashboardRefundRecords.transactionAt,
-          paidAmount: sql<string>`CASE WHEN ${dashboardRefundRecords.bookingType} = 'service'
-            THEN ${dashboardRefundRecords.refundAmount} ELSE ${bookingsSchema.paidAmount} END`,
-          bookingType: dashboardRefundRecords.bookingType,
-          refundMethod: dashboardRefundRecords.refundMethod,
-          currency: dashboardRefundRecords.refundCurrency,
-          status: dashboardRefundRecords.refundStatus,
-          serviceName: catalogItemsSchema.name,
-          bookingId: bookingsSchema.id,
-          customerName: customersSchema.name,
-          customerEmail: customersSchema.email,
-          customerPhone: customersSchema.phone,
-          bookingCode: bookingsSchema.bookingCode,
-        })
-        .from(dashboardRefundRecords)
-        .innerJoin(bookingsSchema, and(
-          eq(dashboardRefundRecords.bookingId, bookingsSchema.id),
-          eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
-          eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
-        ))
-        .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
-        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-        .where(and(...refundWhereConditions))
-        .orderBy(desc(dashboardRefundRecords.transactionAt), desc(dashboardRefundRecords.id));
-
-      for (const cancellation of cancellationRows) {
-        const [paymentMethodRow] = cancellation.bookingType === 'service' ? [] : await db
-          .select({ paymentMethod: paymentsSchema.paymentMethod })
-          .from(paymentsSchema)
-          .where(
-            and(
-              eq(paymentsSchema.bookingId, cancellation.bookingId),
-              eq(paymentsSchema.organizationId, organization.id),
-              eq(paymentsSchema.bookingType, cancellation.bookingType),
-            ),
-          )
-          .orderBy(desc(paymentsSchema.paymentDate))
-          .limit(1);
-
-        const cancelledDate = cancellation.cancelledAt instanceof Date
-          ? cancellation.cancelledAt
-          : new Date(cancellation.cancelledAt ?? Date.now());
-        const cancelledDateStr = scheduleDate(cancelledDate, timezone);
-
-        const refundMethod = cancellation.refundMethod?.startsWith('stripe_') ? 'stripe' : cancellation.refundMethod;
-        transactions.push({
-          id: cancellation.cancellationId,
-          date: cancelledDateStr,
-          service: cancellation.serviceName ?? 'Unknown',
-          method: mapPaymentMethod(cancellation.bookingType === 'service'
-            ? refundMethod
-            : paymentMethodRow?.paymentMethod ?? null),
-          amount: parseNumeric(cancellation.paidAmount),
-          type: 'Refund',
-          currency: cancellation.bookingType === 'service' ? cancellation.currency : null,
-          status: cancellation.bookingType === 'service' ? cancellation.status : null,
-          customer: cancellation.customerName ?? 'Unknown',
-          customerEmail: cancellation.customerEmail ?? null,
-          customerPhone: cancellation.customerPhone ?? null,
-          bookingReference: cancellation.bookingCode ?? String(cancellation.cancellationId),
-          category: 'cancellations',
-        });
-      }
-    }
-
-    transactions.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-    return {
-      success: true,
-      data: transactions,
-    };
+    return { success: true, data: rows.map(row => reportTransaction(row, timezone)) };
   } catch (error) {
     console.error('Error exporting reports data:', error);
     return {
@@ -3184,10 +2866,10 @@ async function getActiveStaffCount(organizationId: number): Promise<number> {
 
 function mapPaymentMethod(method: string | null | undefined): string {
   const value = (method ?? '').toLowerCase();
-  if (value.includes('stripe') || value.includes('dialogcart') || value.includes('dialog') || value.includes('online')) {
+  if (onlinePaymentMethod.test(value)) {
     return 'online';
   }
-  if (value.includes('transfer') || value.includes('pos') || value.includes('card')) {
+  if (transferPaymentMethod.test(value)) {
     return 'transfer/pos';
   }
   return 'cash';

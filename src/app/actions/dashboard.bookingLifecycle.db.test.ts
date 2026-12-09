@@ -286,6 +286,57 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     }
   });
 
+  it('pages the combined report once and exports the same ordered filtered ledger', async () => {
+    const { booking } = await reviewedBooking();
+    await db.update(catalogItemsSchema).set({ name: 'Ledger A' }).where(eq(catalogItemsSchema.id, booking.catalogItemId));
+    const [item] = await db.insert(catalogItemsSchema).values({
+      organizationId: booking.organizationId, name: 'Ledger B', type: 'service', config: {},
+    }).returning();
+    const [other] = await db.insert(bookingsSchema).values({
+      organizationId: booking.organizationId, customerId: booking.customerId, catalogItemId: item!.id,
+      bookingType: 'service', status: 'pending', bookingCode: randomUUID(), startsAt: booking.startsAt, endsAt: booking.endsAt,
+    }).returning();
+    const tie = new Date('2026-12-07T09:00:00.000Z');
+    const values = {
+      organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
+      paymentMethod: 'cash', status: 'succeeded', currency: 'GBP', amount: '1.20', paymentDate: tie,
+    };
+    const [first, second, latest] = await db.insert(paymentsSchema).values([
+      values,
+      { ...values, amount: '2.30', paymentMethod: 'stripe', status: 'pending' },
+      { ...values, bookingId: other!.id, amount: '3.40', paymentDate: new Date('2026-12-07T10:00:00.000Z') },
+    ]).returning();
+    const [refund] = await db.insert(cancellationsSchema).values({
+      id: first!.id, organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
+      cancellationType: 'cancelled', refundStatus: 'processed', refundCurrency: 'GBP',
+      refundAmount: '4.50', refundAmountMinor: 450, cancelledAt: tie, processedAt: tie, processorRef: 'stripe_manual',
+    }).returning();
+    const range = ['custom', '2026-12-07', '2026-12-07'] as const;
+    const verified = [
+      ['Payment', latest!.id, 3.4], ['Payment', second!.id, 2.3],
+      ['Payment', first!.id, 1.2], ['Refund', refund!.id, 4.5],
+    ];
+    const rowKey = (rows: Array<{ type: string; id: number; amount: number }> | undefined) =>
+      rows?.map(row => [row.type, row.id, row.amount]);
+    for (const page of [1, 2]) {
+      const result = await getReportsData(...range, page, 2);
+      expect(result.data?.pagination).toEqual({ page, pageSize: 2, totalCount: 4, totalPages: 2 });
+      expect(rowKey(result.data?.transactions)).toEqual(verified.slice((page - 1) * 2, page * 2));
+      expect(result.data?.analytics.totalCount).toBe(3);
+    }
+    expect(rowKey((await exportReportsData(...range)).data)).toEqual(verified);
+    const selections = [
+      { filter: { paymentMethod: 'online', serviceType: 'Ledger A' }, expected: [verified[1], verified[3]] },
+      { filter: { status: 'refunded' as const, paymentMethod: 'cash' }, expected: [] },
+      { filter: { status: 'completed' as const, serviceType: 'Ledger A' }, expected: [verified[2]] },
+      { filter: { serviceType: 'Ledger B' }, expected: [verified[0]] },
+    ];
+    for (const { filter, expected } of selections) {
+      expect(rowKey((await getReportsData(...range, 1, 25, filter)).data?.transactions)).toEqual(expected);
+      expect(rowKey((await exportReportsData(...range, filter)).data)).toEqual(expected);
+    }
+  });
+
   it('preserves recent and booking payment currency for matching tenant and booking type only', async () => {
     const { booking } = await reviewedBooking();
     const member = await auth();
