@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, checkOutBooking, exportReportsData, getBookingPayments, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, checkOutBooking, exportReportsData, getBookingPayments, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getPaymentStatistics, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
@@ -228,6 +228,59 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
         expect(result.total).toBe(expected[period].length);
         expect(counts.data[period]).toBe(result.total);
       }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reconciles v2 collections by currency over current and prior business-local periods', async () => {
+    const { booking } = await reviewedBooking();
+    const member = await auth();
+    const { booking: foreign } = await reviewedBooking();
+    auth.mockResolvedValue(member);
+    await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
+      .where(eq(organizationsSchema.id, booking.organizationId));
+    const p = {
+      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
+      amount: '10.00', amountMinor: 1000, currency: 'GBP', status: 'succeeded',
+      paymentMethod: 'cash', paymentDate: new Date('2026-03-08T08:00:00.000Z'),
+    };
+    await db.insert(paymentsSchema).values([
+      p,
+      { ...p, amount: '5.50', amountMinor: 0, currency: 'gbp' },
+      { ...p, amount: '20.00', amountMinor: 2000, currency: 'EUR', paymentMethod: 'stripe', stripePaymentIntentId: 'pi_cfc_fixture' },
+      { ...p, amount: '5.00', amountMinor: 500, paymentDate: new Date('2026-03-08T07:59:59.999Z') },
+      { ...p, paymentDate: new Date('2026-03-02T08:00:00.000Z') },
+      { ...p, paymentDate: new Date('2026-03-02T07:59:59.999Z') },
+      { ...p, paymentDate: new Date('2026-02-07T08:00:00.000Z') },
+      { ...p, paymentDate: new Date('2026-02-07T07:59:59.999Z') },
+      { ...p, paymentDate: new Date('2026-03-09T07:00:00.000Z') },
+      { ...p, amount: '7.00', amountMinor: 700, currency: null },
+      { ...p, currency: 'JPY' },
+      { ...p, amountMinor: 999 },
+      { ...p, paymentMethod: 'stripe' },
+      { ...p, status: 'failed' },
+      { ...p, status: 'pending' },
+      { ...p, status: null },
+      { ...p, amount: '-10.00', amountMinor: -1000 },
+      { ...p, raw: { source: 'payment_reversal' } },
+      { ...p, raw: { reconciliation_required: true } },
+      { ...p, raw: { service_refund_unattributed: true } },
+      { ...p, organizationId: foreign.organizationId },
+      { ...p, bookingType: 'room' },
+    ]);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-03-09T01:00:00.000Z'));
+      const result = await getPaymentStatistics();
+      expect(result.success).toBe(true);
+      const eur = { currency: 'EUR', amountMinor: '2000', previousMinor: '0' };
+      expect(result.data?.collections).toEqual({
+        today: { currencies: [eur, { currency: 'GBP', amountMinor: '1550', previousMinor: '500' }], unresolvedCount: 4 },
+        last7days: { currencies: [eur, { currency: 'GBP', amountMinor: '3050', previousMinor: '1000' }], unresolvedCount: 4 },
+        last30days: { currencies: [eur, { currency: 'GBP', amountMinor: '5050', previousMinor: '1000' }], unresolvedCount: 4 },
+      });
     } finally {
       vi.useRealTimers();
     }

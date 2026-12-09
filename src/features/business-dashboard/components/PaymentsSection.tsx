@@ -2,13 +2,11 @@
 
 import React, { useMemo } from 'react';
 
+import type { CollectionSummary } from '@/app/actions/dashboard';
+import CollectionValues from './CollectionValues';
+
 type PaymentStats = {
-  todayRevenue: number;
-  todayChange: number;
-  last7DaysRevenue: number;
-  last7DaysChange: number;
-  thisMonthRevenue: number;
-  thisMonthChange: number;
+  collections?: Record<'today' | 'last7days' | 'last30days', CollectionSummary>;
   pendingPayments: number;
   pendingPaymentsCount: number;
   todayRefunds: number;
@@ -50,15 +48,6 @@ const formatCurrency = (amount: number | null | undefined, currency = 'USD') => 
   }
 };
 
-const formatChangeLabel = (value: number | null | undefined, context: string) => {
-  if (!Number.isFinite(value ?? Number.NaN)) {
-    return `No change ${context}`;
-  }
-  const numeric = Number(value);
-  const prefix = numeric > 0 ? '+' : '';
-  return `${prefix}${numeric.toFixed(1)}% ${context}`;
-};
-
 export default function PaymentsSection({
   paymentStats,
   transactions: _transactions,
@@ -69,45 +58,11 @@ export default function PaymentsSection({
   // Removed tab state - single consolidated view
   // Removed Recent Financial Activity table - transaction history should only be in Reports → Transactions
 
-  const kpiCards = useMemo(() => {
-    if (!paymentStats) {
-      return [
-        {
-          label: 'Total Revenue Today',
-          value: '—',
-          helper: 'Comparing with yesterday',
-        },
-        {
-          label: 'Revenue — Last 7 Days',
-          value: '—',
-          helper: 'Comparing with prior 7-day window',
-        },
-        {
-          label: 'Revenue — Last 30 Days',
-          value: '—',
-          helper: 'Comparing with prior 30-day window',
-        },
-      ];
-    }
-
-    return [
-      {
-        label: 'Total Revenue Today',
-        value: formatCurrency(paymentStats.todayRevenue),
-        helper: formatChangeLabel(paymentStats.todayChange, 'vs yesterday'),
-      },
-      {
-        label: 'Revenue — Last 7 Days',
-        value: formatCurrency(paymentStats.last7DaysRevenue),
-        helper: formatChangeLabel(paymentStats.last7DaysChange, 'vs prior 7 days'),
-      },
-      {
-        label: 'Revenue — Last 30 Days',
-        value: formatCurrency(paymentStats.thisMonthRevenue),
-        helper: formatChangeLabel(paymentStats.thisMonthChange, 'vs prior 30 days'),
-      },
-    ];
-  }, [paymentStats]);
+  const collectionCards = [
+    { period: 'today', label: 'Collections Today', comparison: 'vs yesterday' },
+    { period: 'last7days', label: 'Collections — Last 7 Days', comparison: 'vs prior 7 days' },
+    { period: 'last30days', label: 'Collections — Last 30 Days', comparison: 'vs prior 30 days' },
+  ] as const;
 
   const pipelineCards = useMemo(() => {
     if (!paymentStats) {
@@ -185,14 +140,15 @@ export default function PaymentsSection({
 
       {/* KPI Cards */}
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {kpiCards.map(card => (
+        {collectionCards.map(card => (
           <div
             key={card.label}
             className="rounded-xl border border-border bg-card p-6 shadow-sm transition hover:shadow-[0_0_0_3px_rgba(37,99,235,0.08)]"
           >
             <p className="text-sm font-medium text-muted-foreground">{card.label}</p>
-            <p className="mt-3 text-3xl font-semibold text-foreground">{card.value}</p>
-            <p className="mt-3 text-sm text-muted-foreground">{card.helper}</p>
+            <p className="mt-3 text-3xl font-semibold text-foreground">
+              <CollectionValues summary={paymentStats?.collections?.[card.period]} comparison={card.comparison} />
+            </p>
           </div>
         ))}
       </section>

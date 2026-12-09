@@ -2,6 +2,7 @@
 
 'use client';
 
+import CollectionValues from './components/CollectionValues';
 import { formatPersistedPaymentAmount } from './formatPersistedPaymentAmount';
 import { formatInTimeZone } from 'date-fns-tz';
 import { nextScheduleDate, scheduleDate, scheduleDayStart } from '@/services/scheduleTime';
@@ -285,30 +286,6 @@ const formatCurrency = (
   } catch (error) {
     return `${currency} ${hasCents ? value.toFixed(2) : value.toFixed(0)}`;
   }
-};
-
-const formatPercentageChange = (value: number | null | undefined): string => {
-  if (!Number.isFinite(value ?? Number.NaN)) {
-    return '—';
-  }
-  const rounded = Number(value ?? 0);
-  if (Math.abs(rounded) < 0.01) {
-    return '0%';
-  }
-  const formatter = new Intl.NumberFormat('en-US', {
-    signDisplay: 'always',
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  });
-  return `${formatter.format(rounded)}%`;
-};
-
-const formatChangeLabel = (value: number | null | undefined, context: string): string => {
-  const formatted = formatPercentageChange(value);
-  if (formatted === '—' || formatted === '0%') {
-    return `No change ${context}`;
-  }
-  return `${formatted} ${context}`;
 };
 
 const formatDateTimeLabel = (input: Date | string | null | undefined): string => {
@@ -840,14 +817,10 @@ function DashboardMain(props: {
     const isLoading = loading;
     return [
       {
-        label: 'Today\'s Revenue',
-        value: payments ? formatCurrency(payments.todayRevenue) : '—',
-        delta: isLoading
-          ? 'Loading…'
-          : payments
-            ? formatChangeLabel(payments.todayChange, 'vs yesterday')
-            : 'No data',
-        tone: (payments?.todayChange ?? 0) < 0 ? 'text-rose-600' : 'text-emerald-600',
+        label: 'Collections Today',
+        value: <CollectionValues summary={payments?.collections?.today} comparison="vs yesterday" />,
+        delta: isLoading ? 'Loading…' : null,
+        tone: 'text-emerald-600',
       },
       {
         label: 'Today\'s Bookings',

@@ -37,7 +37,7 @@ import {
 import { lockServiceCatalogue, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
 import { servicePhraseKey } from '@/utils/serviceCategory';
 import { type ReportPeriod, reportDateRange } from '@/services/reportDateRange';
-import { readApprovedServiceCurrency, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
+import { isServiceCheckoutCurrency, readApprovedServiceCurrency, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
 import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
@@ -139,7 +139,15 @@ type DashboardData = {
   organization: DashboardOrganizationSummary | null;
 };
 
+export type CollectionSummary = {
+  currencies: Array<{ currency: string; amountMinor: string; previousMinor: string }>;
+  unresolvedCount: number;
+};
+
+type CollectionPeriod = 'today' | 'last7days' | 'last30days';
+
 type PaymentStats = {
+  collections: Record<CollectionPeriod, CollectionSummary>;
   todayRevenue: number;
   todayChange: number;
   last7DaysRevenue: number;
@@ -1466,6 +1474,71 @@ export async function revertNoShow(bookingId: number, expectedRevision?: string)
   }
 }
 
+const collectionPeriods = { today: 1, last7days: 7, last30days: 30 } as const;
+
+async function getCollectionSummary(
+  organizationId: number, timezone: string, now: Date, period: CollectionPeriod,
+): Promise<CollectionSummary> {
+  const today = scheduleDate(now, timezone);
+  const days = collectionPeriods[period];
+  const start = scheduleDayStart(nextScheduleDate(today, 1 - days), timezone);
+  const end = scheduleDayStart(nextScheduleDate(today), timezone);
+  const previousStart = scheduleDayStart(nextScheduleDate(today, 1 - 2 * days), timezone);
+  const decimalMinor = sql`(${paymentsSchema.amount} * 100)`;
+  const settledMinor = sql`case when
+    ${decimalMinor} = trunc(${decimalMinor})
+    and (coalesce(${paymentsSchema.amountMinor}, 0) = 0 or ${paymentsSchema.amountMinor} = ${decimalMinor})
+    and (
+      lower(coalesce(${paymentsSchema.paymentMethod}, '')) not in ('stripe', 'dialogcart', 'dialog', 'online')
+      or nullif(${paymentsSchema.stripePaymentIntentId}, '') is not null
+      or nullif(${paymentsSchema.stripeChargeId}, '') is not null
+    )
+    then trunc(${decimalMinor}) end`;
+  const current = gte(paymentsSchema.paymentDate, start);
+  const prior = lt(paymentsSchema.paymentDate, start);
+  const currency = sql<string | null>`upper(${paymentsSchema.currency})`;
+  const rows = await db.select({
+    currency,
+    currentCount: sql<string>`count(*) filter (where ${current})`,
+    knownCount: sql<string>`count(${settledMinor}) filter (where ${current})`,
+    currentMinor: sql<string>`coalesce(sum(${settledMinor}) filter (where ${current}), 0)`,
+    priorMinor: sql<string>`coalesce(sum(${settledMinor}) filter (where ${prior}), 0)`,
+  })
+    .from(paymentsSchema)
+    .innerJoin(bookingsSchema, reportPaymentBookingScope)
+    .where(and(
+      recentPaymentScope(organizationId),
+      gt(paymentsSchema.amount, '0'),
+      gte(paymentsSchema.paymentDate, previousStart),
+      lt(paymentsSchema.paymentDate, end),
+      sql`coalesce(${paymentsSchema.raw}->>'reconciliation_required', 'false') <> 'true'`,
+      sql`coalesce(${paymentsSchema.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
+      sql`coalesce(${paymentsSchema.raw}->>'source', '') <> 'payment_reversal'`,
+      sql`coalesce(${paymentsSchema.paymentMethod}, '') <> 'reversal'`,
+    ))
+    .groupBy(currency)
+    .orderBy(currency);
+
+  const summary: CollectionSummary = { currencies: [], unresolvedCount: 0 };
+  for (const row of rows) {
+    const currentCount = Number(row.currentCount);
+    if (!row.currency || !isServiceCheckoutCurrency(row.currency)) {
+      summary.unresolvedCount += currentCount;
+      continue;
+    }
+    const knownCount = Number(row.knownCount);
+    summary.unresolvedCount += currentCount - knownCount;
+    if (knownCount > 0 || BigInt(row.priorMinor) > 0n) {
+      summary.currencies.push({
+        currency: row.currency,
+        amountMinor: row.currentMinor,
+        previousMinor: row.priorMinor,
+      });
+    }
+  }
+  return summary;
+}
+
 export async function getPaymentStatistics() {
   try {
     const organization = await getOrganization();
@@ -1473,7 +1546,9 @@ export async function getPaymentStatistics() {
       return { success: true, data: defaultPaymentStats() };
     }
 
-    const today = startOfDay(new Date());
+    const now = new Date();
+    const timezone = resolveOrganizationTimezone(organization);
+    const today = startOfDay(now);
     const tomorrow = addDays(today, 1);
     const last7DaysStart = addDays(today, -7);
     const previous7DaysStart = addDays(today, -14);
@@ -1746,9 +1821,15 @@ export async function getPaymentStatistics() {
       monthlyRevenueData.push(total);
     }
 
+    const [todayCollections, weekCollections, monthCollections] = await Promise.all([
+      getCollectionSummary(organization.id, timezone, now, 'today'),
+      getCollectionSummary(organization.id, timezone, now, 'last7days'),
+      getCollectionSummary(organization.id, timezone, now, 'last30days'),
+    ]);
     return {
       success: true,
       data: {
+        collections: { today: todayCollections, last7days: weekCollections, last30days: monthCollections },
         todayRevenue: todayRevenueAmount,
         todayChange,
         last7DaysRevenue,
@@ -3137,6 +3218,11 @@ function defaultDashboardData(): DashboardData {
 
 function defaultPaymentStats(): PaymentStats {
   return {
+    collections: {
+      today: { currencies: [], unresolvedCount: 0 },
+      last7days: { currencies: [], unresolvedCount: 0 },
+      last30days: { currencies: [], unresolvedCount: 0 },
+    },
     todayRevenue: 0,
     todayChange: 0,
     last7DaysRevenue: 0,
