@@ -21,7 +21,6 @@ import type {
   ReportsFilter,
   ReportsPeriod,
   SettingsTab,
-  Transaction,
   WebhookEvent,
 } from './business-dashboard.types';
 import { BookingSearchBar } from './components/BookingSearchBar';
@@ -393,15 +392,6 @@ export function BusinessDashboard() {
     }
     fetchWebhookEvents();
   }, [showAdvancedReconciliation]);
-
-  const [transactions, setTransactions] = useState<Transaction[]>([
-    { id: 1234, title: 'Payment #1234', customer: 'John Doe - Haircut', amount: 45, status: 'Completed', method: 'dialogcart', type: 'payment', category: 'payments' },
-    { id: 1235, title: 'Payment #1235', customer: 'Jane Smith - Styling', amount: 65, status: 'Completed', method: 'transfer/pos', type: 'payment', category: 'payments' },
-    { id: 1236, title: 'Payment #1236', customer: 'Cash Customer - Beard Trim', amount: 20, status: 'Completed', method: 'cash', type: 'payment', category: 'payments' },
-    { id: 1237, title: 'Refund #1237', customer: 'Mike Chen - Haircut', amount: 45, status: 'Completed', method: 'dialogcart', type: 'refund', reason: 'Cancelled within window', originalTransactionId: 1200, category: 'cancellations' },
-    { id: 1238, title: 'Refund #1238', customer: 'Sarah Wilson - Styling', amount: 65, status: 'Pending', method: 'transfer/pos', type: 'refund', reason: 'Cancelled within window', originalTransactionId: 1201, category: 'cancellations' },
-    { id: 1239, title: 'Refund #1239', customer: 'Alex Brown - Beard Trim', amount: 25, status: 'Failed', method: 'cash', type: 'refund', reason: 'Cancelled within window', originalTransactionId: 1202, category: 'cancellations' },
-  ]);
 
   const [revenuePeriod, setRevenuePeriod] = useState<Period>('daily');
 
@@ -816,7 +806,6 @@ export function BusinessDashboard() {
             completedAppointments={completedAppointments}
             upcomingAppointments={upcomingAppointments}
             cancelledAppointments={reviewedCancelledAppointments}
-            transactions={transactions}
             onRevertNoShow={handleRevertNoShow}
             dashboardStats={dashboardStats}
             paymentStats={paymentStats}

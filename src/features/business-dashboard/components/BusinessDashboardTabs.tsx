@@ -101,7 +101,6 @@ export function BusinessDashboardTabs(props: {
   completedAppointments: Appointment[];
   upcomingAppointments: Appointment[];
   cancelledAppointments: Appointment[];
-  transactions: Array<{ id: number; title: string; customer: string; amount: number; status: 'Completed' | 'Pending' | 'Failed'; method: string; type: 'payment' | 'refund'; reason?: string }>;
   onRevertNoShow: (id: number, expectedRevision?: string) => void;
   dashboardStats: {
     todayRevenue: number;
@@ -182,7 +181,6 @@ export function BusinessDashboardTabs(props: {
     completedAppointments,
     upcomingAppointments,
     cancelledAppointments,
-    transactions,
     onRevertNoShow,
     dashboardStats,
     paymentStats,
@@ -370,11 +368,6 @@ export function BusinessDashboardTabs(props: {
 
     return [...completed, ...upcoming, ...noShows];
   }, [cancelledAppointments, completedAppointments, upcomingAppointments]);
-
-  const recentPayments = React.useMemo(
-    () => transactions.filter(transaction => transaction.type === 'payment').slice(0, 8),
-    [transactions],
-  );
 
   const topServices = React.useMemo(
     () => {
@@ -586,50 +579,13 @@ export function BusinessDashboardTabs(props: {
           </div>
 
           <div className={sectionCardClasses}>
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-lg font-semibold text-foreground">Recent Payments</h3>
-              <span className="text-xs uppercase tracking-wide text-muted-foreground">
-                Last
-                {recentPayments.length || 0}
-              </span>
-            </div>
-            <div className="mt-4 overflow-x-auto">
-              <div className="max-h-80 overflow-y-auto rounded-lg border border-border/60">
-                <table className="min-w-full table-auto text-sm">
-                  <thead className="sticky top-0 bg-white/90 text-xs uppercase tracking-wide text-muted-foreground dark:bg-zinc-900/80">
-                    <tr>
-                      <th className="px-3 py-2 text-left font-semibold">Customer</th>
-                      <th className="px-3 py-2 text-left font-semibold">Method</th>
-                      <th className="px-3 py-2 text-right font-semibold">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recentPayments.length === 0
-                      ? (
-                          <tr>
-                            <td className="px-3 py-6 text-center text-sm text-muted-foreground" colSpan={3}>
-                              No payments recorded yet.
-                            </td>
-                          </tr>
-                        )
-                      : (
-                          recentPayments.map(payment => (
-                            <tr
-                              key={payment.id}
-                              className="group border-b border-border/30 transition-all duration-150 last:border-0 odd:bg-indigo-50 even:bg-white hover:bg-indigo-100 hover:shadow-[0_1px_4px_rgba(0,0,0,0.06)] dark:odd:bg-indigo-500/20 dark:even:bg-transparent dark:hover:bg-indigo-500/30"
-                            >
-                              <td className="px-3 py-2 font-medium text-foreground">{payment.customer}</td>
-                              <td className="px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground">{payment.method}</td>
-                              <td className="px-3 py-2 text-right font-semibold text-foreground">
-                                {formatCurrency(payment.amount, refCurrency)}
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <h3 className="text-lg font-semibold text-foreground">Recent Payments</h3>
+            <Link
+              href={getI18nPath('/business-dashboard/v2', locale)}
+              className="mt-4 inline-block text-sm font-medium text-primary underline"
+            >
+              View recent payments
+            </Link>
           </div>
         </section>
 
