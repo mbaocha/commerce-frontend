@@ -7,7 +7,7 @@ import { embedBatch } from '@/utils/embeddings';
 
 import { saveServiceCategory, saveServices } from '@/app/actions/services';
 import { db } from '@/libs/DB';
-import { catalogItemsSchema, knowledgeChunksSchema, organizationEntityPublicationsSchema, organizationsSchema } from '@/models/Schema';
+import { catalogItemsSchema, knowledgeChunksSchema, organizationsSchema } from '@/models/Schema';
 
 const { getOrganization } = vi.hoisted(() => ({ getOrganization: vi.fn() }));
 vi.mock('@/utils/organization', () => ({ getOrganization }));
@@ -25,7 +25,9 @@ describe.skipIf(!isolated)('category-qualified service catalogue', () => {
       userId: randomUUID(), businessName: 'Synthetic service catalogue',
       businessCategoryId: 'dental', serviceCategories: ['General', 'Cosmetic'],
     }).returning();
-    const [other] = await db.insert(organizationsSchema).values({ userId: randomUUID(), businessName: 'Other synthetic tenant' }).returning();
+    const [other] = await db.insert(organizationsSchema).values({
+      userId: randomUUID(), businessName: 'Other synthetic tenant', businessCategoryId: 'photography',
+    }).returning();
     const organizationId = tenant!.id;
     const otherId = other!.id;
     getOrganization.mockResolvedValue(tenant);
@@ -66,9 +68,6 @@ describe.skipIf(!isolated)('category-qualified service catalogue', () => {
       ]);
       expect(race.filter(result => result.success)).toHaveLength(1);
 
-      await db.insert(organizationEntityPublicationsSchema).values({
-        organizationId: otherId, bookingDomain: 'service', revision: randomUUID(),
-      });
       getOrganization.mockResolvedValue(other);
       await expect(saveServices([{ ...service, id: baseline[0]!.id }]))
         .resolves.toMatchObject({ success: false });

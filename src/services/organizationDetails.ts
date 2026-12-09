@@ -80,7 +80,6 @@ export async function getOrganizationDetails(organizationId: number, includePubl
     organization: {
       ...organization,
       timezone: resolveOrganizationTimezone(organization),
-      ...(publication?.bookingDomain && { booking_domain: publication.bookingDomain }),
       ...(publication?.entityConfiguration && { entity_configuration: publication.entityConfiguration }),
     },
     catalog,

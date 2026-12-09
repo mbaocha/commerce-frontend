@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { and, eq, inArray } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { bookingsSchema, catalogItemsSchema, knowledgeChunksSchema, organizationEntityPublicationsSchema, organizationsSchema } from '@/models/Schema';
+import { bookingsSchema, catalogItemsSchema, knowledgeChunksSchema, organizationsSchema } from '@/models/Schema';
 import {
   categoryLabels,
   changeServiceCategory,
@@ -31,13 +31,7 @@ export async function saveServices(services: any[]) {
       const organization = await lockServiceCatalogue(tx, authenticated.id);
       const derivedBusinessType = getBusinessTypeForOrg(organization);
       if (derivedBusinessType !== 'services') {
-        const [assignment] = derivedBusinessType === 'reservations' ? [] : await tx
-          .select({ domain: organizationEntityPublicationsSchema.bookingDomain })
-          .from(organizationEntityPublicationsSchema)
-          .where(eq(organizationEntityPublicationsSchema.organizationId, organization.id));
-        if (assignment?.domain !== 'service') {
-          return { success: false, error: 'This organization is not configured for services.' };
-        }
+        return { success: false, error: 'This organization is not configured for services.' };
       }
 
       // Get existing services

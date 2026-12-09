@@ -162,11 +162,11 @@ export async function saveOrganization(formData: FormData, settingsOrganizationI
         }
         const category = normalizedBusinessCategoryId ?? current.businessCategoryId;
         if (category !== current.businessCategoryId) {
-          const [assignment] = await tx.select({ domain: organizationEntityPublicationsSchema.bookingDomain })
+          const [publication] = await tx.select({ document: organizationEntityPublicationsSchema.entityConfiguration })
             .from(organizationEntityPublicationsSchema)
             .where(eq(organizationEntityPublicationsSchema.organizationId, targetOrgId));
-          if (assignment?.domain) {
-            throw new Error('The assigned booking template must be changed by a platform operator');
+          if (publication?.document) {
+            throw new Error('Remove the published booking configuration before changing the business category');
           }
         }
         const [saved] = await tx.update(organizationsSchema).set({

@@ -3,10 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { getBusinessTypeForCategory, selectVerticalTemplate } from '@/config/globalConfig';
 import { connection, db } from '@/libs/DB';
 import {
   availabilitySettingsSchema, bookingsSchema, catalogItemsSchema,
-  organizationEntityPublicationsSchema, organizationsSchema,
+  organizationsSchema,
   staffSchema, staffServicesSchema,
 } from '@/models/Schema';
 import { organizationServiceScope, serviceLabelConflict } from '@/services/serviceCategories';
@@ -51,13 +52,9 @@ function catalogueRow(organizationId: number, entry: z.infer<typeof service>) {
 async function assertTemplateFree(reader: Pick<typeof db, 'select'>, organizationId: number) {
   const [row] = await reader.select({
     category: organizationsSchema.businessCategoryId,
-    domain: organizationEntityPublicationsSchema.bookingDomain,
-  }).from(organizationsSchema).leftJoin(
-    organizationEntityPublicationsSchema,
-    eq(organizationEntityPublicationsSchema.organizationId, organizationsSchema.id),
-  ).where(eq(organizationsSchema.id, organizationId));
-  if (row?.domain !== 'service' || row.category !== null) {
-    throw new Error('An explicit template-free service assignment is required');
+  }).from(organizationsSchema).where(eq(organizationsSchema.id, organizationId));
+  if (!row || getBusinessTypeForCategory(row.category) !== 'services' || selectVerticalTemplate(row.category)) {
+    throw new Error('A template-free service business category is required');
   }
 }
 

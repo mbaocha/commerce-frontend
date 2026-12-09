@@ -7,7 +7,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
-import { selectVerticalTemplate } from '@/config/globalConfig';
 import { connection, db } from '@/libs/DB';
 import { organizationEntityPublicationsSchema as publications, organizationsSchema } from '@/models/Schema';
 import { getOrganizationServices } from '@/services/organizationServices';
@@ -30,19 +29,7 @@ const commandSchema = z.discriminatedUnion('action', [
     action: z.literal('publish'),
     document: publicationDocument,
   }).strict(),
-  z.object({
-    ...writeScope,
-    action: z.literal('activate'),
-    expected_revision: writeScope.expected_revision.default(null),
-    document: publicationDocument.optional(),
-  }).strict(),
   z.object({ ...writeScope, action: z.literal('remove') }).strict(),
-  z.object({
-    ...writeScope,
-    action: z.literal('set_assignment'),
-    booking_domain: z.literal('service').nullable(),
-    business_category_id: z.string().min(1).max(100).nullable(),
-  }).strict(),
 ]);
 
 const fingerprint = z.string().regex(/^[a-f0-9]{64}$/);
@@ -63,7 +50,6 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function readState(tx: Tx, organizationId: number) {
   const [state] = await tx.select({
-    booking_domain: publications.bookingDomain,
     business_category_id: organizationsSchema.businessCategoryId,
     revision: publications.revision,
     entity_configuration: publications.entityConfiguration,
@@ -143,28 +129,15 @@ async function main() {
     if (state.revision !== request.expected_revision) {
       throw new Error('Stale expected revision');
     }
-    const needsValidation = request.action === 'publish' || request.action === 'activate'
-      || (request.action === 'set_assignment' && request.booking_domain === 'service');
-    const category = request.action === 'set_assignment' ? request.business_category_id : state.business_category_id;
-    return { state, category, catalogue: needsValidation ? await readCatalogue(tx, organizationId) : null };
+    const catalogue = request.action === 'publish' ? await readCatalogue(tx, organizationId) : null;
+    return { state, catalogue };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-  const bookingDomain = request.action === 'activate' ? 'service'
-    : request.action === 'set_assignment' ? request.booking_domain : original.state.booking_domain;
-  const { category } = original;
   const revision = randomUUID();
-  const body = request.action === 'publish' ? request.document
-    : request.action === 'activate' ? request.document ?? original.state.entity_configuration
-      : request.action === 'set_assignment' ? original.state.entity_configuration
-      : null;
-  if (body && !bookingDomain) {
-    throw new Error('A published configuration requires an explicit service assignment');
-  }
-  const document = body ? { ...body, revision } : null;
+  const document = request.action === 'publish' ? { ...request.document, revision } : null;
   const retired = original.catalogue ? validate({
     ...original.catalogue,
-    booking_domain: bookingDomain,
-    business_category_id: selectVerticalTemplate(category),
+    business_category_id: original.state.business_category_id,
     entity_configuration: document,
   }) : [];
 
@@ -181,11 +154,7 @@ async function main() {
       || (original.catalogue && !isDeepStrictEqual(await readCatalogue(tx, organizationId), original.catalogue))) {
       throw new Error('Authoritative publication inputs changed');
     }
-    if (request.action === 'set_assignment' && category !== state.business_category_id) {
-      await tx.update(organizationsSchema).set({ businessCategoryId: category, updatedAt: new Date() })
-        .where(eq(organizationsSchema.id, organizationId));
-    }
-    const values = { bookingDomain, revision, entityConfiguration: document };
+    const values = { revision, entityConfiguration: document };
     await tx.insert(publications).values({ organizationId, ...values })
       .onConflictDoUpdate({ target: publications.organizationId, set: values });
   });

@@ -1,7 +1,6 @@
 import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { sql } from 'drizzle-orm';
 
-import { selectVerticalTemplate } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { catalogItemsSchema } from '@/models/Schema';
@@ -53,11 +52,7 @@ export async function GET(request: Request, context: RouteContext) {
 
     const categoryId = details.organization.businessCategoryId ?? null;
     return ok({
-      organization: {
-        ...details.organization,
-        // Core reads this legacy field as a template identifier.
-        businessCategoryId: selectVerticalTemplate(categoryId),
-      },
+      organization: details.organization,
       business_category_id: categoryId,
       business_type: derivedBusinessType,
       catalog_last_updated_at: catalogLastUpdated,
