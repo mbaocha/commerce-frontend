@@ -31,6 +31,8 @@ type ReportsPagination = {
 
 type ReportsSectionProps = {
   loading: boolean;
+  error?: string | null;
+  waitingForDates?: boolean;
   transactions: ReportTransaction[];
   summary: ReportsSummary | null;
   analytics: ReportsAnalytics | null;
@@ -74,6 +76,8 @@ const periodOptions: ReportsPeriod[] = ['today', 'last7days', 'last30days', 'cus
 
 export default function ReportsSection({
   loading,
+  error,
+  waitingForDates,
   transactions,
   summary,
   analytics,
@@ -207,7 +211,7 @@ export default function ReportsSection({
           <button
             type="button"
               onClick={handleExport}
-              disabled={isExporting || transactions.length === 0}
+              disabled={isExporting || loading || Boolean(error) || transactions.length === 0}
               className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed dark:bg-indigo-500 dark:hover:bg-indigo-600"
           >
               {isExporting ? 'Exporting...' : 'Export CSV'}
@@ -383,6 +387,10 @@ export default function ReportsSection({
 
         {loading ? (
           <div className="py-12 text-center text-sm text-gray-500 dark:text-gray-400">Loading transactions...</div>
+        ) : error ? (
+          <div role="alert" className="px-4 py-12 text-center text-sm text-destructive">{error}</div>
+        ) : waitingForDates ? (
+          <div className="px-4 py-12 text-center text-sm text-muted-foreground">Choose a start and end date.</div>
         ) : transactions.length === 0 ? (
           <div className="py-12 text-center text-sm text-gray-500 dark:text-gray-400">
                                 No transactions found for the selected filters.

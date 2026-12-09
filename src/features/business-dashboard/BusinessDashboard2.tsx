@@ -4300,8 +4300,9 @@ function DashboardRightPanel({
 export default function BusinessDashboard2() {
   const [dashboardData, setDashboardData] = useState<DashboardDataPayload | null>(null);
   const [paymentStats, setPaymentStats] = useState<PaymentStatsPayload | null>(null);
-  const [reportsData, setReportsDataState] = useState<ReportsDataPayload | null>(null);
-  const [reportsLoading, setReportsLoading] = useState(true);
+  const [reportResult, setReportResult] = useState<{
+    key: string; data: ReportsDataPayload | null; error: string | null;
+  } | null>(null);
   const [latestPayments, setLatestPayments] = useState<LatestPayment[]>([]);
   const [paymentOptions, setPaymentOptions] = useState<Array<{ id: string; displayLabel: string; fullName: string }> | null>(null);
   const [utilizationData, setUtilizationData] = useState<UtilizationPoint[]>([]);
@@ -4393,6 +4394,19 @@ export default function BusinessDashboard2() {
     serviceType?: string | null;
     status?: 'completed' | 'refunded' | null;
   }>({});
+  const reportRequest = useMemo(() => ({
+    period: reportsPeriod,
+    start: reportsPeriod === 'custom' ? customDateRange.startDate : undefined,
+    end: reportsPeriod === 'custom' ? customDateRange.endDate : undefined,
+    page: reportsPage,
+    pageSize: reportsPageSize,
+    filters: reportsFilters,
+  }), [reportsPeriod, customDateRange.startDate, customDateRange.endDate, reportsPage, reportsPageSize, reportsFilters]);
+  const reportKey = JSON.stringify(reportRequest);
+  const waitingForReportDates = reportRequest.period === 'custom' && (!reportRequest.start || !reportRequest.end);
+  const currentReport = reportResult?.key === reportKey ? reportResult : null;
+  const reportsData = currentReport?.data ?? null;
+  const reportsLoading = activeSection === 'reports' && !waitingForReportDates && !currentReport;
   const [availablePaymentMethods, setAvailablePaymentMethods] = useState<string[]>([]);
   const [availableServices, setAvailableServices] = useState<string[]>([]);
   const serviceSlotOptions = useMemo(() => createServiceSlotList(), []);
@@ -6275,65 +6289,33 @@ export default function BusinessDashboard2() {
     fetchFilterOptions();
   }, [activeSection]);
 
-  // Fetch reports data with pagination and filters
   useEffect(() => {
+    if (activeSection !== 'reports' || waitingForReportDates) return;
+
     let isCancelled = false;
-
-    if (activeSection !== 'reports') {
-      return () => { isCancelled = true; };
-    }
-
-    if (reportsPeriod === 'custom' && (!customDateRange.startDate || !customDateRange.endDate)) {
-      setReportsLoading(false);
-      return () => {
-        isCancelled = true;
-      };
-    }
-
-    setReportsLoading(true);
-
+    setReportResult(null);
     const fetchReports = async () => {
+      const { period, start, end, page, pageSize, filters } = reportRequest;
       try {
-        const result = await getReportsData(
-          reportsPeriod,
-          reportsPeriod === 'custom' ? customDateRange.startDate : undefined,
-          reportsPeriod === 'custom' ? customDateRange.endDate : undefined,
-          reportsPage,
-          reportsPageSize,
-          reportsFilters,
-        );
-
-        if (!isCancelled) {
-          if (result.success && result.data) {
-            setReportsDataState(result.data);
-          } else if (result.error) {
-            setError(prev => prev ?? result.error ?? 'Failed to load report data.');
-          }
-        }
+        const result = await getReportsData(period, start, end, page, pageSize, filters);
+        if (isCancelled) return;
+        setReportResult({
+          key: reportKey,
+          data: result.success ? result.data ?? null : null,
+          error: result.success ? null : result.error ?? 'Failed to load report data.',
+        });
       } catch (err) {
         console.error('[BusinessDashboard2] Failed to load report data', err);
-        if (!isCancelled) {
-          setError(prev => prev ?? 'Unable to load report data right now.');
-        }
-      } finally {
-        if (!isCancelled) {
-          setReportsLoading(false);
-        }
+        if (!isCancelled) setReportResult({ key: reportKey, data: null, error: 'Unable to load report data right now.' });
       }
     };
 
-    const timeoutId = window.setTimeout(fetchReports, reportsPeriod === 'custom' ? 500 : 0);
-
+    const timeoutId = window.setTimeout(fetchReports, reportRequest.period === 'custom' ? 500 : 0);
     return () => {
       isCancelled = true;
       window.clearTimeout(timeoutId);
     };
-  }, [activeSection, reportsPeriod, customDateRange.startDate, customDateRange.endDate, reportsPage, reportsPageSize, reportsFilters]);
-
-  // Reset to page 1 when filters change
-  useEffect(() => {
-    setReportsPage(1);
-  }, [reportsPeriod, reportsFilters, customDateRange.startDate, customDateRange.endDate]);
+  }, [activeSection, reportRequest, reportKey, waitingForReportDates]);
 
   // Fetch payments preview when filter changes
   useEffect(() => {
@@ -6542,22 +6524,33 @@ export default function BusinessDashboard2() {
         {activeSection === 'reports' && (
           <ReportsSection
             loading={reportsLoading || loading}
+            error={currentReport?.error}
+            waitingForDates={waitingForReportDates}
             transactions={reportsData?.transactions ?? []}
             summary={reportsData?.summary ?? null}
             analytics={reportsData?.analytics ?? null}
             pagination={reportsData?.pagination ?? null}
             period={reportsPeriod}
             filter={reportsFilter}
-            onChangePeriod={setReportsPeriod}
+            onChangePeriod={(period) => {
+              setReportsPeriod(period);
+              setReportsPage(1);
+            }}
             onChangeFilter={setReportsFilter}
             customDateRange={customDateRange}
-            onChangeDateRange={(field, value) => setCustomDateRange(prev => ({ ...prev, [field]: value }))}
+            onChangeDateRange={(field, value) => {
+              setCustomDateRange(prev => ({ ...prev, [field]: value }));
+              setReportsPage(1);
+            }}
             onPageChange={setReportsPage}
             onPageSizeChange={(size) => {
               setReportsPageSize(size);
               setReportsPage(1);
             }}
-            onFiltersChange={setReportsFilters}
+            onFiltersChange={(filters) => {
+              setReportsFilters(filters);
+              setReportsPage(1);
+            }}
             currentFilters={reportsFilters}
             availablePaymentMethods={availablePaymentMethods}
             availableServices={availableServices}
