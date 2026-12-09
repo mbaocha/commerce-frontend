@@ -2795,6 +2795,21 @@ export async function getLatestPayments(limit = 3) {
   }
 }
 
+function recentPaymentScope(organizationId: number) {
+  return and(
+    eq(bookingsSchema.organizationId, organizationId),
+    inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+    eq(paymentsSchema.status, 'succeeded'),
+  );
+}
+
+function recentPaymentDateCondition(
+  period: 'today' | 'last7days' | 'last30days', timezone: string, now: Date,
+) {
+  const range = reportDateRange(period, timezone, now);
+  return range && and(gte(paymentsSchema.paymentDate, range.startDate), lt(paymentsSchema.paymentDate, range.endDate));
+}
+
 export async function getPaymentsWithFilters(
   limit = 20,
   offset = 0,
@@ -2806,35 +2821,10 @@ export async function getPaymentsWithFilters(
       return { success: true, data: [], total: 0 };
     }
 
-    // Build date filter conditions
-    const now = new Date();
-    const today = startOfDay(now);
-    let dateFilter;
-
-    if (period === 'today') {
-      const tomorrow = addDays(today, 1);
-      dateFilter = and(
-        gte(paymentsSchema.paymentDate, today),
-        lt(paymentsSchema.paymentDate, tomorrow),
-      );
-    } else if (period === 'last7days') {
-      const sevenDaysAgo = addDays(today, -7);
-      dateFilter = gte(paymentsSchema.paymentDate, sevenDaysAgo);
-    } else if (period === 'last30days') {
-      const thirtyDaysAgo = addDays(today, -30);
-      dateFilter = gte(paymentsSchema.paymentDate, thirtyDaysAgo);
-    }
-    // 'all' or undefined means no date filter
-
-    const baseConditions = [
-      eq(bookingsSchema.organizationId, organization.id),
-      inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-      eq(paymentsSchema.status, 'succeeded'),
-    ];
-
-    const whereConditions = dateFilter
-      ? and(...baseConditions, dateFilter)
-      : and(...baseConditions);
+    const dateFilter = period && period !== 'all'
+      ? recentPaymentDateCondition(period, resolveOrganizationTimezone(organization), new Date())
+      : undefined;
+    const whereConditions = and(recentPaymentScope(organization.id), dateFilter ?? undefined);
 
     // Get total count
     const [countResult] = await db
@@ -2916,65 +2906,25 @@ export async function getPaymentCounts() {
     }
 
     const now = new Date();
-    const today = startOfDay(now);
-    const tomorrow = addDays(today, 1);
-    const sevenDaysAgo = addDays(today, -7);
-    const thirtyDaysAgo = addDays(today, -30);
-
-    const baseConditions = [
-      eq(bookingsSchema.organizationId, organization.id),
-      inArray(bookingsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
-      eq(paymentsSchema.status, 'succeeded'),
-    ];
-
-    // Get counts for each period
-    const [todayResult] = await db
-      .select({ count: sql<number>`count(*)` })
+    const timezone = resolveOrganizationTimezone(organization);
+    const [counts] = await db
+      .select({
+        all: sql<number>`count(*)`,
+        today: sql<number>`count(*) filter (where ${recentPaymentDateCondition('today', timezone, now)})`,
+        last7days: sql<number>`count(*) filter (where ${recentPaymentDateCondition('last7days', timezone, now)})`,
+        last30days: sql<number>`count(*) filter (where ${recentPaymentDateCondition('last30days', timezone, now)})`,
+      })
       .from(paymentsSchema)
-      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
-      .where(
-        and(
-          ...baseConditions,
-          gte(paymentsSchema.paymentDate, today),
-          lt(paymentsSchema.paymentDate, tomorrow),
-        ),
-      );
-
-    const [last7DaysResult] = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(paymentsSchema)
-      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
-      .where(
-        and(
-          ...baseConditions,
-          gte(paymentsSchema.paymentDate, sevenDaysAgo),
-        ),
-      );
-
-    const [last30DaysResult] = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(paymentsSchema)
-      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
-      .where(
-        and(
-          ...baseConditions,
-          gte(paymentsSchema.paymentDate, thirtyDaysAgo),
-        ),
-      );
-
-    const [allResult] = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(paymentsSchema)
-      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
-      .where(and(...baseConditions));
+      .innerJoin(bookingsSchema, reportPaymentBookingScope)
+      .where(recentPaymentScope(organization.id));
 
     return {
       success: true,
       data: {
-        today: Number(todayResult?.count ?? 0),
-        last7days: Number(last7DaysResult?.count ?? 0),
-        last30days: Number(last30DaysResult?.count ?? 0),
-        all: Number(allResult?.count ?? 0),
+        today: Number(counts?.today ?? 0),
+        last7days: Number(counts?.last7days ?? 0),
+        last30days: Number(counts?.last30days ?? 0),
+        all: Number(counts?.all ?? 0),
       },
     };
   } catch (error) {

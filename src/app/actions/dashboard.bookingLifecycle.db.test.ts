@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, checkOutBooking, exportReportsData, getBookingPayments, getLatestPayments, getPaymentsWithFilters, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, checkOutBooking, exportReportsData, getBookingPayments, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
@@ -188,6 +188,49 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const invalid = ['custom', '2026-02-30', '2026-03-08'] as const;
     await expect(getReportsData(...invalid)).resolves.toMatchObject({ success: false });
     await expect(exportReportsData(...invalid)).resolves.toMatchObject({ success: false });
+  });
+
+  it('aligns recent payment badge and row sets on tenant-local civil dates', async () => {
+    const { booking } = await reviewedBooking();
+    const member = await auth();
+    const { booking: foreign } = await reviewedBooking();
+    auth.mockResolvedValue(member);
+    await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
+      .where(eq(organizationsSchema.id, booking.organizationId));
+    const payment = {
+      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
+      currency: 'GBP', status: 'succeeded',
+    };
+    await db.insert(paymentsSchema).values([
+      { ...payment, amount: '1.00', paymentDate: new Date('2026-02-07T07:59:59.999Z') },
+      { ...payment, amount: '2.00', paymentDate: new Date('2026-02-07T08:00:00.000Z') },
+      { ...payment, amount: '3.00', paymentDate: new Date('2026-03-02T08:00:00.000Z') },
+      { ...payment, amount: '4.00', paymentDate: new Date('2026-03-08T07:59:59.999Z') },
+      { ...payment, amount: '5.00', paymentDate: new Date('2026-03-08T08:00:00.000Z') },
+      { ...payment, amount: '6.00', paymentDate: new Date('2026-03-09T06:59:59.999Z') },
+      { ...payment, amount: '7.00', paymentDate: new Date('2026-03-09T07:00:00.000Z') },
+      { ...payment, amount: '91.00', paymentDate: new Date('2026-03-08T08:00:00.000Z'), organizationId: foreign.organizationId },
+      { ...payment, amount: '92.00', paymentDate: new Date('2026-03-08T08:00:00.000Z'), bookingType: 'room' },
+      { ...payment, amount: '93.00', paymentDate: new Date('2026-03-08T08:00:00.000Z'), status: 'failed' },
+    ]);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-03-09T01:00:00.000Z'));
+      const expected = {
+        today: [6, 5], last7days: [6, 5, 4, 3], last30days: [6, 5, 4, 3, 2], all: [7, 6, 5, 4, 3, 2, 1],
+      };
+      const counts = await getPaymentCounts();
+      expect(counts.success).toBe(true);
+      for (const period of ['today', 'last7days', 'last30days', 'all'] as const) {
+        const result = await getPaymentsWithFilters(20, 0, period);
+        expect(result.success).toBe(true);
+        expect(result.data?.map(row => row.amount)).toEqual(expected[period]);
+        expect(result.total).toBe(expected[period].length);
+        expect(counts.data[period]).toBe(result.total);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('preserves recent and booking payment currency for matching tenant and booking type only', async () => {

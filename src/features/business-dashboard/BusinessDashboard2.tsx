@@ -330,74 +330,6 @@ const formatDateTimeLabel = (input: Date | string | null | undefined): string =>
   return `${datePart} • ${timePart}`;
 };
 
-// Format payment timestamp: time only for today, date + time for previous days
-const formatPaymentTimestamp = (paymentDate: Date | string | null | undefined): string => {
-  if (!paymentDate) {
-    return '—';
-  }
-  const date = paymentDate instanceof Date ? paymentDate : new Date(paymentDate);
-  if (Number.isNaN(date.getTime())) {
-    return '—';
-  }
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const paymentDay = new Date(date);
-  paymentDay.setHours(0, 0, 0, 0);
-
-  const isToday = paymentDay.getTime() === today.getTime();
-
-  if (isToday) {
-    // Show time only for today
-    return date.toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-  } else {
-    // Show date + time for previous days
-    const datePart = date.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-    });
-    const timePart = date.toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-    return `${datePart} • ${timePart}`;
-  }
-};
-
-// Get day label for grouping (Today, Dec 10, 2025, etc.)
-const getDayLabel = (paymentDate: Date | string | null | undefined): string => {
-  if (!paymentDate) {
-    return 'Unknown';
-  }
-  const date = paymentDate instanceof Date ? paymentDate : new Date(paymentDate);
-  if (Number.isNaN(date.getTime())) {
-    return 'Unknown';
-  }
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const paymentDay = new Date(date);
-  paymentDay.setHours(0, 0, 0, 0);
-
-  const isToday = paymentDay.getTime() === today.getTime();
-  const isYesterday = paymentDay.getTime() === today.getTime() - 86400000;
-
-  if (isToday) {
-    return 'Today';
-  } else if (isYesterday) {
-    return 'Yesterday';
-  } else {
-    return date.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    });
-  }
-};
-
 // Group payments by day
 type GroupedPayment = {
   dayLabel: string;
@@ -411,17 +343,29 @@ type GroupedPayment = {
   }>;
 };
 
-const groupPaymentsByDay = (payments: LatestPayment[]): GroupedPayment[] => {
+const groupPaymentsByDay = (payments: LatestPayment[], timezone: string): GroupedPayment[] => {
   if (!payments || payments.length === 0) {
     return [];
   }
 
   const groups = new Map<string, GroupedPayment>();
+  const today = scheduleDate(new Date(), timezone);
+  const yesterday = nextScheduleDate(today, -1);
 
   payments.forEach((payment) => {
     try {
-      const dayLabel = getDayLabel(payment.paymentDate);
-      const timestamp = formatPaymentTimestamp(payment.paymentDate);
+      const value = payment.paymentDate;
+      const date = value && (value instanceof Date ? value : new Date(value));
+      const validDate = date && Number.isFinite(date.getTime()) ? date : null;
+      const businessDate = validDate ? scheduleDate(validDate, timezone) : null;
+      let dayLabel = 'Unknown';
+      let timestamp = '—';
+      if (validDate) {
+        if (businessDate === today) dayLabel = 'Today';
+        else if (businessDate === yesterday) dayLabel = 'Yesterday';
+        else dayLabel = formatInTimeZone(validDate, timezone, 'MMM d, yyyy');
+        timestamp = formatInTimeZone(validDate, timezone, businessDate === today ? 'h:mm a' : 'MMM d • h:mm a');
+      }
 
       if (!groups.has(dayLabel)) {
         groups.set(dayLabel, {
@@ -1409,6 +1353,7 @@ function DashboardMain(props: {
           {/* Recent Payments Widget */}
           <div className="w-full min-w-0">
             <RecentPaymentsWidget
+              timezone={dashboardData?.organization?.timezone ?? 'UTC'}
               loading={loading}
               latestPayments={latestPayments}
               paymentsFilter={paymentsFilter}
@@ -1651,6 +1596,7 @@ function MetricTile({
 }
 
 function RecentPaymentsWidget({
+  timezone,
   loading,
   latestPayments,
   paymentsFilter,
@@ -1659,6 +1605,7 @@ function RecentPaymentsWidget({
   onViewAllPayments,
   paymentOptions,
 }: {
+  timezone: string;
   loading: boolean;
   latestPayments: LatestPayment[];
   paymentsFilter: 'today' | 'last7days' | 'last30days' | 'all';
@@ -1708,15 +1655,14 @@ function RecentPaymentsWidget({
         amount: payment.amount,
         currency: payment.currency,
         paymentDate: payment.paymentDate,
-        timestamp: formatPaymentTimestamp(payment.paymentDate),
       }));
     }
     return [];
   }, [latestPayments]);
 
   const groupedPayments = useMemo(() => {
-    return groupPaymentsByDay(recentPayments);
-  }, [recentPayments]);
+    return groupPaymentsByDay(recentPayments, timezone);
+  }, [recentPayments, timezone]);
 
   return (
     <div className="w-full min-w-0 rounded-2xl border border-gray-200/60 bg-slate-50/80 p-6 shadow-[0_2px_8px_rgba(0,0,0,0.04)] backdrop-blur-sm dark:border-zinc-800/60 dark:bg-zinc-900/60">
@@ -3589,8 +3535,8 @@ function DashboardRightPanel({
   }, [latestPayments]);
 
   const _groupedPayments = useMemo(() => {
-    return groupPaymentsByDay(recentPayments);
-  }, [recentPayments]);
+    return groupPaymentsByDay(recentPayments, dashboardData?.organization?.timezone ?? 'UTC');
+  }, [dashboardData?.organization?.timezone, recentPayments]);
 
   const hasSchedulerContent = filteredBookings.length > 0;
 
