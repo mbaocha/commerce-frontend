@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, checkOutBooking, getBookingPayments, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, checkOutBooking, exportReportsData, getBookingPayments, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
@@ -94,6 +94,60 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
         .where(eq(paymentsSchema.organizationId, booking.organizationId)).orderBy(paymentsSchema.id),
     };
   }
+
+  it('preserves scoped payment and service refund currency and status in Reports and export', async () => {
+    const { booking } = await reviewedBooking();
+    const member = await auth();
+    const { booking: otherBooking } = await reviewedBooking();
+    auth.mockResolvedValue(member);
+
+    const payment = {
+      organizationId: booking.organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      paymentDate: new Date(),
+      paymentMethod: 'cash',
+    };
+    await db.insert(paymentsSchema).values([
+      { ...payment, amount: '9.00', amountMinor: 900, currency: 'GBP', status: 'succeeded' },
+      { ...payment, amount: '8.00', amountMinor: 800, currency: 'EUR', status: 'succeeded' },
+      { ...payment, amount: '7.00', amountMinor: 700, currency: 'GBP', status: 'failed' },
+      { ...payment, amount: '6.00', amountMinor: 600, currency: 'NGN', status: 'pending' },
+      { ...payment, amount: '5.00', amountMinor: 500, currency: null, status: null },
+      { ...payment, amount: '101.00', organizationId: otherBooking.organizationId, currency: 'USD' },
+      { ...payment, amount: '102.00', bookingType: 'room', currency: 'USD' },
+    ]);
+    await db.insert(cancellationsSchema).values({
+      organizationId: booking.organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      cancellationType: 'cancelled',
+      cancelledAt: new Date(),
+      processedAt: new Date(),
+      refundAmount: '4.00',
+      refundAmountMinor: 400,
+      refundCurrency: 'GBP',
+      refundStatus: 'processed',
+    });
+
+    const expected = [
+      expect.objectContaining({ type: 'Payment', amount: 9, currency: 'GBP', status: 'succeeded' }),
+      expect.objectContaining({ type: 'Payment', amount: 8, currency: 'EUR', status: 'succeeded' }),
+      expect.objectContaining({ type: 'Payment', amount: 7, currency: 'GBP', status: 'failed' }),
+      expect.objectContaining({ type: 'Payment', amount: 6, currency: 'NGN', status: 'pending' }),
+      expect.objectContaining({ type: 'Payment', amount: 5, currency: null, status: null }),
+      expect.objectContaining({ type: 'Refund', amount: 4, currency: 'GBP', status: 'processed' }),
+    ];
+    const report = await getReportsData('today');
+    expect(report.data?.transactions).toHaveLength(expected.length);
+    expect(report.data?.transactions).toEqual(expect.arrayContaining(expected));
+    expect(report.data?.pagination.totalCount).toBe(expected.length);
+    expect(report.data?.analytics.totalCount).toBe(5);
+
+    const exported = await exportReportsData('today');
+    expect(exported.data).toHaveLength(expected.length);
+    expect(exported.data).toEqual(expect.arrayContaining(expected));
+  });
 
   const relatedEdits = {
     customerName: 'Edited Contact',

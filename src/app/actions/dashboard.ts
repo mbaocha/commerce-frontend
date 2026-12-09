@@ -160,13 +160,15 @@ type PaymentStats = {
   };
 };
 
-type ReportTransaction = {
+export type ReportTransaction = {
   id: number;
   date: string;
   service: string;
   method: string;
   amount: number;
   type: 'Payment' | 'Refund';
+  currency: string | null;
+  status: string | null;
   category?: ReportsFilter;
   customer?: string;
   customerEmail?: string | null;
@@ -1757,6 +1759,12 @@ export async function getPaymentStatistics() {
   }
 }
 
+const reportPaymentBookingScope = and(
+  eq(paymentsSchema.bookingId, bookingsSchema.id),
+  eq(paymentsSchema.organizationId, bookingsSchema.organizationId),
+  eq(paymentsSchema.bookingType, bookingsSchema.bookingType),
+);
+
 export async function getReportsData(
   period: 'today' | 'last7days' | 'last30days' | 'custom' | 'latest',
   customStartDate?: string,
@@ -1863,7 +1871,7 @@ export async function getReportsData(
           await db
             .select({ count: sql<number>`COUNT(*)` })
             .from(paymentsSchema)
-            .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+            .innerJoin(bookingsSchema, reportPaymentBookingScope)
             .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
             .where(and(...baseWhereConditions))
         )[0]?.count ?? 0,
@@ -1912,6 +1920,7 @@ export async function getReportsData(
           paymentDate: paymentsSchema.paymentDate,
           amount: paymentsSchema.amount,
           paymentMethod: paymentsSchema.paymentMethod,
+          currency: paymentsSchema.currency,
           serviceName: catalogItemsSchema.name,
           customerName: customersSchema.name,
           customerEmail: customersSchema.email,
@@ -1920,7 +1929,7 @@ export async function getReportsData(
           status: paymentsSchema.status,
         })
         .from(paymentsSchema)
-        .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+        .innerJoin(bookingsSchema, reportPaymentBookingScope)
         .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
         .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
         .where(and(...baseWhereConditions))
@@ -1943,7 +1952,9 @@ export async function getReportsData(
         service: serviceName,
         method: mapPaymentMethod(row.paymentMethod),
         amount,
-        type: row.status === 'succeeded' ? 'Payment' : 'Payment',
+        type: 'Payment',
+        currency: row.currency,
+        status: row.status,
         customer: row.customerName ?? 'Unknown',
         customerEmail: row.customerEmail ?? null,
         customerPhone: row.customerPhone ?? null,
@@ -1960,7 +1971,7 @@ export async function getReportsData(
         status: paymentsSchema.status,
       })
       .from(paymentsSchema)
-      .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+      .innerJoin(bookingsSchema, reportPaymentBookingScope)
       .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
       .where(and(...baseWhereConditions));
 
@@ -1995,6 +2006,8 @@ export async function getReportsData(
             THEN ${dashboardRefundRecords.refundAmount} ELSE ${bookingsSchema.paidAmount} END`,
           bookingType: dashboardRefundRecords.bookingType,
           refundMethod: dashboardRefundRecords.refundMethod,
+          currency: dashboardRefundRecords.refundCurrency,
+          status: dashboardRefundRecords.refundStatus,
           serviceName: catalogItemsSchema.name,
           bookingId: bookingsSchema.id,
           customerName: customersSchema.name,
@@ -2022,7 +2035,8 @@ export async function getReportsData(
           .where(
             and(
               eq(paymentsSchema.bookingId, cancellation.bookingId),
-              inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+              eq(paymentsSchema.organizationId, organization.id),
+              eq(paymentsSchema.bookingType, cancellation.bookingType),
             ),
           )
           .orderBy(desc(paymentsSchema.paymentDate))
@@ -2043,6 +2057,8 @@ export async function getReportsData(
             : paymentMethodRow?.paymentMethod ?? null),
           amount: parseNumeric(cancellation.paidAmount),
           type: 'Refund',
+          currency: cancellation.bookingType === 'service' ? cancellation.currency : null,
+          status: cancellation.bookingType === 'service' ? cancellation.status : null,
           customer: cancellation.customerName ?? 'Unknown',
           customerEmail: cancellation.customerEmail ?? null,
           customerPhone: cancellation.customerPhone ?? null,
@@ -2187,6 +2203,7 @@ export async function exportReportsData(
           paymentDate: paymentsSchema.paymentDate,
           amount: paymentsSchema.amount,
           paymentMethod: paymentsSchema.paymentMethod,
+          currency: paymentsSchema.currency,
           serviceName: catalogItemsSchema.name,
           customerName: customersSchema.name,
           customerEmail: customersSchema.email,
@@ -2195,7 +2212,7 @@ export async function exportReportsData(
           status: paymentsSchema.status,
         })
         .from(paymentsSchema)
-        .innerJoin(bookingsSchema, eq(paymentsSchema.bookingId, bookingsSchema.id))
+        .innerJoin(bookingsSchema, reportPaymentBookingScope)
         .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
         .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
         .where(and(...baseWhereConditions))
@@ -2216,6 +2233,8 @@ export async function exportReportsData(
         method: mapPaymentMethod(row.paymentMethod),
         amount,
         type: 'Payment',
+        currency: row.currency,
+        status: row.status,
         customer: row.customerName ?? 'Unknown',
         customerEmail: row.customerEmail ?? null,
         customerPhone: row.customerPhone ?? null,
@@ -2245,6 +2264,8 @@ export async function exportReportsData(
             THEN ${dashboardRefundRecords.refundAmount} ELSE ${bookingsSchema.paidAmount} END`,
           bookingType: dashboardRefundRecords.bookingType,
           refundMethod: dashboardRefundRecords.refundMethod,
+          currency: dashboardRefundRecords.refundCurrency,
+          status: dashboardRefundRecords.refundStatus,
           serviceName: catalogItemsSchema.name,
           bookingId: bookingsSchema.id,
           customerName: customersSchema.name,
@@ -2270,7 +2291,8 @@ export async function exportReportsData(
           .where(
             and(
               eq(paymentsSchema.bookingId, cancellation.bookingId),
-              inArray(paymentsSchema.bookingType, DASHBOARD_BOOKING_TYPES),
+              eq(paymentsSchema.organizationId, organization.id),
+              eq(paymentsSchema.bookingType, cancellation.bookingType),
             ),
           )
           .orderBy(desc(paymentsSchema.paymentDate))
@@ -2291,6 +2313,8 @@ export async function exportReportsData(
             : paymentMethodRow?.paymentMethod ?? null),
           amount: parseNumeric(cancellation.paidAmount),
           type: 'Refund',
+          currency: cancellation.bookingType === 'service' ? cancellation.currency : null,
+          status: cancellation.bookingType === 'service' ? cancellation.status : null,
           customer: cancellation.customerName ?? 'Unknown',
           customerEmail: cancellation.customerEmail ?? null,
           customerPhone: cancellation.customerPhone ?? null,

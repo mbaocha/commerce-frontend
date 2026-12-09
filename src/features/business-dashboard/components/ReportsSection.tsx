@@ -3,21 +3,7 @@
 import React, { useState, useCallback } from 'react';
 import { DateInput } from '@/components/ui/date-input';
 import type { ReportsFilter, ReportsPeriod } from '../business-dashboard.types';
-import { getReportsData, exportReportsData } from '@/app/actions/dashboard';
-
-type ReportTransaction = {
-  id: number;
-  date: string;
-  service: string;
-  method: string;
-  amount: number;
-  type: 'Payment' | 'Refund';
-  category?: ReportsFilter;
-  customer?: string;
-  customerEmail?: string | null;
-  customerPhone?: string | null;
-  bookingReference?: string | null;
-};
+import { exportReportsData, type ReportTransaction } from '@/app/actions/dashboard';
 
 type ReportsSummary = {
   totalRevenue: number;
@@ -124,7 +110,7 @@ export default function ReportsSection({
 
       if (result.success && result.data) {
     const csvContent = [
-          ['Date', 'Service', 'Customer', 'Method', 'Amount', 'Type', 'Booking Reference'],
+          ['Date', 'Service', 'Customer', 'Method', 'Amount', 'Type', 'Booking Reference', 'Currency', 'Status'],
           ...result.data.map(tx => [
         tx.date,
         tx.service,
@@ -133,6 +119,8 @@ export default function ReportsSection({
         String(tx.amount),
         tx.type,
             tx.bookingReference ?? '',
+            tx.currency ?? 'Unknown',
+            tx.status ?? 'Unknown',
       ]),
     ]
           .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
@@ -188,8 +176,10 @@ export default function ReportsSection({
             transaction.type === 'Payment' ? 'text-emerald-600 dark:text-emerald-400' : 'text-orange-600 dark:text-orange-400'
           }`}
         >
-          {transaction.type === 'Payment' ? '+' : '-'}
-          {formatCurrency(transaction.amount)}
+          {transaction.type === 'Refund' || transaction.amount < 0 ? '-' : '+'}
+          {transaction.currency
+            ? formatCurrency(Math.abs(transaction.amount), transaction.currency)
+            : `${Math.abs(transaction.amount).toFixed(2)} (currency unknown)`}
         </div>
         <div className="w-24 flex-shrink-0 text-right">
           <span
@@ -201,6 +191,7 @@ export default function ReportsSection({
           >
             {transaction.type}
           </span>
+          <div className="mt-1 text-xs text-gray-600 dark:text-gray-400">{transaction.status ?? 'Unknown status'}</div>
         </div>
       </div>
     );
