@@ -10,11 +10,34 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_ENV !== 'production';
 
 function onboardingStatus(account: Stripe.Account) {
+  const requirements = account.requirements;
+  const reason = requirements?.disabled_reason;
+  const actionRequired = reason === 'requirements.past_due' || reason === 'action_required.requested_capabilities';
+  const underReview = reason === 'requirements.pending_verification' || reason === 'under_review';
+  const restricted = Boolean(reason && !actionRequired && !underReview);
+  const additionalInformationRequired = requirements
+    ? Boolean(requirements.currently_due?.length || requirements.past_due?.length || actionRequired)
+    : null;
+  const pendingVerification = Boolean(requirements?.pending_verification?.length || underReview);
+  const cardPaymentsActive = account.capabilities?.card_payments === 'active';
+  const transfersActive = account.capabilities?.transfers === 'active';
+  const verificationComplete = additionalInformationRequired === false && !pendingVerification
+    && !reason && account.details_submitted;
+  const verification = restricted ? 'restricted'
+    : pendingVerification ? 'pending'
+    : additionalInformationRequired ? 'action-required'
+    : verificationComplete ? 'complete' : 'unknown';
+
   return {
     details_submitted: account.details_submitted,
     charges_enabled: account.charges_enabled,
     payouts_enabled: account.payouts_enabled,
-    card_payments_active: account.capabilities?.card_payments === 'active',
+    card_payments_active: cardPaymentsActive,
+    transfers_active: transfersActive,
+    additional_information_required: additionalInformationRequired,
+    verification,
+    onboarding_complete: verificationComplete && account.charges_enabled && account.payouts_enabled
+      && cardPaymentsActive && transfersActive,
   };
 }
 
@@ -430,34 +453,31 @@ export async function POST(req: Request) {
 export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
-    const accountId = url.searchParams.get('accountId');
+    const requestedAccountId = url.searchParams.get('accountId');
 
-    if (!accountId) {
-      return NextResponse.json(
-        { error: 'accountId query parameter is required' },
-        { status: 400 },
-      );
+    if (requestedAccountId === '') {
+      return NextResponse.json({ error: 'accountId must not be empty' }, { status: 400 });
     }
 
     const organization = await getOrganization();
-    if (!organization || organization.stripeConnectAccountId !== accountId
-      || await uniqueStripeConnectTenantId(accountId) !== organization.id) {
+    const accountId = organization?.stripeConnectAccountId;
+    if (!organization || (requestedAccountId !== null && requestedAccountId !== accountId)
+      || (accountId && await uniqueStripeConnectTenantId(accountId) !== organization.id)) {
       return NextResponse.json({ error: 'Unauthorized Stripe account' }, { status: 403 });
     }
-    const retrievedAccount = await stripe.accounts.retrieve(accountId);
+    if (!accountId) {
+      return NextResponse.json({ accountId: null, accountStatus: null });
+    }
+
+    const retrievedAccount = await stripe.accounts.retrieve(accountId, {}, { timeout: 8000, maxNetworkRetries: 0 });
 
     return NextResponse.json({
       accountId,
       accountStatus: onboardingStatus(retrievedAccount),
     });
   } catch (error) {
-    console.error('Stripe embedded onboarding status error:', error instanceof Error ? error.message : error);
+    console.error('Stripe embedded onboarding status error:', error instanceof Error ? error.name : 'Unknown error');
 
-    const errorMessage = error instanceof Error ? error.message : 'Failed to retrieve onboarding status';
-
-    return NextResponse.json(
-      { error: errorMessage },
-      { status: 500 },
-    );
+    return NextResponse.json({ error: 'Failed to retrieve Stripe account status' }, { status: 503 });
   }
 }

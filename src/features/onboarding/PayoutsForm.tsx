@@ -34,32 +34,18 @@ export default function PayoutsForm() {
 
     async function checkStatus() {
       try {
-        const { loadOrganization } = await import('@/app/actions/organization');
-        const result = await loadOrganization();
-        if (signal.aborted) {
-          return;
+        const res = await fetch(onboardingUrl, {
+          cache: 'no-store',
+          signal: AbortSignal.any?.([signal, AbortSignal.timeout(20_000)]) ?? signal,
+        });
+        if (!res.ok) {
+          throw new Error('Could not load Stripe account status');
         }
-        if (!result.success || !result.data) {
-          throw new Error('Could not load organization');
-        }
-        const savedAccountId = result.data.stripeConnectAccountId;
-        let status: StripeOnboardingStatus | null = null;
-
-        if (savedAccountId) {
-          const res = await fetch(`${onboardingUrl}?${new URLSearchParams({ accountId: savedAccountId })}`, {
-            cache: 'no-store',
-            signal: AbortSignal.any?.([signal, AbortSignal.timeout(10_000)]) ?? signal,
-          });
-          if (!res.ok) {
-            throw new Error('Could not load Stripe account status');
-          }
-          const data = await res.json() as { accountStatus: StripeOnboardingStatus };
-          status = data.accountStatus;
-        }
+        const data = await res.json() as { accountId: string | null; accountStatus: StripeOnboardingStatus | null };
 
         if (!signal.aborted) {
-          setAccountId(savedAccountId ?? null);
-          setAccountStatus(status);
+          setAccountId(data.accountId);
+          setAccountStatus(data.accountStatus);
           setStatusCheck('ready');
         }
       } catch {
@@ -100,7 +86,7 @@ export default function PayoutsForm() {
       }
       setAccountId(data.accountId);
       setAccountStatus(data.accountStatus);
-      if (!data.accountStatus.payouts_enabled) {
+      if (!data.accountStatus.onboarding_complete) {
         setSession(data);
       }
     } catch {
@@ -124,26 +110,13 @@ export default function PayoutsForm() {
     closeOnboarding();
   }, [closeOnboarding]);
 
+  const refreshStatus = () => {
+    setStatusCheck('loading');
+    setStatusRetry(attempt => attempt + 1);
+  };
+
   if (statusCheck === 'loading') {
     return <p role="status" className="text-sm text-muted-foreground">Loading payout status…</p>;
-  }
-
-  if (statusCheck === 'error') {
-    return (
-      <div className="space-y-3">
-        <p role="alert">Could not load the current Stripe payout status.</p>
-        <button
-          type="button"
-          className="text-sm underline"
-          onClick={() => {
-            setStatusCheck('loading');
-            setStatusRetry(attempt => attempt + 1);
-          }}
-        >
-          Retry status check
-        </button>
-      </div>
-    );
   }
 
   if (session) {
@@ -156,7 +129,6 @@ export default function PayoutsForm() {
         <StripeEmbeddedOnboarding
           accountId={session.accountId}
           clientSecret={session.clientSecret}
-          detailsSubmitted={session.accountStatus.details_submitted}
           onStatus={setAccountStatus}
           onClose={closeOnboarding}
           onError={handleError}
@@ -165,38 +137,62 @@ export default function PayoutsForm() {
     );
   }
 
-  const payoutsEnabled = accountStatus?.payouts_enabled === true;
   const paymentsEnabled = accountStatus?.charges_enabled && accountStatus.card_payments_active;
-  const detailsSubmitted = accountStatus?.details_submitted === true;
+  const verificationLabels = {
+    'pending': 'Pending Stripe review',
+    'action-required': 'Action required',
+    'complete': 'Complete',
+    'restricted': 'Restricted',
+    'unknown': 'Awaiting confirmation',
+  };
+  const canResume = !accountStatus || (accountStatus.verification !== 'restricted'
+    && (accountStatus.additional_information_required
+      || (!accountStatus.details_submitted && accountStatus.verification !== 'pending')));
+  const informationRequired = accountStatus?.additional_information_required;
 
   return (
     <div className="space-y-4">
-      <h2 className="text-lg font-semibold text-foreground">{payoutsEnabled ? 'Payouts Active' : 'Payout Setup'}</h2>
-      {accountStatus
-        ? (
-            <div className="space-y-1 text-sm text-muted-foreground">
-              <p>{`Stripe card payments: ${paymentsEnabled ? 'Enabled' : 'Unavailable'}`}</p>
-              <p>{`Onboarding details: ${detailsSubmitted ? 'Submitted' : 'Not submitted'}`}</p>
-              <p>{`Bank payouts: ${payoutsEnabled ? 'Enabled' : 'Unavailable'}`}</p>
-            </div>
-          )
-        : (
-            <p className="text-sm text-muted-foreground">
-              Verify your identity with Stripe to enable payouts to your bank account.
-            </p>
-          )}
-      {errorMsg && (
-        <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errorMsg}</p>
+      <h2 className="text-lg font-semibold text-foreground">
+        {accountStatus?.onboarding_complete ? 'Stripe onboarding complete' : 'Payout Setup'}
+      </h2>
+      {statusCheck === 'error' && (
+        <div className="space-y-2">
+          <p role="alert">Could not load the current Stripe payout status. Try the status check again.</p>
+          <button type="button" className="text-sm underline" onClick={refreshStatus}>Retry status check</button>
+        </div>
       )}
-      {!payoutsEnabled && (
-        <button
-          type="button"
-          onClick={startOrResume}
-          disabled={isStarting}
-          className="rounded-md bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
-        >
-          {isStarting ? 'Starting…' : errorMsg ? 'Retry Stripe onboarding' : detailsSubmitted ? 'Review Stripe onboarding' : 'Verify Identity'}
-        </button>
+      {accountStatus && (
+        <div className="space-y-1 text-sm text-muted-foreground">
+          {statusCheck === 'error' && <p>Last confirmed Stripe status</p>}
+          <p>{`Onboarding details: ${accountStatus.details_submitted ? 'Submitted' : 'Not submitted'}`}</p>
+          <p>{`Identity verification: ${verificationLabels[accountStatus.verification]}`}</p>
+          <p>{`Additional information required: ${informationRequired == null ? 'Unknown' : informationRequired ? 'Yes' : 'No'}`}</p>
+          <p>{`Online card payments: ${paymentsEnabled ? 'Enabled' : 'Disabled'}`}</p>
+          <p>{`Bank payouts: ${accountStatus.payouts_enabled ? 'Enabled' : 'Disabled'}`}</p>
+        </div>
+      )}
+      {statusCheck === 'ready' && (
+        <>
+          {accountStatus?.verification === 'restricted' && (
+            <p className="text-sm text-muted-foreground">Contact Stripe support for help with the restriction on your account.</p>
+          )}
+          {errorMsg && (
+            <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errorMsg}</p>
+          )}
+          {canResume && (
+            <button
+              type="button"
+              onClick={startOrResume}
+              disabled={isStarting}
+              className="rounded-md bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+            >
+              {isStarting ? 'Starting…' : errorMsg ? 'Retry Stripe onboarding' : accountStatus?.details_submitted ? 'Provide additional information' : 'Verify Identity'}
+            </button>
+          )}
+          {accountStatus && !accountStatus.onboarding_complete && (
+            <button type="button" className="text-sm underline" disabled={isStarting} onClick={refreshStatus}>Refresh Stripe status</button>
+          )}
+        </>
       )}
     </div>
   );

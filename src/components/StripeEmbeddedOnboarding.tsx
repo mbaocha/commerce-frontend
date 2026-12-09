@@ -8,12 +8,15 @@ export type StripeOnboardingStatus = {
   charges_enabled: boolean;
   payouts_enabled: boolean;
   card_payments_active: boolean;
+  transfers_active: boolean;
+  additional_information_required: boolean | null;
+  verification: 'pending' | 'action-required' | 'complete' | 'restricted' | 'unknown';
+  onboarding_complete: boolean;
 };
 
 type Props = {
   clientSecret: string;
   accountId: string;
-  detailsSubmitted: boolean;
   onStatus: (status: StripeOnboardingStatus) => void;
   onClose: () => void;
   onError: (error: string) => void;
@@ -25,7 +28,6 @@ const loadError = 'Stripe onboarding could not load. Try again. If the problem p
 export default function StripeEmbeddedOnboarding({
   clientSecret,
   accountId,
-  detailsSubmitted,
   onStatus,
   onClose,
   onError,
@@ -75,7 +77,7 @@ export default function StripeEmbeddedOnboarding({
           return;
         }
         onStatus(accountStatus);
-        if (accountStatus.payouts_enabled || (!detailsSubmitted && accountStatus.details_submitted)) {
+        if (accountStatus.onboarding_complete) {
           lifetime.abort();
           onClose();
         }
@@ -160,7 +162,7 @@ export default function StripeEmbeddedOnboarding({
       clearTimeout(pollTimeout);
       container.replaceChildren();
     };
-  }, [accountId, clientSecret, detailsSubmitted, onClose, onError, onStatus]);
+  }, [accountId, clientSecret, onClose, onError, onStatus]);
 
   return (
     <div className="rounded-lg border p-4">
