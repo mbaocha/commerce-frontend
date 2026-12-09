@@ -46,6 +46,12 @@ function extractNumber(value: unknown): number | null {
   return null;
 }
 
+export function readServiceDuration(config: Record<string, unknown>, unconfiguredFallback?: number): number | null {
+  const configured = config.durationMinutes ?? config.duration_minutes ?? config.duration ?? config.defaultDuration;
+  const duration = configured == null ? unconfiguredFallback : extractNumber(configured);
+  return duration != null && Number.isFinite(duration) && duration > 0 ? duration : null;
+}
+
 function roundCurrency(value: number) {
   return Number(value.toFixed(2));
 }

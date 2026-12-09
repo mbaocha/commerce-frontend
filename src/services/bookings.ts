@@ -47,6 +47,7 @@ import {
   isServiceCheckoutCurrency,
   resolveUnpaidServiceCurrency,
   readApprovedServiceCurrency,
+  readServiceDuration,
   parseServiceHoldExpiresAt,
   readPaymentRequiredBeforeConfirmation,
   readStoredConfirmationReservationFee,
@@ -802,13 +803,6 @@ async function placeServiceBooking(
     currency,
     createdAt,
   });
-}
-
-function readServiceDuration(config: Record<string, unknown>): number | null {
-  const duration = extractNumber(
-    config.durationMinutes ?? config.duration_minutes ?? config.duration ?? config.defaultDuration,
-  );
-  return duration != null && duration > 0 ? duration : null;
 }
 
 async function exactServiceCandidates(

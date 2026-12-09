@@ -43,6 +43,7 @@ type ManualBookingModalProps = {
   maxGuests: number | null;
   errors?: Partial<Record<keyof ManualBookingForm | 'form' | 'availability', string>>;
   isSaving?: boolean;
+  minimumServiceDate?: string;
   defaultCountryCode?: string; // ISO country code from organization (e.g., 'NG', 'GB')
   onClose: () => void;
   onChange: <Field extends keyof ManualBookingForm>(field: Field, value: ManualBookingForm[Field]) => void;
@@ -98,6 +99,7 @@ export function ManualBookingModal({
   maxGuests,
   errors,
   isSaving = false,
+  minimumServiceDate,
   onClose,
   onChange,
   onSubmit,
@@ -523,6 +525,19 @@ export function ManualBookingModal({
                     {errors?.staffName ? (
                       <p className="mt-1 text-xs text-rose-500">{errors.staffName}</p>
                     ) : null}
+                  </div>
+
+                  <div>
+                    <label htmlFor={`${fieldId}-appointmentDate`} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                      Appointment date
+                    </label>
+                    <DateInput
+                      id={`${fieldId}-appointmentDate`}
+                      value={form.appointmentDate ?? ''}
+                      min={minimumServiceDate}
+                      onChange={event => onChange('appointmentDate', event.target.value)}
+                    />
+                    {errors?.appointmentDate && <p className="mt-1 text-xs text-rose-500">{errors.appointmentDate}</p>}
                   </div>
 
                   <div className="md:col-span-2">

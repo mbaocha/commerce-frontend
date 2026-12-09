@@ -620,6 +620,7 @@ const createInitialManualBookingForm = (type: ManualBookingType, timezone: strin
     serviceName: '',
     staffName: '',
     time: '',
+    appointmentDate: today,
     roomType: '',
     checkIn: today,
     checkOut: nextScheduleDate(today),
@@ -4822,7 +4823,7 @@ export default function BusinessDashboard2() {
   ) => {
     setManualBookingForm((prev) => {
       const next = { ...prev, [field]: value } as ManualBookingForm;
-      if (field === 'staffName') {
+      if (field === 'staffName' || field === 'appointmentDate') {
         next.time = '' as ManualBookingForm['time'];
       }
       if (field === 'checkIn' && next.checkOut && typeof value === 'string' && next.checkOut < value) {
@@ -4836,7 +4837,7 @@ export default function BusinessDashboard2() {
       }
       const nextErrors: ManualBookingErrorMap = { ...prev };
       delete nextErrors[field];
-      if (field === 'staffName') {
+      if (field === 'staffName' || field === 'appointmentDate') {
         delete nextErrors.time;
       }
       if (field === 'checkIn' || field === 'checkOut' || field === 'roomType') {
@@ -5542,7 +5543,8 @@ export default function BusinessDashboard2() {
     if (staffName) {
       upcoming.forEach((booking) => {
         const bookingStaff = booking.staff?.name?.trim().toLowerCase() ?? '';
-        if (bookingStaff === staffName) {
+        if (bookingStaff === staffName
+          && scheduleDate(new Date(booking.appointmentDatetime), bookingTimezone) === manualBookingForm.appointmentDate) {
           const slotValue = parseAppointmentTimeToValue(booking.appointmentTime);
           if (slotValue) {
             takenSlots.add(slotValue);
@@ -5595,6 +5597,8 @@ export default function BusinessDashboard2() {
   }, [
     dashboardData?.upcomingAppointments,
     dashboardData?.completedAppointments,
+    bookingTimezone,
+    manualBookingForm.appointmentDate,
     manualBookingForm.staffName,
     serviceSlotOptions,
   ]);
@@ -5624,6 +5628,9 @@ export default function BusinessDashboard2() {
       }
       if (!manualBookingForm.staffName.trim()) {
         nextErrors.staffName = 'Assign a staff member.';
+      }
+      if (!manualBookingForm.appointmentDate || manualBookingForm.appointmentDate < scheduleDate(new Date(), bookingTimezone)) {
+        nextErrors.appointmentDate = 'Choose a date today or later.';
       }
       if (!manualBookingForm.time) {
         nextErrors.time = 'Select a time slot.';
@@ -5721,6 +5728,7 @@ export default function BusinessDashboard2() {
               serviceName: manualBookingForm.serviceName.trim(),
               staffName: manualBookingForm.staffName.trim(),
               time: manualBookingForm.time,
+              appointmentDate: manualBookingForm.appointmentDate,
               bookedForName: manualBookingForm.bookedForName?.trim() || null,
             }
           : {
@@ -5972,7 +5980,7 @@ export default function BusinessDashboard2() {
     } finally {
       setIsSavingManualBooking(false);
     }
-  }, [manualAvailability, manualBookingForm, resetManualBookingForm, getDashboardData, getPaymentStatistics, getLatestPayments]);
+  }, [bookingTimezone, manualAvailability, manualBookingForm, resetManualBookingForm, getDashboardData, getPaymentStatistics, getLatestPayments]);
 
   // Centralized function to refetch all dashboard data after mutations
   // This ensures real-time updates across all widgets
@@ -6562,6 +6570,7 @@ export default function BusinessDashboard2() {
       </MainLayout>
 
       <ManualBookingModal
+        minimumServiceDate={scheduleDate(new Date(), bookingTimezone)}
         isOpen={manualBookingOpen}
         form={manualBookingForm}
         availability={manualAvailability}

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, checkOutBooking, exportReportsData, getBookingPayments, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getPaymentStatistics, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, checkOutBooking, createManualBooking, exportReportsData, getBookingPayments, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getPaymentStatistics, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
@@ -16,6 +16,7 @@ import {
   organizationMembersSchema,
   organizationsSchema,
   paymentsSchema,
+  staffSchema,
   webhookEventsSchema,
 } from '@/models/Schema';
 import { toProviderRevision } from '@/services/appointments';
@@ -774,6 +775,57 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       expect.objectContaining({ amount: '5.00', currency }),
       expect.objectContaining({ amount: '10.00', currency: 'CAD' }),
     ]);
+  });
+
+  it('binds an explicit manual service date and persists the configured duration without payment', async () => {
+    const { booking } = await reviewedBooking();
+    const scope = { organizationId: booking.organizationId };
+    await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' }).where(eq(organizationsSchema.id, scope.organizationId));
+    await db.update(catalogItemsSchema).set({ name: 'Manual service fixture', config: { durationMinutes: 45 } })
+      .where(eq(catalogItemsSchema.id, booking.catalogItemId));
+    const [assigned] = await db.select().from(staffSchema).where(eq(staffSchema.id, booking.staffId!));
+    const payload = {
+      bookingType: 'service' as const, customerId: booking.customerId, customerName: 'Existing synthetic customer',
+      serviceName: 'Manual service fixture', staffName: assigned!.name, status: 'upcoming' as const,
+      appointmentDate: '2026-12-12', time: '10:00', totalPrice: 60, amountPaid: 0,
+    };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-09T22:00:00.000Z'));
+      const result = await createManualBooking(payload);
+      expect(result).toMatchObject({ success: true });
+      const [saved] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, result.data!.bookingId));
+      expect(saved).toMatchObject({
+        ...scope, catalogItemId: booking.catalogItemId, staffId: booking.staffId, status: 'pending',
+        startsAt: new Date('2026-12-12T18:00:00.000Z'), endsAt: new Date('2026-12-12T18:45:00.000Z'),
+        paidAmount: '0.00', balanceDue: '60.00',
+      });
+      expect((await records(saved!)).payments).toEqual([]);
+      const before = await db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, scope.organizationId));
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      for (const invalid of [
+        { appointmentDate: '2027-02-30' },
+        { appointmentDate: null as unknown as string },
+        { appointmentDate: '2027-03-14', time: '02:30' },
+        { appointmentDate: '2027-11-07', time: '01:30' },
+        { appointmentDate: '2026-12-08' },
+        { time: '' },
+        { time: '10:30' },
+      ]) {
+        await expect(createManualBooking({ ...payload, ...invalid })).resolves.toMatchObject({ success: false });
+      }
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, scope.organizationId))).toEqual(before);
+
+      const { booking: other } = await reviewedBooking();
+      const originalTarget = await records(saved!);
+      const otherBefore = await records(other);
+      await expect(createManualBooking(payload)).resolves.toMatchObject({ success: false, error: 'Customer not found' });
+      expect(await records(saved!)).toEqual(originalTarget);
+      expect(await records(other)).toEqual(otherBefore);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   async function bookingWithPayment() {

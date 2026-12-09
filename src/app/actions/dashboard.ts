@@ -38,7 +38,7 @@ import {
 import { lockServiceCatalogue, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
 import { servicePhraseKey } from '@/utils/serviceCategory';
 import { type ReportPeriod, reportDateRange } from '@/services/reportDateRange';
-import { isServiceCheckoutCurrency, readApprovedServiceCurrency, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
+import { isServiceCheckoutCurrency, readApprovedServiceCurrency, readServiceDuration, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
 import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
@@ -3008,6 +3008,7 @@ type ManualBookingPayload = {
   serviceName?: string;
   staffName?: string;
   time?: string;
+  appointmentDate?: string;
   // Room booking fields
   roomType?: string;
   checkIn?: string;
@@ -3578,12 +3579,18 @@ export async function createManualBooking(payload: ManualBookingPayload) {
     let startsAt: Date;
     let endsAt: Date;
 
-    if (payload.bookingType === 'service' && payload.time) {
+    if (payload.bookingType === 'service') {
       const timezone = resolveOrganizationTimezone(organization);
-      const options = scheduleInstants(scheduleDate(now, timezone), payload.time, timezone);
-      if (options.length !== 1) return { success: false, error: 'Choose an unambiguous local booking time.' };
+      const today = scheduleDate(now, timezone);
+      const date = payload.appointmentDate === undefined ? today : payload.appointmentDate;
+      if (payload.appointmentDate !== undefined && (typeof date !== 'string'
+        || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || !payload.time)) {
+        return { success: false, error: 'Choose an appointment date and time today or later.' };
+      }
+      const options = payload.time ? scheduleInstants(date, payload.time, timezone) : [now];
+      if (options.length !== 1) return { success: false, error: 'Choose an unambiguous local booking date and time.' };
       startsAt = options[0]!;
-      endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
+      endsAt = startsAt;
     } else if (payload.bookingType === 'room' && payload.checkIn && payload.checkOut) {
       const dates = await bindReservationDates({
         organization_id: organization.id, check_in: payload.checkIn, check_out: payload.checkOut,
@@ -3992,7 +3999,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         : {}),
     };
 
-    const insert = (client: Pick<typeof db, 'insert'>) => client
+    const insert = (client: Pick<typeof db, 'insert'>, intervalEnd: Date) => client
       .insert(bookingsSchema)
       .values({
         organizationId: organization.id,
@@ -4002,7 +4009,7 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         refundBalanceVerified: payload.bookingType === 'service',
         status,
         startsAt,
-        endsAt,
+        endsAt: intervalEnd,
         totalAmount: totalAmount.toFixed(2),
         paidAmount: paidAmount.toFixed(2),
         balanceDue: balanceDue.toFixed(2),
@@ -4019,13 +4026,23 @@ export async function createManualBooking(payload: ManualBookingPayload) {
       })
       .returning();
     const assignedStaffId = staffId;
-    const [booking] = payload.bookingType === 'service' && assignedStaffId
+    const creation = payload.bookingType === 'service'
       ? await db.transaction(async (tx) => {
-          await acquireServiceStaffSchedulingLocks(tx, organization.id, [assignedStaffId]);
-          return insert(tx);
+          if (assignedStaffId) await acquireServiceStaffSchedulingLocks(tx, organization.id, [assignedStaffId]);
+          const [service] = await tx.select({ config: catalogItemsSchema.config })
+            .from(catalogItemsSchema)
+            .where(and(organizationServiceScope(organization.id), eq(catalogItemsSchema.id, catalogItemId)))
+            .for('share');
+          if (!service) return { error: 'Selected service no longer exists.' };
+          const duration = readServiceDuration(service.config, 60);
+          const serviceEnd = duration === null ? startsAt : new Date(startsAt.getTime() + duration * 60_000);
+          if (!(serviceEnd > startsAt)) return { error: 'Selected service has an invalid configured duration.' };
+          const [booking] = await insert(tx, serviceEnd);
+          return { booking };
         })
-      : await insert(db);
-
+      : { booking: (await insert(db, endsAt))[0] };
+    if ('error' in creation) return { success: false, error: creation.error };
+    const { booking } = creation;
 
     if (!booking) {
       return { success: false, error: 'Failed to create booking' };

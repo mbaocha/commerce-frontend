@@ -49,6 +49,7 @@ export type ManualBookingForm = {
   serviceName: string;
   staffName: string;
   time: string;
+  appointmentDate?: string;
   roomType: string;
   checkIn: string;
   checkOut: string;
