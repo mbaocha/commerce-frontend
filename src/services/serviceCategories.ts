@@ -66,11 +66,17 @@ export async function invalidateServiceChunks(tx: Transaction, organizationId: n
   }
 }
 
-// Publication locks catalogue tables before the organization. Use the same order.
-export async function lockServiceCatalogue(tx: Transaction, organizationId: number) {
+export async function lockServiceCatalogueTable(tx: Transaction) {
   await tx.execute(sql`LOCK TABLE public.catalog_items IN ROW EXCLUSIVE MODE`);
+}
+
+// Publication locks catalogue tables before the organization. Use the same order.
+export async function lockServiceCatalogue(
+  tx: Transaction, organizationId: number, orgLock: 'update' | 'no key update' = 'update',
+) {
+  await lockServiceCatalogueTable(tx);
   const [organization] = await tx.select().from(organizationsSchema)
-    .where(eq(organizationsSchema.id, organizationId)).for('update');
+    .where(eq(organizationsSchema.id, organizationId)).for(orgLock);
   if (!organization) {
     throw new Error('Organization not found');
   }

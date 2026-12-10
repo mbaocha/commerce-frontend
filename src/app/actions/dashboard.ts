@@ -24,7 +24,7 @@ import {
 } from '@/models/Schema';
 import { toProviderRevision } from '@/services/appointments';
 import { lockBookingRowForUpdate } from '@/services/idempotency';
-import { generateSequentialBookingCode } from '@/services/bookings';
+import { generateSequentialBookingCode, generateSequentialBookingCodeInTx } from '@/services/bookings';
 import { bindReservationDates } from '@/services/reservationAvailability';
 import { nextScheduleDate, scheduleDate, scheduleDayStart, scheduleInstants } from '@/services/scheduleTime';
 import { acquireServiceStaffSchedulingLocks, type SchedulingTx } from '@/services/schedulingLock';
@@ -35,7 +35,7 @@ import {
   resolveBookedForColumnUpdate,
   resolveBookedForCreate,
 } from '@/services/serviceRecipient';
-import { lockServiceCatalogue, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
+import { lockServiceCatalogue, lockServiceCatalogueTable, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
 import { servicePhraseKey } from '@/utils/serviceCategory';
 import { type ReportPeriod, reportDateRange } from '@/services/reportDateRange';
 import { isServiceCheckoutCurrency, readApprovedServiceCurrency, readServiceDuration, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
@@ -3186,8 +3186,11 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
   }
 }
 
-async function findOrCreateManualService(tx: SchedulingTx, organizationId: number, name: string, price: number) {
-  await lockServiceCatalogue(tx, organizationId);
+async function findOrCreateManualService(
+  tx: SchedulingTx, organizationId: number, name: string, price: number,
+  orgLock?: 'no key update',
+) {
+  await lockServiceCatalogue(tx, organizationId, orgLock);
   const services = await tx.select().from(catalogItemsSchema).where(and(
     organizationServiceScope(organizationId), eq(catalogItemsSchema.isActive, true),
   ));
@@ -3675,484 +3678,503 @@ export async function createManualBooking(payload: ManualBookingPayload) {
       endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
     }
 
-    // 1. Find or create customer
-    let customer: CustomerRecord;
-    if (payload.customerId) {
-      // If customerId is provided, use it directly (customer was selected from search)
-      const [foundCustomer] = await db
-        .select()
-        .from(customersSchema)
-        .where(
-          and(
-            eq(customersSchema.id, payload.customerId),
-            eq(customersSchema.organizationId, organization.id),
-          ),
-        )
-        .limit(1);
-
-      if (!foundCustomer) {
-        return { success: false, error: 'Customer not found' };
-      }
-
-      customer = foundCustomer;
-    } else {
-      // No customerId provided, find or create by email/phone
-      const result = await upsertCustomer({
-        organizationId: organization.id,
-        name: toNamecase(payload.customerName),
-        email: payload.customerEmail?.trim() || undefined,
-        phone: payload.customerPhone?.trim() || undefined,
-      });
-      customer = result.customer;
+    if (payload.bookingType !== 'service') {
+      return await persistManualBooking(payload, organization, userId, now, startsAt, endsAt);
     }
-
-    // 2. Find or create catalog item (service or room)
-    let catalogItemId: number;
-    if (payload.bookingType === 'service') {
-      const result = await db.transaction(tx => findOrCreateManualService(
-        tx, organization.id, payload.serviceName?.trim() || 'Manual service', payload.totalPrice,
-      ));
-      if ('error' in result) return { success: false, error: result.error };
-      catalogItemId = result.id;
-    } else {
-      const itemName = payload.roomType?.trim() || 'Manual room';
-      const itemType = 'reservation';
-      const itemCanonical = 'room';
-      const [existingItem] = await db
-        .select()
-        .from(catalogItemsSchema)
-        .where(
-          and(
-            eq(catalogItemsSchema.organizationId, organization.id),
-            eq(catalogItemsSchema.type, itemType),
-            eq(catalogItemsSchema.name, itemName),
-            eq(catalogItemsSchema.canonicalKey, itemCanonical),
-          ),
-        )
-        .limit(1);
-
-      if (existingItem) {
-        catalogItemId = existingItem.id;
-      } else {
-        const [newItem] = await db
-          .insert(catalogItemsSchema)
-          .values({
-            organizationId: organization.id,
-            type: itemType,
-            canonicalKey: itemCanonical,
-            name: itemName,
-            config: { pricePerNight: payload.totalPrice },
-            isActive: true,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          })
-          .returning();
-        if (!newItem) {
-          return { success: false, error: 'Failed to create catalog item' };
-        }
-        catalogItemId = newItem.id;
-      }
-    }
-
-    // 3. Find staff if service booking
-    let staffId: number | null = null;
-    if (payload.bookingType === 'service' && payload.staffName) {
-      const [staff] = await db
-        .select()
-        .from(staffSchema)
-        .where(
-          and(
-            eq(staffSchema.organizationId, organization.id),
-            eq(staffSchema.name, payload.staffName.trim()),
-          ),
-        )
-        .limit(1);
-      if (staff) {
-        staffId = staff.id;
-      } else {
-        // Create staff if not found
-        const [newStaff] = await db
-          .insert(staffSchema)
-          .values({
-            organizationId: organization.id,
-            name: payload.staffName.trim(),
-            role: 'Staff',
-            isAvailable: true,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          })
-          .returning();
-        if (newStaff) {
-          staffId = newStaff.id;
-        }
-      }
-    }
-
-
-
-    // 5. Generate booking code (transactional, sequential per organization)
-    const bookingCode = await generateSequentialBookingCode(organization.id);
-
-    // 6. Build meta object
-    const meta: Record<string, unknown> = {
-      createdFrom: 'dashboard_manual',
-      hold_expires_at: now.toISOString(),
-      // Store booker/contact information (person managing the booking)
-      booked_by: {
-        name: payload.customerName.trim(),
-        ...(payload.customerEmail?.trim() && { email: payload.customerEmail.trim() }),
-        ...(payload.customerPhone?.trim() && { phone: payload.customerPhone.trim() }),
-      },
-    };
-
-    if (payload.bookingType === 'service') {
-      if (staffId) {
-        meta.staff_id = staffId;
-      }
-      if (payload.extras && payload.extras.length > 0) {
-        meta.addons = payload.extras.map(extra => ({
-          id: typeof extra.extraId === 'number' ? extra.extraId : null,
-          name: extra.name,
-          price: extra.price,
-          quantity: extra.quantity,
-        }));
-      }
-    } else {
-      meta.room_id = catalogItemId;
-      if (payload.extras && payload.extras.length > 0) {
-        meta.extras = payload.extras.map(extra => ({
-          id: typeof extra.extraId === 'number' ? extra.extraId : null,
-          name: extra.name,
-          price: extra.price,
-          quantity: extra.quantity,
-        }));
-      }
-      if (payload.adults !== undefined) {
-        meta.guests = payload.adults + (payload.children || 0);
-      }
-      if (payload.guestIdNumber) {
-        meta.guestIdNumber = payload.guestIdNumber;
-      }
-    }
-
-    // 6. Determine status
-    // Map UI status to database status: 'upcoming' -> 'pending', 'checked_in' -> 'checked_in', 'completed' -> 'completed'
-    const status = payload.status === 'checked_in' ? 'checked_in' : payload.status === 'completed' ? 'completed' : 'pending';
-
-    // Initialize room_id for room bookings
-    let selectedRoomId: number | null = null;
-
-    // 6.5. Check for room conflicts and select available room_id (for room bookings only)
-    if (payload.bookingType === 'room' && catalogItemId) {
-      // Fetch the catalog item to get inventory count
-      const [roomType] = await db
-        .select({
-          id: catalogItemsSchema.id,
-          name: catalogItemsSchema.name,
-          config: catalogItemsSchema.config,
-        })
-        .from(catalogItemsSchema)
-        .where(
-          and(
-            eq(catalogItemsSchema.id, catalogItemId),
-            eq(catalogItemsSchema.organizationId, organization.id),
-            eq(catalogItemsSchema.type, 'reservation'),
-            eq(catalogItemsSchema.canonicalKey, 'room'),
-          ),
-        )
-        .limit(1);
-
-      if (!roomType) {
-        return { success: false, error: 'Room type not found' };
-      }
-
-      // Get inventory count from config (default to 1 if not set)
-      const config = (roomType.config ?? {}) as Record<string, unknown>;
-      const inventoryCount = typeof config.inventoryCount === 'number'
-        ? Math.max(1, config.inventoryCount)
-        : 1;
-
-      // Count all active bookings for this room type with overlapping dates
-      // We need to check:
-      // 1. For inventory = 1: room_id = catalogItemId
-      // 2. For inventory > 1: room_id in range [catalogItemId * 1000, catalogItemId * 1000 + inventoryCount)
-      //    OR room_id = catalogItemId (for backwards compatibility with old bookings)
-      const roomIdBase = catalogItemId * 1000;
-      const roomIdConditions = inventoryCount === 1
-        ? eq(bookingsSchema.roomId, catalogItemId)
-        : sql`(${bookingsSchema.roomId} = ${catalogItemId} OR (${bookingsSchema.roomId} >= ${roomIdBase} AND ${bookingsSchema.roomId} < ${roomIdBase + inventoryCount}))`;
-
-      const conflictingBookings = await db
-        .select({
-          id: bookingsSchema.id,
-          customerName: customersSchema.name,
-          startsAt: bookingsSchema.startsAt,
-          endsAt: bookingsSchema.endsAt,
-          status: bookingsSchema.status,
-          roomId: bookingsSchema.roomId,
-        })
-        .from(bookingsSchema)
-        .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
-        .where(
-          and(
-            eq(bookingsSchema.organizationId, organization.id),
-            eq(bookingsSchema.bookingType, 'room'),
-            roomIdConditions,
-            // Check for overlapping time ranges
-            // A booking overlaps if: existing.startsAt < new.endsAt AND existing.endsAt > new.startsAt
-            and(
-              lt(bookingsSchema.startsAt, endsAt),
-              gt(bookingsSchema.endsAt, startsAt),
-            ),
-            // Only check active bookings (not cancelled or completed)
-            notInArray(bookingsSchema.status, ['cancelled', 'completed', 'no-show']),
-          ),
-        );
-
-      const bookingsCount = conflictingBookings.length;
-
-      // Debug logging
-      if (process.env.NODE_ENV === 'development') {
-        console.log('[Room Conflict Check]', {
-          roomTypeName: roomType.name,
-          inventoryCount,
-          bookingsCount,
-          newBookingDates: {
-            startsAt: startsAt.toISOString(),
-            endsAt: endsAt.toISOString(),
-          },
-          conflictingBookings: conflictingBookings.map(b => ({
-            id: b.id,
-            customerName: b.customerName,
-            startsAt: b.startsAt instanceof Date ? b.startsAt.toISOString() : new Date(b.startsAt).toISOString(),
-            endsAt: b.endsAt instanceof Date ? b.endsAt.toISOString() : new Date(b.endsAt).toISOString(),
-            status: b.status,
-          })),
-        });
-      }
-
-      // Check if room type is fully booked (bookings count >= inventory)
-      if (bookingsCount >= inventoryCount && conflictingBookings.length > 0) {
-        // If fully booked, show a helpful error message
-        const conflict = conflictingBookings[0];
-        if (!conflict) {
-          return { success: false, error: 'Room type is fully booked for these dates. Please choose different dates.' };
-        }
-
-        const conflictStart = conflict.startsAt instanceof Date
-          ? conflict.startsAt.toLocaleDateString()
-          : new Date(conflict.startsAt).toLocaleDateString();
-        const conflictEnd = conflict.endsAt instanceof Date
-          ? conflict.endsAt.toLocaleDateString()
-          : new Date(conflict.endsAt).toLocaleDateString();
-
-        if (inventoryCount === 1) {
-          // Single room - show conflict without referencing specific guest
-          return {
-            success: false,
-            error: `This room type is already booked from ${conflictStart} to ${conflictEnd}. Please choose different dates.`,
-          };
-        } else {
-          // Multiple rooms - show inventory exhaustion message
-          return {
-            success: false,
-            error: `All ${inventoryCount} rooms of this type are booked from ${conflictStart} to ${conflictEnd}. Please choose different dates.`,
-          };
-        }
-      }
-      // If bookingsCount < inventoryCount, there's availability - allow the booking
-
-      // For room bookings with inventory > 1, we need to find an available room_id
-      // Since the system tracks inventory by room type, we'll use a strategy where:
-      // - If inventory = 1: use catalogItemId as room_id
-      // - If inventory > 1: find a room_id that's not already booked for these dates
-      // We'll use catalogItemId * 1000 + sequence number to create unique room_ids per room type
-      if (inventoryCount === 1) {
-        // Single room: use catalogItemId as room_id
-        selectedRoomId = catalogItemId;
-      } else {
-        // Multiple rooms: find an available room_id
-        // Check which room_ids (from 0 to inventoryCount-1) are available
-        const roomIdBase = catalogItemId * 1000; // Base for this room type
-
-        // Get all booked room_ids for this room type and date range
-        const bookedRoomIds = await db
-          .select({ roomId: bookingsSchema.roomId })
-          .from(bookingsSchema)
-          .where(
-            and(
-              eq(bookingsSchema.organizationId, organization.id),
-              eq(bookingsSchema.bookingType, 'room'),
-              // Check for overlapping time ranges
-              and(
-                lt(bookingsSchema.startsAt, endsAt),
-                gt(bookingsSchema.endsAt, startsAt),
-              ),
-              // Only check active bookings
-              notInArray(bookingsSchema.status, ['cancelled', 'completed', 'no-show']),
-              // Room IDs for this room type are in the range [roomIdBase, roomIdBase + inventoryCount)
-              and(
-                gte(bookingsSchema.roomId, roomIdBase),
-                lt(bookingsSchema.roomId, roomIdBase + inventoryCount),
-              ),
-            ),
-          )
-          .then(results => new Set(results.map(r => r.roomId).filter((id): id is number => id !== null)));
-
-        // Find the first available room_id
-        for (let i = 0; i < inventoryCount; i++) {
-          const candidateRoomId = roomIdBase + i;
-          if (!bookedRoomIds.has(candidateRoomId)) {
-            selectedRoomId = candidateRoomId;
-            break;
-          }
-        }
-
-        // If all rooms are booked (shouldn't happen due to earlier check, but safety)
-        if (selectedRoomId === null) {
-          return {
-            success: false,
-            error: 'All rooms of this type are booked for these dates. Please choose different dates.',
-          };
-        }
-      }
-    }
-
-    // 7. Create booking
-    const totalAmount = Number(payload.totalPrice.toFixed(2));
-    const paidAmount = Number(payload.amountPaid.toFixed(2));
-    const balanceDue = Math.max(0, totalAmount - paidAmount);
-
-    const serviceBookedForResult = (() => {
-      if (payload.bookingType !== 'service') {
-        return { ok: true as const, value: null as BookingSubjectSnapshot | null };
-      }
-
-      if (payload.bookedFor !== undefined) {
-        return resolveBookedForCreate(payload.bookedFor);
-      }
-
-      const fromName = buildBookedForFromRecipientName(
-        payload.bookedForName,
-        customer.name,
-      );
-      return { ok: true as const, value: fromName };
-    })();
-
-    if (!serviceBookedForResult.ok) {
-      return { success: false, error: serviceBookedForResult.error };
-    }
-
-    // Collapse self-booking (person name equals contact) to null; otherwise keep flat snapshot.
-    const serviceBookedFor: BookingSubjectSnapshot | null = (() => {
-      if (!serviceBookedForResult.value) {
-        return null;
-      }
-      const subjectName = typeof serviceBookedForResult.value.name === 'string'
-        ? serviceBookedForResult.value.name
-        : '';
-      const nameOnly = buildBookedForFromRecipientName(subjectName, customer.name);
-      if (!nameOnly || typeof nameOnly.name !== 'string') {
-        return null;
-      }
-      return {
-        ...serviceBookedForResult.value,
-        name: nameOnly.name,
-      };
-    })();
-
-    const bookingMeta: Record<string, unknown> = {
-      ...meta,
-      // Room bookings retain legacy per-booking display name in meta
-      ...(payload.bookingType === 'room'
-        ? { customerName: payload.customerName.trim() }
-        : {}),
-    };
-
-    const insert = (client: Pick<typeof db, 'insert'>, intervalEnd: Date) => client
-      .insert(bookingsSchema)
-      .values({
-        organizationId: organization.id,
-        customerId: customer.id,
-        catalogItemId,
-        bookingType: payload.bookingType,
-        refundBalanceVerified: payload.bookingType === 'service',
-        status,
-        startsAt,
-        endsAt: intervalEnd,
-        totalAmount: totalAmount.toFixed(2),
-        paidAmount: paidAmount.toFixed(2),
-        balanceDue: balanceDue.toFixed(2),
-        notes: payload.adminNotes?.trim() || 'Manual booking created from dashboard.',
-        meta: bookingMeta,
-        bookingSubject: serviceBookedFor,
-        staffId,
-        roomId: payload.bookingType === 'room' ? selectedRoomId : null,
-        bookingCode, // Store the generated booking code in the top-level column
-        createdBy: userId,
-        updatedBy: userId,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning();
-    const assignedStaffId = staffId;
-    const creation = payload.bookingType === 'service'
-      ? await db.transaction(async (tx) => {
-          if (assignedStaffId) await acquireServiceStaffSchedulingLocks(tx, organization.id, [assignedStaffId]);
-          const [service] = await tx.select({ config: catalogItemsSchema.config })
-            .from(catalogItemsSchema)
-            .where(and(organizationServiceScope(organization.id), eq(catalogItemsSchema.id, catalogItemId)))
-            .for('share');
-          if (!service) return { error: 'Selected service no longer exists.' };
-          const duration = readServiceDuration(service.config, 60);
-          const serviceEnd = duration === null ? startsAt : new Date(startsAt.getTime() + duration * 60_000);
-          if (!(serviceEnd > startsAt)) return { error: 'Selected service has an invalid configured duration.' };
-          const [booking] = await insert(tx, serviceEnd);
-          return { booking };
-        })
-      : { booking: (await insert(db, endsAt))[0] };
-    if ('error' in creation) return { success: false, error: creation.error };
-    const { booking } = creation;
-
-    if (!booking) {
-      return { success: false, error: 'Failed to create booking' };
-    }
-
-    // 8. Create payment record if payment was collected
-    if (paidAmount > 0) {
-      await db.insert(paymentsSchema).values({
-        organizationId: organization.id,
-        bookingType: payload.bookingType,
-        bookingId: booking.id,
-        amount: paidAmount.toFixed(2),
-        amountMinor: Math.round(paidAmount * 100),
-        currency: 'USD',
-        paymentMethod: 'cash',
-        paymentDate: now,
-        reference: `MANUAL-${booking.id}`,
-        status: 'succeeded',
-        raw: { source: 'manual_booking' },
-        notes: 'Payment collected during manual booking creation',
-        createdBy: userId,
-        updatedBy: userId,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-
-    return {
-      success: true,
-      data: {
-        bookingId: booking.id,
-        bookingCode: booking.bookingCode || bookingCode, // Return the booking code from the database
-      },
-    };
+    return await db.transaction(async (tx) => {
+      const result = await persistManualBooking(payload, organization, userId, now, startsAt, endsAt, tx);
+      if (!result.success) throw new ManualBookingRejected(result.error);
+      return result;
+    });
   } catch (error) {
+    if (error instanceof ManualBookingRejected) return { success: false, error: error.message };
     console.error('Error creating manual booking:', error);
     return { success: false, error: 'Failed to create manual booking' };
   }
 }
 
+class ManualBookingRejected extends Error {}
+
+async function persistManualBooking(
+  payload: ManualBookingPayload,
+  organization: NonNullable<Awaited<ReturnType<typeof getOrganization>>>,
+  userId: string,
+  now: Date,
+  startsAt: Date,
+  endsAt: Date,
+  tx?: SchedulingTx,
+) {
+  const executor = tx ?? db;
+  // Acquire the staff fence before customer, catalogue and booking-code writes.
+  let staffId: number | null = null;
+  if (payload.bookingType === 'service' && payload.staffName) {
+    const [staff] = await executor
+      .select()
+      .from(staffSchema)
+      .where(
+        and(
+          eq(staffSchema.organizationId, organization.id),
+          eq(staffSchema.name, payload.staffName.trim()),
+        ),
+      )
+      .limit(1);
+    if (staff) {
+      staffId = staff.id;
+    } else {
+      if (tx) await lockServiceCatalogueTable(tx);
+      // Create staff if not found
+      const [newStaff] = await executor
+        .insert(staffSchema)
+        .values({
+          organizationId: organization.id,
+          name: payload.staffName.trim(),
+          role: 'Staff',
+          isAvailable: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .returning();
+      if (newStaff) {
+        staffId = newStaff.id;
+      }
+    }
+  }
+  if (tx && staffId) {
+    await acquireServiceStaffSchedulingLocks(tx, organization.id, [staffId]);
+  }
+
+  // 1. Find or create customer
+  let customer: CustomerRecord;
+  if (payload.customerId) {
+    // If customerId is provided, use it directly (customer was selected from search)
+    const [foundCustomer] = await executor
+      .select()
+      .from(customersSchema)
+      .where(
+        and(
+          eq(customersSchema.id, payload.customerId),
+          eq(customersSchema.organizationId, organization.id),
+        ),
+      )
+      .limit(1);
+
+    if (!foundCustomer) {
+      return { success: false as const, error: 'Customer not found' };
+    }
+
+    customer = foundCustomer;
+  } else {
+    // No customerId provided, find or create by email/phone
+    const result = await upsertCustomer({
+      organizationId: organization.id,
+      name: toNamecase(payload.customerName),
+      email: payload.customerEmail?.trim() || undefined,
+      phone: payload.customerPhone?.trim() || undefined,
+    }, executor);
+    customer = result.customer;
+  }
+
+  // 2. Find or create catalog item (service or room)
+  let catalogItemId: number;
+  if (tx) {
+    const result = await findOrCreateManualService(
+      tx, organization.id, payload.serviceName?.trim() || 'Manual service', payload.totalPrice, 'no key update',
+    );
+    if ('error' in result) return { success: false as const, error: result.error };
+    catalogItemId = result.id;
+  } else {
+    const itemName = payload.roomType?.trim() || 'Manual room';
+    const itemType = 'reservation';
+    const itemCanonical = 'room';
+    const [existingItem] = await db
+      .select()
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, itemType),
+          eq(catalogItemsSchema.name, itemName),
+          eq(catalogItemsSchema.canonicalKey, itemCanonical),
+        ),
+      )
+      .limit(1);
+
+    if (existingItem) {
+      catalogItemId = existingItem.id;
+    } else {
+      const [newItem] = await db
+        .insert(catalogItemsSchema)
+        .values({
+          organizationId: organization.id,
+          type: itemType,
+          canonicalKey: itemCanonical,
+          name: itemName,
+          config: { pricePerNight: payload.totalPrice },
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .returning();
+      if (!newItem) {
+        return { success: false as const, error: 'Failed to create catalog item' };
+      }
+      catalogItemId = newItem.id;
+    }
+  }
+
+  // 5. Generate booking code (transactional, sequential per organization)
+  const bookingCode = tx
+    ? await generateSequentialBookingCodeInTx(tx, organization.id)
+    : await generateSequentialBookingCode(organization.id);
+
+  // 6. Build meta object
+  const meta: Record<string, unknown> = {
+    createdFrom: 'dashboard_manual',
+    hold_expires_at: now.toISOString(),
+    // Store booker/contact information (person managing the booking)
+    booked_by: {
+      name: payload.customerName.trim(),
+      ...(payload.customerEmail?.trim() && { email: payload.customerEmail.trim() }),
+      ...(payload.customerPhone?.trim() && { phone: payload.customerPhone.trim() }),
+    },
+  };
+
+  if (payload.bookingType === 'service') {
+    if (staffId) {
+      meta.staff_id = staffId;
+    }
+    if (payload.extras && payload.extras.length > 0) {
+      meta.addons = payload.extras.map(extra => ({
+        id: typeof extra.extraId === 'number' ? extra.extraId : null,
+        name: extra.name,
+        price: extra.price,
+        quantity: extra.quantity,
+      }));
+    }
+  } else {
+    meta.room_id = catalogItemId;
+    if (payload.extras && payload.extras.length > 0) {
+      meta.extras = payload.extras.map(extra => ({
+        id: typeof extra.extraId === 'number' ? extra.extraId : null,
+        name: extra.name,
+        price: extra.price,
+        quantity: extra.quantity,
+      }));
+    }
+    if (payload.adults !== undefined) {
+      meta.guests = payload.adults + (payload.children || 0);
+    }
+    if (payload.guestIdNumber) {
+      meta.guestIdNumber = payload.guestIdNumber;
+    }
+  }
+
+  // 6. Determine status
+  // Map UI status to database status: 'upcoming' -> 'pending', 'checked_in' -> 'checked_in', 'completed' -> 'completed'
+  const status = payload.status === 'checked_in' ? 'checked_in' : payload.status === 'completed' ? 'completed' : 'pending';
+
+  // Initialize room_id for room bookings
+  let selectedRoomId: number | null = null;
+
+  // 6.5. Check for room conflicts and select available room_id (for room bookings only)
+  if (payload.bookingType === 'room' && catalogItemId) {
+    // Fetch the catalog item to get inventory count
+    const [roomType] = await db
+      .select({
+        id: catalogItemsSchema.id,
+        name: catalogItemsSchema.name,
+        config: catalogItemsSchema.config,
+      })
+      .from(catalogItemsSchema)
+      .where(
+        and(
+          eq(catalogItemsSchema.id, catalogItemId),
+          eq(catalogItemsSchema.organizationId, organization.id),
+          eq(catalogItemsSchema.type, 'reservation'),
+          eq(catalogItemsSchema.canonicalKey, 'room'),
+        ),
+      )
+      .limit(1);
+
+    if (!roomType) {
+      return { success: false as const, error: 'Room type not found' };
+    }
+
+    // Get inventory count from config (default to 1 if not set)
+    const config = (roomType.config ?? {}) as Record<string, unknown>;
+    const inventoryCount = typeof config.inventoryCount === 'number'
+      ? Math.max(1, config.inventoryCount)
+      : 1;
+
+    // Count all active bookings for this room type with overlapping dates
+    // We need to check:
+    // 1. For inventory = 1: room_id = catalogItemId
+    // 2. For inventory > 1: room_id in range [catalogItemId * 1000, catalogItemId * 1000 + inventoryCount)
+    //    OR room_id = catalogItemId (for backwards compatibility with old bookings)
+    const roomIdBase = catalogItemId * 1000;
+    const roomIdConditions = inventoryCount === 1
+      ? eq(bookingsSchema.roomId, catalogItemId)
+      : sql`(${bookingsSchema.roomId} = ${catalogItemId} OR (${bookingsSchema.roomId} >= ${roomIdBase} AND ${bookingsSchema.roomId} < ${roomIdBase + inventoryCount}))`;
+
+    const conflictingBookings = await db
+      .select({
+        id: bookingsSchema.id,
+        customerName: customersSchema.name,
+        startsAt: bookingsSchema.startsAt,
+        endsAt: bookingsSchema.endsAt,
+        status: bookingsSchema.status,
+        roomId: bookingsSchema.roomId,
+      })
+      .from(bookingsSchema)
+      .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
+      .where(
+        and(
+          eq(bookingsSchema.organizationId, organization.id),
+          eq(bookingsSchema.bookingType, 'room'),
+          roomIdConditions,
+          // Check for overlapping time ranges
+          // A booking overlaps if: existing.startsAt < new.endsAt AND existing.endsAt > new.startsAt
+          and(
+            lt(bookingsSchema.startsAt, endsAt),
+            gt(bookingsSchema.endsAt, startsAt),
+          ),
+          // Only check active bookings (not cancelled or completed)
+          notInArray(bookingsSchema.status, ['cancelled', 'completed', 'no-show']),
+        ),
+      );
+
+    const bookingsCount = conflictingBookings.length;
+
+    // Debug logging
+    if (process.env.NODE_ENV === 'development') {
+      console.log('[Room Conflict Check]', {
+        roomTypeName: roomType.name,
+        inventoryCount,
+        bookingsCount,
+        newBookingDates: {
+          startsAt: startsAt.toISOString(),
+          endsAt: endsAt.toISOString(),
+        },
+        conflictingBookings: conflictingBookings.map(b => ({
+          id: b.id,
+          customerName: b.customerName,
+          startsAt: b.startsAt instanceof Date ? b.startsAt.toISOString() : new Date(b.startsAt).toISOString(),
+          endsAt: b.endsAt instanceof Date ? b.endsAt.toISOString() : new Date(b.endsAt).toISOString(),
+          status: b.status,
+        })),
+      });
+    }
+
+    // Check if room type is fully booked (bookings count >= inventory)
+    if (bookingsCount >= inventoryCount && conflictingBookings.length > 0) {
+      // If fully booked, show a helpful error message
+      const conflict = conflictingBookings[0];
+      if (!conflict) {
+        return { success: false as const, error: 'Room type is fully booked for these dates. Please choose different dates.' };
+      }
+
+      const conflictStart = conflict.startsAt instanceof Date
+        ? conflict.startsAt.toLocaleDateString()
+        : new Date(conflict.startsAt).toLocaleDateString();
+      const conflictEnd = conflict.endsAt instanceof Date
+        ? conflict.endsAt.toLocaleDateString()
+        : new Date(conflict.endsAt).toLocaleDateString();
+
+      if (inventoryCount === 1) {
+        // Single room - show conflict without referencing specific guest
+        return {
+          success: false as const,
+          error: `This room type is already booked from ${conflictStart} to ${conflictEnd}. Please choose different dates.`,
+        };
+      } else {
+        // Multiple rooms - show inventory exhaustion message
+        return {
+          success: false as const,
+          error: `All ${inventoryCount} rooms of this type are booked from ${conflictStart} to ${conflictEnd}. Please choose different dates.`,
+        };
+      }
+    }
+    // If bookingsCount < inventoryCount, there's availability - allow the booking
+
+    // For room bookings with inventory > 1, we need to find an available room_id
+    // Since the system tracks inventory by room type, we'll use a strategy where:
+    // - If inventory = 1: use catalogItemId as room_id
+    // - If inventory > 1: find a room_id that's not already booked for these dates
+    // We'll use catalogItemId * 1000 + sequence number to create unique room_ids per room type
+    if (inventoryCount === 1) {
+      // Single room: use catalogItemId as room_id
+      selectedRoomId = catalogItemId;
+    } else {
+      // Multiple rooms: find an available room_id
+      // Check which room_ids (from 0 to inventoryCount-1) are available
+      const roomIdBase = catalogItemId * 1000; // Base for this room type
+
+      // Get all booked room_ids for this room type and date range
+      const bookedRoomIds = await db
+        .select({ roomId: bookingsSchema.roomId })
+        .from(bookingsSchema)
+        .where(
+          and(
+            eq(bookingsSchema.organizationId, organization.id),
+            eq(bookingsSchema.bookingType, 'room'),
+            // Check for overlapping time ranges
+            and(
+              lt(bookingsSchema.startsAt, endsAt),
+              gt(bookingsSchema.endsAt, startsAt),
+            ),
+            // Only check active bookings
+            notInArray(bookingsSchema.status, ['cancelled', 'completed', 'no-show']),
+            // Room IDs for this room type are in the range [roomIdBase, roomIdBase + inventoryCount)
+            and(
+              gte(bookingsSchema.roomId, roomIdBase),
+              lt(bookingsSchema.roomId, roomIdBase + inventoryCount),
+            ),
+          ),
+        )
+        .then(results => new Set(results.map(r => r.roomId).filter((id): id is number => id !== null)));
+
+      // Find the first available room_id
+      for (let i = 0; i < inventoryCount; i++) {
+        const candidateRoomId = roomIdBase + i;
+        if (!bookedRoomIds.has(candidateRoomId)) {
+          selectedRoomId = candidateRoomId;
+          break;
+        }
+      }
+
+      // If all rooms are booked (shouldn't happen due to earlier check, but safety)
+      if (selectedRoomId === null) {
+        return {
+          success: false as const,
+          error: 'All rooms of this type are booked for these dates. Please choose different dates.',
+        };
+      }
+    }
+  }
+
+  // 7. Create booking
+  const totalAmount = Number(payload.totalPrice.toFixed(2));
+  const paidAmount = Number(payload.amountPaid.toFixed(2));
+  const balanceDue = Math.max(0, totalAmount - paidAmount);
+
+  const serviceBookedForResult = (() => {
+    if (payload.bookingType !== 'service') {
+      return { ok: true as const, value: null as BookingSubjectSnapshot | null };
+    }
+
+    if (payload.bookedFor !== undefined) {
+      return resolveBookedForCreate(payload.bookedFor);
+    }
+
+    const fromName = buildBookedForFromRecipientName(
+      payload.bookedForName,
+      customer.name,
+    );
+    return { ok: true as const, value: fromName };
+  })();
+
+  if (!serviceBookedForResult.ok) {
+    return { success: false as const, error: serviceBookedForResult.error };
+  }
+
+  // Collapse self-booking (person name equals contact) to null; otherwise keep flat snapshot.
+  const serviceBookedFor: BookingSubjectSnapshot | null = (() => {
+    if (!serviceBookedForResult.value) {
+      return null;
+    }
+    const subjectName = typeof serviceBookedForResult.value.name === 'string'
+      ? serviceBookedForResult.value.name
+      : '';
+    const nameOnly = buildBookedForFromRecipientName(subjectName, customer.name);
+    if (!nameOnly || typeof nameOnly.name !== 'string') {
+      return null;
+    }
+    return {
+      ...serviceBookedForResult.value,
+      name: nameOnly.name,
+    };
+  })();
+
+  const bookingMeta: Record<string, unknown> = {
+    ...meta,
+    // Room bookings retain legacy per-booking display name in meta
+    ...(payload.bookingType === 'room'
+      ? { customerName: payload.customerName.trim() }
+      : {}),
+  };
+
+  const insert = (client: Pick<typeof db, 'insert'>, intervalEnd: Date) => client
+    .insert(bookingsSchema)
+    .values({
+      organizationId: organization.id,
+      customerId: customer.id,
+      catalogItemId,
+      bookingType: payload.bookingType,
+      refundBalanceVerified: payload.bookingType === 'service',
+      status,
+      startsAt,
+      endsAt: intervalEnd,
+      totalAmount: totalAmount.toFixed(2),
+      paidAmount: paidAmount.toFixed(2),
+      balanceDue: balanceDue.toFixed(2),
+      notes: payload.adminNotes?.trim() || 'Manual booking created from dashboard.',
+      meta: bookingMeta,
+      bookingSubject: serviceBookedFor,
+      staffId,
+      roomId: payload.bookingType === 'room' ? selectedRoomId : null,
+      bookingCode, // Store the generated booking code in the top-level column
+      createdBy: userId,
+      updatedBy: userId,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning();
+  if (tx) {
+    const [service] = await tx.select({ config: catalogItemsSchema.config })
+      .from(catalogItemsSchema)
+      .where(and(organizationServiceScope(organization.id), eq(catalogItemsSchema.id, catalogItemId)))
+      .for('share');
+    if (!service) return { success: false as const, error: 'Selected service no longer exists.' };
+    const duration = readServiceDuration(service.config, 60);
+    endsAt = duration === null ? startsAt : new Date(startsAt.getTime() + duration * 60_000);
+    if (!(endsAt > startsAt)) return { success: false as const, error: 'Selected service has an invalid configured duration.' };
+  }
+  const [booking] = await insert(executor, endsAt);
+
+  if (!booking) {
+    return { success: false as const, error: 'Failed to create booking' };
+  }
+
+  // 8. Create payment record if payment was collected
+  if (paidAmount > 0) {
+    await executor.insert(paymentsSchema).values({
+      organizationId: organization.id,
+      bookingType: payload.bookingType,
+      bookingId: booking.id,
+      amount: paidAmount.toFixed(2),
+      amountMinor: Math.round(paidAmount * 100),
+      currency: 'USD',
+      paymentMethod: 'cash',
+      paymentDate: now,
+      reference: `MANUAL-${booking.id}`,
+      status: 'succeeded',
+      raw: { source: 'manual_booking' },
+      notes: 'Payment collected during manual booking creation',
+      createdBy: userId,
+      updatedBy: userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  return {
+    success: true as const,
+    data: {
+      bookingId: booking.id,
+      bookingCode: booking.bookingCode || bookingCode, // Return the booking code from the database
+    },
+  };
+}
 // Fetch payments for a booking
 export async function getBookingPayments(bookingId: number) {
   try {

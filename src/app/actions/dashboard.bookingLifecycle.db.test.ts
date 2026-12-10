@@ -935,6 +935,102 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     };
   }
 
+  it('rolls back related writes for an overlapping manual service booking, including under contention', async () => {
+    const { booking } = await reviewedBooking();
+    const { organizationId } = booking;
+    await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
+      .where(eq(organizationsSchema.id, organizationId));
+    await db.update(catalogItemsSchema).set({ name: 'Atomic service', config: { durationMinutes: 45 } })
+      .where(eq(catalogItemsSchema.id, booking.catalogItemId));
+    const [assigned] = await db.select().from(staffSchema).where(eq(staffSchema.id, booking.staffId!));
+    const payload = {
+      bookingType: 'service' as const, customerName: 'Atomic manual test', serviceName: 'Atomic service',
+      staffName: assigned!.name, status: 'upcoming' as const, appointmentDate: '2026-12-12', time: '10:00',
+      totalPrice: 60, amountPaid: 0,
+    };
+    const state = async () => ({
+      customers: await db.select().from(customersSchema).where(eq(customersSchema.organizationId, organizationId)),
+      catalog: await db.select().from(catalogItemsSchema).where(eq(catalogItemsSchema.organizationId, organizationId)),
+      bookings: await db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, organizationId)),
+      payments: await db.select().from(paymentsSchema).where(eq(paymentsSchema.organizationId, organizationId)),
+      counter: await db.select({ next: organizationsSchema.nextBookingNumber }).from(organizationsSchema)
+        .where(eq(organizationsSchema.id, organizationId)),
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      vi.setSystemTime(new Date('2026-12-09T22:00:00Z'));
+      await db.update(catalogItemsSchema).set({ config: { durationMinutes: 0.000001 } })
+        .where(eq(catalogItemsSchema.id, booking.catalogItemId));
+      const invalidDurationState = await state();
+      expect(await createManualBooking({ ...payload, customerEmail: 'atomic-duration@example.test' }))
+        .toMatchObject({ success: false, error: 'Selected service has an invalid configured duration.' });
+      expect(await state()).toEqual(invalidDurationState);
+      await db.update(catalogItemsSchema).set({ config: { durationMinutes: 45 } })
+        .where(eq(catalogItemsSchema.id, booking.catalogItemId));
+      expect(await createManualBooking({ ...payload, customerEmail: 'atomic-first@example.test' }))
+        .toMatchObject({ success: true });
+      const before = await state();
+      expect(await createManualBooking({
+        ...payload, customerEmail: 'atomic-rejected@example.test', serviceName: 'Rejected atomic service', time: '10:30',
+      })).toMatchObject({ success: false });
+      expect(await state()).toEqual(before);
+
+      const outcomes = await Promise.all(['one', 'two'].map(suffix => createManualBooking({
+        ...payload, customerEmail: `atomic-${suffix}@example.test`, serviceName: `Concurrent atomic service ${suffix}`,
+        time: '12:00',
+      })));
+      expect(outcomes.filter(result => result.success)).toHaveLength(1);
+      const after = await state();
+      expect(after.customers).toHaveLength(before.customers.length + 1);
+      expect(after.catalog).toHaveLength(before.catalog.length + 1);
+      expect(after.bookings).toHaveLength(before.bookings.length + 1);
+      expect(after.counter[0]?.next).toBe(before.counter[0]!.next! + 1);
+      expect(after.payments).toEqual(before.payments);
+      expect(log).toHaveBeenCalledTimes(2);
+      for (const [, error] of log.mock.calls) {
+        expect([error?.code, error?.cause?.code]).toContain('23P01');
+      }
+    } finally {
+      log.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('retains catalogue-before-staff locking when a publication contends with manual staff creation', async () => {
+    const { booking } = await reviewedBooking();
+    const { organizationId } = booking;
+    const payload = {
+      bookingType: 'service' as const, customerName: 'Publication contention customer',
+      customerEmail: 'atomic-publication@example.test', serviceName: 'Publication contention service',
+      staffName: 'New staff under publication contention', status: 'upcoming' as const,
+      appointmentDate: '2026-12-12', time: '10:00', totalPrice: 60, amountPaid: 0,
+    };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let manual: ReturnType<typeof createManualBooking> | undefined;
+    try {
+      vi.setSystemTime(new Date('2026-12-09T22:00:00Z'));
+      await db.transaction(async (publication) => {
+        await publication.execute(sql`LOCK TABLE public.catalog_items IN SHARE MODE`);
+        manual = createManualBooking(payload);
+        await expect.poll(async () => {
+          const waiting = await publication.execute(sql`
+            SELECT 1 FROM pg_locks
+            WHERE relation = 'public.catalog_items'::regclass AND mode = 'RowExclusiveLock' AND NOT granted
+          `);
+          return waiting.rows.length;
+        }, { timeout: 4000 }).toBeGreaterThan(0);
+        await publication.execute(sql`LOCK TABLE public.staff, public.staff_services IN SHARE MODE NOWAIT`);
+      });
+      expect(await manual).toMatchObject({ success: true });
+      const created = await db.select().from(staffSchema).where(eq(staffSchema.organizationId, organizationId));
+      expect(created.filter(staff => staff.name === payload.staffName)).toHaveLength(1);
+    } finally {
+      await manual;
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps evidence-only payments visible and rejects reversal against unrelated service credit', async () => {
     const { booking, payment, revision } = await bookingWithPayment();
     const [evidence] = await db.insert(paymentsSchema).values({

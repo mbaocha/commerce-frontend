@@ -34,6 +34,7 @@ function normalizePhone(phone: string | null | undefined): string | null {
 
 export async function upsertCustomer(
   input: CustomerRegistrationInput,
+  executor: Pick<typeof db, 'select' | 'update' | 'insert'> = db,
 ): Promise<{ customer: CustomerRecord }> {
   const timestamp = new Date();
 
@@ -51,7 +52,7 @@ export async function upsertCustomer(
 
   // Step 1: Check for AND match (both email and phone match the same customer)
   if (input.email && normalizedPhone) {
-    const [andMatch] = await db
+    const [andMatch] = await executor
       .select()
       .from(customersSchema)
       .where(
@@ -71,7 +72,7 @@ export async function upsertCustomer(
         || currentName.toLowerCase() === 'guest';
 
       if (isPlaceholderName) {
-        const [updated] = await db
+        const [updated] = await executor
           .update(customersSchema)
           .set({
             name: namecasedName,
@@ -90,7 +91,7 @@ export async function upsertCustomer(
     }
 
     // Step 2: AND match failed, check for email match
-    const [emailMatch] = await db
+    const [emailMatch] = await executor
       .select()
       .from(customersSchema)
       .where(
@@ -112,7 +113,7 @@ export async function upsertCustomer(
       const needsNameUpdate = isPlaceholderName;
 
       if (needsPhoneUpdate || needsNameUpdate) {
-        const [updated] = await db
+        const [updated] = await executor
           .update(customersSchema)
           .set({
             name: needsNameUpdate ? namecasedName : emailMatch.name,
@@ -132,7 +133,7 @@ export async function upsertCustomer(
     }
 
     // Step 3: Email match failed, check for phone match
-    const [phoneMatch] = await db
+    const [phoneMatch] = await executor
       .select()
       .from(customersSchema)
       .where(
@@ -154,7 +155,7 @@ export async function upsertCustomer(
       const needsNameUpdate = isPlaceholderName;
 
       if (needsEmailUpdate || needsNameUpdate) {
-        const [updated] = await db
+        const [updated] = await executor
           .update(customersSchema)
           .set({
             name: needsNameUpdate ? namecasedName : phoneMatch.name,
@@ -183,7 +184,7 @@ export async function upsertCustomer(
       updatedAt: timestamp,
     };
 
-    const [newCustomer] = await db
+    const [newCustomer] = await executor
       .insert(customersSchema)
       .values(insertValues)
       .returning();
@@ -198,7 +199,7 @@ export async function upsertCustomer(
   // Handle cases where only email or only phone is provided
   if (input.email) {
     // Only email provided
-    const [emailMatch] = await db
+    const [emailMatch] = await executor
       .select()
       .from(customersSchema)
       .where(
@@ -220,7 +221,7 @@ export async function upsertCustomer(
       const needsNameUpdate = isPlaceholderName;
 
       if (needsPhoneUpdate || needsNameUpdate) {
-        const [updated] = await db
+        const [updated] = await executor
           .update(customersSchema)
           .set({
             name: needsNameUpdate ? namecasedName : emailMatch.name,
@@ -249,7 +250,7 @@ export async function upsertCustomer(
       updatedAt: timestamp,
     };
 
-    const [newCustomer] = await db
+    const [newCustomer] = await executor
       .insert(customersSchema)
       .values(insertValues)
       .returning();
@@ -263,7 +264,7 @@ export async function upsertCustomer(
 
   if (normalizedPhone) {
     // Only phone provided
-    const [phoneMatch] = await db
+    const [phoneMatch] = await executor
       .select()
       .from(customersSchema)
       .where(
@@ -285,7 +286,7 @@ export async function upsertCustomer(
       const needsNameUpdate = isPlaceholderName;
 
       if (needsEmailUpdate || needsNameUpdate) {
-        const [updated] = await db
+        const [updated] = await executor
           .update(customersSchema)
           .set({
             name: needsNameUpdate ? namecasedName : phoneMatch.name,
@@ -314,7 +315,7 @@ export async function upsertCustomer(
       updatedAt: timestamp,
     };
 
-    const [newCustomer] = await db
+    const [newCustomer] = await executor
       .insert(customersSchema)
       .values(insertValues)
       .returning();
@@ -336,7 +337,7 @@ export async function upsertCustomer(
     updatedAt: timestamp,
   };
 
-  const [newCustomer] = await db
+  const [newCustomer] = await executor
     .insert(customersSchema)
     .values(insertValues)
     .returning();
