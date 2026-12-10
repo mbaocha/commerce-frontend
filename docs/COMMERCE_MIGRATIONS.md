@@ -7,7 +7,7 @@ standalone deltas required by Commerce at e1e3cef and removes the legacy
 staff-required check. The staff exclusion constraint still protects overlapping
 active appointments.
 
-Use PostgreSQL and pg_dump major version 16. The supported extension versions
+Use PostgreSQL and pg_dump major version 16 with a UTF-8 database. The supported extension versions
 are btree_gist 1.7 and vector 0.6.0. Use an approved schema owner or migration
 administrator with the privileges to install those extensions, transfer
 publication ownership and grant runtime access. The cluster administrator

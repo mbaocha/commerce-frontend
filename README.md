@@ -45,35 +45,12 @@ cd commerce-frontend
 
 2. Install dependencies:
 ```bash
-npm install
+npm ci
 ```
 
-3. Set up environment variables:
-```bash
-cp .env.example .env.local
-```
+3. Create an owner-only `.env.local` and populate it with your local credentials and the [environment settings below](#environment-variables).
 
-Fill in the required environment variables (see `.env.example` for details).
-
-4. Set up the database:
-```bash
-npm run db:generate
-npm run db:migrate
-```
-
-#### Existing databases — organization timezone (0044)
-
-Apply [0044](migrations/0044_add_organization_timezone.sql) to each approved target before releasing Commerce code that reads or writes `organizations.timezone`. Run from the Commerce repository root with the verified target connection supplied through PostgreSQL client settings:
-
-```bash
-psql -X --dbname="$COMMERCE_DB_NAME" --set=ON_ERROR_STOP=1 --single-transaction \
-  --file=migrations/0044_add_organization_timezone.sql
-```
-
-- Confirm the server, database, schema and deployment role before applying. Confirm that `public.organizations` exists and that the connection's search path resolves the SQL's unqualified `organizations` to that table. Take a recoverable backup and use the approved migration window. PostgreSQL needs a table lock for the change.
-- Inspect `information_schema.columns` before and after. The expected column is `public.organizations.timezone`, nullable `character varying(100)`, with no default. Stop before applying if a column already exists with a different definition. The SQL skips an existing column without validating its definition.
-- On the pre-change rehearsal database, the first application left existing organization fields and appointment rows unchanged. A second application preserved all rows and a timezone saved through Commerce. Existing organizations retain a null timezone until configured and use the country-based resolution. Verify an organization read on each upgraded target and use an approved test organization for any write smoke test.
-- Track the standalone application in the release record. Confirm any separate release migrations, including `0042` and `0043` if required for the target release, independently. The Drizzle migration command is blocked by incomplete migration history. See the [infrastructure TODO](Todo.md) before attempting to use it for an upgrade.
+4. Follow the [Commerce release migration runbook](docs/COMMERCE_MIGRATIONS.md) to provision a fresh database or rehearse adoption for an existing target. Use PostgreSQL 16 with UTF-8 encoding and explicit PostgreSQL connection settings.
 
 5. Run the development server:
 ```bash
@@ -200,16 +177,13 @@ commerce-frontend/
 
 ## Environment Variables
 
-Key environment variables required:
+Set the following in the runtime environment or the private local dotenv file.
 
-- `DATABASE_URL` - PostgreSQL connection string
-- `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` - Clerk publishable key
-- `CLERK_SECRET_KEY` - Clerk secret key
-- `STRIPE_SECRET_KEY` - Stripe secret key
-- `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` - Stripe publishable key
-- `SENTRY_DSN` - Sentry DSN for error tracking
-
-See `.env.example` for the complete list.
+- PostgreSQL runtime pool uses `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_SSL`. The separate migration command uses the `PG*` variables in the [migration runbook](docs/COMMERCE_MIGRATIONS.md).
+- Clerk uses `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and `NEXT_PUBLIC_CLERK_SIGN_IN_URL`.
+- Stripe uses `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, and `BILLING_PLAN_ENV` (`dev`, `test`, or `prod`).
+- Set `NEXT_PUBLIC_APP_URL` to the application origin and supply the shared `INTERNAL_API_SECRET` for trusted Core requests.
+- Booking Information publication uses the absolute `DIALOGCART_SERVING_VALIDATOR_MANIFEST` path. Error tracking uses the optional `NEXT_PUBLIC_SENTRY_DSN`.
 
 ## Contributing
 
