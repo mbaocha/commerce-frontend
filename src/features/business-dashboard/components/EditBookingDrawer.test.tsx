@@ -170,7 +170,7 @@ it('keeps the revision reviewed in a reversal confirmation and requires a fresh 
     ...payment, id: 9, amount: -3, amountMinor: -300, persistedCurrency: 'EUR',
     source: 'reversal', reversedPaymentId: 6,
   };
-  vi.mocked(getBookingPayments).mockResolvedValue({ success: true, data: [payment, evidence, reversal] });
+  vi.mocked(getBookingPayments).mockResolvedValue({ success: true, serviceMoney: undefined, data: [payment, evidence, reversal] });
   vi.mocked(reversePayment)
     .mockResolvedValueOnce({ success: false, stale: true, error: 'Booking has changed.' })
     .mockResolvedValueOnce({ success: true, data: { paidAmount: 0, balanceDue: 60, payments: [] } });
@@ -202,4 +202,28 @@ it('keeps the revision reviewed in a reversal confirmation and requires a fresh 
   fireEvent.click(await reverse());
   await act(async () => { fireEvent.click(confirm()); });
   expect(reversePayment).toHaveBeenNthCalledWith(2, paid.bookingId, payment.id, refreshed.updatedAt.toISOString());
+});
+
+it('requires an authoritative reload before another service payment after an unknown outcome', async () => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const onRecordPayment = vi.fn().mockResolvedValueOnce({ success: false, outcomeUnknown: true });
+  const reloaded = { ...booking };
+  const onReload = vi.fn().mockResolvedValue({ booking: reloaded, timezone: 'UTC' });
+  const props = {
+    isOpen: true, organizationId: 1, onClose: vi.fn(), onSubmit: vi.fn(), onReload, onRecordPayment, isSaving: false,
+    serviceOptions: ['Consultation'], staffOptions: ['Jo'], roomOptions: [], roomPricing: {},
+    roomExtras: [], isHospitality: false,
+  };
+  const record = () => screen.getByRole('button', { name: 'Record Payment' });
+  const { rerender } = render(<EditBookingDrawer {...props} booking={booking} />);
+  fireEvent.click(record());
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Pay against 60' })); });
+  expect(screen.getByText(/payment outcome is unknown/i)).toBeInTheDocument();
+  expect(record()).toBeDisabled();
+  expect(onRecordPayment).toHaveBeenCalledTimes(1);
+
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload booking for review' })); });
+  expect(onReload).toHaveBeenCalledWith(undefined);
+  rerender(<EditBookingDrawer {...props} booking={reloaded} />);
+  expect(record()).toBeEnabled();
 });

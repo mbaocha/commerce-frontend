@@ -113,6 +113,7 @@ export function resolveUnpaidServiceCurrency(
 export function resolveServicePaymentCurrency(
   meta: Record<string, unknown>, creditedCurrencies: Array<string | null>, paidAmount: string,
   config: Record<string, unknown> | null, country: string | null,
+  allowProspectiveFallback = true,
 ): string | null {
   const issuance = meta.checkout_issuance;
   const stored = issuance && typeof issuance === 'object' && 'version' in issuance && issuance.version === 1
@@ -123,7 +124,7 @@ export function resolveServicePaymentCurrency(
   if (currencies.size > 1) return null;
   if (currencies.size === 1) return currencies.values().next().value ?? null;
   if (Number(paidAmount) !== 0 || meta.payment_reference != null || Object.hasOwn(meta, 'checkout_issuance_started')) return null;
-  return resolveUnpaidServiceCurrency(meta, config, country);
+  return allowProspectiveFallback ? resolveUnpaidServiceCurrency(meta, config, country) : readApprovedServiceCurrency(meta);
 }
 
 export function parseServiceHoldExpiresAt(meta: Record<string, unknown>): Date | null {

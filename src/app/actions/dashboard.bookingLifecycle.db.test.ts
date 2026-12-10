@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, checkOutBooking, createManualBooking, exportReportsData, getBookingPayments, getDashboardData, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getPaymentStatistics, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, checkOutBooking, createManualBooking, exportReportsData, getBookingPayments, getBookingRefundTotals, getDashboardData, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getPaymentStatistics, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
@@ -492,6 +492,36 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     expect((await exportReportsData(...range)).data).toEqual(report.data?.transactions);
     expect((await getReportsData(...range, 1, 25, { status: 'payments' })).data?.analytics.netReceipts).toBeNull();
     expect((await getReportsData(...range, 1, 25, { paymentMethod: 'cash' })).data?.analytics.netReceipts).toBeNull();
+  });
+
+  it('returns versioned booking payment currency and separately qualified refund amounts for display', async () => {
+    const { booking, expectedRevision } = await reviewedBooking();
+    await db.update(bookingsSchema).set({ paidAmount: '30.00', balanceDue: '30.00' }).where(eq(bookingsSchema.id, booking.id));
+    const row = {
+      organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
+      amount: '30.00', amountMinor: 3000, paymentMethod: 'cash', paymentDate: new Date(), currency: 'EUR',
+    };
+    await db.insert(paymentsSchema).values([
+      { ...row, status: 'succeeded' },
+      { ...row, status: 'failed', currency: 'USD' },
+    ]);
+    expect((await getBookingPayments(booking.id)).serviceMoney).toEqual({ revision: expectedRevision, currency: 'EUR' });
+    expect((await getBookingRefundTotals(booking.id)).data).toMatchObject({ refundCount: 0, verified: [], unresolvedCount: 0 });
+
+    await db.insert(cancellationsSchema).values({
+      organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
+      cancellationType: 'cancelled', refundStatus: 'processed', cancelledAt: new Date(), processedAt: new Date(),
+      refundAmount: '10.00', refundAmountMinor: 1000, refundCurrency: 'EUR',
+    });
+    expect((await getBookingRefundTotals(booking.id)).data).toMatchObject({
+      totalRefunded: 10, refundCount: 1, verified: [{ currency: 'EUR', amountMinor: '1000' }], unresolvedCount: 0,
+    });
+    await db.update(cancellationsSchema).set({ processedAt: null }).where(eq(cancellationsSchema.bookingId, booking.id));
+    expect((await getBookingRefundTotals(booking.id)).data).toMatchObject({
+      totalRefunded: 10, refundCount: 1, verified: [], unresolvedCount: 1,
+    });
+    await db.insert(paymentsSchema).values({ ...row, status: 'succeeded', currency: null });
+    expect((await getBookingPayments(booking.id)).serviceMoney).toEqual({ revision: expectedRevision, currency: null });
   });
 
   it('groups Financials refunds by proven currency and local processing date without changing the Reports ledger', async () => {

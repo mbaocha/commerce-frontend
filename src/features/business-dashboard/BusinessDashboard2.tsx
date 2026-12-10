@@ -4850,14 +4850,16 @@ export default function BusinessDashboard2() {
 
       if (result.success && result.data) {
         // Refetch all dashboard data to show updated payment and stats
-        await refetchDashboardData();
+        await refetchDashboardData().catch(error => {
+          console.error('[Edit Booking Payment] Payment recorded, dashboard refresh failed', error);
+        });
         console.log('[Edit Booking Payment] Dashboard data refreshed');
       }
 
       return result;
     } catch (error) {
       console.error('[Edit Booking Payment] Exception during payment recording:', error);
-      return { success: false, error: error instanceof Error ? error.message : 'Failed to record payment' };
+      return { success: false, outcomeUnknown: booking.bookingType === 'service', error: error instanceof Error ? error.message : 'Failed to record payment' };
     }
   }, [editBookingState.booking, isHospitality, setDashboardData]);
 

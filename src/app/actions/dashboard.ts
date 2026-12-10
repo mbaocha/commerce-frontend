@@ -893,6 +893,19 @@ function checkoutBlocksManualPayment(meta: Record<string, unknown> | null, paidA
     && 'stripe_account' in last && 'stripe_account' in reference && last.stripe_account === reference.stripe_account);
 }
 
+function linkedServiceSettlementCurrency(meta: Record<string, unknown>, paidAmount: string) {
+  const settled = meta.last_payment_event;
+  const reference = meta.payment_reference;
+  if (settled && typeof settled === 'object' && reference && typeof reference === 'object'
+    && 'intent_id' in settled && typeof settled.intent_id === 'string' && settled.intent_id.trim()
+    && 'checkout_session_id' in reference && typeof reference.checkout_session_id === 'string' && reference.checkout_session_id.trim()
+    && 'stripe_account' in reference && typeof reference.stripe_account === 'string' && reference.stripe_account.trim()
+    && !checkoutBlocksManualPayment(meta, paidAmount)) {
+    return 'currency' in settled && typeof settled.currency === 'string' ? settled.currency : null;
+  }
+  return undefined;
+}
+
 async function serviceManualPaymentCurrency(
   executor: Pick<SchedulingTx, 'selectDistinct'>,
   booking: { id: number; paidAmount: string; meta: Record<string, unknown> | null; itemConfig: Record<string, unknown> | null },
@@ -910,15 +923,8 @@ async function serviceManualPaymentCurrency(
     .limit(2);
 
   const currencies = credited.map(row => row.currency);
-  const settled = meta.last_payment_event;
-  const reference = meta.payment_reference;
-  if (settled && typeof settled === 'object' && reference && typeof reference === 'object'
-    && 'intent_id' in settled && typeof settled.intent_id === 'string' && settled.intent_id.trim()
-    && 'checkout_session_id' in reference && typeof reference.checkout_session_id === 'string' && reference.checkout_session_id.trim()
-    && 'stripe_account' in reference && typeof reference.stripe_account === 'string' && reference.stripe_account.trim()
-    && !checkoutBlocksManualPayment(meta, booking.paidAmount)) {
-    currencies.push('currency' in settled && typeof settled.currency === 'string' ? settled.currency : null);
-  }
+  const settlementCurrency = linkedServiceSettlementCurrency(meta, booking.paidAmount);
+  if (settlementCurrency !== undefined) currencies.push(settlementCurrency);
   const currency = resolveServicePaymentCurrency(meta, currencies, booking.paidAmount, booking.itemConfig, organization.country);
   return currency && isServiceCheckoutCurrency(currency) ? currency : null;
 }
@@ -4418,50 +4424,71 @@ export async function getBookingPayments(bookingId: number) {
       return { success: false, error: 'Organization not found' };
     }
 
-    // Verify booking belongs to organization
-    const [booking] = await db
-      .select({ id: bookingsSchema.id, status: bookingsSchema.status, bookingType: bookingsSchema.bookingType })
-      .from(bookingsSchema)
-      .where(
-        and(
-          eq(bookingsSchema.id, bookingId),
-          eq(bookingsSchema.organizationId, organization.id),
-        ),
-      )
-      .limit(1);
+    const snapshot = await db.transaction(async (tx) => {
+      // Verify booking belongs to organization
+      const [booking] = await tx
+        .select({
+          id: bookingsSchema.id, bookingType: bookingsSchema.bookingType, paidAmount: bookingsSchema.paidAmount,
+          meta: bookingsSchema.meta, updatedAt: bookingsSchema.updatedAt,
+        })
+        .from(bookingsSchema)
+        .where(
+          and(
+            eq(bookingsSchema.id, bookingId),
+            eq(bookingsSchema.organizationId, organization.id),
+          ),
+        )
+        .limit(1);
 
-    if (!booking) {
-      return { success: false, error: 'Booking not found' };
+      if (!booking) return null;
+
+      // Fetch all payments for this booking, ordered by date (oldest first, chronological)
+      const payments = await tx
+        .select({
+          id: paymentsSchema.id,
+          amount: paymentsSchema.amount,
+          amountMinor: paymentsSchema.amountMinor,
+          currency: paymentsSchema.currency,
+          credited: sql<boolean>`coalesce(${grossCollectionCandidate()}, false)`,
+          paymentMethod: paymentsSchema.paymentMethod,
+          paymentDate: paymentsSchema.paymentDate,
+          reference: paymentsSchema.reference,
+          status: paymentsSchema.status,
+          raw: paymentsSchema.raw,
+          notes: paymentsSchema.notes,
+          createdAt: paymentsSchema.createdAt,
+          createdBy: paymentsSchema.createdBy,
+          updatedBy: paymentsSchema.updatedBy,
+          bookingId: paymentsSchema.bookingId, // Include bookingId for debugging
+          stripePaymentIntentId: paymentsSchema.stripePaymentIntentId, // Include to check for duplicates
+        })
+        .from(paymentsSchema)
+        .where(
+          and(
+            eq(paymentsSchema.organizationId, organization.id),
+            eq(paymentsSchema.bookingId, bookingId),
+            eq(paymentsSchema.bookingType, booking.bookingType),
+          ),
+        )
+        .orderBy(paymentsSchema.paymentDate);
+
+      return { booking, payments };
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+
+    if (!snapshot) return { success: false, error: 'Booking not found' };
+    const { booking, payments } = snapshot;
+    let serviceMoney: { revision: string; currency: string | null } | undefined;
+    if (booking.bookingType === 'service') {
+      const meta = booking.meta ?? {};
+      const credits = payments.filter(payment => payment.credited).map(payment => payment.currency);
+      const settlement = linkedServiceSettlementCurrency(meta, booking.paidAmount);
+      if (settlement !== undefined) credits.push(settlement);
+      const currency = resolveServicePaymentCurrency(meta, credits, booking.paidAmount, null, null, false);
+      serviceMoney = {
+        revision: toProviderRevision(booking.updatedAt),
+        currency: currency && isServiceCheckoutCurrency(currency) ? currency : null,
+      };
     }
-
-    // Fetch all payments for this booking, ordered by date (oldest first, chronological)
-    const payments = await db
-      .select({
-        id: paymentsSchema.id,
-        amount: paymentsSchema.amount,
-        amountMinor: paymentsSchema.amountMinor,
-        currency: paymentsSchema.currency,
-        paymentMethod: paymentsSchema.paymentMethod,
-        paymentDate: paymentsSchema.paymentDate,
-        reference: paymentsSchema.reference,
-        status: paymentsSchema.status,
-        raw: paymentsSchema.raw,
-        notes: paymentsSchema.notes,
-        createdAt: paymentsSchema.createdAt,
-        createdBy: paymentsSchema.createdBy,
-        updatedBy: paymentsSchema.updatedBy,
-        bookingId: paymentsSchema.bookingId, // Include bookingId for debugging
-        stripePaymentIntentId: paymentsSchema.stripePaymentIntentId, // Include to check for duplicates
-      })
-      .from(paymentsSchema)
-      .where(
-        and(
-          eq(paymentsSchema.organizationId, organization.id),
-          eq(paymentsSchema.bookingId, bookingId),
-          eq(paymentsSchema.bookingType, booking.bookingType),
-        ),
-      )
-      .orderBy(paymentsSchema.paymentDate);
 
     // Debug: Log payment details to diagnose why payments appear for wrong bookings
     if (payments.length > 0) {
@@ -4548,6 +4575,7 @@ export async function getBookingPayments(bookingId: number) {
     return {
       success: true,
       data: formattedPayments,
+      serviceMoney,
     };
   } catch (error) {
     console.error('Error fetching booking payments:', error);
@@ -5069,6 +5097,7 @@ export async function getBookingRefundTotals(bookingId: number) {
         refundStatus: dashboardRefundRecords.refundStatus,
         refundCurrency: dashboardRefundRecords.refundCurrency,
         processedAt: dashboardRefundRecords.processedAt,
+        evidencedMinor: evidencedRefundAmountMinor().mapWith(String),
       })
       .from(dashboardRefundRecords)
       .where(
@@ -5087,6 +5116,17 @@ export async function getBookingRefundTotals(bookingId: number) {
     }, 0) / 100;
 
     const currency = refunds[0]?.refundCurrency || 'USD';
+    const verified = new Map<string, bigint>();
+    let unresolvedCount = 0;
+    for (const refund of refunds) {
+      const code = refund.refundCurrency?.toUpperCase();
+      if (refund.processedAt && refund.evidencedMinor && code && isServiceCheckoutCurrency(code)) {
+        verified.set(code, (verified.get(code) ?? 0n) + BigInt(refund.evidencedMinor));
+      } else {
+        unresolvedCount++;
+      }
+    }
+
 
     return {
       success: true,
@@ -5094,6 +5134,8 @@ export async function getBookingRefundTotals(bookingId: number) {
         totalRefunded,
         currency,
         refundCount: refunds.length,
+        verified: Array.from(verified, ([currency, minor]) => ({ currency, amountMinor: String(minor) })),
+        unresolvedCount,
       },
     };
   } catch (error) {

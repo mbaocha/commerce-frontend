@@ -1,8 +1,9 @@
 'use client';
 
+import { formatCollectionMinor } from './CollectionValues';
 import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
 import { formatInTimeZone } from 'date-fns-tz';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { type UpdateBookingPayload, getBookingPayments, getBookingRefundRecords, getBookingRefundTotals, reversePayment } from '@/app/actions/dashboard';
 import { getUsersInfo } from '@/app/actions/users';
@@ -122,7 +123,7 @@ type EditBookingDrawerProps = {
   organizationId: number; // Required - organization must be resolved at request boundary
   onClose: () => void;
   onSubmit: (payload: UpdateBookingPayload) => void | Promise<void | { stale: boolean }>;
-  onReload?: (rejectedRevision: string) => Promise<BookingFormSnapshot | null>;
+  onReload?: (rejectedRevision?: string) => Promise<BookingFormSnapshot | null>;
   isSaving: boolean;
   serviceOptions: string[];
   staffOptions: string[];
@@ -139,7 +140,7 @@ type EditBookingDrawerProps = {
     paymentMethod: string;
     notes?: string | null;
     expectedRevision?: string;
-  }) => Promise<{ success: boolean; error?: string; stale?: boolean }>;
+  }) => Promise<{ success: boolean; error?: string; stale?: boolean; outcomeUnknown?: boolean }>;
 };
 
 export function EditBookingDrawer({
@@ -185,7 +186,12 @@ export function EditBookingDrawer({
   }>>([]);
   const [isLoadingPayments, setIsLoadingPayments] = useState(false);
   const [userNames, setUserNames] = useState<Record<string, { firstName: string | null; lastName: string | null; fullName: string; email: string | null }>>({});
-  const [refundTotals, setRefundTotals] = useState<{ totalRefunded: number; currency: string; refundCount: number } | null>(null);
+  const [refundTotals, setRefundTotals] = useState<NonNullable<Awaited<ReturnType<typeof getBookingRefundTotals>>['data']> | null>(null);
+  const [serviceMoney, setServiceMoney] = useState<{ bookingId: number; revision: string; currency: string | null } | null>(null);
+  const lookupGeneration = useRef(0);
+  const pendingServicePayment = useRef(false);
+  const bookingId = booking?.bookingId;
+  const paymentReviewRevision = booking?.bookingType === 'service' ? booking.updatedAt?.toISOString() : undefined;
   const [refundRecords, setRefundRecords] = useState<Array<{
     id: number;
     amount: number;
@@ -211,18 +217,19 @@ export function EditBookingDrawer({
   // Fetch payments when drawer opens or booking changes
   // ✅ FIX: Use booking.bookingId (primitive) instead of booking (object) in dependencies
   const fetchPayments = useCallback(async () => {
-    if (!isOpen || !booking?.bookingId) {
+    if (!isOpen || !bookingId) {
       return;
     }
 
-    console.log('[EditBookingDrawer] fetchPayments called:', {
-      isOpen,
-      currentPaymentsCount: payments.length,
-    });
-
+    const generation = ++lookupGeneration.current;
     setIsLoadingPayments(true);
     try {
-      const result = await getBookingPayments(booking.bookingId);
+      const [result, totals] = await Promise.all([getBookingPayments(bookingId), getBookingRefundTotals(bookingId)]);
+      if (generation !== lookupGeneration.current) return;
+      setRefundTotals(totals.success && totals.data ? totals.data : null);
+      setServiceMoney(result.success && result.serviceMoney
+        ? { ...result.serviceMoney, bookingId }
+        : null);
 
       if (result.success && result.data) {
         const paymentsData = result.data.map(p => ({
@@ -262,7 +269,8 @@ export function EditBookingDrawer({
         }
 
         // Fetch refund records and add their user IDs
-        const refundRecordsResult = await getBookingRefundRecords(booking.bookingId);
+        const refundRecordsResult = await getBookingRefundRecords(bookingId);
+        if (generation !== lookupGeneration.current) return;
         if (refundRecordsResult.success && refundRecordsResult.data) {
           const refundsData = refundRecordsResult.data.map(r => ({
             ...r,
@@ -278,50 +286,24 @@ export function EditBookingDrawer({
 
         if (userIds.size > 0) {
           const users = await getUsersInfo(Array.from(userIds));
-          setUserNames(users);
+          if (generation === lookupGeneration.current) setUserNames(users);
         }
       }
     } catch (error) {
       console.error('Error fetching payments:', error);
     } finally {
-      setIsLoadingPayments(false);
+      if (generation === lookupGeneration.current) setIsLoadingPayments(false);
     }
-  }, [booking?.bookingId, isOpen]); // ✅ FIX: Use booking.bookingId (primitive) instead of booking (object)
-
-  const paymentReviewRevision = booking?.bookingType === 'service' ? booking.updatedAt?.toISOString() : undefined;
+  }, [bookingId, isOpen]);
 
   useEffect(() => {
-    console.log('[EditBookingDrawer] useEffect triggered for fetchPayments:', {
-      isOpen,
-      paymentsCount: payments.length,
-    });
-    // Clear payments when booking changes to prevent stale data
     setPayments([]);
     setRefundTotals(null);
     setRefundRecords([]);
-    if (isOpen && booking?.bookingId) {
-      fetchPayments();
-      // Fetch refund totals if booking has payments (refund records are fetched in fetchPayments)
-      if (booking.paidAmount > 0) {
-        getBookingRefundTotals(booking.bookingId)
-          .then((result) => {
-            if (result.success && result.data) {
-              setRefundTotals({
-                totalRefunded: result.data.totalRefunded,
-                currency: result.data.currency,
-                refundCount: result.data.refundCount,
-              });
-            }
-          })
-          .catch((error) => {
-            console.error('[EditBookingDrawer] Error fetching refund totals:', error);
-          });
-      } else {
-        setRefundTotals(null);
-        setRefundRecords([]);
-      }
-    }
-  }, [booking?.bookingId, booking?.paidAmount, isOpen, fetchPayments, paymentReviewRevision]); // ✅ FIX: Depend on bookingId and isOpen directly
+    setServiceMoney(null);
+    if (isOpen && bookingId) void fetchPayments();
+    return () => { lookupGeneration.current++; };
+  }, [bookingId, isOpen, fetchPayments, paymentReviewRevision]);
 
   // Reset payment state when modal opens/closes
   useEffect(() => {
@@ -349,7 +331,11 @@ export function EditBookingDrawer({
 
   // The revision and clock must belong to the snapshot that initialized the inputs.
   const [formSnapshot, setFormSnapshot] = useState<BookingFormSnapshot | null>(null);
-  const [review, setReview] = useState<{ rejectedRevision: string; reloadedSnapshot?: BookingFormSnapshot } | null>(null);
+  const [review, setReview] = useState<{
+    rejectedRevision: string;
+    outcomeUnknown?: boolean;
+    reloadedSnapshot?: BookingFormSnapshot;
+  } | null>(null);
   const [isReloading, setIsReloading] = useState(false);
   const [reloadFailed, setReloadFailed] = useState(false);
   const [customerName, setCustomerName] = useState('');
@@ -603,7 +589,7 @@ export function EditBookingDrawer({
     setIsReloading(true);
     setReloadFailed(false);
     try {
-      const reloadedSnapshot = await onReload(review.rejectedRevision);
+      const reloadedSnapshot = await onReload(review.outcomeUnknown ? undefined : review.rejectedRevision);
       if (reloadedSnapshot) {
         setReview({ ...review, reloadedSnapshot });
       } else {
@@ -703,6 +689,14 @@ export function EditBookingDrawer({
       maximumFractionDigits: 2,
     }).format(amount);
   };
+
+  const serviceCurrency = serviceMoney && serviceMoney.bookingId === bookingId
+    && serviceMoney.revision === paymentReviewRevision ? serviceMoney.currency : null;
+  const compatibleServiceRefunds = Boolean(serviceCurrency && refundTotals && refundTotals.unresolvedCount === 0
+    && refundTotals.verified.every(refund => refund.currency === serviceCurrency));
+  const paidMinor = BigInt(Math.round(amountPaid * 100));
+  const refundMinor = compatibleServiceRefunds && refundTotals?.verified.length
+    ? BigInt(refundTotals.verified[0]!.amountMinor) : 0n;
 
   // Get booking code from bookingReference (prioritizes top-level booking_code column, with fallback to meta.booking_code for legacy data)
   const bookingCode = useMemo(() => {
@@ -1269,7 +1263,7 @@ export function EditBookingDrawer({
                       type="button"
                       variant="secondary"
                       size="sm"
-                      disabled={!serviceFormReady || serviceNeedsReload || isReloading}
+                      disabled={!serviceFormReady || serviceNeedsReload || isReloading || isRecordingPayment}
                       onClick={() => setPaymentBooking(booking)}
                     >
                       Record Payment
@@ -1443,6 +1437,30 @@ export function EditBookingDrawer({
                 </div>
               )}
 
+              {booking.bookingType === 'service' ? (
+                <dl className="mt-4 space-y-2 border-t border-border pt-3 text-sm">
+                  <div className="flex justify-between">
+                    <dt>Paid:</dt>
+                    <dd>{formatPersistedPaymentAmount(amountPaid, serviceCurrency)}</dd>
+                  </div>
+                  {refundTotals && refundTotals.refundCount > 0 && (
+                    <div className="flex justify-between">
+                      <dt>Refunded:</dt>
+                      <dd>{compatibleServiceRefunds && serviceCurrency
+                        ? formatCollectionMinor(String(refundMinor), serviceCurrency) : 'Unavailable'}</dd>
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <dt>Net Paid:</dt>
+                    <dd>{compatibleServiceRefunds && serviceCurrency && refundMinor <= paidMinor
+                      ? formatCollectionMinor(String(paidMinor - refundMinor), serviceCurrency) : 'Unavailable'}</dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt>Balance Due:</dt>
+                    <dd>{formatPersistedPaymentAmount(balanceDue, serviceCurrency)}</dd>
+                  </div>
+                </dl>
+              ) : (
               <div className="mt-4 space-y-2 border-t border-border pt-3 text-sm">
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Paid:</span>
@@ -1498,6 +1516,7 @@ export function EditBookingDrawer({
                   return null;
                 })()}
               </div>
+              )}
             </div>
 
             {/* Notes Section */}
@@ -1591,7 +1610,9 @@ export function EditBookingDrawer({
               <p role="status">
                 {reloadFailed
                   ? 'Could not reload this booking. Try again or close the drawer.'
-                  : 'This booking changed. Reload it and review the current details before continuing.'}
+                  : review?.outcomeUnknown
+                    ? 'The payment outcome is unknown. Reload this booking and review its payment history before recording another payment.'
+                    : 'This booking changed. Reload it and review the current details before continuing.'}
               </p>
               {onReload && (
                 <Button onClick={handleReload} disabled={isReloading}>
@@ -1649,13 +1670,15 @@ export function EditBookingDrawer({
               return;
             }
 
+            const service = paymentBooking.bookingType === 'service';
+            if (service && pendingServicePayment.current) return;
+            if (service) pendingServicePayment.current = true;
             setIsRecordingPayment(true);
 
-            // Safety timeout to prevent UI from getting stuck
-            const timeoutId = setTimeout(() => {
+            const timeoutId = service ? undefined : setTimeout(() => {
               console.warn('[EditBookingDrawer] Payment recording timeout - resetting state');
               setIsRecordingPayment(false);
-            }, 30000); // 30 second timeout
+            }, 30000);
 
             try {
               const result = await onRecordPayment({ ...payload, expectedRevision });
@@ -1667,11 +1690,14 @@ export function EditBookingDrawer({
                 // Refresh payments list
                 await fetchPayments();
                 if (onPaymentRecorded) {
-                  await onPaymentRecorded();
+                  await onPaymentRecorded().catch(error => {
+                    console.error('[EditBookingDrawer] Payment recorded, booking refresh failed:', error);
+                    if (expectedRevision) setReview({ rejectedRevision: expectedRevision });
+                  });
                 }
-              } else if (result.stale && expectedRevision) {
+              } else if ((result.stale || result.outcomeUnknown) && expectedRevision) {
                 setPaymentBooking(null);
-                setReview({ rejectedRevision: expectedRevision });
+                setReview({ rejectedRevision: expectedRevision, outcomeUnknown: result.outcomeUnknown });
               } else {
                 const errorMessage = result.error || 'Failed to record payment';
                 console.error('[EditBookingDrawer] Payment failed');
@@ -1680,8 +1706,14 @@ export function EditBookingDrawer({
             } catch (error) {
               clearTimeout(timeoutId);
               console.error('[EditBookingDrawer] Exception during payment recording:', error);
-              alert(`An error occurred while recording payment: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`);
+              if (service && expectedRevision) {
+                setPaymentBooking(null);
+                setReview({ rejectedRevision: expectedRevision, outcomeUnknown: true });
+              } else {
+                alert(`An error occurred while recording payment: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`);
+              }
             } finally {
+              if (service) pendingServicePayment.current = false;
               setIsRecordingPayment(false);
             }
           }}
