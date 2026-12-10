@@ -276,6 +276,20 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       vi.setSystemTime(new Date('2026-03-09T01:00:00.000Z'));
       const result = await getPaymentStatistics();
       expect(result.success).toBe(true);
+      const reports = await getReportsData('today');
+      expect(reports.data?.analytics).toMatchObject({
+        unresolvedCount: 4,
+        collections: [
+          { currency: 'EUR', amountMinor: '2000', count: 1, methods: [{ method: 'online', amountMinor: '2000' }] },
+          { currency: 'GBP', amountMinor: '1550', count: 2, methods: [{ method: 'cash', amountMinor: '1550' }] },
+        ],
+      });
+      const online = await getReportsData('today', undefined, undefined, 1, 25, { paymentMethod: 'online' });
+      expect(online.data?.analytics).toEqual({
+        unresolvedCount: 1,
+        totalCount: 2,
+        collections: [{ currency: 'EUR', amountMinor: '2000', count: 1, methods: [{ method: 'online', amountMinor: '2000' }] }],
+      });
       const eur = { currency: 'EUR', amountMinor: '2000', previousMinor: '0' };
       expect(result.data?.collections).toEqual({
         today: { currencies: [eur, { currency: 'GBP', amountMinor: '1550', previousMinor: '500' }], unresolvedCount: 4 },

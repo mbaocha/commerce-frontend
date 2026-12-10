@@ -3,23 +3,12 @@
 import React, { useState, useCallback } from 'react';
 import { DateInput } from '@/components/ui/date-input';
 import type { ReportsFilter, ReportsPeriod } from '../business-dashboard.types';
-import { exportReportsData, type ReportTransaction } from '@/app/actions/dashboard';
+import { exportReportsData, type ReportAnalytics, type ReportTransaction } from '@/app/actions/dashboard';
 
 type ReportsSummary = {
   totalRevenue: number;
   appointments: number;
   refunds: number;
-};
-
-type ReportsAnalytics = {
-  totalRevenue: number;
-  totalCount: number;
-  averageTransactionValue: number;
-  paymentMethodDistribution: Array<{
-    method: string;
-    amount: number;
-    percentage: number;
-  }>;
 };
 
 type ReportsPagination = {
@@ -35,7 +24,7 @@ type ReportsSectionProps = {
   waitingForDates?: boolean;
   transactions: ReportTransaction[];
   summary: ReportsSummary | null;
-  analytics: ReportsAnalytics | null;
+  analytics: ReportAnalytics | null;
   pagination: ReportsPagination | null;
   period: ReportsPeriod;
   filter: ReportsFilter;
@@ -326,37 +315,35 @@ export default function ReportsSection({
         )}
       </div>
 
-      {/* Analytics Header */}
       {analytics && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-          <div className="rounded-lg border border-emerald-200 bg-gradient-to-br from-emerald-50 to-emerald-100 p-4 shadow-sm dark:border-emerald-800 dark:from-emerald-950/30 dark:to-emerald-900/20">
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-emerald-700 dark:text-emerald-400">Total Revenue</h3>
-            <p className="text-2xl font-bold text-emerald-800 dark:text-emerald-300">
-              {formatCurrency(analytics.totalRevenue)}
-            </p>
+        <section aria-labelledby="report-collections" className="rounded-lg border bg-card p-4">
+          <h3 id="report-collections" className="mb-3 text-lg font-semibold">Gross collections</h3>
+          {analytics.collections.length === 0 && <p>No resolved collections in this selection.</p>}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {analytics.collections.map(collection => {
+              const total = Number(collection.amountMinor);
+              return (
+                <section key={collection.currency} aria-label={collection.currency} className="rounded-md border p-3">
+                  <h4 className="font-medium">{collection.currency}</h4>
+                  <dl className="mt-2 space-y-1 text-sm">
+                    <div><dt>Collected</dt><dd>{formatCurrency(total / 100, collection.currency)}</dd></div>
+                    <div><dt>Collections</dt><dd>{collection.count.toLocaleString()}</dd></div>
+                    <div><dt>Average collection</dt><dd>{formatCurrency(total / collection.count / 100, collection.currency)}</dd></div>
+                    {collection.methods.map(method => (
+                      <div key={method.method}>
+                        <dt>{method.method}</dt>
+                        <dd>{Math.round(Number(method.amountMinor) / total * 100)}%</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+              );
+            })}
           </div>
-          <div className="rounded-lg border border-blue-200 bg-gradient-to-br from-blue-50 to-blue-100 p-4 shadow-sm dark:border-blue-800 dark:from-blue-950/30 dark:to-blue-900/20">
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-blue-700 dark:text-blue-400">Total Transactions</h3>
-            <p className="text-2xl font-bold text-blue-800 dark:text-blue-300">{analytics.totalCount.toLocaleString()}</p>
-          </div>
-          <div className="rounded-lg border border-purple-200 bg-gradient-to-br from-purple-50 to-purple-100 p-4 shadow-sm dark:border-purple-800 dark:from-purple-950/30 dark:to-purple-900/20">
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-purple-700 dark:text-purple-400">Avg Transaction</h3>
-            <p className="text-2xl font-bold text-purple-800 dark:text-purple-300">
-              {formatCurrency(analytics.averageTransactionValue)}
-                  </p>
-                </div>
-          <div className="rounded-lg border border-amber-200 bg-gradient-to-br from-amber-50 to-amber-100 p-4 shadow-sm dark:border-amber-800 dark:from-amber-950/30 dark:to-amber-900/20">
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-amber-700 dark:text-amber-400">Payment Methods</h3>
-            <div className="mt-2 space-y-1">
-              {analytics.paymentMethodDistribution.slice(0, 2).map((item, idx) => (
-                <div key={idx} className="flex items-center justify-between text-xs">
-                  <span className="text-amber-800 dark:text-amber-300">{item.method}</span>
-                  <span className="font-semibold text-amber-900 dark:text-amber-200">{item.percentage}%</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+          {analytics.unresolvedCount > 0 && (
+            <p className="mt-3 text-sm">Collections with unresolved currency or amount: {analytics.unresolvedCount}</p>
+          )}
+        </section>
       )}
 
       {/* Transactions Table */}

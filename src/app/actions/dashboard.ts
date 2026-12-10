@@ -199,16 +199,18 @@ type ReportsData = {
     appointments: number;
     refunds: number;
   };
-  analytics: {
-    totalRevenue: number;
-    totalCount: number;
-    averageTransactionValue: number;
-    paymentMethodDistribution: Array<{
-      method: string;
-      amount: number;
-      percentage: number;
-    }>;
-  };
+  analytics: ReportAnalytics;
+};
+
+export type ReportAnalytics = {
+  totalCount: number;
+  unresolvedCount: number;
+  collections: Array<{
+    currency: string;
+    amountMinor: string;
+    count: number;
+    methods: Array<{ method: string; amountMinor: string }>;
+  }>;
 };
 
 export async function getDashboardData() {
@@ -1477,16 +1479,20 @@ export async function revertNoShow(bookingId: number, expectedRevision?: string)
 
 const collectionPeriods = { today: 1, last7days: 7, last30days: 30 } as const;
 
-async function getCollectionSummary(
-  organizationId: number, timezone: string, now: Date, period: CollectionPeriod,
-): Promise<CollectionSummary> {
-  const today = scheduleDate(now, timezone);
-  const days = collectionPeriods[period];
-  const start = scheduleDayStart(nextScheduleDate(today, 1 - days), timezone);
-  const end = scheduleDayStart(nextScheduleDate(today), timezone);
-  const previousStart = scheduleDayStart(nextScheduleDate(today, 1 - 2 * days), timezone);
+function grossCollectionCandidate() {
+  return and(
+    eq(paymentsSchema.status, 'succeeded'),
+    gt(paymentsSchema.amount, '0'),
+    sql`coalesce(${paymentsSchema.raw}->>'reconciliation_required', 'false') <> 'true'`,
+    sql`coalesce(${paymentsSchema.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
+    sql`coalesce(${paymentsSchema.raw}->>'source', '') <> 'payment_reversal'`,
+    sql`coalesce(${paymentsSchema.paymentMethod}, '') <> 'reversal'`,
+  );
+}
+
+function settledCollectionAmountMinor() {
   const decimalMinor = sql`(${paymentsSchema.amount} * 100)`;
-  const settledMinor = sql`case when
+  return sql`case when
     ${decimalMinor} = trunc(${decimalMinor})
     and (coalesce(${paymentsSchema.amountMinor}, 0) = 0 or ${paymentsSchema.amountMinor} = ${decimalMinor})
     and (
@@ -1495,6 +1501,17 @@ async function getCollectionSummary(
       or nullif(${paymentsSchema.stripeChargeId}, '') is not null
     )
     then trunc(${decimalMinor}) end`;
+}
+
+async function getCollectionSummary(
+  organizationId: number, timezone: string, now: Date, period: CollectionPeriod,
+): Promise<CollectionSummary> {
+  const today = scheduleDate(now, timezone);
+  const days = collectionPeriods[period];
+  const start = scheduleDayStart(nextScheduleDate(today, 1 - days), timezone);
+  const end = scheduleDayStart(nextScheduleDate(today), timezone);
+  const previousStart = scheduleDayStart(nextScheduleDate(today, 1 - 2 * days), timezone);
+  const settledMinor = settledCollectionAmountMinor();
   const current = gte(paymentsSchema.paymentDate, start);
   const prior = lt(paymentsSchema.paymentDate, start);
   const currency = sql<string | null>`upper(${paymentsSchema.currency})`;
@@ -1509,13 +1526,9 @@ async function getCollectionSummary(
     .innerJoin(bookingsSchema, reportPaymentBookingScope)
     .where(and(
       recentPaymentScope(organizationId),
-      gt(paymentsSchema.amount, '0'),
+      grossCollectionCandidate(),
       gte(paymentsSchema.paymentDate, previousStart),
       lt(paymentsSchema.paymentDate, end),
-      sql`coalesce(${paymentsSchema.raw}->>'reconciliation_required', 'false') <> 'true'`,
-      sql`coalesce(${paymentsSchema.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
-      sql`coalesce(${paymentsSchema.raw}->>'source', '') <> 'payment_reversal'`,
-      sql`coalesce(${paymentsSchema.paymentMethod}, '') <> 'reversal'`,
     ))
     .groupBy(currency)
     .orderBy(currency);
@@ -1913,6 +1926,8 @@ function reportLedgerSelection(
     amount: paymentsSchema.amount,
     currency: paymentsSchema.currency,
     status: paymentsSchema.status,
+    collectionCandidate: sql<boolean>`coalesce(${grossCollectionCandidate()}, false)`.as('collection_candidate'),
+    collectionMinor: settledCollectionAmountMinor().as('collection_minor'),
     ...customer,
   })
     .from(paymentsSchema)
@@ -1939,6 +1954,8 @@ function reportLedgerSelection(
       then ${dashboardRefundRecords.refundCurrency} end`,
     status: sql<string | null>`case when ${dashboardRefundRecords.bookingType} = 'service'
       then ${dashboardRefundRecords.refundStatus} end`,
+    collectionCandidate: sql<boolean>`false`.as('collection_candidate'),
+    collectionMinor: sql`null::numeric`.as('collection_minor'),
     ...customer,
   })
     .from(dashboardRefundRecords)
@@ -2024,21 +2041,36 @@ export async function getReportsData(
       tx.select({ count: sql<string>`count(*)` }).from(ledger),
       orderedReportLedger(ledger, tx).limit(pageSize).offset((page - 1) * pageSize),
       tx.select({
+        currency: sql<string | null>`upper(${ledger.currency})`,
         method: ledger.method,
-        amount: sql<string>`sum(${ledger.amount})`,
         count: sql<string>`count(*)`,
-      }).from(ledger).where(eq(ledger.type, 'Payment')).groupBy(ledger.method),
+        candidates: sql<string>`count(*) filter (where ${ledger.collectionCandidate})`,
+        resolved: sql<string>`count(${ledger.collectionMinor}) filter (where ${ledger.collectionCandidate})`,
+        amountMinor: sql<string>`coalesce(sum(${ledger.collectionMinor}) filter (where ${ledger.collectionCandidate}), 0)`,
+      }).from(ledger).where(eq(ledger.type, 'Payment'))
+        .groupBy(sql`upper(${ledger.currency})`, ledger.method)
+        .orderBy(sql`upper(${ledger.currency})`, ledger.method),
     ]), { isolationLevel: 'repeatable read', accessMode: 'read only' });
     const totalCount = Number(count?.count ?? 0);
     const transactions = rows.map(row => reportTransaction(row, timezone));
 
-    const totalRevenue = analyticsRows.reduce((sum, row) => sum + parseNumeric(row.amount), 0);
-    const totalPayments = analyticsRows.reduce((sum, row) => sum + Number(row.count), 0);
-    const paymentMethodDistribution = analyticsRows.map(({ method, amount }) => ({
-      method,
-      amount: parseNumeric(amount),
-      percentage: totalRevenue > 0 ? Math.round((parseNumeric(amount) / totalRevenue) * 100) : 0,
-    })).sort((a, b) => b.amount - a.amount);
+    const analytics: ReportAnalytics = { totalCount: 0, unresolvedCount: 0, collections: [] };
+    const collections = new Map<string, ReportAnalytics['collections'][number]>();
+    for (const row of analyticsRows) {
+      analytics.totalCount += Number(row.count);
+      const resolved = row.currency && isServiceCheckoutCurrency(row.currency) ? Number(row.resolved) : 0;
+      analytics.unresolvedCount += Number(row.candidates) - resolved;
+      if (!row.currency || resolved === 0) continue;
+
+      const collection = collections.get(row.currency) ?? {
+        currency: row.currency, amountMinor: '0', count: 0, methods: [],
+      };
+      collection.amountMinor = String(BigInt(collection.amountMinor) + BigInt(row.amountMinor));
+      collection.count += resolved;
+      collection.methods.push({ method: row.method, amountMinor: row.amountMinor });
+      collections.set(row.currency, collection);
+    }
+    analytics.collections = Array.from(collections.values());
     const pagePayments = transactions.filter(row => row.type === 'Payment');
 
     return {
@@ -2051,12 +2083,7 @@ export async function getReportsData(
           appointments: pagePayments.length,
           refunds: transactions.length - pagePayments.length,
         },
-        analytics: {
-          totalRevenue,
-          totalCount: totalPayments,
-          averageTransactionValue: totalPayments > 0 ? totalRevenue / totalPayments : 0,
-          paymentMethodDistribution,
-        },
+        analytics,
       },
     };
   } catch (error) {
@@ -2937,10 +2964,9 @@ function defaultReportsData(): ReportsData {
       refunds: 0,
     },
     analytics: {
-      totalRevenue: 0,
       totalCount: 0,
-      averageTransactionValue: 0,
-      paymentMethodDistribution: [],
+      unresolvedCount: 0,
+      collections: [],
     },
   };
 }
