@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if ! command -v flock >/dev/null; then
+  echo "Commerce development requires flock (util-linux)." >&2
+  exit 1
+fi
+mkdir -p .cache
+exec 9>.cache/commerce-dev.lock
+if ! flock -n 9; then
+  echo "Commerce development is already running in this checkout." >&2
+  exit 1
+fi
+
 if [[ -n "${DIALOGCART_SERVING_VALIDATOR_MANIFEST:-}" ]]; then
   if [[ "$DIALOGCART_SERVING_VALIDATOR_MANIFEST" != /* || ! -f "$DIALOGCART_SERVING_VALIDATOR_MANIFEST" || ! -r "$DIALOGCART_SERVING_VALIDATOR_MANIFEST" ]]; then
     echo "DIALOGCART_SERVING_VALIDATOR_MANIFEST must name a readable absolute path." >&2
     exit 1
   fi
 elif [[ -x ../dialogcart/.venv/bin/python ]]; then
-  mkdir -p .cache
   DIALOGCART_SERVING_VALIDATOR_MANIFEST="$(mktemp "$PWD/.cache/dev-serving-validator.XXXXXXXX")"
   export DIALOGCART_SERVING_VALIDATOR_MANIFEST
   trap 'rm -f "$DIALOGCART_SERVING_VALIDATOR_MANIFEST"' EXIT

@@ -61,6 +61,8 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 Development startup generates the Booking Requirements validator manifest when the sibling DialogCart checkout has its Python virtual environment. For Publish and Remove, [install the local publication routines and grants once](docs/ORGANIZATION_ENTITY_PUBLICATION.md#local-owner-publication-setup). Commerce uses its existing database connection. Open **Settings → Booking Requirements** for business-wide requirements.
 
+Use one development server per checkout. The development launcher uses `flock` from util-linux to protect the shared Next.js build directory. Use separate checkouts for concurrent development servers.
+
 Webpack uses native filesystem watching by default. If file changes are missed on a mounted filesystem, start development with `COMMERCE_WEBPACK_POLL=1 npm run dev` to opt into one-second polling.
 
 ### Local performance testing with a production build
