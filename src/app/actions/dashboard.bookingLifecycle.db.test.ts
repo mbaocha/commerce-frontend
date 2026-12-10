@@ -375,27 +375,41 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
         netReceipts: null,
         collections: [{ currency: 'EUR', amountMinor: '2000', count: 1, methods: [{ method: 'online', amountMinor: '2000' }] }],
       });
-      const eur = { currency: 'EUR', amountMinor: '2000', previousMinor: '0' };
+      const eur = { currency: 'EUR', amountMinor: '2000', previousMinor: '0', count: 1 };
       expect(result.data?.collections).toEqual({
-        today: { currencies: [eur, { currency: 'GBP', amountMinor: '1550', previousMinor: '500' }], unresolvedCount: 4 },
-        last7days: { currencies: [eur, { currency: 'GBP', amountMinor: '3050', previousMinor: '1000' }], unresolvedCount: 4 },
-        last30days: { currencies: [eur, { currency: 'GBP', amountMinor: '5050', previousMinor: '1000' }], unresolvedCount: 4 },
+        today: { currencies: [eur, { currency: 'GBP', amountMinor: '1550', previousMinor: '500', count: 2 }], unresolvedCount: 4 },
+        last7days: { currencies: [eur, { currency: 'GBP', amountMinor: '3050', previousMinor: '1000', count: 4 }], unresolvedCount: 4 },
+        last30days: { currencies: [eur, { currency: 'GBP', amountMinor: '5050', previousMinor: '1000', count: 6 }], unresolvedCount: 4 },
       });
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('reconciles Today collection methods for each currency, including unknown methods', async () => {
+  it('reconciles Today collection methods and services for each currency, including unknown methods', async () => {
     const { booking } = await reviewedBooking();
     const { organizationId } = booking;
+    const [secondService] = await db.insert(catalogItemsSchema).values({
+      organizationId, type: 'service', name: 'CFC Second Service',
+    }).returning();
+    const [secondBooking] = await db.insert(bookingsSchema).values({
+      organizationId, catalogItemId: secondService!.id, customerId: booking.customerId,
+      bookingType: 'service', status: 'cancelled', startsAt: new Date(Date.now() + 3 * 86400000),
+      endsAt: new Date(Date.now() + 3 * 86400000 + 3600000),
+    }).returning();
+    await db.insert(cancellationsSchema).values({
+      organizationId, bookingType: 'service', bookingId: secondBooking!.id, cancellationType: 'cancelled',
+      cancelledAt: new Date(), refundStatus: 'not_applicable',
+    });
     await db.update(bookingsSchema).set({ status: 'cancelled' }).where(eq(bookingsSchema.id, booking.id));
+    expect((await getDashboardData()).data?.stats).toMatchObject({ todayAppointmentsCount: 0, cancelledCount: 1 });
     const payment = {
       organizationId, bookingType: 'service', bookingId: booking.id, paymentDate: new Date(),
       amount: '10.00', amountMinor: 1000, currency: 'GBP', status: 'succeeded', paymentMethod: 'cash',
     };
     await db.insert(paymentsSchema).values([
       payment,
+      { ...payment, bookingId: secondBooking!.id },
       { ...payment, paymentMethod: 'transfer' },
       { ...payment, paymentMethod: 'legacy-method' },
       { ...payment, paymentMethod: null, currency: 'USD' },
@@ -406,18 +420,26 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const { data } = await getPaymentStatistics();
     expect(data?.collections.today).toEqual({
       currencies: [
-        { currency: 'GBP', amountMinor: '3000', previousMinor: '0' },
-        { currency: 'USD', amountMinor: '1000', previousMinor: '0' },
+        { currency: 'GBP', amountMinor: '4000', previousMinor: '0', count: 4 },
+        { currency: 'USD', amountMinor: '1000', previousMinor: '0', count: 1 },
       ],
       unresolvedCount: 1,
     });
     expect(data?.collectionMethodsToday).toEqual([
       { currency: 'GBP', methods: [
-        { method: 'Cash', amountMinor: '1000' },
+        { method: 'Cash', amountMinor: '2000' },
         { method: 'Transfer / POS', amountMinor: '1000' },
         { method: 'Unknown method', amountMinor: '1000' },
       ] },
       { currency: 'USD', methods: [{ method: 'Unknown method', amountMinor: '1000' }] },
+    ]);
+    const [firstService] = await db.select().from(catalogItemsSchema).where(eq(catalogItemsSchema.id, booking.catalogItemId));
+    expect(data?.collectionServicesToday).toEqual([
+      { currency: 'GBP', services: [
+        { id: firstService!.id, name: firstService!.name, amountMinor: '3000' },
+        { id: secondService!.id, name: secondService!.name, amountMinor: '1000' },
+      ] },
+      { currency: 'USD', services: [{ id: firstService!.id, name: firstService!.name, amountMinor: '1000' }] },
     ]);
   });
 

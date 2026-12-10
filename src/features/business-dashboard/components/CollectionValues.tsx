@@ -1,6 +1,6 @@
 import type { CollectionSummary } from '@/app/actions/dashboard';
 
-function formatMinorAmount(value: string, currency: string) {
+export function formatCollectionMinor(value: string, currency: string) {
   const amount = BigInt(value);
   const whole = (amount / 100n).toLocaleString('en-US');
   const fractional = (amount % 100n).toString().padStart(2, '0');
@@ -24,7 +24,7 @@ export default function CollectionValues({
         const change = previous > 0 ? (Number(amountMinor) - previous) / previous * 100 : null;
         return (
           <span className="block" key={currency}>
-            <span>{formatMinorAmount(amountMinor, currency)}</span>
+            <span>{formatCollectionMinor(amountMinor, currency)}</span>
             <span className="block text-sm font-normal text-muted-foreground">
               {change === null || !Number.isFinite(change)
                 ? 'No prior comparison'

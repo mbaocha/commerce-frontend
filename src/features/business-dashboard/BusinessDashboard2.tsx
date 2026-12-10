@@ -2,7 +2,7 @@
 
 'use client';
 
-import CollectionValues from './components/CollectionValues';
+import CollectionValues, { formatCollectionMinor } from './components/CollectionValues';
 import { formatPersistedPaymentAmount } from './formatPersistedPaymentAmount';
 import { formatInTimeZone } from 'date-fns-tz';
 import { nextScheduleDate, scheduleDate, scheduleDayStart } from '@/services/scheduleTime';
@@ -636,96 +636,6 @@ const createInitialManualBookingForm = (type: ManualBookingType, timezone: strin
 };
 
 // Helper function to compute insights from dashboard data
-function computeBusinessInsights(
-  stats: DashboardDataPayload['stats'] | null | undefined,
-  paymentStats: PaymentStatsPayload | null,
-  paymentCounts: { today: number; last7days: number; last30days: number; all: number },
-  timeRange: TimeRange,
-  computedRevenueFromPayments: number = 0,
-  computedPaymentCountFromPayments: number = 0,
-): BusinessInsightsData | null {
-  // Select payment count based on time range
-  let paymentCount = timeRange === 'today'
-    ? paymentCounts.today
-    : timeRange === 'thisWeek'
-      ? paymentCounts.last7days
-      : paymentCounts.last30days;
-
-  // Select revenue based on time range, prefer API values but fallback to computed revenue
-  let revenue = 0;
-  if (timeRange === 'today') {
-    revenue = (paymentStats?.todayRevenue != null && paymentStats.todayRevenue > 0)
-      ? paymentStats.todayRevenue
-      : (computedRevenueFromPayments > 0 ? computedRevenueFromPayments : 0);
-  } else if (timeRange === 'thisWeek') {
-    revenue = (paymentStats?.last7DaysRevenue != null && paymentStats.last7DaysRevenue > 0)
-      ? paymentStats.last7DaysRevenue
-      : (computedRevenueFromPayments > 0 ? computedRevenueFromPayments : 0);
-  } else {
-    revenue = (paymentStats?.thisMonthRevenue != null && paymentStats.thisMonthRevenue > 0)
-      ? paymentStats.thisMonthRevenue
-      : (computedRevenueFromPayments > 0 ? computedRevenueFromPayments : 0);
-  }
-
-  // Use computed payment count if API count is 0 but we have computed payments
-  if (paymentCount === 0 && computedPaymentCountFromPayments > 0) {
-    paymentCount = computedPaymentCountFromPayments;
-  }
-
-  const avgTransactionValue = paymentCount > 0 ? revenue / paymentCount : 0;
-
-  // Return null only if we have absolutely no data at all
-  // Show insights if there's any revenue, payments, or appointments to calculate ratios from
-  const hasAnyData = revenue > 0
-    || paymentCount > 0
-    || (stats?.todayAppointmentsCount ?? 0) > 0;
-
-  if (!hasAnyData) {
-    return null;
-  }
-
-  // Calculate performance ratios (not raw counts)
-  const totalAppointments = stats?.todayAppointmentsCount ?? 0;
-  const completedOrCheckedOut = stats?.completedCount ?? 0;
-  const cancelled = stats?.cancelledCount ?? 0;
-  const noShows = stats?.noShowCount ?? 0;
-
-  // Completion/Checkout Rate: % of appointments that were completed/checked-out
-  const completionRate = totalAppointments > 0
-    ? Math.round((completedOrCheckedOut / totalAppointments) * 100)
-    : 0;
-
-  // No-show Rate: % of appointments that were no-shows
-  const noShowRate = totalAppointments > 0
-    ? Math.round((noShows / totalAppointments) * 100)
-    : 0;
-
-  // Cancellation Rate: % of appointments that were cancelled
-  const cancellationRate = totalAppointments > 0
-    ? Math.round((cancelled / totalAppointments) * 100)
-    : 0;
-
-  // Pending Payments Ratio: % of revenue that's pending
-  const pendingPaymentsAmount = paymentStats?.pendingPayments ?? 0;
-  const pendingPaymentsRatio = revenue > 0
-    ? Math.round((pendingPaymentsAmount / revenue) * 100)
-    : 0;
-
-  // Conversion rate calculation (simplified - bookings / (bookings + estimated inquiries))
-  const conversionRate = totalAppointments > 0
-    ? Math.min(100, Math.round((totalAppointments / (totalAppointments + 10)) * 100))
-    : 0;
-
-  return {
-    completionRate,
-    noShowRate,
-    cancellationRate,
-    averageTransactionValue: avgTransactionValue,
-    pendingPaymentsRatio,
-    conversionRate,
-  };
-}
-
 function DashboardMain(props: {
   loading: boolean;
   error: string | null;
@@ -763,54 +673,6 @@ function DashboardMain(props: {
     onOpenUndoCheckIn: _onOpenUndoCheckIn,
   } = props;
 
-  // Business Insights time range state
-  const [insightsTimeRange, setInsightsTimeRange] = useState<TimeRange>('today');
-
-  // Compute insights based on time range
-  const businessInsights = useMemo(() => {
-    // Calculate revenue and payment count from latestPayments if paymentStats is missing or has zero revenue
-    let computedRevenue = 0;
-    let computedPaymentCount = 0;
-
-    const now = new Date();
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const weekStart = new Date(todayStart);
-    weekStart.setDate(weekStart.getDate() - 7);
-    const monthStart = new Date(todayStart);
-    monthStart.setMonth(monthStart.getMonth() - 1);
-
-    const filterPayments = (payment: LatestPayment, startDate: Date) => {
-      if (!payment.paymentDate) {
-        return false;
-      }
-      const paymentDate = payment.paymentDate instanceof Date
-        ? payment.paymentDate
-        : new Date(payment.paymentDate);
-      return paymentDate >= startDate;
-    };
-
-    let filteredPayments: LatestPayment[] = [];
-    if (insightsTimeRange === 'today') {
-      filteredPayments = latestPayments.filter(p => filterPayments(p, todayStart));
-    } else if (insightsTimeRange === 'thisWeek') {
-      filteredPayments = latestPayments.filter(p => filterPayments(p, weekStart));
-    } else {
-      filteredPayments = latestPayments.filter(p => filterPayments(p, monthStart));
-    }
-
-    computedRevenue = filteredPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
-    computedPaymentCount = filteredPayments.length;
-
-    // Always pass computed values - the function will use them as fallback if API values are missing/zero
-    return computeBusinessInsights(
-      dashboardData?.stats,
-      paymentStats,
-      paymentCounts,
-      insightsTimeRange,
-      computedRevenue,
-      computedPaymentCount,
-    );
-  }, [dashboardData?.stats, paymentStats, paymentCounts, insightsTimeRange, latestPayments]);
   const cards = useMemo<DashboardCard[]>(() => {
     const stats = dashboardData?.stats;
     const payments = paymentStats;
@@ -858,13 +720,6 @@ function DashboardMain(props: {
       },
     ];
   }, [dashboardData, paymentStats, loading]);
-
-  const revenueByService = useMemo(() => {
-    const services = paymentStats?.revenueByService ?? [];
-    // Sort by revenue (highest first) to ensure consistent ordering
-    return [...services].sort((a, b) => (Number.isFinite(b.amount) ? b.amount : 0) - (Number.isFinite(a.amount) ? a.amount : 0));
-  }, [paymentStats?.revenueByService]);
-  const revenueByMethod = paymentStats?.revenueByMethod ?? [];
 
   const cancellations = dashboardData?.cancellations ?? [];
   const [activeCancellation, setActiveCancellation] = useState<DashboardDataPayload['cancellations'][number] | null>(null);
@@ -1068,186 +923,56 @@ function DashboardMain(props: {
         </section>
 
         <section className="grid grid-cols-1 gap-[18px] lg:grid-cols-2">
-          <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-            <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Revenue Breakdown (Today)</h3>
-            {loading && !revenueByService.length
-              ? (
-                  <LoadingState rows={5} />
-                )
-              : revenueByService.length
-                ? (
-                    <>
-                      {/* Stacked Horizontal Bar Visualization */}
-                      <div className="mb-4">
-                        <div className="relative h-8 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-zinc-800">
-                          {revenueByService.map((item, index) => {
-                            const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500', 'bg-purple-500', 'bg-cyan-500'];
-                            const color = colors[index % colors.length];
-                            const leftOffset = revenueByService.slice(0, index).reduce((sum, prev) => sum + prev.percentage, 0);
-                            return (
-                              <div
-                                key={item.service}
-                                className={`absolute top-0 h-full ${color} transition-opacity hover:opacity-80`}
-                                style={{
-                                  left: `${leftOffset}%`,
-                                  width: `${Math.min(100, Math.max(0, item.percentage))}%`,
-                                }}
-                                title={`${item.service} — ${formatCurrency(item.amount)} (${item.percentage}%)`}
-                              />
-                            );
-                          })}
-                        </div>
-                        {/* Segment Labels */}
-                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-                          {revenueByService.map((item, index) => {
-                            const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500', 'bg-purple-500', 'bg-cyan-500'];
-                            const color = colors[index % colors.length];
-                            return (
-                              <div
-                                key={item.service}
-                                className="flex items-center gap-1.5"
-                                title={`${item.service} — ${formatCurrency(item.amount)} (${item.percentage}%)`}
-                              >
-                                <span className={`inline-block size-2 rounded-full ${color}`} />
-                                <span className="text-gray-700 dark:text-gray-300">
-                                  {item.service}
-                                  {' — '}
-                                  {item.percentage}
-                                  %
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* Table */}
-                      <div className={revenueByService.length > 5 ? 'max-h-[180px] overflow-auto' : 'overflow-x-auto'}>
-                        <table className="w-full">
-                          <thead className={revenueByService.length > 5 ? 'sticky top-0 z-10 bg-white dark:bg-zinc-900' : ''}>
-                            <tr className="rounded-lg bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-zinc-800 dark:text-gray-300">
-                              <th className="rounded-l-lg py-2.5 pl-3 text-left">Service</th>
-                              <th className="py-2.5 text-right">Revenue</th>
-                              <th className="rounded-r-lg py-2.5 pr-3 text-right">Share</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
-                            {revenueByService.map((item, index) => {
-                              const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500', 'bg-purple-500', 'bg-cyan-500'];
-                              const color = colors[index % colors.length];
-                              return (
-                                <tr
-                                  key={item.service}
-                                  className="transition-colors duration-200 hover:bg-gray-50 dark:hover:bg-zinc-800/60"
-                                  title={`${item.service} — ${formatCurrency(item.amount)} (${item.percentage}%)`}
-                                >
-                                  <td className="py-2.5 pl-3 text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
-                                    <div className="flex items-center gap-2">
-                                      <span className={`inline-block size-2 rounded-full ${color}`} />
-                                      {item.service}
-                                    </div>
-                                  </td>
-                                  <td className="py-2.5 text-right text-sm font-medium leading-tight text-gray-900 dark:text-gray-100">
-                                    {formatCurrency(item.amount)}
-                                  </td>
-                                  <td className="py-2.5 pr-3 text-right text-xs leading-tight text-gray-500 dark:text-gray-400">
-                                    {item.percentage}
-                                    %
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </>
-                  )
-                : (
-                    <p className="text-sm text-gray-500 dark:text-gray-400">No revenue data yet.</p>
-                  )}
-          </div>
-
-          <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-            <h3 className="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100">Payment Methods (Today)</h3>
-            {loading && !revenueByMethod.length
-              ? (
-                  <LoadingState rows={3} />
-                )
-              : revenueByMethod.length
-                ? (
-                    <>
-                      {/* Horizontal Segmented Bar */}
-                      <div className="mb-3">
-                        <div className="relative h-3 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-zinc-800">
-                          {revenueByMethod.map((row, index) => {
-                            const methodConfig = getPaymentMethodConfig(row.method, paymentOptions || undefined);
-                            const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500', 'bg-purple-500', 'bg-cyan-500'];
-                            const color = colors[index % colors.length];
-                            const leftOffset = revenueByMethod.slice(0, index).reduce((sum, prev) => sum + prev.percentage, 0);
-                            return (
-                              <div
-                                key={row.method}
-                                className={`absolute top-0 h-full ${color} transition-opacity hover:opacity-80`}
-                                style={{
-                                  left: `${leftOffset}%`,
-                                  width: `${Math.min(100, Math.max(0, row.percentage))}%`,
-                                }}
-                                title={`${methodConfig.label} — ${formatCurrency(row.amount)} (${row.percentage}%)`}
-                              />
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* Compact Table */}
-                      <div className={revenueByMethod.length > 6 ? 'max-h-[180px] overflow-y-auto' : ''}>
-                        <table className="w-full">
-                          <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
-                            {revenueByMethod.map((row, index) => {
-                              const methodConfig = getPaymentMethodConfig(row.method, paymentOptions || undefined);
-                              const colors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-500', 'bg-purple-500', 'bg-cyan-500'];
-                              const color = colors[index % colors.length];
-                              return (
-                                <tr
-                                  key={row.method}
-                                  className="transition-colors duration-200 hover:bg-gray-50 dark:hover:bg-zinc-800/60"
-                                  title={`${methodConfig.fullName || methodConfig.label} — ${formatCurrency(row.amount)} (${row.percentage}%)`}
-                                >
-                                  <td className="py-1.5 text-sm font-medium text-gray-900 dark:text-gray-100">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className={`inline-block size-2 rounded-full ${color}`} />
-                                      {methodConfig.label}
-                                    </div>
-                                  </td>
-                                  <td className="py-1.5 text-right text-sm font-medium text-gray-900 dark:text-gray-100">
-                                    {formatCurrency(row.amount)}
-                                  </td>
-                                  <td className="py-1.5 text-right text-xs text-gray-500 dark:text-gray-400">
-                                    {row.percentage}
-                                    %
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </>
-                  )
-                : (
-                    <p className="text-sm text-gray-500 dark:text-gray-400">No payments recorded yet.</p>
-                  )}
-          </div>
+          <OverviewCollectionBreakdown
+            title="Collections Today by Service"
+            groups={paymentStats?.collectionServicesToday.map(group => ({
+              currency: group.currency,
+              amounts: group.services.map(service => ({ key: service.id, label: service.name, amountMinor: service.amountMinor })),
+            }))}
+          />
+          <OverviewCollectionBreakdown
+            title="Collections Today by Payment Method"
+            groups={paymentStats?.collectionMethodsToday.map(group => ({
+              currency: group.currency,
+              amounts: group.methods.map(method => ({ key: method.method, label: method.method, amountMinor: method.amountMinor })),
+            }))}
+          />
         </section>
 
         <section className="grid grid-cols-1 gap-[18px] lg:grid-cols-2">
-          <BusinessInsightsWidget
-            loading={loading}
-            insights={businessInsights}
-            isHospitality={isHospitality}
-            timeRange={insightsTimeRange}
-            onTimeRangeChange={setInsightsTimeRange}
-          />
+          <div className="rounded-xl border border-gray-200 bg-white/80 p-5 dark:border-zinc-800 dark:bg-zinc-900/60">
+            <h3 className="mb-4 font-semibold">Operations Today</h3>
+            <dl className="space-y-2 text-sm">
+              <div className="flex justify-between">
+                <dt>{isHospitality ? 'Checked-out bookings' : 'Completed bookings'}</dt>
+                <dd>{dashboardData?.stats.completedCount ?? '—'}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt>Cancellations recorded today</dt>
+                <dd>{dashboardData?.stats.cancelledCount ?? '—'}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt>No-shows recorded today</dt>
+                <dd>{dashboardData?.stats.noShowCount ?? '—'}</dd>
+              </div>
+            </dl>
+            <h4 className="mb-2 mt-4 text-sm font-medium">Average Resolved Collection Today</h4>
+            <dl className="space-y-2 text-sm">
+              {paymentStats?.collections.today.currencies.filter(bucket => bucket.count > 0).map(bucket => {
+                const count = BigInt(bucket.count);
+                const averageMinor = (BigInt(bucket.amountMinor) + count / 2n) / count;
+                return (
+                  <div key={bucket.currency} className="flex justify-between">
+                    <dt>{bucket.currency}</dt>
+                    <dd>{formatCollectionMinor(String(averageMinor), bucket.currency)}</dd>
+                  </div>
+                );
+              })}
+            </dl>
+            {!paymentStats?.collections.today.currencies.some(bucket => bucket.count > 0) && (
+              <p className="text-sm text-muted-foreground">{loading ? 'Loading…' : 'No resolved collections'}</p>
+            )}
+          </div>
 
           <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
             <div className="mb-4 flex items-center justify-between">
@@ -1353,222 +1078,29 @@ function DashboardMain(props: {
   );
 }
 
-// Recent Payments Widget Component (extracted from DashboardRightPanel)
-// Business Insights Widget Component - Improved Version
-type TimeRange = 'today' | 'thisWeek' | 'thisMonth';
-
-type BusinessInsightsData = {
-  // Performance ratios (not raw counts)
-  completionRate: number; // % of appointments completed/checked-out
-  noShowRate: number; // % of appointments that were no-shows
-  cancellationRate: number; // % of appointments cancelled
-  // Revenue efficiency metrics
-  averageTransactionValue: number;
-  pendingPaymentsRatio: number; // % of revenue that's pending
-  conversionRate: number; // % inquiries → bookings
-};
-
-type BusinessInsightsProps = {
-  loading?: boolean;
-  insights: BusinessInsightsData | null;
-  isHospitality?: boolean;
-  timeRange?: TimeRange;
-  onTimeRangeChange?: (range: TimeRange) => void;
-};
-
-function BusinessInsightsWidget({
-  loading = false,
-  insights,
-  isHospitality = false,
-  timeRange = 'today',
-  onTimeRangeChange,
-}: BusinessInsightsProps) {
-  const timeRangeOptions: Array<{ value: TimeRange; label: string }> = [
-    { value: 'today', label: 'Today' },
-    { value: 'thisWeek', label: 'This Week' },
-    { value: 'thisMonth', label: 'This Month' },
-  ];
-
-  // Category-aware labels (no layout change when switching)
-  const labels = {
-    completionRate: isHospitality ? 'Checkout Rate' : 'Completion Rate',
-    noShowRate: isHospitality ? 'No-show Rate' : 'Missed Rate',
-    cancellationRate: 'Cancel Rate',
-    avgTicket: 'Avg Ticket',
-    pendingRatio: 'Pending %',
-    conversion: 'Conversion',
-  };
-
-  const hasData = insights !== null && insights !== undefined;
-
-  return (
-    <div className="rounded-xl border border-gray-200 bg-white/80 p-5 shadow-sm backdrop-blur-lg dark:border-zinc-800 dark:bg-zinc-900/60">
-      {/* Compact Header with Time Range Toggle */}
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-          Business Insights
-        </h3>
-        {onTimeRangeChange && (
-          <div className="flex items-center gap-0.5 rounded-md border border-gray-200 bg-gray-50/50 p-0.5 dark:border-zinc-700 dark:bg-zinc-800/50">
-            {timeRangeOptions.map((option) => {
-              const isActive = timeRange === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  onClick={() => onTimeRangeChange(option.value)}
-                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                    isActive
-                      ? 'bg-white text-gray-900 shadow-sm dark:bg-zinc-700 dark:text-gray-100'
-                      : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
-                  }`}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {loading ? (
-        <div className="grid grid-cols-3 gap-3">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="h-16 animate-pulse rounded-lg bg-gray-100 dark:bg-zinc-800" />
-          ))}
-        </div>
-      ) : !hasData ? (
-        <div className="py-6 text-center">
-          <p className="text-sm text-gray-500 dark:text-gray-400">No data available</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-3 gap-3">
-          {/* Row 1: Operations Performance Ratios */}
-          <MetricTile
-            icon="check-circle"
-            iconColor="text-emerald-500 dark:text-emerald-400"
-            value={`${insights?.completionRate ?? 0}%`}
-            label={labels.completionRate}
-          />
-          <MetricTile
-            icon="alert-circle"
-            iconColor="text-amber-500 dark:text-amber-400"
-            value={`${insights?.noShowRate ?? 0}%`}
-            label={labels.noShowRate}
-          />
-          <MetricTile
-            icon="x-circle"
-            iconColor="text-red-500 dark:text-red-400"
-            value={`${insights?.cancellationRate ?? 0}%`}
-            label={labels.cancellationRate}
-          />
-
-          {/* Row 2: Revenue Efficiency Metrics */}
-          <MetricTile
-            icon="dollar-sign"
-            iconColor="text-emerald-500 dark:text-emerald-400"
-            value={insights?.averageTransactionValue ?? 0}
-            label={labels.avgTicket}
-            isCurrency
-          />
-          <MetricTile
-            icon="clock"
-            iconColor="text-amber-500 dark:text-amber-400"
-            value={`${insights?.pendingPaymentsRatio ?? 0}%`}
-            label={labels.pendingRatio}
-          />
-          <MetricTile
-            icon="trending-up"
-            iconColor="text-purple-500 dark:text-purple-400"
-            value={`${insights?.conversionRate ?? 0}%`}
-            label={labels.conversion}
-          />
-        </div>
-      )}
-    </div>
-  );
-}
-
-// Compact Metric Tile Component for Grid Layout
-function MetricTile({
-  icon,
-  iconColor,
-  value,
-  label,
-  isCurrency = false,
-}: {
-  icon: 'calendar' | 'check-circle' | 'x-circle' | 'alert-circle' | 'dollar-sign' | 'clock' | 'trending-up';
-  iconColor: string;
-  value: string | number;
-  label: string;
-  isCurrency?: boolean;
+function OverviewCollectionBreakdown({ title, groups }: {
+  title: string;
+  groups?: Array<{ currency: string; amounts: Array<{ key: number | string; label: string; amountMinor: string }> }>;
 }) {
-  const isZero = typeof value === 'number'
-    ? value === 0
-    : value === '0' || value === '0%' || value === '$0.00' || value === formatCurrency(0);
-
-  const displayValue = typeof value === 'number'
-    ? (isCurrency ? formatCurrency(value) : value.toLocaleString())
-    : value;
-
-  const iconMap = {
-    'calendar': (
-      <svg className="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-      </svg>
-    ),
-    'check-circle': (
-      <svg className="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-    ),
-    'x-circle': (
-      <svg className="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-    ),
-    'alert-circle': (
-      <svg className="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-    ),
-    'dollar-sign': (
-      <svg className="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-    ),
-    'clock': (
-      <svg className="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-    ),
-    'trending-up': (
-      <svg className="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-      </svg>
-    ),
-  };
-
   return (
-    <div className="flex flex-col items-center rounded-lg border border-gray-100 bg-gray-50/50 p-3 text-center transition-colors hover:bg-gray-100/50 dark:border-zinc-800 dark:bg-zinc-800/30 dark:hover:bg-zinc-800/50">
-      {/* Icon above value */}
-      <div className={`mb-1.5 ${iconColor} opacity-70`}>
-        {iconMap[icon]}
-      </div>
-      {/* Value (largest, bold) */}
-      <div className={`mb-0.5 text-lg font-bold leading-tight ${
-        isZero
-          ? 'text-gray-400 dark:text-gray-600'
-          : 'text-gray-900 dark:text-gray-100'
-      }`}
-      >
-        {displayValue}
-      </div>
-      {/* Label (small, muted, single line) */}
-      <div className="text-[10px] font-medium leading-tight text-gray-500 dark:text-gray-400">
-        {label}
-      </div>
-    </div>
+    <section className="rounded-xl border border-gray-200 bg-white/80 p-5 dark:border-zinc-800 dark:bg-zinc-900/60">
+      <h3 className="font-semibold">{title}</h3>
+      {groups?.length ? groups.map(({ currency, amounts }) => (
+        <section key={currency} aria-label={currency} className="mt-4">
+          <h4 className="text-sm font-medium">{currency}</h4>
+          <dl className="mt-1 space-y-2 text-sm">
+            {amounts.map(({ key, label, amountMinor }) => (
+              <div key={key} className="flex justify-between gap-2">
+                <dt>{label}</dt>
+                <dd>{formatCollectionMinor(amountMinor, currency)}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )) : (
+        <p className="mt-3 text-sm text-muted-foreground">{groups ? 'No resolved collections today' : '—'}</p>
+      )}
+    </section>
   );
 }
 
