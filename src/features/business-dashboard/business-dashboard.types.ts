@@ -133,5 +133,5 @@ export type BookingRow = {
   check_in?: string;
   check_out?: string;
   paid: number;
-  currency: string;
+  currency: string | null;
 };

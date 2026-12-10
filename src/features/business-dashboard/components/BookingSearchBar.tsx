@@ -4,6 +4,7 @@ import type { FormEvent } from 'react';
 import React from 'react';
 
 import type { BookingRow } from '../business-dashboard.types';
+import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
 
 type BookingSearchValue = { q: string; type: 'all' | 'service' | 'room' };
 
@@ -98,7 +99,7 @@ export function BookingSearchBar(props: BookingSearchBarProps) {
                         <th className="px-4 py-3 text-left font-medium">Customer</th>
                         <th className="px-4 py-3 text-left font-medium">Status</th>
                         <th className="px-4 py-3 text-left font-medium">Window</th>
-                        <th className="px-4 py-3 text-left font-medium">Paid</th>
+                        <th className="px-4 py-3 text-left font-medium">Stored paid</th>
                         <th className="px-4 py-3 text-left font-medium">Actions</th>
                       </tr>
                     </thead>
@@ -117,7 +118,7 @@ export function BookingSearchBar(props: BookingSearchBarProps) {
                               : `${formatDate(result.start)} → ${formatDate(result.end)}`}
                           </td>
                           <td className="px-4 py-3 font-medium text-foreground">
-                            {formatCurrency(result.paid, result.currency)}
+                            {formatPersistedPaymentAmount(result.paid, result.currency)}
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap gap-2">
@@ -198,9 +199,9 @@ export function BookingSearchBar(props: BookingSearchBarProps) {
                 </p>
               </section>
               <section>
-                <h4 className="text-sm font-semibold text-foreground">Paid</h4>
+                <h4 className="text-sm font-semibold text-foreground">Stored paid</h4>
                 <p className="mt-1 text-muted-foreground">
-                  {formatCurrency(detail.booking.paid, detail.booking.currency)}
+                  {formatPersistedPaymentAmount(detail.booking.paid, detail.booking.currency)}
                 </p>
               </section>
               <section>
@@ -232,15 +233,4 @@ function formatDate(value?: string) {
     return '—';
   }
   return date.toLocaleString();
-}
-
-function formatCurrency(amount: number, currency?: string) {
-  try {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: currency || 'USD',
-    }).format(amount ?? 0);
-  } catch (error) {
-    return `${currency || 'USD'} ${amount.toFixed(2)}`;
-  }
 }

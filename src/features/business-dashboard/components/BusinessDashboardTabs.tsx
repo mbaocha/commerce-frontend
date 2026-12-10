@@ -3,50 +3,15 @@ import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
 import { formatCollectionMinor } from './CollectionValues';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import React, { useState } from 'react';
+import React from 'react';
 
 import { getI18nPath } from '@/utils/Helpers';
 import type {
   Appointment,
-  Period,
   RefundItem,
   SettingsTab,
-  WebhookEvent,
 } from '../business-dashboard.types';
 import SettingsPanel from './SettingsPanel';
-
-const PROGRESS_WIDTH_CLASSES = [
-  'w-[0%]',
-  'w-[5%]',
-  'w-[10%]',
-  'w-[15%]',
-  'w-[20%]',
-  'w-[25%]',
-  'w-[30%]',
-  'w-[35%]',
-  'w-[40%]',
-  'w-[45%]',
-  'w-[50%]',
-  'w-[55%]',
-  'w-[60%]',
-  'w-[65%]',
-  'w-[70%]',
-  'w-[75%]',
-  'w-[80%]',
-  'w-[85%]',
-  'w-[90%]',
-  'w-[95%]',
-  'w-[100%]',
-] as const;
-
-const getProgressWidthClass = (percentage: number | undefined | null) => {
-  if (!Number.isFinite(percentage)) {
-    return PROGRESS_WIDTH_CLASSES[0];
-  }
-  const normalized = Math.max(0, Math.min(100, Math.round(Number(percentage) / 5) * 5));
-  const index = Math.round(normalized / 5);
-  return PROGRESS_WIDTH_CLASSES[index] ?? PROGRESS_WIDTH_CLASSES[0];
-};
 
 const getReasonToneClasses = (reason: string | undefined | null, issue?: string | null) => {
   const source = (reason || issue || '').toLowerCase();
@@ -82,56 +47,20 @@ export function BusinessDashboardTabs(props: {
   onCloseRefundDrawer: () => void;
   onMarkRefundProcessed: (cancellationId: number, processorRef?: string, note?: string) => void;
   onCopyRefundMemo: (item: RefundItem) => void;
-  webhookEvents: WebhookEvent[];
-  webhookLoading?: boolean;
-  webhookNextCursor?: number;
-  onRefreshWebhooks: () => void;
-  onLoadMoreWebhooks: () => void;
-  paymentHealth: { outstandingCount: number; lastSyncedAt: string | null };
-  paymentHealthLoading?: boolean;
-  showAdvancedReconciliation: boolean;
-  onToggleAdvancedReconciliation: () => void;
   completedAppointments: Appointment[];
   upcomingAppointments: Appointment[];
   cancelledAppointments: Appointment[];
   onRevertNoShow: (id: number, expectedRevision?: string) => void;
   dashboardStats: {
-    todayRevenue: number;
-    revenueChange: number;
     activeStaffCount: number;
     todayAppointmentsCount: number;
     completedCount: number;
     upcomingCount: number;
-    outstandingBalancesAmount: number;
-    outstandingBalancesCount: number;
     cancellationsCount: number;
     noShowCount: number;
     cancelledCount: number;
   };
-  paymentStats: {
-    todayRevenue: number;
-    todayChange: number;
-    last7DaysRevenue: number;
-    last7DaysChange: number;
-    thisMonthRevenue: number;
-    thisMonthChange: number;
-    pendingPayments: number;
-    pendingPaymentsCount: number;
-    todayRefunds: number;
-    todayRefundsCount: number;
-    pendingRefunds: number;
-    pendingRefundsCount: number;
-    revenueByService: Array<{ service: string; amount: number; percentage: number }>;
-    revenueByMethod: Array<{ method: string; amount: number; percentage: number }>;
-    revenueTrends: {
-      daily: number[];
-      weekly: number[];
-      monthly: number[];
-    };
-  };
   loading?: boolean;
-  revenuePeriod: Period;
-  setRevenuePeriod: (p: Period) => void;
 }) {
   const {
     activeSection,
@@ -149,51 +78,18 @@ export function BusinessDashboardTabs(props: {
     onCloseRefundDrawer,
     onMarkRefundProcessed,
     onCopyRefundMemo,
-    webhookEvents,
-    webhookLoading = false,
-    webhookNextCursor,
-    onRefreshWebhooks,
-    onLoadMoreWebhooks,
-    paymentHealth,
-    paymentHealthLoading = false,
-    showAdvancedReconciliation,
-    onToggleAdvancedReconciliation,
     completedAppointments,
     upcomingAppointments,
     cancelledAppointments,
     onRevertNoShow,
     dashboardStats,
-    paymentStats,
     loading = false,
-    revenuePeriod,
-    setRevenuePeriod,
   } = props;
 
   const { locale } = useParams<{ locale: string }>();
-  const [webhookDetail, setWebhookDetail] = useState<WebhookEvent | null>(null);
 
   const filteredRefunds = refunds[refundFilter] ?? [];
-  const refCurrency
-    = filteredRefunds[0]?.refundCurrency
-    || refunds.pending[0]?.refundCurrency
-    || refunds.processed[0]?.refundCurrency
-    || refunds.failed[0]?.refundCurrency
-    || 'USD';
   const drawerItem = refundDrawer.item;
-  const mismatchedEvents = webhookEvents.filter(event => !(event.matched ?? Boolean(event.matchedBookingCode)));
-
-  const formatCurrency = (amount: number, currency?: string) => {
-    const curr = currency || refCurrency || 'USD';
-    try {
-      return new Intl.NumberFormat('en-US', {
-        style: 'currency',
-        currency: curr,
-      }).format(Number.isFinite(amount) ? amount : 0);
-    } catch (error) {
-      return `${curr} ${amount.toFixed(2)}`;
-    }
-  };
-
   const refundAmountLabel = (item: RefundItem) => {
     if (!item.refundAmountMinor) return 'Amount unavailable';
     return item.refundCurrency
@@ -212,25 +108,6 @@ export function BusinessDashboardTabs(props: {
     }
     return date.toLocaleString();
   };
-
-  const shortId = (id: string) => {
-    if (!id) {
-      return '—';
-    }
-    return id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
-  };
-
-  const paymentHealthIsHealthy = paymentHealth.outstandingCount === 0;
-  const paymentHealthStatusLabel = paymentHealthLoading
-    ? 'Checking…'
-    : paymentHealthIsHealthy
-      ? 'All synced with Stripe'
-      : `${paymentHealth.outstandingCount} ${paymentHealth.outstandingCount === 1 ? 'payment needs a quick check' : 'payments need a quick check'}`;
-  const paymentHealthLastChecked = paymentHealthLoading
-    ? 'Checking…'
-    : paymentHealth.lastSyncedAt
-      ? formatDateTime(paymentHealth.lastSyncedAt)
-      : 'Not yet checked';
 
   const handleMarkProcessedClick = (item: RefundItem) => {
     if (item.bookingType === 'service' || item.refundStatus !== 'pending') {
@@ -263,44 +140,6 @@ export function BusinessDashboardTabs(props: {
 
 
 
-  const LineChart = ({ data, height = 240 }: { data: number[]; height?: number }) => {
-    const width = 800;
-    const paddingX = 24;
-    const paddingY = 24;
-    const minVal = Math.min(...data);
-    const maxVal = Math.max(...data);
-    const range = Math.max(1, maxVal - minVal);
-    const stepX = (width - paddingX * 2) / (data.length - 1);
-    const points = data.map((v, i) => {
-      const x = paddingX + i * stepX;
-      const y = paddingY + (1 - (v - minVal) / range) * (height - paddingY * 2);
-      return `${x},${y}`;
-    });
-    const path = `M ${points.join(' L ')}`;
-    const area = `${path} L ${width - paddingX},${height - paddingY} L ${paddingX},${height - paddingY} Z`;
-    return (
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-60 w-full">
-        <defs>
-          <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity="0.25" />
-            <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity="0.05" />
-          </linearGradient>
-        </defs>
-        <line x1={paddingX} y1={height - paddingY} x2={width - paddingX} y2={height - paddingY} stroke="hsl(var(--muted-foreground))" strokeOpacity="0.25" />
-        <line x1={paddingX} y1={paddingY} x2={paddingX} y2={height - paddingY} stroke="hsl(var(--muted-foreground))" strokeOpacity="0.25" />
-        <path d={area} fill="url(#revGrad)" />
-        <path d={path} fill="none" stroke="hsl(var(--primary))" strokeWidth={2} />
-      </svg>
-    );
-  };
-
-  // Use real revenue trends data or fallback to empty arrays
-  const revenueSeries: Record<Period, number[]> = {
-    daily: paymentStats.revenueTrends.daily.length > 0 ? paymentStats.revenueTrends.daily : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    weekly: paymentStats.revenueTrends.weekly.length > 0 ? paymentStats.revenueTrends.weekly : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    monthly: paymentStats.revenueTrends.monthly.length > 0 ? paymentStats.revenueTrends.monthly : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  };
-
   type DashboardAppointmentRow = Appointment & { statusLabel: 'Completed' | 'Upcoming' | 'No-show' };
 
   const todaysAppointments = React.useMemo<DashboardAppointmentRow[]>(() => {
@@ -312,30 +151,6 @@ export function BusinessDashboardTabs(props: {
 
     return [...completed, ...upcoming, ...noShows];
   }, [cancelledAppointments, completedAppointments, upcomingAppointments]);
-
-  const topServices = React.useMemo(
-    () => {
-      if (!paymentStats.revenueByService || paymentStats.revenueByService.length === 0) {
-        return [];
-      }
-      const sorted = [...paymentStats.revenueByService]
-        .sort((a, b) => (Number.isFinite(b.amount) ? b.amount : 0) - (Number.isFinite(a.amount) ? a.amount : 0))
-        .slice(0, 5);
-      const total = sorted.reduce(
-        (sum, row) => sum + (Number.isFinite(row.amount) ? row.amount : 0),
-        0,
-      );
-      return sorted.map((row) => {
-        const computedPercentage = Number.isFinite(row.percentage) && row.percentage > 0
-          ? row.percentage
-          : total > 0
-            ? (row.amount / total) * 100
-            : 0;
-        return { ...row, computedPercentage };
-      });
-    },
-    [paymentStats.revenueByService],
-  );
 
   const sectionCardClasses = 'rounded-xl border border-border bg-white/80 p-6 shadow-sm transition-all duration-200 hover:shadow-md dark:bg-zinc-900/60';
   const insightCardClasses = 'rounded-xl border border-border bg-white/80 dark:bg-zinc-900/60 backdrop-blur-lg p-6 shadow-soft transition-colors duration-200';
@@ -392,7 +207,12 @@ export function BusinessDashboardTabs(props: {
     <>
       {/* Dashboard section - Keep mounted at all times */}
       <div className={dashboardClasses}>
-        <h2 className="text-xl font-semibold text-foreground">Dashboard Overview</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-xl font-semibold text-foreground">Dashboard Overview</h2>
+          <Link href={getI18nPath('/business-dashboard/v2', locale)} className="text-sm font-medium text-primary underline">
+            Open dashboard overview
+          </Link>
+        </div>
 
         {loading
           ? (
@@ -401,24 +221,10 @@ export function BusinessDashboardTabs(props: {
               </div>
             )
           : (
-              <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-5">
-                <div className="rounded-lg border border-green-200 bg-gradient-to-br from-green-50 to-green-100 p-6">
-                  <h3 className="mb-2 text-sm font-medium text-green-700">Today's Revenue</h3>
-                  <p className="text-3xl font-bold text-green-800">
-                    $
-                    {dashboardStats.todayRevenue.toFixed(2)}
-                  </p>
-                  <p className="mt-1 text-sm text-green-600">
-                    {dashboardStats.revenueChange > 0 ? '+' : ''}
-                    {dashboardStats.revenueChange.toFixed(1)}
-                    % from yesterday
-                  </p>
-                </div>
-
+              <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
                 <div className="rounded-lg border border-blue-200 bg-gradient-to-br from-blue-50 to-blue-100 p-6">
                   <h3 className="mb-2 text-sm font-medium text-blue-700">Active Staff</h3>
                   <p className="text-3xl font-bold text-blue-800">{dashboardStats.activeStaffCount}</p>
-                  <p className="mt-1 text-sm text-blue-600">All available</p>
                 </div>
 
                 <div className="rounded-lg border border-purple-200 bg-gradient-to-br from-purple-50 to-purple-100 p-6">
@@ -432,19 +238,6 @@ export function BusinessDashboardTabs(props: {
                     {dashboardStats.upcomingCount}
                     {' '}
                     upcoming
-                  </p>
-                </div>
-
-                <div className="rounded-lg border border-orange-200 bg-gradient-to-br from-orange-50 to-orange-100 p-6">
-                  <h3 className="mb-2 text-sm font-medium text-orange-700">Outstanding Balances</h3>
-                  <p className="text-3xl font-bold text-orange-800">
-                    $
-                    {dashboardStats.outstandingBalancesAmount.toFixed(2)}
-                  </p>
-                  <p className="mt-1 text-sm text-orange-600">
-                    {dashboardStats.outstandingBalancesCount}
-                    {' '}
-                    appointments with balance due
                   </p>
                 </div>
 
@@ -533,71 +326,7 @@ export function BusinessDashboardTabs(props: {
           </div>
         </section>
 
-        <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <div className={insightCardClasses}>
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-lg font-semibold text-foreground">Top 5 Services This Week</h3>
-              {topServices.length > 0 && (
-                <span className="text-xs uppercase tracking-wide text-muted-foreground">
-                  {topServices.length}
-                  {' '}
-                  services
-                </span>
-              )}
-            </div>
-            <div className="mt-4 overflow-x-auto">
-              <table className="min-w-full table-fixed text-sm">
-                <thead>
-                  <tr className="rounded-lg bg-gray-50 text-sm font-medium text-gray-600 transition-colors duration-200 dark:bg-zinc-800 dark:text-gray-300">
-                    <th className="rounded-l-lg px-4 py-3 text-left">Service</th>
-                    <th className="px-4 py-3 text-right">Revenue</th>
-                    <th className="rounded-r-lg px-4 py-3 text-right">Percentage</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200 dark:divide-zinc-800">
-                  {topServices.length === 0
-                    ? (
-                        <tr>
-                          <td className="px-4 py-8 text-center text-sm text-muted-foreground" colSpan={3}>
-                            No service data available for this period.
-                          </td>
-                        </tr>
-                      )
-                    : (
-                        topServices.map((item) => {
-                          const share = Number.isFinite(item.computedPercentage) ? item.computedPercentage : 0;
-                          const widthClass = getProgressWidthClass(share);
-                          return (
-                            <tr
-                              key={item.service}
-                              className="group transition-all duration-150 odd:bg-indigo-50 even:bg-white hover:bg-indigo-100 hover:shadow-[0_1px_4px_rgba(0,0,0,0.06)] dark:odd:bg-indigo-500/20 dark:even:bg-transparent dark:hover:bg-indigo-500/30"
-                            >
-                              <td className="px-4 py-3">
-                                <span className="font-medium text-gray-900 dark:text-gray-100">{item.service}</span>
-                              </td>
-                              <td className="px-4 py-3 text-right text-gray-600 dark:text-gray-300">
-                                {formatCurrency(item.amount, refCurrency)}
-                              </td>
-                              <td className="px-4 py-3 text-right">
-                                <div className="inline-flex flex-col items-end gap-2">
-                                  <span className="font-medium text-gray-700 dark:text-gray-200">
-                                    {Math.round(share)}
-                                    %
-                                  </span>
-                                  <div className="h-2 w-28 overflow-hidden rounded-full bg-gray-100 dark:bg-zinc-800">
-                                    <div className={`h-2 rounded-full bg-indigo-500 ${widthClass}`} />
-                                  </div>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
+        <section>
           <div className={insightCardClasses}>
             <div className="mb-4 flex items-center justify-between gap-3">
               <h3 className="text-lg font-semibold text-foreground">Cancellations & Issues</h3>
@@ -706,250 +435,12 @@ export function BusinessDashboardTabs(props: {
         </div>
 
         {activePaymentsTab === 'overview' && (
-          <>
-            {loading
-              ? (
-                  <div className="py-8 text-center text-muted-foreground">Loading payment data...</div>
-                )
-              : (
-                  <>
-                    <div className="mt-6 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-6">
-                      <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-2 text-sm font-medium text-muted-foreground">Total Revenue (Today)</h3>
-                        <p className="text-3xl font-bold text-foreground">
-                          $
-                          {paymentStats.todayRevenue.toFixed(2)}
-                        </p>
-                        <p className={`mt-1 text-sm ${paymentStats.todayChange >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                          {paymentStats.todayChange >= 0 ? '+' : ''}
-                          {paymentStats.todayChange.toFixed(1)}
-                          % from yesterday
-                        </p>
-                      </div>
-                      <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-2 text-sm font-medium text-muted-foreground">Past 7 Days</h3>
-                        <p className="text-3xl font-bold text-foreground">
-                          $
-                          {paymentStats.last7DaysRevenue.toFixed(2)}
-                        </p>
-                        <p className={`mt-1 text-sm ${paymentStats.last7DaysChange >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                          {paymentStats.last7DaysChange >= 0 ? '+' : ''}
-                          {paymentStats.last7DaysChange.toFixed(1)}
-                          % from last week
-                        </p>
-                      </div>
-                      <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-2 text-sm font-medium text-muted-foreground">Total Revenue (This Month)</h3>
-                        <p className="text-3xl font-bold text-foreground">
-                          $
-                          {paymentStats.thisMonthRevenue.toFixed(2)}
-                        </p>
-                        <p className={`mt-1 text-sm ${paymentStats.thisMonthChange >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                          {paymentStats.thisMonthChange >= 0 ? '+' : ''}
-                          {paymentStats.thisMonthChange.toFixed(1)}
-                          % from last month
-                        </p>
-                      </div>
-                      <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-2 text-sm font-medium text-muted-foreground">Pending Payments</h3>
-                        <p className="text-3xl font-bold text-foreground">
-                          $
-                          {paymentStats.pendingPayments.toFixed(2)}
-                        </p>
-                        <p className="mt-1 text-sm text-muted-foreground">
-                          {paymentStats.pendingPaymentsCount}
-                          {' '}
-                          pending transactions
-                        </p>
-                      </div>
-                      <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-2 text-sm font-medium text-muted-foreground">Service Refunds (Today)</h3>
-                        <p className="text-3xl font-bold text-amber-600">
-                          $
-                          {paymentStats.todayRefunds.toFixed(2)}
-                        </p>
-                        <p className="mt-1 text-sm text-amber-600">
-                          {paymentStats.todayRefundsCount}
-                          {' '}
-                          refund processed
-                        </p>
-                      </div>
-                      <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-2 text-sm font-medium text-muted-foreground">Pending Service Refunds</h3>
-                        <p className="text-3xl font-bold text-amber-600">
-                          $
-                          {paymentStats.pendingRefunds.toFixed(2)}
-                        </p>
-                        <p className="mt-1 text-sm text-muted-foreground">
-                          {paymentStats.pendingRefundsCount}
-                          {' '}
-                          refunds in progress
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="mt-6 grid grid-cols-1 gap-6 md:grid-cols-2">
-                      <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-4 text-lg font-semibold text-foreground">Revenue by Service (Today)</h3>
-                        <div className="space-y-3">
-                          {paymentStats.revenueByService.length > 0
-                            ? (
-                                (() => {
-                                  const colors = ['bg-blue-500', 'bg-green-500', 'bg-orange-500', 'bg-purple-500', 'bg-pink-500'];
-                                  return paymentStats.revenueByService.map((row, index) => (
-                                    <div key={row.service} className="space-y-1">
-                                      <div className="flex items-center justify-between">
-                                        <div className="flex items-center gap-2">
-                                          <span className={`inline-block size-2 rounded-full ${colors[index % colors.length]}`} />
-                                          <span className="text-sm font-medium">{row.service}</span>
-                                        </div>
-                                        <div className="text-sm tabular-nums">
-                                          $
-                                          {row.amount.toFixed(2)}
-                                          {' '}
-                                          •
-                                          {' '}
-                                          {row.percentage}
-                                          %
-                                        </div>
-                                      </div>
-                                      <div className="h-2 w-full overflow-hidden rounded bg-muted">
-                                        <div
-                                          className={`h-full ${colors[index % colors.length]}`}
-                                          style={{ width: `${row.percentage}%` }}
-                                        />
-                                      </div>
-                                    </div>
-                                  ));
-                                })()
-                              )
-                            : (
-                                <p className="text-sm text-muted-foreground">No revenue data available</p>
-                              )}
-                        </div>
-                      </div>
-
-                      <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-4 text-lg font-semibold text-foreground">Payment Methods (Today)</h3>
-                        {paymentStats.revenueByMethod.length > 0
-                          ? (
-                              (() => {
-                                const methodColors: Record<string, string> = {
-                                  'dialogcart': 'bg-indigo-500',
-                                  'cash': 'bg-emerald-500',
-                                  'transfer/pos': 'bg-amber-500',
-                                  'card': 'bg-blue-500',
-                                  'online': 'bg-purple-500',
-                                  'unknown': 'bg-gray-500',
-                                };
-                                const methodLabels: Record<string, string> = {
-                                  'dialogcart': 'DialogCart',
-                                  'cash': 'Cash',
-                                  'transfer/pos': 'Transfer/POS',
-                                  'card': 'Card',
-                                  'online': 'Online',
-                                  'unknown': 'Other',
-                                };
-                                return (
-                                  <div className="space-y-3">
-                                    {paymentStats.revenueByMethod.map((method) => {
-                                      const color = methodColors[method.method] || 'bg-gray-500';
-                                      const label = methodLabels[method.method] || method.method;
-                                      return (
-                                        <div key={method.method} className="space-y-1">
-                                          <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                              <span className={`inline-block size-2 rounded-full ${color}`} />
-                                              <span className="text-sm font-medium">{label}</span>
-                                            </div>
-                                            <div className="text-sm tabular-nums">
-                                              $
-                                              {method.amount.toFixed(2)}
-                                              {' '}
-                                              •
-                                              {' '}
-                                              {method.percentage}
-                                              %
-                                            </div>
-                                          </div>
-                                          <div className="h-2 w-full overflow-hidden rounded bg-muted">
-                                            <div className={`h-full ${color}`} style={{ width: `${method.percentage}%` }} />
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                );
-                              })()
-                            )
-                          : (
-                              <p className="text-sm text-muted-foreground">No payment method data available</p>
-                            )}
-                      </div>
-                    </div>
-
-                    <div className="mt-6 rounded-lg border border-border bg-card p-6">
-                      <h3 className="mb-4 text-lg font-semibold text-foreground">Revenue Trends</h3>
-                      <div className="space-y-6">
-                        <div className="flex space-x-2">
-                          {(['daily', 'weekly', 'monthly'] as Period[]).map((p: Period) => {
-                            const isActive = revenuePeriod === p;
-                            return (
-                              <button
-                                key={p}
-                                onClick={() => setRevenuePeriod(p)}
-                                className={`rounded-md px-3 py-1 text-sm ${
-                                  isActive
-                                    ? 'bg-primary text-primary-foreground'
-                                    : 'bg-muted text-muted-foreground hover:bg-muted/80'
-                                }`}
-                              >
-                                {p.charAt(0).toUpperCase() + p.slice(1)}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <div className="rounded-lg bg-muted p-2">
-                          <LineChart data={revenueSeries[revenuePeriod] || []} />
-                        </div>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                          <div className="rounded-md bg-muted p-3">
-                            <div className="text-xs text-muted-foreground">Min</div>
-                            <div className="text-lg font-semibold">
-                              $
-                              {(revenueSeries[revenuePeriod] || []).length > 0
-                                ? Math.min(...(revenueSeries[revenuePeriod] || [])).toLocaleString()
-                                : '0'}
-                            </div>
-                          </div>
-                          <div className="rounded-md bg-muted p-3">
-                            <div className="text-xs text-muted-foreground">Max</div>
-                            <div className="text-lg font-semibold">
-                              $
-                              {(revenueSeries[revenuePeriod] || []).length > 0
-                                ? Math.max(...(revenueSeries[revenuePeriod] || [])).toLocaleString()
-                                : '0'}
-                            </div>
-                          </div>
-                          <div className="rounded-md bg-muted p-3">
-                            <div className="text-xs text-muted-foreground">Average</div>
-                            <div className="text-lg font-semibold">
-                              $
-                              {(revenueSeries[revenuePeriod] || []).length > 0
-                                ? Math.round(
-                                  (revenueSeries[revenuePeriod] || []).reduce((a, b) => a + b, 0)
-                                  / (revenueSeries[revenuePeriod] || []).length,
-                                ).toLocaleString()
-                                : '0'}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                  </>
-                )}
-          </>
+          <Link
+            href={`${getI18nPath('/business-dashboard/v2', locale)}?section=payments`}
+            className="inline-block text-sm font-medium text-primary underline"
+          >
+            Open payment analytics
+          </Link>
         )}
 
         {activePaymentsTab === 'refunds' && (
@@ -1240,40 +731,6 @@ export function BusinessDashboardTabs(props: {
           </div>
         </div>
       )}
-      {webhookDetail && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
-          onClick={() => setWebhookDetail(null)}
-        >
-          <div
-            className="w-full max-w-3xl overflow-hidden rounded-xl bg-background shadow-2xl"
-            onClick={event => event.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-border px-6 py-4">
-              <div>
-                <h3 className="text-lg font-semibold text-foreground">
-                  Stripe Event
-                  {' '}
-                  {shortId(webhookDetail.stripe_event_id)}
-                </h3>
-                <p className="text-sm text-muted-foreground">{formatDateTime(webhookDetail.received_at)}</p>
-              </div>
-              <button
-                onClick={() => setWebhookDetail(null)}
-                className="rounded-md border border-border px-2 py-1 text-sm text-foreground hover:bg-muted"
-              >
-                Close
-              </button>
-            </div>
-            <div className="max-h-[70vh] overflow-auto px-6 py-4">
-              <pre className="whitespace-pre-wrap rounded-md bg-muted/40 p-4 text-xs leading-relaxed text-foreground">
-                {JSON.stringify(webhookDetail.raw, null, 2)}
-              </pre>
-            </div>
-          </div>
-        </div>
-      )}
-
       {activeSection === 'reports' && (
         <div className={reportsClasses}>
           <h2 className="text-xl font-semibold text-foreground">Reports</h2>

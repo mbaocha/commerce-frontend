@@ -6385,6 +6385,7 @@ export default function BusinessDashboard2() {
             createdAt: selectedBookingForAction.createdAt || new Date(),
             updatedAt: selectedBookingForAction.updatedAt ?? null,
           }}
+          displayCurrency={selectedBookingForAction.storedCurrency}
           serviceName={selectedBookingForAction.serviceName}
           customerName={selectedBookingForAction.customerName}
           onClose={() => {

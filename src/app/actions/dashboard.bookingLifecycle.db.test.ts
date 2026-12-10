@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { checkInBooking, checkOutBooking, createManualBooking, exportReportsData, getBookingPayments, getBookingRefundTotals, getDashboardData, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getPaymentStatistics, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
-import { getRefundQueue } from '@/app/actions/payments-dashboard';
+import { getRefundQueue, searchBookingsAction } from '@/app/actions/payments-dashboard';
 import { db } from '@/libs/DB';
 import {
   auditLogsSchema,
@@ -528,6 +528,10 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     ]);
     const load = async () => (await getDashboardData()).data?.upcomingAppointments.find(row => row.id === booking.id);
     expect(await load()).toMatchObject({ storedCurrency: 'EUR', paidAmount: '26.00', balanceDue: '34.00' });
+    expect((await searchBookingsAction({ q: booking.bookingCode! })).data).toEqual([
+      expect.objectContaining({ paid: 26, currency: 'EUR' }),
+    ]);
+    expect((await searchBookingsAction({ q: foreign.bookingCode! })).data).toEqual([]);
     expect((await getRefundQueue()).data?.processed).toEqual([expect.objectContaining({
       paidTotal: 26, paidCurrency: 'EUR', refundCurrency: null, refundAmountMinor: '202',
     })]);
@@ -542,6 +546,9 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     await db.insert(paymentsSchema).values({ ...row, status: 'succeeded', currency: 'NGN' });
     expect(await load()).toMatchObject({ storedCurrency: null });
     expect((await getRefundQueue()).data?.processed).toEqual([expect.objectContaining({ paidTotal: 26, paidCurrency: null })]);
+    expect((await searchBookingsAction({ q: booking.bookingCode! })).data).toEqual([
+      expect.objectContaining({ paid: 26, currency: null }),
+    ]);
   });
 
   it('returns versioned booking payment currency and separately qualified refund amounts for display', async () => {

@@ -5,8 +5,8 @@
 import { useSearchParams } from 'next/navigation';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-import { getDashboardData, getPaymentStatistics, revertNoShow } from '@/app/actions/dashboard';
-import { getRefundQueue, listWebhookEvents, markRefundProcessedAction, resendPaymentLinkAction, searchBookingsAction } from '@/app/actions/payments-dashboard';
+import { getDashboardData, revertNoShow } from '@/app/actions/dashboard';
+import { getRefundQueue, markRefundProcessedAction, resendPaymentLinkAction, searchBookingsAction } from '@/app/actions/payments-dashboard';
 import { DashboardFooter } from '@/components/DashboardFooter';
 import { DashboardNavigationTabs } from '@/components/DashboardNavigationTabs';
 import { DashboardHeader } from '@/features/onboarding/DashboardHeader';
@@ -16,10 +16,8 @@ import type {
   AppointmentStatus,
   BookingRow,
   PaymentStatus,
-  Period,
   RefundItem,
   SettingsTab,
-  WebhookEvent,
 } from './business-dashboard.types';
 import { BookingSearchBar } from './components/BookingSearchBar';
 import { BusinessDashboardTabs } from './components/BusinessDashboardTabs';
@@ -67,39 +65,13 @@ export function BusinessDashboard() {
       : appointment;
   });
   const [dashboardStats, setDashboardStats] = useState({
-    todayRevenue: 0,
-    revenueChange: 0,
     activeStaffCount: 0,
     todayAppointmentsCount: 0,
     completedCount: 0,
     upcomingCount: 0,
-    outstandingBalancesAmount: 0,
-    outstandingBalancesCount: 0,
     cancellationsCount: 0,
     noShowCount: 0,
     cancelledCount: 0,
-  });
-
-  const [paymentStats, setPaymentStats] = useState({
-    todayRevenue: 0,
-    todayChange: 0,
-    last7DaysRevenue: 0,
-    last7DaysChange: 0,
-    thisMonthRevenue: 0,
-    thisMonthChange: 0,
-    pendingPayments: 0,
-    pendingPaymentsCount: 0,
-    todayRefunds: 0,
-    todayRefundsCount: 0,
-    pendingRefunds: 0,
-    pendingRefundsCount: 0,
-    revenueByService: [] as Array<{ service: string; amount: number; percentage: number }>,
-    revenueByMethod: [] as Array<{ method: string; amount: number; percentage: number }>,
-    revenueTrends: {
-      daily: [] as number[],
-      weekly: [] as number[],
-      monthly: [] as number[],
-    },
   });
 
   const [activePaymentsTab, setActivePaymentsTab] = useState<'overview' | 'refunds'>('overview');
@@ -121,11 +93,6 @@ export function BusinessDashboard() {
   });
   const [refundFocusCode, setRefundFocusCode] = useState<string | null>(null);
 
-  const [webhookEvents, setWebhookEvents] = useState<WebhookEvent[]>([]);
-  const [webhookNextCursor, setWebhookNextCursor] = useState<number | undefined>(undefined);
-  const [webhookLoading, setWebhookLoading] = useState(false);
-  const [showAdvancedReconciliation, setShowAdvancedReconciliation] = useState(false);
-
   const [bookingSearch, setBookingSearch] = useState<BookingSearchState>({ q: '', type: 'all' });
   const [bookingSearchLoading, setBookingSearchLoading] = useState(false);
   const [bookingResults, setBookingResults] = useState<BookingRow[]>([]);
@@ -133,7 +100,6 @@ export function BusinessDashboard() {
 
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const paymentHealthLoadedRef = useRef(false);
 
   const mapAppointmentFromApi = useCallback((apt: any): Appointment => {
     const totalAmount = Number(apt.totalAmount);
@@ -217,31 +183,6 @@ export function BusinessDashboard() {
     }
   };
 
-  const fetchWebhookEvents = async ({
-    cursor,
-    append = false,
-  }: {
-    cursor?: number;
-    append?: boolean;
-  } = {}) => {
-    setWebhookLoading(true);
-    try {
-      const result = await listWebhookEvents({ limit: 100, cursor });
-      if (result.success && result.data) {
-        const events = result.data.events;
-        setWebhookEvents(previous => append ? [...previous, ...events] : events);
-        setWebhookNextCursor(result.data.nextCursor);
-      } else {
-        showToast(result.error || 'Couldn’t load Stripe events.', 'error');
-      }
-    } catch (error) {
-      console.error('Error loading webhook events:', error);
-      showToast('Couldn’t load Stripe events. Please try again.', 'error');
-    } finally {
-      setWebhookLoading(false);
-    }
-  };
-
   useEffect(() => {
     return () => {
       if (typeof window !== 'undefined' && toastTimerRef.current) {
@@ -269,7 +210,7 @@ export function BusinessDashboard() {
     const loadDashboardData = async () => {
       setLoading(true);
       try {
-        const [result, paymentResult] = await Promise.all([getDashboardData(), getPaymentStatistics()]);
+        const result = await getDashboardData();
         if (result.success && result.data) {
           const completedRaw = (result.data.completedAppointments || []) as any[];
           const upcomingRaw = (result.data.upcomingAppointments || []) as any[];
@@ -283,9 +224,6 @@ export function BusinessDashboard() {
           setCancelledAppointments(cancelled);
           setDashboardStats(result.data.stats);
 
-          if (paymentResult.success && paymentResult.data) {
-            setPaymentStats(paymentResult.data);
-          }
         }
       } catch (error) {
         console.error('Error loading dashboard data:', error);
@@ -333,32 +271,6 @@ export function BusinessDashboard() {
       isCancelled = true;
     };
   }, [activeSection, activePaymentsTab]);
-
-  useEffect(() => {
-    if (activeSection !== 'payments') {
-      return;
-    }
-    if (!paymentHealthLoadedRef.current) {
-      paymentHealthLoadedRef.current = true;
-      fetchWebhookEvents();
-    }
-  }, [activeSection]);
-
-  useEffect(() => {
-    if (!showAdvancedReconciliation) {
-      return;
-    }
-    fetchWebhookEvents();
-  }, [showAdvancedReconciliation]);
-
-  const [revenuePeriod, setRevenuePeriod] = useState<Period>('daily');
-
-  const mismatchedEvents = webhookEvents.filter(event => !(event.matched ?? Boolean(event.matchedBookingCode)));
-  const paymentHealthSummary = {
-    outstandingCount: mismatchedEvents.length,
-    lastSyncedAt: webhookEvents[0]?.received_at ?? null,
-  };
-  const paymentHealthLoading = webhookLoading && webhookEvents.length === 0;
 
   const handleRevertNoShow = async (appointmentId: number, expectedRevision?: string) => {
     const result = await revertNoShow(appointmentId, expectedRevision);
@@ -480,26 +392,6 @@ export function BusinessDashboard() {
       console.error('Unable to copy refund memo:', error);
       showToast('Unable to copy refund memo. Please copy manually.', 'error');
     }
-  };
-
-  const handleToggleAdvancedReconciliation = () => {
-    const next = !showAdvancedReconciliation;
-    setShowAdvancedReconciliation(next);
-    if (next && webhookEvents.length === 0) {
-      fetchWebhookEvents();
-    }
-  };
-
-  const handleRefreshWebhooks = () => {
-    paymentHealthLoadedRef.current = true;
-    fetchWebhookEvents();
-  };
-
-  const handleLoadMoreWebhooks = () => {
-    if (!webhookNextCursor) {
-      return;
-    }
-    fetchWebhookEvents({ cursor: webhookNextCursor, append: true });
   };
 
   const handleBookingSearchChange = <Field extends keyof BookingSearchState>(
@@ -637,24 +529,12 @@ export function BusinessDashboard() {
             onCloseRefundDrawer={handleCloseRefundDrawer}
             onMarkRefundProcessed={handleMarkRefundProcessed}
             onCopyRefundMemo={handleCopyRefundMemo}
-            webhookEvents={webhookEvents}
-            webhookLoading={webhookLoading}
-            webhookNextCursor={webhookNextCursor}
-            onRefreshWebhooks={handleRefreshWebhooks}
-            onLoadMoreWebhooks={handleLoadMoreWebhooks}
             completedAppointments={completedAppointments}
             upcomingAppointments={upcomingAppointments}
             cancelledAppointments={reviewedCancelledAppointments}
             onRevertNoShow={handleRevertNoShow}
             dashboardStats={dashboardStats}
-            paymentStats={paymentStats}
-            paymentHealth={paymentHealthSummary}
-            paymentHealthLoading={paymentHealthLoading}
-            showAdvancedReconciliation={showAdvancedReconciliation}
-            onToggleAdvancedReconciliation={handleToggleAdvancedReconciliation}
             loading={loading}
-            revenuePeriod={revenuePeriod}
-            setRevenuePeriod={setRevenuePeriod}
           />
         </div>
       </div>

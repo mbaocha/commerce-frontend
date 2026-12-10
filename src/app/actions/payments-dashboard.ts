@@ -538,6 +538,8 @@ export async function searchBookingsAction(input: SearchBookingsInput) {
         id: bookingsSchema.id,
           bookingType: bookingsSchema.bookingType,
           status: bookingsSchema.status,
+          paidAmount: bookingsSchema.paidAmount,
+          creditCurrencies: scopedBookingCreditCurrencies(),
           startsAt: bookingsSchema.startsAt,
           endsAt: bookingsSchema.endsAt,
           meta: bookingsSchema.meta,
@@ -554,32 +556,12 @@ export async function searchBookingsAction(input: SearchBookingsInput) {
       .orderBy(desc(bookingsSchema.startsAt))
       .limit(50);
 
-    const bookingIds = bookingRows.map(row => row.id);
-    const paymentRows = bookingIds.length
-      ? await db
-        .select({
-          bookingId: paymentsSchema.bookingId,
-          totalPaid: sql<string>`COALESCE(SUM(${paymentsSchema.amount}), '0')`.as('total_paid'),
-          currency: sql<string>`MAX(${paymentsSchema.currency})`.as('currency'),
-        })
-        .from(paymentsSchema)
-        .where(
-          and(
-            eq(paymentsSchema.organizationId, organization.id),
-            inArray(paymentsSchema.bookingId, bookingIds),
-            inArray(paymentsSchema.bookingType, ['service', 'room'] as const),
-          ),
-        )
-        .groupBy(paymentsSchema.bookingId)
-      : [];
-
-    const paymentsByBookingId = new Map(paymentRows.map(row => [row.bookingId, row]));
-
     const results = bookingRows.map((row) => {
       const meta = normalizeBookingMeta(row.meta);
-      const payment = paymentsByBookingId.get(row.id);
-      const totalPaid = payment ? Number(payment.totalPaid ?? '0') : 0;
-      const currency = payment?.currency || 'USD';
+      const creditedCurrency = row.creditCurrencies.length === 1 ? row.creditCurrencies[0] : null;
+      const currency = row.bookingType === 'service'
+        ? serviceDisplayCurrency(meta, row.creditCurrencies, row.paidAmount)
+        : creditedCurrency && isServiceCheckoutCurrency(creditedCurrency) ? creditedCurrency : null;
       const startIso = row.startsAt instanceof Date ? row.startsAt.toISOString() : new Date(row.startsAt).toISOString();
       const endIso = row.endsAt instanceof Date ? row.endsAt.toISOString() : new Date(row.endsAt).toISOString();
 
@@ -602,7 +584,7 @@ export async function searchBookingsAction(input: SearchBookingsInput) {
             check_out: endIso,
           }
           : {}),
-        paid: totalPaid,
+        paid: Number(row.paidAmount),
         currency,
       };
     });

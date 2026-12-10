@@ -19,12 +19,14 @@ import {
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import type { UniversalBooking } from '@/types/booking';
+import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
 
 export interface CancellationModalProps {
   isOpen: boolean;
   booking: (Omit<UniversalBooking, 'updatedAt'> & { updatedAt: Date | null }) | null;
   serviceName?: string; // Service/room name to display
-  customerName?: string; // Customer name to display
+  customerName?: string;
+  displayCurrency?: string | null; // Customer name to display
   onClose: () => void;
   onRefreshBooking?: () => Promise<void>;
   onSuccess: (cancellationId?: number) => void; // Pass cancellation ID if available
@@ -37,6 +39,7 @@ export function CancellationModal({
   booking,
   serviceName,
   customerName,
+  displayCurrency,
   onClose,
   onRefreshBooking,
   onSuccess,
@@ -230,10 +233,14 @@ export function CancellationModal({
                 <span className="font-medium">Time:</span> {formatTime(booking.scheduledStart)}
               </div>
               <div>
-                <span className="font-medium">Total:</span> {booking.currency} {booking.totalAmount.toFixed(2)}
+                <span className="font-medium">Total:</span> {isService
+                  ? formatPersistedPaymentAmount(booking.totalAmount, displayCurrency ?? null)
+                  : `${booking.currency} ${booking.totalAmount.toFixed(2)}`}
               </div>
               <div>
-                <span className="font-medium">Paid:</span> {booking.currency} {booking.paidAmount.toFixed(2)}
+                <span className="font-medium">Paid:</span> {isService
+                  ? formatPersistedPaymentAmount(booking.paidAmount, displayCurrency ?? null)
+                  : `${booking.currency} ${booking.paidAmount.toFixed(2)}`}
               </div>
             </div>
           </div>
