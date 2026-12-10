@@ -5,7 +5,7 @@
 import { auth } from '@clerk/nextjs/server';
 import { addDays, format, startOfDay, subDays } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
-import { type SQLWrapper, and, desc, eq, gt, gte, inArray, isNotNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
+import { type SQLWrapper, and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import { alias, unionAll } from 'drizzle-orm/pg-core';
 
 import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
@@ -157,12 +157,35 @@ export type CollectionServices = Array<{
   services: Array<{ id: number; name: string; amountMinor: string }>;
 }>;
 
+type ServiceRefundAmounts = {
+  count: number;
+  unresolvedCount: number;
+  currencies: Array<{ currency: string; amountMinor: string }>;
+};
+
+export type ServiceRefundSummary = {
+  processedToday: ServiceRefundAmounts;
+  pending: ServiceRefundAmounts;
+  processedDateUnavailableCount: number;
+  failedRecordedTodayCount: number;
+};
+
+function emptyServiceRefundSummary(): ServiceRefundSummary {
+  return {
+    processedToday: { count: 0, unresolvedCount: 0, currencies: [] },
+    pending: { count: 0, unresolvedCount: 0, currencies: [] },
+    processedDateUnavailableCount: 0,
+    failedRecordedTodayCount: 0,
+  };
+}
+
 type CollectionPeriod = 'today' | 'last7days' | 'last30days';
 
 type PaymentStats = {
   collections: Record<CollectionPeriod, CollectionSummary>;
   collectionMethodsToday: CollectionMethods;
   collectionServicesToday: CollectionServices;
+  serviceRefundSummary: ServiceRefundSummary;
   todayRevenue: number;
   todayChange: number;
   last7DaysRevenue: number;
@@ -1642,6 +1665,70 @@ async function getCollectionSummary(
   };
 }
 
+function evidencedRefundAmountMinor() {
+  const decimalMinor = sql`(${dashboardRefundRecords.refundAmount} * 100)`;
+  return sql`case when ${decimalMinor} > 0 and ${decimalMinor} = trunc(${decimalMinor})
+    and (coalesce(${dashboardRefundRecords.refundAmountMinor}, 0) = 0
+      or ${dashboardRefundRecords.refundAmountMinor} = ${decimalMinor})
+    then trunc(${decimalMinor}) end`;
+}
+
+async function getServiceRefundSummary(organizationId: number, start: Date, end: Date) {
+  const refund = dashboardRefundRecords;
+  const status = sql<string>`case
+    when ${refund.refundStatus} = 'processed' and ${refund.processedAt} is null then 'undated'
+    else ${refund.refundStatus} end`;
+  const currency = sql<string | null>`upper(${refund.refundCurrency})`;
+  const amountMinor = evidencedRefundAmountMinor();
+  const rows = await db.select({
+    status,
+    currency,
+    count: sql<string>`count(*)`,
+    resolvedCount: sql<string>`count(${amountMinor})`,
+    amountMinor: sql<string>`coalesce(sum(${amountMinor}), 0)`,
+  }).from(refund)
+    .innerJoin(bookingsSchema, and(
+      eq(refund.bookingId, bookingsSchema.id),
+      eq(refund.organizationId, bookingsSchema.organizationId),
+      eq(refund.bookingType, bookingsSchema.bookingType),
+    ))
+    .where(and(eq(refund.organizationId, organizationId), eq(refund.bookingType, 'service'), or(
+      eq(refund.refundStatus, 'pending'),
+      and(eq(refund.refundStatus, 'processed'), or(
+        isNull(refund.processedAt),
+        and(gte(refund.processedAt, start), lt(refund.processedAt, end)),
+      )),
+      and(eq(refund.refundStatus, 'failed'), gte(refund.transactionAt, start), lt(refund.transactionAt, end)),
+    )))
+    .groupBy(status, currency)
+    .orderBy(currency);
+  const summary = emptyServiceRefundSummary();
+  for (const row of rows) {
+    const count = Number(row.count);
+    switch (row.status) {
+      case 'undated':
+        summary.processedDateUnavailableCount += count;
+        break;
+      case 'failed':
+        summary.failedRecordedTodayCount += count;
+        break;
+      case 'processed':
+      case 'pending': {
+        const bucket = row.status === 'processed' ? summary.processedToday : summary.pending;
+        bucket.count += count;
+        if (row.currency && isServiceCheckoutCurrency(row.currency) && Number(row.resolvedCount) > 0) {
+          bucket.currencies.push({ currency: row.currency, amountMinor: row.amountMinor });
+          bucket.unresolvedCount += count - Number(row.resolvedCount);
+        } else {
+          bucket.unresolvedCount += count;
+        }
+        break;
+      }
+    }
+  }
+  return summary;
+}
+
 export async function getPaymentStatistics() {
   try {
     const organization = await getOrganization();
@@ -1936,10 +2023,11 @@ export async function getPaymentStatistics() {
       monthlyRevenueData.push(total);
     }
 
-    const [todayCollections, weekCollections, monthCollections] = await Promise.all([
+    const [todayCollections, weekCollections, monthCollections, serviceRefundSummary] = await Promise.all([
       getCollectionSummary(organization.id, timezone, now, 'today'),
       getCollectionSummary(organization.id, timezone, now, 'last7days'),
       getCollectionSummary(organization.id, timezone, now, 'last30days'),
+      getServiceRefundSummary(organization.id, localDayStart, localDayEnd),
     ]);
     return {
       success: true,
@@ -1947,6 +2035,7 @@ export async function getPaymentStatistics() {
         collections: { today: todayCollections.summary, last7days: weekCollections.summary, last30days: monthCollections.summary },
         collectionMethodsToday: todayCollections.byMethod,
         collectionServicesToday: todayCollections.byService,
+        serviceRefundSummary,
         todayRevenue: todayRevenueAmount,
         todayChange,
         last7DaysRevenue,
@@ -2094,11 +2183,8 @@ function reportLedgerSelection(
     collectionCandidate: sql<boolean>`false`.as('collection_candidate'),
     collectionMinor: sql`null::numeric`.as('collection_minor'),
     adjustmentCandidate: sql<boolean>`coalesce(${dashboardRefundRecords.refundAmount} <> 0, true)`.as('adjustment_candidate'),
-    adjustmentMinor: sql`case when ${dashboardRefundRecords.refundAmount} > 0
-      and ${dashboardRefundRecords.refundAmount} * 100 = trunc(${dashboardRefundRecords.refundAmount} * 100)
-      and (coalesce(${dashboardRefundRecords.refundAmountMinor}, 0) = 0
-        or ${dashboardRefundRecords.refundAmountMinor} = ${dashboardRefundRecords.refundAmount} * 100)
-      then -trunc(${dashboardRefundRecords.refundAmount} * 100) end`.as('adjustment_minor'),
+    adjustmentMinor: sql`case when ${dashboardRefundRecords.processedAt} is not null
+      then -(${evidencedRefundAmountMinor()}) end`.as('adjustment_minor'),
     ...customer,
   })
     .from(dashboardRefundRecords)
@@ -3105,6 +3191,7 @@ function defaultPaymentStats(): PaymentStats {
     },
     collectionMethodsToday: [],
     collectionServicesToday: [],
+    serviceRefundSummary: emptyServiceRefundSummary(),
     todayRevenue: 0,
     todayChange: 0,
     last7DaysRevenue: 0,

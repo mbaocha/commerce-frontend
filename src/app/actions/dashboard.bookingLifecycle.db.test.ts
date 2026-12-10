@@ -494,6 +494,64 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     expect((await getReportsData(...range, 1, 25, { paymentMethod: 'cash' })).data?.analytics.netReceipts).toBeNull();
   });
 
+  it('groups Financials refunds by proven currency and local processing date without changing the Reports ledger', async () => {
+    const { booking } = await reviewedBooking();
+    const owner = await auth();
+    const { booking: foreign } = await reviewedBooking();
+    auth.mockResolvedValue(owner);
+    const { organizationId, customerId, catalogItemId } = booking;
+    await db.update(organizationsSchema).set({ timezone: 'America/New_York' })
+      .where(eq(organizationsSchema.id, organizationId));
+    const localStart = new Date('2026-11-01T04:00:00Z');
+    const localEnd = new Date('2026-11-02T05:00:00Z');
+    const submitted = new Date('2026-11-01T22:00:00Z');
+    const prior = new Date(localStart.getTime() - 1);
+    const appointments = await db.insert(bookingsSchema).values(Array.from({ length: 8 }, () => ({
+      organizationId, customerId, catalogItemId, bookingType: 'service' as const,
+      status: 'cancelled', startsAt: booking.startsAt, endsAt: booking.endsAt,
+    }))).returning();
+    const baseRefund = {
+      organizationId, bookingType: 'service', cancellationType: 'cancelled', cancelledAt: submitted,
+      refundStatus: 'processed', refundAmount: '15.25', refundAmountMinor: 1525, refundCurrency: 'EUR', processedAt: localStart,
+    };
+    const [eur, ngn, undated] = await db.insert(cancellationsSchema).values([
+      { ...baseRefund, bookingId: appointments[0]!.id },
+      { ...baseRefund, bookingId: appointments[1]!.id, refundAmount: '25.00', refundAmountMinor: 2500,
+        refundCurrency: 'NGN', processedAt: new Date(localEnd.getTime() - 1) },
+      { ...baseRefund, bookingId: appointments[2]!.id, refundCurrency: 'GBP', processedAt: null },
+      { ...baseRefund, bookingId: appointments[3]!.id, refundCurrency: null },
+      { ...baseRefund, bookingId: appointments[4]!.id, processedAt: localEnd },
+      { ...baseRefund, bookingId: appointments[5]!.id, processedAt: prior },
+      { ...baseRefund, bookingId: appointments[6]!.id, refundStatus: 'pending', cancelledAt: prior, processedAt: null },
+      { ...baseRefund, bookingId: appointments[7]!.id, refundStatus: 'failed', processedAt: null },
+      { ...baseRefund, bookingId: booking.id, refundStatus: 'pending', processedAt: null, refundAmountMinor: 7 },
+      { ...baseRefund, organizationId: foreign.organizationId, bookingId: foreign.id },
+    ]).returning();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-11-01T18:00:00Z'));
+      const summary = (await getPaymentStatistics()).data?.serviceRefundSummary;
+      expect(summary).toEqual({
+        processedToday: { count: 3, unresolvedCount: 1, currencies: [
+          { currency: 'EUR', amountMinor: '1525' }, { currency: 'NGN', amountMinor: '2500' },
+        ] },
+        pending: { count: 2, unresolvedCount: 1, currencies: [{ currency: 'EUR', amountMinor: '1525' }] },
+        failedRecordedTodayCount: 1,
+        processedDateUnavailableCount: 1,
+      });
+      const report = await getReportsData('today');
+      expect(report.data?.analytics.netReceipts).toEqual({
+        currencies: [{ currency: 'EUR', amountMinor: '-1525' }, { currency: 'NGN', amountMinor: '-2500' }],
+        unresolvedCount: 2,
+      });
+      expect(report.data?.transactions.map(row => row.id)).toEqual(expect.arrayContaining([eur!.id, ngn!.id, undated!.id]));
+      expect(report.data?.transactions).toHaveLength(4);
+      expect((await exportReportsData('today')).data).toEqual(report.data?.transactions);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('pages the combined report once and exports the same ordered filtered ledger', async () => {
     const { booking } = await reviewedBooking();
     await db.update(catalogItemsSchema).set({ name: 'Ledger A' }).where(eq(catalogItemsSchema.id, booking.catalogItemId));

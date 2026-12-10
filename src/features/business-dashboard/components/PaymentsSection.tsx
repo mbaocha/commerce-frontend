@@ -2,20 +2,16 @@
 
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import React, { useMemo } from 'react';
+import React from 'react';
 
-import type { CollectionMethods, CollectionSummary } from '@/app/actions/dashboard';
+import type { CollectionMethods, CollectionSummary, ServiceRefundSummary } from '@/app/actions/dashboard';
 import { getI18nPath } from '@/utils/Helpers';
-import CollectionValues from './CollectionValues';
+import CollectionValues, { formatCollectionMinor } from './CollectionValues';
 
 type PaymentStats = {
   collections?: Record<'today' | 'last7days' | 'last30days', CollectionSummary>;
-  pendingPayments: number;
   pendingPaymentsCount: number;
-  todayRefunds: number;
-  todayRefundsCount: number;
-  pendingRefunds: number;
-  pendingRefundsCount: number;
+  serviceRefundSummary?: ServiceRefundSummary;
   historicalRoomRefunds?: { processedToday: number; pending: number };
   collectionMethodsToday: CollectionMethods;
 };
@@ -68,45 +64,11 @@ export default function PaymentsSection({
     { period: 'last30days', label: 'Collections — Last 30 Days', comparison: 'vs prior 30 days' },
   ] as const;
 
-  const pipelineCards = useMemo(() => {
-    if (!paymentStats) {
-      return [
-        {
-          title: 'Pending Payments',
-          value: '—',
-          helper: 'Payments awaiting confirmation',
-        },
-        {
-          title: 'Service Refunds Processed Today',
-          value: '—',
-          helper: '— refunds completed',
-        },
-        {
-          title: 'Pending Service Refunds',
-          value: '—',
-          helper: '— refunds awaiting action',
-        },
-      ];
-    }
-
-    return [
-      {
-        title: 'Pending Payments',
-        value: formatCurrency(paymentStats.pendingPayments),
-        helper: `${paymentStats.pendingPaymentsCount} payments awaiting capture`,
-      },
-      {
-        title: 'Service Refunds Processed Today',
-        value: formatCurrency(paymentStats.todayRefunds),
-        helper: `${paymentStats.todayRefundsCount} service refunds completed`,
-      },
-      {
-        title: 'Pending Service Refunds',
-        value: formatCurrency(paymentStats.pendingRefunds),
-        helper: `${paymentStats.pendingRefundsCount} refunds in progress`,
-      },
-    ];
-  }, [paymentStats]);
+  const refunds = paymentStats?.serviceRefundSummary;
+  const refundCards = [
+    { title: 'Service Refunds Processed Today', summary: refunds?.processedToday },
+    { title: 'Pending Service Refunds', summary: refunds?.pending },
+  ];
 
   const { locale } = useParams<{ locale: string }>();
   const methodGroups = paymentStats?.collectionMethodsToday ?? [];
@@ -149,16 +111,27 @@ export default function PaymentsSection({
           </p>
         )}
 
-      {/* Pipeline Cards */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        {pipelineCards.map(card => (
-          <div
-            key={card.title}
-            className="rounded-xl border border-border bg-card p-6 shadow-sm"
-          >
-            <p className="text-sm font-medium text-muted-foreground">{card.title}</p>
-            <p className="mt-3 text-2xl font-semibold text-foreground">{card.value}</p>
-            <p className="mt-2 text-sm text-muted-foreground">{card.helper}</p>
+        <div className="rounded-xl border border-border bg-card p-6 shadow-sm">
+          <h3 className="text-sm font-medium text-muted-foreground">Bookings with stored balances</h3>
+          <p className="mt-3 text-2xl font-semibold">{paymentStats?.pendingPaymentsCount ?? '—'}</p>
+          <p className="mt-2 text-sm text-muted-foreground">Pending, confirmed and checked-in bookings</p>
+        </div>
+        {refundCards.map(({ title, summary }) => (
+          <div key={title} className="rounded-xl border border-border bg-card p-6 shadow-sm">
+            <h3 className="text-sm font-medium text-muted-foreground">{title}</h3>
+            <dl className="mt-3 space-y-1">
+              {summary?.currencies.map(({ amountMinor, currency }) => (
+                <div key={currency}>
+                  <dt className="sr-only">{currency}</dt>
+                  <dd className="text-2xl font-semibold">{formatCollectionMinor(amountMinor, currency)}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-2 text-sm text-muted-foreground">{summary ? `${summary.count} records` : '—'}</p>
+            {Boolean(summary?.unresolvedCount) && (
+              <p className="mt-1 text-sm text-muted-foreground">Unresolved currency or amount: {summary?.unresolvedCount}</p>
+            )}
           </div>
         ))}
       </section>
@@ -228,18 +201,14 @@ export default function PaymentsSection({
               </div>
             </div>
 
-            {/* Refund Metrics */}
-            <div className="flex min-h-[320px] flex-col rounded-lg border border-border bg-card p-6 shadow-sm">
-              <h3 className="text-lg font-semibold text-foreground">Refund Metrics</h3>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Keep track of pending, processed, and failed refunds at a glance.
-              </p>
-              <div className="mt-6 flex flex-1 items-center justify-center">
-                <p className="text-center text-sm text-muted-foreground">
-                  Metrics will be displayed here.
-                </p>
+            {refunds && (
+              <div className="rounded-lg border border-border bg-card p-6 shadow-sm">
+                <p className="text-sm">Failed service refund records dated today: {refunds.failedRecordedTodayCount}</p>
+                {refunds.processedDateUnavailableCount > 0 && (
+                  <p className="mt-2 text-sm">Processed service refunds with unavailable date: {refunds.processedDateUnavailableCount}</p>
+                )}
               </div>
-            </div>
+            )}
           </div>
         </div>
       </div>
