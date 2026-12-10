@@ -333,6 +333,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       expect(online.data?.analytics).toEqual({
         unresolvedCount: 1,
         totalCount: 2,
+        netReceipts: null,
         collections: [{ currency: 'EUR', amountMinor: '2000', count: 1, methods: [{ method: 'online', amountMinor: '2000' }] }],
       });
       const eur = { currency: 'EUR', amountMinor: '2000', previousMinor: '0' };
@@ -379,6 +380,57 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       ] },
       { currency: 'USD', methods: [{ method: 'Unknown method', amountMinor: '1000' }] },
     ]);
+  });
+
+  it('nets qualified cross-period reversals and processed refunds while exposing unresolved adjustments', async () => {
+    const { booking } = await reviewedBooking();
+    const { organizationId } = booking;
+    const current = new Date('2026-12-03T12:00:00Z');
+    const prior = new Date('2026-12-02T12:00:00Z');
+    const payment = {
+      organizationId, bookingId: booking.id, bookingType: 'service', amount: '25.00', amountMinor: 2500,
+      currency: 'GBP', paymentMethod: 'cash', status: 'succeeded', paymentDate: prior,
+    };
+    const [original, duplicateOriginal, unqualifiedOriginal] = await db.insert(paymentsSchema).values([
+      payment, payment, { ...payment, paymentMethod: 'stripe' },
+    ]).returning();
+    const reversal = {
+      ...payment, amount: '-25.00', amountMinor: -2500, paymentMethod: 'reversal', paymentDate: current,
+    };
+    const reference = (id: number) => ({ source: 'payment_reversal', reversed_payment_id: id });
+    await db.insert(paymentsSchema).values([
+      { ...payment, amount: '160.00', amountMinor: 16000, paymentDate: current },
+      { ...reversal, raw: reference(original!.id) },
+      { ...reversal, raw: reference(duplicateOriginal!.id) },
+      { ...reversal, raw: reference(duplicateOriginal!.id), paymentDate: prior },
+      { ...reversal, raw: reference(unqualifiedOriginal!.id) },
+      { ...payment, status: 'failed', paymentDate: current },
+    ]);
+    const extra = await db.insert(bookingsSchema).values(Array.from({ length: 3 }, () => ({
+      organizationId, customerId: booking.customerId, catalogItemId: booking.catalogItemId, bookingType: 'service' as const,
+      status: 'cancelled', startsAt: booking.startsAt, endsAt: booking.endsAt,
+    }))).returning();
+    const refund = {
+      organizationId, bookingId: booking.id, bookingType: 'service', cancellationType: 'cancelled',
+      cancelledAt: current, processedAt: current, refundStatus: 'processed',
+      refundAmount: '80.00', refundAmountMinor: 8000, refundCurrency: 'GBP',
+    };
+    await db.insert(cancellationsSchema).values([
+      refund,
+      { ...refund, bookingId: extra[0]!.id, refundCurrency: 'USD' },
+      { ...refund, bookingId: extra[1]!.id, refundCurrency: null },
+      { ...refund, bookingId: extra[2]!.id, refundStatus: 'pending' },
+    ]);
+    const range = ['custom', '2026-12-03', '2026-12-03'] as const;
+    const report = await getReportsData(...range);
+    expect(report.data?.analytics.netReceipts).toEqual({
+      currencies: [{ currency: 'GBP', amountMinor: '5500' }, { currency: 'USD', amountMinor: '-8000' }],
+      unresolvedCount: 3,
+    });
+    expect(report.data?.transactions).toHaveLength(8);
+    expect((await exportReportsData(...range)).data).toEqual(report.data?.transactions);
+    expect((await getReportsData(...range, 1, 25, { status: 'payments' })).data?.analytics.netReceipts).toBeNull();
+    expect((await getReportsData(...range, 1, 25, { paymentMethod: 'cash' })).data?.analytics.netReceipts).toBeNull();
   });
 
   it('pages the combined report once and exports the same ordered filtered ledger', async () => {
@@ -890,7 +942,8 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       vi.setSystemTime(new Date('2026-12-09T22:00:00.000Z'));
       const result = await createManualBooking(payload);
       expect(result).toMatchObject({ success: true });
-      const [saved] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, result.data!.bookingId));
+      if (!('data' in result) || !result.data) throw new Error('Expected the new manual booking');
+      const [saved] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, result.data.bookingId));
       expect(saved).toMatchObject({
         ...scope, catalogItemId: booking.catalogItemId, staffId: booking.staffId, status: 'pending',
         startsAt: new Date('2026-12-12T18:00:00.000Z'), endsAt: new Date('2026-12-12T18:45:00.000Z'),

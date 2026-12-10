@@ -6,7 +6,7 @@ import { auth } from '@clerk/nextjs/server';
 import { addDays, format, startOfDay, subDays } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
 import { type SQLWrapper, and, desc, eq, gt, gte, inArray, isNotNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
-import { unionAll } from 'drizzle-orm/pg-core';
+import { alias, unionAll } from 'drizzle-orm/pg-core';
 
 import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
 import { db } from '@/libs/DB';
@@ -212,6 +212,10 @@ type ReportsData = {
 export type ReportAnalytics = {
   totalCount: number;
   unresolvedCount: number;
+  netReceipts: {
+    currencies: Array<{ currency: string; amountMinor: string }>;
+    unresolvedCount: number;
+  } | null;
   collections: Array<{
     currency: string;
     amountMinor: string;
@@ -1486,26 +1490,30 @@ export async function revertNoShow(bookingId: number, expectedRevision?: string)
 
 const collectionPeriods = { today: 1, last7days: 7, last30days: 30 } as const;
 
-function grossCollectionCandidate() {
+function grossCollectionCandidate(
+  payment: Record<'status' | 'amount' | 'raw' | 'paymentMethod', SQLWrapper> = paymentsSchema,
+) {
   return and(
-    eq(paymentsSchema.status, 'succeeded'),
-    gt(paymentsSchema.amount, '0'),
-    sql`coalesce(${paymentsSchema.raw}->>'reconciliation_required', 'false') <> 'true'`,
-    sql`coalesce(${paymentsSchema.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
-    sql`coalesce(${paymentsSchema.raw}->>'source', '') <> 'payment_reversal'`,
-    sql`coalesce(${paymentsSchema.paymentMethod}, '') <> 'reversal'`,
+    eq(payment.status, 'succeeded'),
+    gt(payment.amount, '0'),
+    sql`coalesce(${payment.raw}->>'reconciliation_required', 'false') <> 'true'`,
+    sql`coalesce(${payment.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
+    sql`coalesce(${payment.raw}->>'source', '') <> 'payment_reversal'`,
+    sql`coalesce(${payment.paymentMethod}, '') <> 'reversal'`,
   );
 }
 
-function settledCollectionAmountMinor() {
-  const decimalMinor = sql`(${paymentsSchema.amount} * 100)`;
+function settledCollectionAmountMinor(
+  payment: Record<'amount' | 'amountMinor' | 'paymentMethod' | 'stripePaymentIntentId' | 'stripeChargeId', SQLWrapper> = paymentsSchema,
+) {
+  const decimalMinor = sql`(${payment.amount} * 100)`;
   return sql`case when
     ${decimalMinor} = trunc(${decimalMinor})
-    and (coalesce(${paymentsSchema.amountMinor}, 0) = 0 or ${paymentsSchema.amountMinor} = ${decimalMinor})
+    and (coalesce(${payment.amountMinor}, 0) = 0 or ${payment.amountMinor} = ${decimalMinor})
     and (
-      lower(coalesce(${paymentsSchema.paymentMethod}, '')) not in ('stripe', 'dialogcart', 'dialog', 'online')
-      or nullif(${paymentsSchema.stripePaymentIntentId}, '') is not null
-      or nullif(${paymentsSchema.stripeChargeId}, '') is not null
+      lower(coalesce(${payment.paymentMethod}, '')) not in ('stripe', 'dialogcart', 'dialog', 'online')
+      or nullif(${payment.stripePaymentIntentId}, '') is not null
+      or nullif(${payment.stripeChargeId}, '') is not null
     )
     then trunc(${decimalMinor}) end`;
 }
@@ -1933,8 +1941,36 @@ function processedHistoricalRoomRefund() {
   );
 }
 
+function reportReversalAmountMinor() {
+  const original = alias(paymentsSchema, 'report_reversal_original');
+  const duplicate = alias(paymentsSchema, 'report_reversal_duplicate');
+  const sourceId = sql`${paymentsSchema.raw}->>'reversed_payment_id'`;
+  const signedMinor = settledCollectionAmountMinor();
+  const originalEvidence = db.select({ id: original.id }).from(original).where(and(
+    sql`${original.id}::text = ${sourceId}`,
+    eq(original.organizationId, paymentsSchema.organizationId),
+    eq(original.bookingType, paymentsSchema.bookingType),
+    eq(original.bookingId, paymentsSchema.bookingId),
+    sql`upper(${original.currency}) = upper(${paymentsSchema.currency})`,
+    grossCollectionCandidate(original),
+    sql`${settledCollectionAmountMinor(original)} = -(${signedMinor})`,
+  ));
+  const duplicateEvidence = db.select({ id: duplicate.id }).from(duplicate).where(and(
+    ne(duplicate.id, paymentsSchema.id),
+    eq(duplicate.organizationId, paymentsSchema.organizationId),
+    eq(duplicate.bookingType, paymentsSchema.bookingType),
+    eq(duplicate.bookingId, paymentsSchema.bookingId),
+    eq(duplicate.status, 'succeeded'),
+    sql`${duplicate.raw}->>'reversed_payment_id' = ${sourceId}`,
+  ));
+  return sql`case when ${paymentsSchema.amount} < 0
+    and (${paymentsSchema.paymentMethod} = 'reversal' or ${paymentsSchema.raw}->>'source' = 'payment_reversal')
+    and exists (${originalEvidence}) and not exists (${duplicateEvidence})
+    then ${signedMinor} end`;
+}
+
 function reportLedgerSelection(
-  organizationId: number, startDate: Date, endDate: Date, filters?: ReportFilters,
+  organizationId: number, startDate: Date, endDate: Date, filters?: ReportFilters, includeNet = false,
 ) {
   const paymentMethod = reportLedgerMethod(paymentsSchema.paymentMethod);
   const refundMethod = sql<string>`case when ${dashboardRefundRecords.bookingType} = 'service'
@@ -1966,6 +2002,11 @@ function reportLedgerSelection(
     status: paymentsSchema.status,
     collectionCandidate: sql<boolean>`coalesce(${grossCollectionCandidate()}, false)`.as('collection_candidate'),
     collectionMinor: settledCollectionAmountMinor().as('collection_minor'),
+    adjustmentCandidate: (includeNet ? sql<boolean>`coalesce(${paymentsSchema.status} = 'succeeded' and (
+      ${paymentsSchema.amount} < 0 or ${paymentsSchema.paymentMethod} = 'reversal'
+      or ${paymentsSchema.raw}->>'source' = 'payment_reversal'
+    ), false)` : sql<boolean>`false`).as('adjustment_candidate'),
+    adjustmentMinor: (includeNet ? reportReversalAmountMinor() : sql`null::numeric`).as('adjustment_minor'),
     ...customer,
   })
     .from(paymentsSchema)
@@ -1991,6 +2032,12 @@ function reportLedgerSelection(
     status: dashboardRefundRecords.refundStatus,
     collectionCandidate: sql<boolean>`false`.as('collection_candidate'),
     collectionMinor: sql`null::numeric`.as('collection_minor'),
+    adjustmentCandidate: sql<boolean>`coalesce(${dashboardRefundRecords.refundAmount} <> 0, true)`.as('adjustment_candidate'),
+    adjustmentMinor: sql`case when ${dashboardRefundRecords.refundAmount} > 0
+      and ${dashboardRefundRecords.refundAmount} * 100 = trunc(${dashboardRefundRecords.refundAmount} * 100)
+      and (coalesce(${dashboardRefundRecords.refundAmountMinor}, 0) = 0
+        or ${dashboardRefundRecords.refundAmountMinor} = ${dashboardRefundRecords.refundAmount} * 100)
+      then -trunc(${dashboardRefundRecords.refundAmount} * 100) end`.as('adjustment_minor'),
     ...customer,
   })
     .from(dashboardRefundRecords)
@@ -2078,41 +2125,60 @@ export async function getReportsData(
     const timezone = resolveOrganizationTimezone(organization);
     const range = reportDateRange(period, timezone, new Date(), customStartDate, customEndDate);
     if (!range) return { success: false, error: 'Choose a valid report date range.' };
-    const ledger = reportLedgerSelection(organization.id, range.startDate, range.endDate, filters);
+    const includeNet = !filters?.paymentMethod && !filters?.status;
+    const ledger = reportLedgerSelection(organization.id, range.startDate, range.endDate, filters, includeNet);
     const [[count], rows, analyticsRows] = await db.transaction(tx => Promise.all([
       tx.select({ count: sql<string>`count(*)` }).from(ledger),
       orderedReportLedger(ledger, tx).limit(pageSize).offset((page - 1) * pageSize),
       tx.select({
         currency: sql<string | null>`upper(${ledger.currency})`,
         method: ledger.method,
-        count: sql<string>`count(*)`,
+        count: sql<string>`count(*) filter (where ${ledger.type} = 'Payment')`,
         candidates: sql<string>`count(*) filter (where ${ledger.collectionCandidate})`,
         resolved: sql<string>`count(${ledger.collectionMinor}) filter (where ${ledger.collectionCandidate})`,
         amountMinor: sql<string>`coalesce(sum(${ledger.collectionMinor}) filter (where ${ledger.collectionCandidate}), 0)`,
-      }).from(ledger).where(eq(ledger.type, 'Payment'))
+        adjustments: sql<string>`count(*) filter (where ${ledger.adjustmentCandidate})`,
+        resolvedAdjustments: sql<string>`count(${ledger.adjustmentMinor}) filter (where ${ledger.adjustmentCandidate})`,
+        adjustmentMinor: sql<string>`coalesce(sum(${ledger.adjustmentMinor}) filter (where ${ledger.adjustmentCandidate}), 0)`,
+      }).from(ledger)
         .groupBy(sql`upper(${ledger.currency})`, ledger.method)
         .orderBy(sql`upper(${ledger.currency})`, ledger.method),
     ]), { isolationLevel: 'repeatable read', accessMode: 'read only' });
     const totalCount = Number(count?.count ?? 0);
     const transactions = rows.map(row => reportTransaction(row, timezone));
 
-    const analytics: ReportAnalytics = { totalCount: 0, unresolvedCount: 0, collections: [] };
+    const netReceipts = includeNet ? { currencies: [], unresolvedCount: 0 } as NonNullable<ReportAnalytics['netReceipts']> : null;
+    const analytics: ReportAnalytics = { totalCount: 0, unresolvedCount: 0, netReceipts, collections: [] };
+    const netByCurrency = new Map<string, bigint>();
     const collections = new Map<string, ReportAnalytics['collections'][number]>();
     for (const row of analyticsRows) {
       analytics.totalCount += Number(row.count);
-      const resolved = row.currency && isServiceCheckoutCurrency(row.currency) ? Number(row.resolved) : 0;
-      analytics.unresolvedCount += Number(row.candidates) - resolved;
-      if (!row.currency || resolved === 0) continue;
+      const currency = row.currency && isServiceCheckoutCurrency(row.currency) ? row.currency : null;
+      const resolved = currency ? Number(row.resolved) : 0;
+      const unresolved = Number(row.candidates) - resolved;
+      analytics.unresolvedCount += unresolved;
+      if (netReceipts) {
+        const resolvedAdjustments = currency ? Number(row.resolvedAdjustments) : 0;
+        netReceipts.unresolvedCount += unresolved + Number(row.adjustments) - resolvedAdjustments;
+        if (currency && (resolved > 0 || resolvedAdjustments > 0)) {
+          const amount = BigInt(row.amountMinor) + BigInt(row.adjustmentMinor);
+          netByCurrency.set(currency, (netByCurrency.get(currency) ?? 0n) + amount);
+        }
+      }
+      if (!currency || resolved === 0) continue;
 
-      const collection = collections.get(row.currency) ?? {
-        currency: row.currency, amountMinor: '0', count: 0, methods: [],
+      const collection: ReportAnalytics['collections'][number] = collections.get(currency) ?? {
+        currency, amountMinor: '0', count: 0, methods: [],
       };
       collection.amountMinor = String(BigInt(collection.amountMinor) + BigInt(row.amountMinor));
       collection.count += resolved;
       collection.methods.push({ method: row.method, amountMinor: row.amountMinor });
-      collections.set(row.currency, collection);
+      collections.set(currency, collection);
     }
     analytics.collections = Array.from(collections.values());
+    if (netReceipts) {
+      netReceipts.currencies = Array.from(netByCurrency, ([currency, amount]) => ({ currency, amountMinor: String(amount) }));
+    }
     const pagePayments = transactions.filter(row => row.type === 'Payment');
 
     return {
@@ -3010,6 +3076,7 @@ function defaultReportsData(): ReportsData {
     analytics: {
       totalCount: 0,
       unresolvedCount: 0,
+      netReceipts: null,
       collections: [],
     },
   };

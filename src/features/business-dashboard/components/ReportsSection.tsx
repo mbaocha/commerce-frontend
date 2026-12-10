@@ -349,6 +349,25 @@ export default function ReportsSection({
         </section>
       )}
 
+      {analytics?.netReceipts && (
+        <section aria-labelledby="report-net-receipts" className="rounded-lg border bg-card p-4">
+          <h3 id="report-net-receipts" className="text-lg font-semibold">Net receipts</h3>
+          <p className="text-sm text-muted-foreground">Collections less recorded reversals and processed refunds.</p>
+          {analytics.netReceipts.currencies.length === 0 && <p>No resolved receipts or adjustments in this selection.</p>}
+          <dl className="mt-2 space-y-1 text-sm">
+            {analytics.netReceipts.currencies.map(({ currency, amountMinor }) => (
+              <div key={currency} className="flex gap-3">
+                <dt>{currency}</dt>
+                <dd>{formatCurrency(Number(amountMinor) / 100, currency)}</dd>
+              </div>
+            ))}
+          </dl>
+          {analytics.netReceipts.unresolvedCount > 0 && (
+            <p className="mt-2 text-sm">Entries with unresolved receipt or adjustment evidence: {analytics.netReceipts.unresolvedCount}</p>
+          )}
+        </section>
+      )}
+
       {historicalHospitality && (
         <p className="text-sm text-muted-foreground">
           Historical room refunds are displayed when recorded refund evidence is available.
