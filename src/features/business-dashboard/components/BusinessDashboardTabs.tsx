@@ -792,7 +792,7 @@ export function BusinessDashboardTabs(props: {
                         </p>
                       </div>
                       <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-2 text-sm font-medium text-muted-foreground">Refunds (Today)</h3>
+                        <h3 className="mb-2 text-sm font-medium text-muted-foreground">Service Refunds (Today)</h3>
                         <p className="text-3xl font-bold text-amber-600">
                           $
                           {paymentStats.todayRefunds.toFixed(2)}
@@ -804,7 +804,7 @@ export function BusinessDashboardTabs(props: {
                         </p>
                       </div>
                       <div className="rounded-lg border border-border bg-card p-6">
-                        <h3 className="mb-2 text-sm font-medium text-muted-foreground">Pending Refunds</h3>
+                        <h3 className="mb-2 text-sm font-medium text-muted-foreground">Pending Service Refunds</h3>
                         <p className="text-3xl font-bold text-amber-600">
                           $
                           {paymentStats.pendingRefunds.toFixed(2)}

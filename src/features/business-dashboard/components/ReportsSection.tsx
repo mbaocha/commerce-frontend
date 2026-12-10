@@ -19,6 +19,7 @@ type ReportsPagination = {
 };
 
 type ReportsSectionProps = {
+  historicalHospitality?: boolean;
   loading: boolean;
   error?: string | null;
   waitingForDates?: boolean;
@@ -64,6 +65,7 @@ const formatCurrency = (amount: number, currency = 'USD') => {
 const periodOptions: ReportsPeriod[] = ['today', 'last7days', 'last30days', 'custom'];
 
 export default function ReportsSection({
+  historicalHospitality = false,
   loading,
   error,
   waitingForDates,
@@ -345,6 +347,12 @@ export default function ReportsSection({
             <p className="mt-3 text-sm">Collections with unresolved currency or amount: {analytics.unresolvedCount}</p>
           )}
         </section>
+      )}
+
+      {historicalHospitality && (
+        <p className="text-sm text-muted-foreground">
+          Historical room refunds are displayed when recorded refund evidence is available.
+        </p>
       )}
 
       {/* Transactions Table */}

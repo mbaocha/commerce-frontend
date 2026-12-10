@@ -5,7 +5,7 @@
 import { auth } from '@clerk/nextjs/server';
 import { addDays, format, startOfDay, subDays } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
-import { type SQLWrapper, and, desc, eq, gt, gte, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
+import { type SQLWrapper, and, desc, eq, gt, gte, inArray, isNotNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
 
 import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
@@ -161,6 +161,7 @@ type PaymentStats = {
   todayRefundsCount: number;
   pendingRefunds: number;
   pendingRefundsCount: number;
+  historicalRoomRefunds: { processedToday: number; pending: number };
   revenueByService: Array<{ service: string; amount: number; percentage: number }>;
   revenueByMethod: Array<{ method: string; amount: number; percentage: number }>;
   revenueTrends: {
@@ -1682,22 +1683,18 @@ export async function getPaymentStatistics() {
     const pendingPayments = parseNumeric(pendingPaymentsRow?.total ?? 0);
     const pendingPaymentsCount = Number(pendingPaymentsRow?.count ?? 0);
 
-    const refundAmount = sql`CASE WHEN ${dashboardRefundRecords.bookingType} = 'service'
-      THEN ${dashboardRefundRecords.refundAmount} ELSE ${bookingsSchema.paidAmount} END`;
     const refundBookingScope = and(
       eq(dashboardRefundRecords.bookingId, bookingsSchema.id),
       eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
       eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
     );
     const [todayRefundsRow] = await db.select({
-      total: sql<number>`COALESCE(SUM(${refundAmount}), 0)`,
+      total: sql<number>`COALESCE(SUM(${dashboardRefundRecords.refundAmount}), 0)`,
       count: sql<number>`COUNT(*)`,
     }).from(dashboardRefundRecords).innerJoin(bookingsSchema, refundBookingScope).where(and(
       eq(dashboardRefundRecords.organizationId, organization.id),
-      or(
-        and(eq(dashboardRefundRecords.bookingType, 'service'), eq(dashboardRefundRecords.refundStatus, 'processed')),
-        and(eq(dashboardRefundRecords.bookingType, 'room'), eq(dashboardRefundRecords.cancellationType, 'cancelled')),
-      ),
+      eq(dashboardRefundRecords.bookingType, 'service'),
+      eq(dashboardRefundRecords.refundStatus, 'processed'),
       gte(dashboardRefundRecords.transactionAt, today),
       lt(dashboardRefundRecords.transactionAt, tomorrow),
     ));
@@ -1705,17 +1702,33 @@ export async function getPaymentStatistics() {
     const todayRefundsCount = Number(todayRefundsRow?.count ?? 0);
 
     const [pendingRefundsRow] = await db.select({
-      total: sql<number>`COALESCE(SUM(${refundAmount}), 0)`,
+      total: sql<number>`COALESCE(SUM(${dashboardRefundRecords.refundAmount}), 0)`,
       count: sql<number>`COUNT(*)`,
     }).from(dashboardRefundRecords).innerJoin(bookingsSchema, refundBookingScope).where(and(
       eq(dashboardRefundRecords.organizationId, organization.id),
-      or(
-        and(eq(dashboardRefundRecords.bookingType, 'service'), eq(dashboardRefundRecords.refundStatus, 'pending')),
-        and(eq(dashboardRefundRecords.bookingType, 'room'), sql`(${bookingsSchema.paidAmount})::numeric > 0`),
-      ),
+      eq(dashboardRefundRecords.bookingType, 'service'),
+      eq(dashboardRefundRecords.refundStatus, 'pending'),
     ));
     const pendingRefunds = parseNumeric(pendingRefundsRow?.total ?? 0);
     const pendingRefundsCount = Number(pendingRefundsRow?.count ?? 0);
+
+    const localDay = scheduleDate(now, timezone);
+    const localDayStart = scheduleDayStart(localDay, timezone);
+    const localDayEnd = scheduleDayStart(nextScheduleDate(localDay), timezone);
+    const [roomRefunds] = await db.select({
+      processedToday: sql<string>`count(*) filter (where ${processedHistoricalRoomRefund()}
+        and ${gte(dashboardRefundRecords.processedAt, localDayStart)}
+        and ${lt(dashboardRefundRecords.processedAt, localDayEnd)})`,
+      pending: sql<string>`count(*) filter (where ${dashboardRefundRecords.refundStatus} = 'pending')`,
+    }).from(dashboardRefundRecords).innerJoin(bookingsSchema, refundBookingScope).where(and(
+      eq(dashboardRefundRecords.organizationId, organization.id),
+      eq(dashboardRefundRecords.bookingType, 'room'),
+      gt(dashboardRefundRecords.refundAmount, '0'),
+    ));
+    const historicalRoomRefunds = {
+      processedToday: Number(roomRefunds?.processedToday ?? 0),
+      pending: Number(roomRefunds?.pending ?? 0),
+    };
 
     const revenueByServiceRows = await db
       .select({
@@ -1856,6 +1869,7 @@ export async function getPaymentStatistics() {
         todayRefundsCount,
         pendingRefunds,
         pendingRefundsCount,
+        historicalRoomRefunds,
         revenueByService,
         revenueByMethod,
         revenueTrends: {
@@ -1889,21 +1903,24 @@ type ReportFilters = {
 const onlinePaymentMethod = /stripe|dialog|online/;
 const transferPaymentMethod = /transfer|pos|card/;
 
+function processedHistoricalRoomRefund() {
+  return and(
+    eq(dashboardRefundRecords.bookingType, 'room'),
+    eq(dashboardRefundRecords.refundStatus, 'processed'),
+    gt(dashboardRefundRecords.refundAmount, '0'),
+    isNotNull(dashboardRefundRecords.processedAt),
+  );
+}
+
 function reportLedgerSelection(
   organizationId: number, startDate: Date, endDate: Date, filters?: ReportFilters,
 ) {
   const paymentMethod = reportLedgerMethod(paymentsSchema.paymentMethod);
-  const roomPaymentMethod = db.select({ method: paymentsSchema.paymentMethod })
-    .from(paymentsSchema)
-    .where(and(
-      eq(paymentsSchema.bookingId, dashboardRefundRecords.bookingId),
-      eq(paymentsSchema.organizationId, dashboardRefundRecords.organizationId),
-      eq(paymentsSchema.bookingType, dashboardRefundRecords.bookingType),
-    ))
-    .orderBy(desc(paymentsSchema.paymentDate), desc(paymentsSchema.id))
-    .limit(1);
-  const refundMethod = reportLedgerMethod(sql`case when ${dashboardRefundRecords.bookingType} = 'service'
-    then ${dashboardRefundRecords.refundMethod} else (${roomPaymentMethod}) end`);
+  const refundMethod = sql<string>`case when ${dashboardRefundRecords.bookingType} = 'service'
+    then ${reportLedgerMethod(dashboardRefundRecords.refundMethod)} else 'Unknown' end`;
+  const refundEventAt = sql`case when ${dashboardRefundRecords.bookingType} = 'room'
+    then ${dashboardRefundRecords.processedAt} else ${dashboardRefundRecords.transactionAt} end`
+    .mapWith(paymentsSchema.paymentDate);
   const selectedMethod = filters?.paymentMethod ? mapPaymentMethod(filters.paymentMethod) : undefined;
   const scopedBooking = and(
     eq(bookingsSchema.organizationId, organizationId),
@@ -1945,15 +1962,12 @@ function reportLedgerSelection(
 
   const refunds = db.select({
     id: dashboardRefundRecords.id,
-    eventAt: sql`${dashboardRefundRecords.transactionAt}`.mapWith(paymentsSchema.paymentDate).as('event_at'),
+    eventAt: refundEventAt.as('event_at'),
     type: sql<ReportTransaction['type']>`'Refund'::text`.as('entry_type'),
     method: refundMethod.as('method'),
-    amount: sql<string>`case when ${dashboardRefundRecords.bookingType} = 'service'
-      then ${dashboardRefundRecords.refundAmount} else ${bookingsSchema.paidAmount} end`,
-    currency: sql<string | null>`case when ${dashboardRefundRecords.bookingType} = 'service'
-      then ${dashboardRefundRecords.refundCurrency} end`,
-    status: sql<string | null>`case when ${dashboardRefundRecords.bookingType} = 'service'
-      then ${dashboardRefundRecords.refundStatus} end`,
+    amount: dashboardRefundRecords.refundAmount,
+    currency: dashboardRefundRecords.refundCurrency,
+    status: dashboardRefundRecords.refundStatus,
     collectionCandidate: sql<boolean>`false`.as('collection_candidate'),
     collectionMinor: sql`null::numeric`.as('collection_minor'),
     ...customer,
@@ -1968,11 +1982,18 @@ function reportLedgerSelection(
     .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
     .where(and(
       scopedBooking,
-      gte(dashboardRefundRecords.transactionAt, startDate),
-      lt(dashboardRefundRecords.transactionAt, endDate),
       or(
-        and(eq(dashboardRefundRecords.bookingType, 'service'), eq(dashboardRefundRecords.refundStatus, 'processed')),
-        and(eq(dashboardRefundRecords.bookingType, 'room'), gt(bookingsSchema.paidAmount, '0')),
+        and(
+          eq(dashboardRefundRecords.bookingType, 'service'),
+          eq(dashboardRefundRecords.refundStatus, 'processed'),
+          gte(dashboardRefundRecords.transactionAt, startDate),
+          lt(dashboardRefundRecords.transactionAt, endDate),
+        ),
+        and(
+          processedHistoricalRoomRefund(),
+          gte(dashboardRefundRecords.processedAt, startDate),
+          lt(dashboardRefundRecords.processedAt, endDate),
+        ),
       ),
       selectedMethod ? eq(refundMethod, selectedMethod) : undefined,
       filters?.status === 'completed' || filters?.status === 'payments' ? sql`false` : undefined,
@@ -2944,6 +2965,7 @@ function defaultPaymentStats(): PaymentStats {
     todayRefundsCount: 0,
     pendingRefunds: 0,
     pendingRefundsCount: 0,
+    historicalRoomRefunds: { processedToday: 0, pending: 0 },
     revenueByService: [],
     revenueByMethod: [],
     revenueTrends: {

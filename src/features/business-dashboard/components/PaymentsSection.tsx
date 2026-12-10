@@ -13,6 +13,7 @@ type PaymentStats = {
   todayRefundsCount: number;
   pendingRefunds: number;
   pendingRefundsCount: number;
+  historicalRoomRefunds?: { processedToday: number; pending: number };
   revenueByMethod: Array<{ method: string; amount: number; percentage: number }>;
 };
 
@@ -73,12 +74,12 @@ export default function PaymentsSection({
           helper: 'Payments awaiting confirmation',
         },
         {
-          title: 'Refunds Processed Today',
+          title: 'Service Refunds Processed Today',
           value: '—',
           helper: '— refunds completed',
         },
         {
-          title: 'Pending Refunds',
+          title: 'Pending Service Refunds',
           value: '—',
           helper: '— refunds awaiting action',
         },
@@ -92,12 +93,12 @@ export default function PaymentsSection({
         helper: `${paymentStats.pendingPaymentsCount} payments awaiting capture`,
       },
       {
-        title: 'Refunds Processed Today',
+        title: 'Service Refunds Processed Today',
         value: formatCurrency(paymentStats.todayRefunds),
-        helper: `${paymentStats.todayRefundsCount} refunds completed`,
+        helper: `${paymentStats.todayRefundsCount} service refunds completed`,
       },
       {
-        title: 'Pending Refunds',
+        title: 'Pending Service Refunds',
         value: formatCurrency(paymentStats.pendingRefunds),
         helper: `${paymentStats.pendingRefundsCount} refunds in progress`,
       },
@@ -152,6 +153,19 @@ export default function PaymentsSection({
           </div>
         ))}
       </section>
+
+      {paymentStats?.historicalRoomRefunds
+        && (paymentStats.historicalRoomRefunds.processedToday > 0 || paymentStats.historicalRoomRefunds.pending > 0)
+        && (
+          <p className="text-sm text-muted-foreground">
+            Historical room refunds with recorded evidence:
+            {' '}
+            {paymentStats.historicalRoomRefunds.processedToday}
+            {' processed today, '}
+            {paymentStats.historicalRoomRefunds.pending}
+            {' pending.'}
+          </p>
+        )}
 
       {/* Pipeline Cards */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">

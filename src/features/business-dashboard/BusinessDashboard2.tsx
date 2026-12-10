@@ -6523,6 +6523,7 @@ export default function BusinessDashboard2() {
 
         {activeSection === 'reports' && (
           <ReportsSection
+            historicalHospitality={isHospitality}
             loading={reportsLoading || loading}
             error={currentReport?.error}
             waitingForDates={waitingForReportDates}

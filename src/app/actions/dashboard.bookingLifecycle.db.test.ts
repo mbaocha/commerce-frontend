@@ -150,6 +150,51 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     expect(exported.data).toEqual(expect.arrayContaining(expected));
   });
 
+  it('requires persisted room refund evidence and uses the recorded processing date', async () => {
+    const { booking } = await reviewedBooking();
+    const { organizationId, customerId, catalogItemId } = booking;
+    await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
+      .where(eq(organizationsSchema.id, organizationId));
+    const cancelledAt = new Date('2026-12-05T12:00:00Z');
+    const processedAt = new Date('2026-12-07T07:59:59Z');
+    const rooms = await db.insert(bookingsSchema).values(Array.from({ length: 4 }, () => ({
+      organizationId, customerId, catalogItemId, bookingType: 'room' as const, status: 'cancelled',
+      startsAt: booking.startsAt, endsAt: booking.endsAt, totalAmount: '85.00', paidAmount: '85.00', balanceDue: '0.00',
+    }))).returning();
+    const states = [
+      { refundStatus: 'not_applicable', refundAmount: '0.00' },
+      { refundStatus: 'processed', refundAmount: '23.00', refundCurrency: 'GBP', processedAt },
+      { refundStatus: 'processed', refundAmount: '15.00' },
+      { refundStatus: 'pending', refundAmount: '14.00', refundCurrency: 'USD' },
+    ] as const;
+    await db.insert(cancellationsSchema).values(rooms.map((room, index) => ({
+      organizationId, bookingType: 'room', bookingId: room.id, cancellationType: 'cancelled', cancelledAt,
+      ...states[index]!,
+    })));
+    const period = ['custom', '2026-12-06', '2026-12-06'] as const;
+    for (const data of [
+      (await getReportsData(...period)).data?.transactions,
+      (await exportReportsData(...period)).data,
+    ]) {
+      expect(data).toEqual([expect.objectContaining({
+        date: '2026-12-06', type: 'Refund', amount: 23, currency: 'GBP', status: 'processed', method: 'Unknown',
+      })]);
+    }
+    expect((await exportReportsData('custom', '2026-12-05', '2026-12-05')).data).toEqual([]);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-07T07:59:59Z'));
+      expect((await getPaymentStatistics()).data).toMatchObject({
+        historicalRoomRefunds: { processedToday: 1, pending: 1 },
+        todayRefunds: 0, pendingRefunds: 0,
+      });
+      vi.setSystemTime(new Date('2026-12-07T08:00:00Z'));
+      expect((await getPaymentStatistics()).data?.historicalRoomRefunds).toEqual({ processedToday: 0, pending: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shares exact business-local report and export boundaries across a DST transition', async () => {
     const { booking } = await reviewedBooking();
     await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
