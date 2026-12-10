@@ -1,5 +1,5 @@
 export const DemoBadge = () => (
-  <div className="fixed bottom-0 right-20 z-10">
+  <div className="commerce-demo-badge fixed bottom-0 right-20 z-10">
     <a
       href="https://react-saas.com"
     >

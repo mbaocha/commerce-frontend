@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
 import { useLocale } from 'next-intl';
 
@@ -13,7 +14,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Separator } from '@/components/ui/separator';
-import { Logo } from '@/templates/Logo';
 import { getI18nPath } from '@/utils/Helpers';
 
 import { OrganizationSwitcher, UserButton } from './ClerkComponents';
@@ -29,8 +29,9 @@ export const DashboardHeader = (props: {
   return (
     <>
       <div className="flex items-center">
-        <Link href="/dashboard" className="max-sm:hidden">
-          <Logo />
+        <Link href="/dashboard" data-booking-information-exit className="max-sm:hidden">
+          <Image src="/assets/images/dialogcart-wordmark.png" alt="DialogCart" width={330} height={70}
+            className="h-[30px] w-auto dark:rounded dark:bg-white" />
         </Link>
 
         <svg

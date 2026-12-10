@@ -46,7 +46,7 @@ export function BusinessDashboard() {
     }
 
     // Set active settings tab if on settings section
-    if (tab && ['profile', 'services', 'availability', 'payment-methods', 'faqs'].includes(tab)) {
+    if (tab && ['profile', 'services', 'booking-information', 'availability', 'payment-methods', 'faqs'].includes(tab)) {
       setActiveSettingsTab(tab as SettingsTab);
     }
   }, [searchParams]);

@@ -743,6 +743,7 @@ export function BusinessDashboardTabs(props: {
       {/* Settings section - Keep mounted at all times to preserve form state */}
       <SettingsPanel
         className={settingsClasses}
+        visible={activeSection === 'settings'}
         activeTab={activeSettingsTab}
         onSelectTab={setActiveSettingsTab}
       />
