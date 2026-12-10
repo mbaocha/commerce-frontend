@@ -107,6 +107,8 @@ type DashboardStats = {
   upcomingCount: number;
   outstandingBalancesAmount: number;
   outstandingBalancesCount: number;
+  storedBalancesByCurrency: Array<{ currency: string; amountMinor: string }>;
+  storedBalancesUnknownCount: number;
   cancellationsCount: number;
   noShowCount: number;
   cancelledCount: number;
@@ -343,6 +345,27 @@ export async function getDashboardData() {
       : revenueAmount > 0 ? 100 : 0;
 
     const outstandingBalances = todayAppointments.filter(booking => parseNumeric(booking.balanceDue) > 0);
+    const storedBalanceTotals = new Map<string, bigint>();
+    let storedBalancesUnknownCount = 0;
+    for (const booking of outstandingBalances) {
+      const currency = booking.bookingType === 'service' ? readApprovedServiceCurrency(booking.meta ?? {}) : null;
+      const contradictsCurrency = [booking.meta?.checkout_issuance, booking.meta?.last_payment_event].some(
+        evidence => evidence && typeof evidence === 'object' && 'currency' in evidence
+          && evidence.currency != null
+          && (typeof evidence.currency !== 'string' || evidence.currency.toUpperCase() !== currency),
+      );
+      if (!currency || !isServiceCheckoutCurrency(currency) || contradictsCurrency) {
+        storedBalancesUnknownCount++;
+        continue;
+      }
+      const balanceMinor = BigInt(Math.round(parseNumeric(booking.balanceDue) * 100));
+      storedBalanceTotals.set(currency, (storedBalanceTotals.get(currency) ?? 0n) + balanceMinor);
+    }
+    const storedBalancesByCurrency = Array.from(storedBalanceTotals.keys()).sort().map(currency => ({
+      currency,
+      amountMinor: String(storedBalanceTotals.get(currency)),
+    }));
+
 
     // Deduplicate cancellations - keep only the most recent cancellation per booking
     // This prevents duplicate entries when multiple cancellation attempts occurred
@@ -388,6 +411,8 @@ export async function getDashboardData() {
           upcomingCount: upcoming.length,
           outstandingBalancesAmount: outstandingBalances.reduce((sum, booking) => sum + parseNumeric(booking.balanceDue), 0),
           outstandingBalancesCount: outstandingBalances.length,
+          storedBalancesByCurrency,
+          storedBalancesUnknownCount,
           cancellationsCount: cancellations.length,
           noShowCount: cancellations.filter(c => c.cancellationType === 'no_show').length,
           cancelledCount: cancellations.filter(c => c.cancellationType === 'cancelled').length,
@@ -840,7 +865,7 @@ function checkoutBlocksManualPayment(meta: Record<string, unknown> | null, paidA
 }
 
 async function serviceManualPaymentCurrency(
-  executor: Pick<SchedulingTx, 'select'>,
+  executor: Pick<SchedulingTx, 'selectDistinct'>,
   booking: { id: number; paidAmount: string; meta: Record<string, unknown> | null; itemConfig: Record<string, unknown> | null },
   organization: { id: number; country: string | null },
 ) {
@@ -918,7 +943,7 @@ async function recordDashboardPayment(
       .limit(1);
 
     const applyPayment = async (
-      executor: Pick<SchedulingTx, 'select' | 'update' | 'insert'>,
+      executor: Pick<SchedulingTx, 'select' | 'selectDistinct' | 'update' | 'insert'>,
       booking: Awaited<ReturnType<typeof readBooking>>[number] | undefined,
     ) => {
       if (!booking) {
@@ -3021,6 +3046,8 @@ function defaultDashboardData(): DashboardData {
       upcomingCount: 0,
       outstandingBalancesAmount: 0,
       outstandingBalancesCount: 0,
+      storedBalancesByCurrency: [],
+      storedBalancesUnknownCount: 0,
       cancellationsCount: 0,
       noShowCount: 0,
       cancelledCount: 0,

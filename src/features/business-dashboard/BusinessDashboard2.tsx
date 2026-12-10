@@ -834,12 +834,15 @@ function DashboardMain(props: {
         tone: 'text-blue-600',
       },
       {
-        label: 'Outstanding Balances',
-        value: stats ? formatCurrency(stats.outstandingBalancesAmount) : '—',
+        label: 'Stored Balances',
+        value: stats?.storedBalancesByCurrency.map(({ currency, amountMinor }) =>
+          formatPersistedPaymentAmount(Number(amountMinor) / 100, currency),
+        ).join(' · ') || '—',
         delta: isLoading
           ? 'Loading…'
           : stats
-            ? `${stats.outstandingBalancesCount} bookings owe balance`
+            ? `${stats.outstandingBalancesCount} bookings with a stored balance`
+              + (stats.storedBalancesUnknownCount ? ` · ${stats.storedBalancesUnknownCount} with currency unavailable` : '')
             : 'No data',
         tone: 'text-amber-600',
       },

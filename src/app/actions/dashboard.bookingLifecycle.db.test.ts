@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, checkOutBooking, createManualBooking, exportReportsData, getBookingPayments, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getPaymentStatistics, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
+import { checkInBooking, checkOutBooking, createManualBooking, exportReportsData, getBookingPayments, getDashboardData, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getPaymentStatistics, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
@@ -95,6 +95,45 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
         .where(eq(paymentsSchema.organizationId, booking.organizationId)).orderBy(paymentsSchema.id),
     };
   }
+
+  it('groups the stored business-day balances using consistent persisted currency evidence', async () => {
+    const { payload } = await tenant();
+    const { organizationId, customerId, itemId: catalogItemId } = payload;
+    await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
+      .where(eq(organizationsSchema.id, organizationId));
+    const cohort = [
+      { status: 'cancelled', balanceDue: '45.00', meta: { approved_service_currency: 'GBP' } },
+      { balanceDue: '35.00', meta: { approved_service_currency: 'USD', last_payment_event: { currency: 'usd' } } },
+      { balanceDue: '15.00' },
+      { balanceDue: '12.00', meta: { approved_service_currency: 'GBP', checkout_issuance: { currency: 'USD' } } },
+      { balanceDue: '20.00', meta: { approved_service_currency: 'ZZZ' } },
+      { balanceDue: '7.00', startsAt: new Date('2026-12-07T08:00:00Z'), endsAt: new Date('2026-12-07T09:00:00Z') },
+    ];
+    await db.insert(bookingsSchema).values(cohort.map(row => ({
+      organizationId, customerId, catalogItemId, bookingType: 'service' as const,
+      status: 'pending', totalAmount: '70.00',
+      startsAt: new Date('2026-12-06T07:00:00Z'), endsAt: new Date('2026-12-06T08:00:00Z'),
+      ...row,
+    })));
+    const readBookings = () => db.select().from(bookingsSchema)
+      .where(eq(bookingsSchema.organizationId, organizationId)).orderBy(bookingsSchema.id);
+    const before = await readBookings();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-07T07:59:59Z'));
+      expect((await getDashboardData()).data?.stats).toMatchObject({
+        outstandingBalancesAmount: 127,
+        outstandingBalancesCount: 5,
+        storedBalancesByCurrency: [
+          { currency: 'GBP', amountMinor: '4500' }, { currency: 'USD', amountMinor: '3500' },
+        ],
+        storedBalancesUnknownCount: 3,
+      });
+      expect(await readBookings()).toEqual(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('preserves scoped payment and service refund currency and status in Reports and export', async () => {
     const { booking } = await reviewedBooking();
