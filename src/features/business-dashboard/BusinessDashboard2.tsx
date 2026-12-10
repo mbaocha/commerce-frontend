@@ -190,6 +190,7 @@ type SchedulerBooking = {
   createdAt?: Date | null;
   updatedAt?: Date | null;
   notes?: string | null;
+  storedCurrency?: string | null;
   refundTotals?: {
     totalRefunded: number;
     currency: string;
@@ -1646,6 +1647,7 @@ function mapSchedulerBooking(
     paidAmount,
     totalAmount,
     balanceDue,
+    storedCurrency: booking.storedCurrency,
     source: manualDetails?.source ?? (booking as any)?.source ?? null,
     roomLabel,
     checkInDate,
@@ -2788,15 +2790,32 @@ function DashboardRightPanel({
               )}
         </div>
 
-        <PaymentSummaryDisplay
-          bookingId={booking.bookingId}
-          paidAmount={booking.paidAmount}
-          totalAmount={booking.totalAmount}
-          balanceDue={booking.balanceDue}
-          status={booking.status}
-          formatCurrency={formatCurrency}
-          initialRefundTotals={booking.refundTotals}
-        />
+        {booking.bookingType === 'service' ? (
+          <dl className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+            <div>
+              <dt>Booking total</dt>
+              <dd>{formatPersistedPaymentAmount(booking.totalAmount, booking.storedCurrency ?? null)}</dd>
+            </div>
+            <div>
+              <dt>Stored paid amount</dt>
+              <dd>{formatPersistedPaymentAmount(booking.paidAmount, booking.storedCurrency ?? null)}</dd>
+            </div>
+            <div>
+              <dt>Stored balance</dt>
+              <dd>{formatPersistedPaymentAmount(booking.balanceDue, booking.storedCurrency ?? null)}</dd>
+            </div>
+          </dl>
+        ) : (
+          <PaymentSummaryDisplay
+            bookingId={booking.bookingId}
+            paidAmount={booking.paidAmount}
+            totalAmount={booking.totalAmount}
+            balanceDue={booking.balanceDue}
+            status={booking.status}
+            formatCurrency={formatCurrency}
+            initialRefundTotals={booking.refundTotals}
+          />
+        )}
 
         {(booking.status === 'cancelled' || booking.status === 'no-show') && booking.cancellationReason
           ? (

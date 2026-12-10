@@ -115,13 +115,7 @@ export function BusinessDashboard() {
   });
   const [refundsLoading, setRefundsLoading] = useState(false);
   const [refundFilter, setRefundFilter] = useState<'pending' | 'processed' | 'failed'>('pending');
-  const [refundMetrics, setRefundMetrics] = useState({
-    pendingCount: 0,
-    pendingAmount: 0,
-    processedCount7d: 0,
-    processedAmount7d: 0,
-    failedCount7d: 0,
-  });
+
   const [refundDrawer, setRefundDrawer] = useState<{ open: boolean; item?: RefundItem }>({
     open: false,
   });
@@ -256,28 +250,6 @@ export function BusinessDashboard() {
     };
   }, []);
 
-  useEffect(() => {
-    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-
-    const pendingAmount = refunds.pending.reduce((sum, refund) => sum + (refund.refundAmount || 0), 0);
-    const processedWithin7d = refunds.processed.filter((refund) => {
-      const processedAt = refund.processedAt ? new Date(refund.processedAt).getTime() : Number.NaN;
-      return !Number.isNaN(processedAt) && processedAt >= sevenDaysAgo;
-    });
-    const processedAmount7d = processedWithin7d.reduce((sum, refund) => sum + (refund.refundAmount || 0), 0);
-    const failedWithin7d = refunds.failed.filter((refund) => {
-      const cancelledAt = refund.cancelledAt ? new Date(refund.cancelledAt).getTime() : Number.NaN;
-      return !Number.isNaN(cancelledAt) && cancelledAt >= sevenDaysAgo;
-    });
-
-    setRefundMetrics({
-      pendingCount: refunds.pending.length,
-      pendingAmount,
-      processedCount7d: processedWithin7d.length,
-      processedAmount7d,
-      failedCount7d: failedWithin7d.length,
-    });
-  }, [refunds]);
 
   useEffect(() => {
     if (!refundFocusCode) {
@@ -495,6 +467,7 @@ export function BusinessDashboard() {
   };
 
   const handleCopyRefundMemo = async (item: RefundItem) => {
+    if (!item.refundCurrency || !item.refundAmountMinor) return;
     const memo = `${item.bookingCode}:${item.refundAmountMinor}:${item.refundCurrency}`;
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -659,7 +632,6 @@ export function BusinessDashboard() {
             refundsLoading={refundsLoading}
             refundFilter={refundFilter}
             setRefundFilter={setRefundFilter}
-            refundMetrics={refundMetrics}
             refundDrawer={refundDrawer}
             onOpenRefundDrawer={handleOpenRefundDrawer}
             onCloseRefundDrawer={handleCloseRefundDrawer}

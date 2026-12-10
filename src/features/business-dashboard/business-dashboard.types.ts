@@ -103,10 +103,10 @@ export type RefundItem = {
   cancelledAt: string;
   processedAt?: string;
   refundStatus: RefundStatus;
-  refundAmount: number;
-  refundAmountMinor: number;
-  refundCurrency: string;
+  refundAmountMinor: string | null;
+  refundCurrency: string | null;
   paidTotal: number;
+  paidCurrency: string | null;
   processorRef?: string | null;
   policyExcerpt?: string;
   notes?: unknown;

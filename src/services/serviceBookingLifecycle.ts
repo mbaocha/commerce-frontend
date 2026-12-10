@@ -127,6 +127,37 @@ export function resolveServicePaymentCurrency(
   return allowProspectiveFallback ? resolveUnpaidServiceCurrency(meta, config, country) : readApprovedServiceCurrency(meta);
 }
 
+export function checkoutBlocksManualPayment(meta: Record<string, unknown> | null, paidAmount: string) {
+  if (!meta || (!Object.hasOwn(meta, 'checkout_issuance_started') && meta.payment_reference == null)) return false;
+  const last = meta.last_payment_event;
+  const reference = meta.payment_reference;
+  return !(Number(paidAmount) > 0 && last && typeof last === 'object' && reference && typeof reference === 'object'
+    && 'status' in last && last.status === 'succeeded' && 'intent_id' in last && typeof last.intent_id === 'string'
+    && 'checkout_session_id' in last && 'checkout_session_id' in reference
+    && typeof reference.checkout_session_id === 'string' && last.checkout_session_id === reference.checkout_session_id
+    && 'stripe_account' in last && 'stripe_account' in reference && last.stripe_account === reference.stripe_account);
+}
+
+export function linkedServiceSettlementCurrency(meta: Record<string, unknown>, paidAmount: string) {
+  const settled = meta.last_payment_event;
+  const reference = meta.payment_reference;
+  if (settled && typeof settled === 'object' && reference && typeof reference === 'object'
+    && 'intent_id' in settled && typeof settled.intent_id === 'string' && settled.intent_id.trim()
+    && 'checkout_session_id' in reference && typeof reference.checkout_session_id === 'string' && reference.checkout_session_id.trim()
+    && 'stripe_account' in reference && typeof reference.stripe_account === 'string' && reference.stripe_account.trim()
+    && !checkoutBlocksManualPayment(meta, paidAmount)) {
+    return 'currency' in settled && typeof settled.currency === 'string' ? settled.currency : null;
+  }
+  return undefined;
+}
+
+export function serviceDisplayCurrency(meta: Record<string, unknown>, credits: Array<string | null>, paidAmount: string) {
+  const settlement = linkedServiceSettlementCurrency(meta, paidAmount);
+  const currencies = settlement === undefined ? credits : [...credits, settlement];
+  const currency = resolveServicePaymentCurrency(meta, currencies, paidAmount, null, null, false);
+  return currency && isServiceCheckoutCurrency(currency) ? currency : null;
+}
+
 export function parseServiceHoldExpiresAt(meta: Record<string, unknown>): Date | null {
   const raw = meta?.hold_expires_at;
   if (typeof raw === 'string') {

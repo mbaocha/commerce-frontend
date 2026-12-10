@@ -2,6 +2,7 @@
 
 import { and, desc, eq, gte, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
 
+import type { RefundItem } from '@/features/business-dashboard/business-dashboard.types';
 import { db } from '@/libs/DB';
 import {
   availabilitySettingsSchema,
@@ -13,6 +14,8 @@ import {
   paymentsSchema,
   webhookEventsSchema,
 } from '@/models/Schema';
+import { evidencedRefundAmountMinor, scopedBookingCreditCurrencies } from '@/services/commerceMoneyEvidence';
+import { isServiceCheckoutCurrency, serviceDisplayCurrency } from '@/services/serviceBookingLifecycle';
 import { getOrganization } from '@/utils/organization';
 
 type RefundStatus = 'not_applicable' | 'pending' | 'processed' | 'failed';
@@ -153,14 +156,14 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
         bookingType: dashboardRefundRecords.bookingType,
         bookingId: dashboardRefundRecords.bookingId,
         refundStatus: dashboardRefundRecords.refundStatus,
-        refundAmount: dashboardRefundRecords.refundAmount,
-        refundAmountMinor: dashboardRefundRecords.refundAmountMinor,
+        refundAmountMinor: evidencedRefundAmountMinor().mapWith(String),
         refundCurrency: dashboardRefundRecords.refundCurrency,
         processorRef: dashboardRefundRecords.processorRef,
         cancelledAt: dashboardRefundRecords.submittedAt,
         processedAt: dashboardRefundRecords.processedAt,
-        paidTotal: sql<string>`COALESCE(SUM(${paymentsSchema.amount}), '0')`.as('paid_total'),
-        paymentCurrency: sql<string>`MAX(${paymentsSchema.currency})`.as('payment_currency'),
+        paidTotal: bookingsSchema.paidAmount,
+        bookingMeta: bookingsSchema.meta,
+        creditCurrencies: scopedBookingCreditCurrencies(),
         notes: dashboardRefundRecords.notes,
       })
       .from(dashboardRefundRecords)
@@ -169,32 +172,11 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
         eq(dashboardRefundRecords.organizationId, bookingsSchema.organizationId),
         eq(dashboardRefundRecords.bookingType, bookingsSchema.bookingType),
       ))
-      .leftJoin(
-        paymentsSchema,
-        and(
-          eq(paymentsSchema.organizationId, organization.id),
-          eq(paymentsSchema.bookingType, dashboardRefundRecords.bookingType),
-          eq(paymentsSchema.bookingId, dashboardRefundRecords.bookingId),
-        ),
-      )
       .where(
         and(
           eq(dashboardRefundRecords.organizationId, organization.id),
           inArray(dashboardRefundRecords.refundStatus, statusFilter),
         ),
-      )
-      .groupBy(
-        dashboardRefundRecords.id,
-        dashboardRefundRecords.bookingType,
-        dashboardRefundRecords.bookingId,
-        dashboardRefundRecords.refundStatus,
-        dashboardRefundRecords.refundAmount,
-        dashboardRefundRecords.refundAmountMinor,
-        dashboardRefundRecords.refundCurrency,
-        dashboardRefundRecords.processorRef,
-        dashboardRefundRecords.submittedAt,
-        dashboardRefundRecords.processedAt,
-        dashboardRefundRecords.notes,
       )
       .orderBy(desc(dashboardRefundRecords.submittedAt));
 
@@ -238,7 +220,7 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
       return parts.filter(Boolean).join(' • ');
     };
 
-    const buckets: Record<'pending' | 'processed' | 'failed', Array<any>> = {
+    const buckets: Record<'pending' | 'processed' | 'failed', RefundItem[]> = {
       pending: [],
       processed: [],
       failed: [],
@@ -265,6 +247,10 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
 
       const bucketKey = (row.refundStatus as 'pending' | 'processed' | 'failed') ?? 'pending';
 
+      const refundCurrency = row.refundCurrency?.toUpperCase() ?? null;
+      const paidCurrency = row.bookingType === 'service'
+        ? serviceDisplayCurrency(row.bookingMeta ?? {}, row.creditCurrencies, row.paidTotal)
+        : row.creditCurrencies.length === 1 ? row.creditCurrencies[0] : null;
       buckets[bucketKey].push({
         cancellationId: row.id,
         bookingCode,
@@ -273,11 +259,11 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
         serviceOrRoom: bookingRecord?.itemName ?? 'N/A',
         cancelledAt: toIsoString(row.cancelledAt),
         processedAt: toIsoString(row.processedAt),
-        refundStatus: row.refundStatus,
-        refundAmount: Number(row.refundAmount ?? '0'),
-        refundAmountMinor: Number(row.refundAmountMinor ?? 0),
-        refundCurrency: row.refundCurrency || row.paymentCurrency || 'USD',
-        paidTotal: Number(row.paidTotal ?? '0'),
+        refundStatus: bucketKey,
+        refundAmountMinor: row.refundAmountMinor,
+        refundCurrency: refundCurrency && isServiceCheckoutCurrency(refundCurrency) ? refundCurrency : null,
+        paidTotal: Number(row.paidTotal),
+        paidCurrency: paidCurrency && isServiceCheckoutCurrency(paidCurrency) ? paidCurrency : null,
         processorRef: row.processorRef,
         policyExcerpt,
         notes: parseNotes(row.notes),

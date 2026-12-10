@@ -622,7 +622,8 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
     });
     expect(await getRefundQueue()).toMatchObject({
       success: true, data: { processed: expect.arrayContaining([
-        expect.objectContaining({ refundAmount: 40 }), expect.objectContaining({ refundAmount: 60 }),
+        expect.objectContaining({ refundAmountMinor: '4000', refundCurrency: 'USD' }),
+        expect.objectContaining({ refundAmountMinor: '6000', refundCurrency: 'USD' }),
       ]), pending: [], failed: [] },
     });
     expect(await markRefundProcessedAction({ cancellationId: f.cancellationId })).toMatchObject({ success: false });

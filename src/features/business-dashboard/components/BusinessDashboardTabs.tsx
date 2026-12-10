@@ -1,4 +1,6 @@
 'use client';
+import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
+import { formatCollectionMinor } from './CollectionValues';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import React, { useState } from 'react';
@@ -74,13 +76,7 @@ export function BusinessDashboardTabs(props: {
   refundsLoading?: boolean;
   refundFilter: 'pending' | 'processed' | 'failed';
   setRefundFilter: (status: 'pending' | 'processed' | 'failed') => void;
-  refundMetrics: {
-    pendingCount: number;
-    pendingAmount: number;
-    processedCount7d: number;
-    processedAmount7d: number;
-    failedCount7d: number;
-  };
+
   refundDrawer: { open: boolean; item?: RefundItem };
   onOpenRefundDrawer: (item: RefundItem) => void;
   onCloseRefundDrawer: () => void;
@@ -148,7 +144,6 @@ export function BusinessDashboardTabs(props: {
     refundsLoading = false,
     refundFilter,
     setRefundFilter,
-    refundMetrics,
     refundDrawer,
     onOpenRefundDrawer,
     onCloseRefundDrawer,
@@ -186,7 +181,6 @@ export function BusinessDashboardTabs(props: {
     || 'USD';
   const drawerItem = refundDrawer.item;
   const mismatchedEvents = webhookEvents.filter(event => !(event.matched ?? Boolean(event.matchedBookingCode)));
-  const sparklineData = paymentStats.revenueTrends.daily?.slice(-10) ?? [];
 
   const formatCurrency = (amount: number, currency?: string) => {
     const curr = currency || refCurrency || 'USD';
@@ -199,6 +193,14 @@ export function BusinessDashboardTabs(props: {
       return `${curr} ${amount.toFixed(2)}`;
     }
   };
+
+  const refundAmountLabel = (item: RefundItem) => {
+    if (!item.refundAmountMinor) return 'Amount unavailable';
+    return item.refundCurrency
+      ? formatCollectionMinor(item.refundAmountMinor, item.refundCurrency)
+      : formatPersistedPaymentAmount(Number(item.refundAmountMinor) / 100, null);
+  };
+  const canCopyRefundMemo = (item: RefundItem) => Boolean(item.refundCurrency && item.refundAmountMinor);
 
   const formatDateTime = (iso: string | undefined) => {
     if (!iso) {
@@ -259,38 +261,7 @@ export function BusinessDashboardTabs(props: {
     }
   };
 
-  const Sparkline = ({ data }: { data: number[] }) => {
-    if (!data || data.length === 0) {
-      return (
-        <div className="flex h-20 items-center justify-center rounded-md bg-muted text-xs text-muted-foreground">
-          No trend data
-        </div>
-      );
-    }
-    const width = 160;
-    const height = 80;
-    const min = Math.min(...data);
-    const max = Math.max(...data);
-    const range = Math.max(1, max - min);
-    const stepX = width / Math.max(data.length - 1, 1);
-    const points = data.map((value, index) => {
-      const x = index * stepX;
-      const y = height - ((value - min) / range) * height;
-      return `${x},${y}`;
-    });
-    return (
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-20 w-full">
-        <polyline
-          fill="none"
-          stroke="hsl(var(--primary))"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          points={points.join(' ')}
-        />
-      </svg>
-    );
-  };
+
 
   const LineChart = ({ data, height = 240 }: { data: number[]; height?: number }) => {
     const width = 800;
@@ -1033,7 +1004,7 @@ export function BusinessDashboardTabs(props: {
                               <th className="px-4 py-3 text-left font-medium">Customer</th>
                               <th className="px-4 py-3 text-left font-medium">Item</th>
                               <th className="px-4 py-3 text-left font-medium">Cancelled At</th>
-                              <th className="px-4 py-3 text-left font-medium">Paid</th>
+                              <th className="px-4 py-3 text-left font-medium">Stored paid</th>
                               <th className="px-4 py-3 text-left font-medium">Refund Due</th>
                               <th className="px-4 py-3 text-left font-medium">Status</th>
                               <th className="px-4 py-3 text-left font-medium">Actions</th>
@@ -1063,9 +1034,9 @@ export function BusinessDashboardTabs(props: {
                                   <td className="px-4 py-3">{item.customer}</td>
                                   <td className="px-4 py-3">{item.serviceOrRoom}</td>
                                   <td className="px-4 py-3 text-sm text-muted-foreground">{formatDateTime(item.cancelledAt)}</td>
-                                  <td className="px-4 py-3">{formatCurrency(item.paidTotal, item.refundCurrency)}</td>
+                                  <td className="px-4 py-3">{formatPersistedPaymentAmount(item.paidTotal, item.paidCurrency)}</td>
                                   <td className="px-4 py-3 font-semibold text-foreground">
-                                    {formatCurrency(item.refundAmount, item.refundCurrency)}
+                                    {refundAmountLabel(item)}
                                   </td>
                                   <td className="px-4 py-3">
                                     <span className={`inline-flex rounded-full px-2 py-1 text-xs font-medium ${statusClasses}`}>
@@ -1104,6 +1075,7 @@ export function BusinessDashboardTabs(props: {
                                           e.stopPropagation();
                                           onCopyRefundMemo(item);
                                         }}
+                                        disabled={!canCopyRefundMemo(item)}
                                         className="rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
                                       >
                                         Copy refund memo
@@ -1136,42 +1108,12 @@ export function BusinessDashboardTabs(props: {
             </div>
 
             <div className="rounded-xl border border-border bg-card p-5">
-              <h3 className="text-lg font-semibold text-foreground">Refund Summary</h3>
-              <p className="text-sm text-muted-foreground">
-                Pending count &amp; amount; Processed last 7d; Failed last 7d.
-              </p>
-              <div className="mt-4 space-y-4">
-                <div className="rounded-lg border border-border p-4">
-                  <div className="text-sm text-muted-foreground">Pending</div>
-                  <div className="mt-1 text-2xl font-semibold text-foreground">
-                    {refundMetrics.pendingCount}
-                    {' '}
-                    refunds
-                  </div>
-                  <div className="text-sm text-muted-foreground">
-                    {formatCurrency(refundMetrics.pendingAmount, refCurrency)}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-border p-4">
-                  <div className="text-sm text-muted-foreground">Processed (last 7 days)</div>
-                  <div className="mt-1 text-2xl font-semibold text-foreground">
-                    {refundMetrics.processedCount7d}
-                    {' '}
-                    refunds
-                  </div>
-                  <div className="text-sm text-muted-foreground">
-                    {formatCurrency(refundMetrics.processedAmount7d, refCurrency)}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-border p-4">
-                  <div className="text-sm text-muted-foreground">Failed (last 7 days)</div>
-                  <div className="mt-1 text-2xl font-semibold text-foreground">{refundMetrics.failedCount7d}</div>
-                </div>
-                <div>
-                  <div className="mb-2 text-sm font-medium text-muted-foreground">Revenue trend (daily)</div>
-                  <Sparkline data={sparklineData} />
-                </div>
-              </div>
+              <Link
+                className="text-sm font-medium text-primary underline"
+                href={`${getI18nPath('/business-dashboard/v2', locale)}?section=payments`}
+              >
+                View refund metrics in Financials
+              </Link>
             </div>
           </div>
         )}
@@ -1213,22 +1155,22 @@ export function BusinessDashboardTabs(props: {
                   <div>
                     <div className="text-muted-foreground">Paid total</div>
                     <div className="font-medium text-foreground">
-                      {formatCurrency(drawerItem.paidTotal, drawerItem.refundCurrency)}
+                      {formatPersistedPaymentAmount(drawerItem.paidTotal, drawerItem.paidCurrency)}
                     </div>
                   </div>
                   <div>
                     <div className="text-muted-foreground">Refund due</div>
                     <div className="font-medium text-foreground">
-                      {formatCurrency(drawerItem.refundAmount, drawerItem.refundCurrency)}
+                      {refundAmountLabel(drawerItem)}
                     </div>
                   </div>
                   <div>
                     <div className="text-muted-foreground">Currency</div>
-                    <div className="font-medium text-foreground">{drawerItem.refundCurrency}</div>
+                    <div className="font-medium text-foreground">{drawerItem.refundCurrency ?? 'Unavailable'}</div>
                   </div>
                   <div>
                     <div className="text-muted-foreground">Minor unit</div>
-                    <div className="font-medium text-foreground">{drawerItem.refundAmountMinor}</div>
+                    <div className="font-medium text-foreground">{drawerItem.refundAmountMinor ?? 'Unavailable'}</div>
                   </div>
                 </div>
               </section>
@@ -1272,6 +1214,7 @@ export function BusinessDashboardTabs(props: {
                 </button>
                 <button
                   onClick={() => onCopyRefundMemo(drawerItem)}
+                  disabled={!canCopyRefundMemo(drawerItem)}
                   className="rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-muted"
                 >
                   Copy memo

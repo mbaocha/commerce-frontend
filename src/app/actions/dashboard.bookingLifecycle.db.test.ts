@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { checkInBooking, checkOutBooking, createManualBooking, exportReportsData, getBookingPayments, getBookingRefundTotals, getDashboardData, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getPaymentStatistics, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
+import { getRefundQueue } from '@/app/actions/payments-dashboard';
 import { db } from '@/libs/DB';
 import {
   auditLogsSchema,
@@ -492,6 +493,55 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     expect((await exportReportsData(...range)).data).toEqual(report.data?.transactions);
     expect((await getReportsData(...range, 1, 25, { status: 'payments' })).data?.analytics.netReceipts).toBeNull();
     expect((await getReportsData(...range, 1, 25, { paymentMethod: 'cash' })).data?.analytics.netReceipts).toBeNull();
+  });
+
+  it('keeps compact service card and refund queue currencies scoped to proven evidence', async () => {
+    const { booking } = await reviewedBooking();
+    const actorScope = await auth();
+    const { booking: foreign } = await reviewedBooking();
+    auth.mockResolvedValue(actorScope);
+    const now = new Date();
+    await db.update(bookingsSchema).set({
+      status: 'pending', startsAt: now, endsAt: new Date(now.getTime() + 3600000),
+      paidAmount: '26.00', balanceDue: '34.00',
+    }).where(eq(bookingsSchema.id, booking.id));
+    const row = {
+      organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
+      amount: '26.00', amountMinor: 2600, paymentMethod: 'cash', paymentDate: now,
+    };
+    await db.insert(paymentsSchema).values([
+      { ...row, status: 'succeeded', currency: 'EUR' },
+      { ...row, status: 'succeeded', currency: 'CAD', bookingType: 'room' },
+      { ...row, status: 'succeeded', currency: 'CAD', organizationId: foreign.organizationId },
+      { ...row, status: 'pending', currency: 'USD' },
+      { ...row, status: 'failed', currency: 'USD' },
+      { ...row, status: 'succeeded', currency: 'USD', raw: { reconciliation_required: true } },
+    ]);
+    const summary = {
+      organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
+      cancellationType: 'cancelled', cancelledAt: now, processedAt: now, refundStatus: 'processed',
+      refundAmount: '2.02', refundAmountMinor: 202,
+    };
+    await db.insert(cancellationsSchema).values([
+      { ...summary, refundCurrency: null },
+      { ...summary, refundCurrency: 'USD', bookingId: foreign.id, organizationId: foreign.organizationId },
+    ]);
+    const load = async () => (await getDashboardData()).data?.upcomingAppointments.find(row => row.id === booking.id);
+    expect(await load()).toMatchObject({ storedCurrency: 'EUR', paidAmount: '26.00', balanceDue: '34.00' });
+    expect((await getRefundQueue()).data?.processed).toEqual([expect.objectContaining({
+      paidTotal: 26, paidCurrency: 'EUR', refundCurrency: null, refundAmountMinor: '202',
+    })]);
+
+    await db.update(bookingsSchema).set({
+      meta: { checkout_issuance: { version: 1, currency: 'USD' } },
+    }).where(eq(bookingsSchema.id, booking.id));
+    expect(await load()).toMatchObject({ storedCurrency: null });
+    expect((await getRefundQueue()).data?.processed).toEqual([expect.objectContaining({ paidTotal: 26, paidCurrency: null })]);
+
+    await db.update(bookingsSchema).set({ meta: {} }).where(eq(bookingsSchema.id, booking.id));
+    await db.insert(paymentsSchema).values({ ...row, status: 'succeeded', currency: 'NGN' });
+    expect(await load()).toMatchObject({ storedCurrency: null });
+    expect((await getRefundQueue()).data?.processed).toEqual([expect.objectContaining({ paidTotal: 26, paidCurrency: null })]);
   });
 
   it('returns versioned booking payment currency and separately qualified refund amounts for display', async () => {

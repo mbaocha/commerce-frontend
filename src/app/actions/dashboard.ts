@@ -37,8 +37,9 @@ import {
 } from '@/services/serviceRecipient';
 import { lockServiceCatalogue, lockServiceCatalogueTable, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
 import { servicePhraseKey } from '@/utils/serviceCategory';
+import { evidencedRefundAmountMinor, grossCollectionCandidate, scopedBookingCreditCurrencies } from '@/services/commerceMoneyEvidence';
 import { type ReportPeriod, reportDateRange } from '@/services/reportDateRange';
-import { isServiceCheckoutCurrency, readApprovedServiceCurrency, readServiceDuration, resolveServicePaymentCurrency } from '@/services/serviceBookingLifecycle';
+import { checkoutBlocksManualPayment, isServiceCheckoutCurrency, linkedServiceSettlementCurrency, readApprovedServiceCurrency, readServiceDuration, resolveServicePaymentCurrency, serviceDisplayCurrency } from '@/services/serviceBookingLifecycle';
 import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
@@ -64,6 +65,7 @@ type DashboardBooking = {
   totalAmount: string;
   paidAmount: string;
   balanceDue: string;
+  storedCurrency?: string | null;
   status: string;
   notes: string | null;
   bookingCode: string | null; // Per-organization sequential booking code
@@ -882,30 +884,6 @@ export async function recordCheckInPayment(bookingId: number, amount: number, pa
   return recordDashboardPayment('check-in', bookingId, amount, paymentMethod, notes, source, expectedRevision);
 }
 
-function checkoutBlocksManualPayment(meta: Record<string, unknown> | null, paidAmount: string) {
-  if (!meta || (!Object.hasOwn(meta, 'checkout_issuance_started') && meta.payment_reference == null)) return false;
-  const last = meta.last_payment_event;
-  const reference = meta.payment_reference;
-  return !(Number(paidAmount) > 0 && last && typeof last === 'object' && reference && typeof reference === 'object'
-    && 'status' in last && last.status === 'succeeded' && 'intent_id' in last && typeof last.intent_id === 'string'
-    && 'checkout_session_id' in last && 'checkout_session_id' in reference
-    && typeof reference.checkout_session_id === 'string' && last.checkout_session_id === reference.checkout_session_id
-    && 'stripe_account' in last && 'stripe_account' in reference && last.stripe_account === reference.stripe_account);
-}
-
-function linkedServiceSettlementCurrency(meta: Record<string, unknown>, paidAmount: string) {
-  const settled = meta.last_payment_event;
-  const reference = meta.payment_reference;
-  if (settled && typeof settled === 'object' && reference && typeof reference === 'object'
-    && 'intent_id' in settled && typeof settled.intent_id === 'string' && settled.intent_id.trim()
-    && 'checkout_session_id' in reference && typeof reference.checkout_session_id === 'string' && reference.checkout_session_id.trim()
-    && 'stripe_account' in reference && typeof reference.stripe_account === 'string' && reference.stripe_account.trim()
-    && !checkoutBlocksManualPayment(meta, paidAmount)) {
-    return 'currency' in settled && typeof settled.currency === 'string' ? settled.currency : null;
-  }
-  return undefined;
-}
-
 async function serviceManualPaymentCurrency(
   executor: Pick<SchedulingTx, 'selectDistinct'>,
   booking: { id: number; paidAmount: string; meta: Record<string, unknown> | null; itemConfig: Record<string, unknown> | null },
@@ -1556,19 +1534,6 @@ export async function revertNoShow(bookingId: number, expectedRevision?: string)
 
 const collectionPeriods = { today: 1, last7days: 7, last30days: 30 } as const;
 
-function grossCollectionCandidate(
-  payment: Record<'status' | 'amount' | 'raw' | 'paymentMethod', SQLWrapper> = paymentsSchema,
-) {
-  return and(
-    eq(payment.status, 'succeeded'),
-    gt(payment.amount, '0'),
-    sql`coalesce(${payment.raw}->>'reconciliation_required', 'false') <> 'true'`,
-    sql`coalesce(${payment.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
-    sql`coalesce(${payment.raw}->>'source', '') <> 'payment_reversal'`,
-    sql`coalesce(${payment.paymentMethod}, '') <> 'reversal'`,
-  );
-}
-
 function settledCollectionAmountMinor(
   payment: Record<'amount' | 'amountMinor' | 'paymentMethod' | 'stripePaymentIntentId' | 'stripeChargeId', SQLWrapper> = paymentsSchema,
 ) {
@@ -1675,14 +1640,6 @@ async function getCollectionSummary(
       services: Array.from(amounts, ([id, service]) => ({ id, name: service.name, amountMinor: String(service.amount) })),
     })),
   };
-}
-
-function evidencedRefundAmountMinor() {
-  const decimalMinor = sql`(${dashboardRefundRecords.refundAmount} * 100)`;
-  return sql`case when ${decimalMinor} > 0 and ${decimalMinor} = trunc(${decimalMinor})
-    and (coalesce(${dashboardRefundRecords.refundAmountMinor}, 0) = 0
-      or ${dashboardRefundRecords.refundAmountMinor} = ${decimalMinor})
-    then trunc(${decimalMinor}) end`;
 }
 
 async function getServiceRefundSummary(organizationId: number, start: Date, end: Date) {
@@ -3003,6 +2960,8 @@ function bookingSelection() {
   return {
     id: bookingsSchema.id,
     bookingType: bookingsSchema.bookingType,
+    creditedCurrencies: sql<Array<string | null>>`case when ${bookingsSchema.bookingType} = 'service'
+      then ${scopedBookingCreditCurrencies()} else array[]::text[] end`,
     startsAt: bookingsSchema.startsAt,
     endsAt: bookingsSchema.endsAt,
     totalAmount: bookingsSchema.totalAmount,
@@ -3078,6 +3037,9 @@ function toDashboardBooking(row: any, timezone: string): DashboardBooking {
     totalAmount: row.totalAmount ?? '0',
     paidAmount: row.paidAmount ?? '0',
     balanceDue: row.balanceDue ?? '0',
+    storedCurrency: row.bookingType === 'service'
+      ? serviceDisplayCurrency(metaRecord, row.creditedCurrencies, row.paidAmount)
+      : null,
     status: row.status ?? '',
     notes: row.notes ?? null,
     bookingCode: resolveString(row.bookingCode) ?? null, // Map booking code from database
@@ -4479,14 +4441,10 @@ export async function getBookingPayments(bookingId: number) {
     const { booking, payments } = snapshot;
     let serviceMoney: { revision: string; currency: string | null } | undefined;
     if (booking.bookingType === 'service') {
-      const meta = booking.meta ?? {};
       const credits = payments.filter(payment => payment.credited).map(payment => payment.currency);
-      const settlement = linkedServiceSettlementCurrency(meta, booking.paidAmount);
-      if (settlement !== undefined) credits.push(settlement);
-      const currency = resolveServicePaymentCurrency(meta, credits, booking.paidAmount, null, null, false);
       serviceMoney = {
         revision: toProviderRevision(booking.updatedAt),
-        currency: currency && isServiceCheckoutCurrency(currency) ? currency : null,
+        currency: serviceDisplayCurrency(booking.meta ?? {}, credits, booking.paidAmount),
       };
     }
 
