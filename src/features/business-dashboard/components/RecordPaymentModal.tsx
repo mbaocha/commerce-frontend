@@ -109,10 +109,8 @@ export function RecordPaymentModal({
     }
   }, [isOpen]);
 
-  const formatCurrency = (value: number) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
+  const formatAmount = (value: number) => {
+    return new Intl.NumberFormat(undefined, {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     }).format(value);
@@ -126,7 +124,7 @@ export function RecordPaymentModal({
     if (!amount || isNaN(amountNum) || amountNum <= 0) {
       newErrors.amount = 'Amount must be greater than zero';
     } else if (amountNum > balanceDue) {
-      newErrors.amount = `Amount cannot exceed balance due of ${formatCurrency(balanceDue)}`;
+      newErrors.amount = `Amount cannot exceed balance due of ${formatAmount(balanceDue)}`;
     }
 
     // Validate payment method
@@ -178,7 +176,7 @@ export function RecordPaymentModal({
         <DialogHeader>
           <DialogTitle>Record Payment</DialogTitle>
           <DialogDescription>
-            Record a payment for this booking. This will update the booking's payment totals.
+            Record a payment for this booking. Payment history shows the currency recorded.
           </DialogDescription>
         </DialogHeader>
 
@@ -189,18 +187,18 @@ export function RecordPaymentModal({
             <div className="space-y-1 text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">Total Amount:</span>
-                <span className="font-medium text-foreground">{formatCurrency(totalAmount)}</span>
+                <span className="font-medium text-foreground">{formatAmount(totalAmount)}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">Paid Amount:</span>
-                <span className="font-medium text-foreground">{formatCurrency(paidAmount)}</span>
+                <span className="font-medium text-foreground">{formatAmount(paidAmount)}</span>
               </div>
               <div className="flex items-center justify-between border-t border-border pt-1">
                 <span className="text-muted-foreground">Balance Due:</span>
                 {balanceDue > 0
                   ? (
                       <span className="font-semibold text-amber-600 dark:text-amber-500">
-                        {formatCurrency(balanceDue)}
+                        {formatAmount(balanceDue)}
                       </span>
                     )
                   : (
@@ -224,7 +222,7 @@ export function RecordPaymentModal({
               inputMode="decimal"
               value={amount || ''}
               onChange={e => handleAmountChange(e.target.value)}
-              placeholder={`Max: ${formatCurrency(balanceDue)}`}
+              placeholder={`Max: ${formatAmount(balanceDue)}`}
               disabled={shouldDisableInputs}
               className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             />
