@@ -38,7 +38,7 @@ import {
 import { lockServiceCatalogue, lockServiceCatalogueTable, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
 import { servicePhraseKey } from '@/utils/serviceCategory';
 import { type ReportPeriod, reportDateRange } from '@/services/reportDateRange';
-import { isServiceCheckoutCurrency, readApprovedServiceCurrency, readServiceDuration, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
+import { isServiceCheckoutCurrency, readApprovedServiceCurrency, readServiceDuration, resolveServicePaymentCurrency } from '@/services/serviceBookingLifecycle';
 import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
@@ -898,34 +898,29 @@ async function serviceManualPaymentCurrency(
   booking: { id: number; paidAmount: string; meta: Record<string, unknown> | null; itemConfig: Record<string, unknown> | null },
   organization: { id: number; country: string | null },
 ) {
-  const { meta, itemConfig } = booking;
-  const snapshot = meta?.checkout_issuance;
-  const settled = meta?.last_payment_event;
-  for (const evidence of [settled, snapshot]) {
-    if (evidence && typeof evidence === 'object' && 'currency' in evidence
-      && typeof evidence.currency === 'string' && /^[A-Z]{3}$/i.test(evidence.currency)) {
-      return evidence.currency.toUpperCase();
-    }
-  }
-  const fallback = resolveUnpaidServiceCurrency({}, itemConfig, organization.country);
-  const approved = readApprovedServiceCurrency(meta ?? {});
-  if (!approved || approved === fallback) return fallback;
-
-  const credited = await executor.selectDistinct({ currency: paymentsSchema.currency })
+  const meta = booking.meta ?? {};
+  const credited = await executor.selectDistinct({ currency: sql<string | null>`upper(${paymentsSchema.currency})` })
     .from(paymentsSchema)
     .where(and(
       eq(paymentsSchema.organizationId, organization.id),
       eq(paymentsSchema.bookingId, booking.id),
       eq(paymentsSchema.bookingType, 'service'),
-      eq(paymentsSchema.status, 'succeeded'),
-      gt(paymentsSchema.amount, '0'),
-      sql`coalesce(${paymentsSchema.raw}->>'reconciliation_required', 'false') <> 'true'`,
-      sql`coalesce(${paymentsSchema.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
+      grossCollectionCandidate(),
     ))
     .limit(2);
 
-  const matchesApproved = credited.length === 1 && credited[0]?.currency === approved;
-  return matchesApproved || (credited.length === 0 && Number(booking.paidAmount) === 0) ? approved : fallback;
+  const currencies = credited.map(row => row.currency);
+  const settled = meta.last_payment_event;
+  const reference = meta.payment_reference;
+  if (settled && typeof settled === 'object' && reference && typeof reference === 'object'
+    && 'intent_id' in settled && typeof settled.intent_id === 'string' && settled.intent_id.trim()
+    && 'checkout_session_id' in reference && typeof reference.checkout_session_id === 'string' && reference.checkout_session_id.trim()
+    && 'stripe_account' in reference && typeof reference.stripe_account === 'string' && reference.stripe_account.trim()
+    && !checkoutBlocksManualPayment(meta, booking.paidAmount)) {
+    currencies.push('currency' in settled && typeof settled.currency === 'string' ? settled.currency : null);
+  }
+  const currency = resolveServicePaymentCurrency(meta, currencies, booking.paidAmount, booking.itemConfig, organization.country);
+  return currency && isServiceCheckoutCurrency(currency) ? currency : null;
 }
 
 async function recordDashboardPayment(
@@ -1014,6 +1009,11 @@ async function recordDashboardPayment(
         return { success: false, error: `Payment amount cannot exceed balance due of ${currentBalance.toFixed(2)}` };
       }
 
+      const currency = booking.bookingType === 'service' ? await serviceManualPaymentCurrency(executor, booking, organization) : 'USD';
+      if (!currency) {
+        return { success: false, error: 'Payment currency could not be verified. Review the booking payment history before recording a payment.' };
+      }
+
       const newPaidAmount = currentPaid + paymentAmount;
       const newBalanceDue = Math.max(0, totalAmount - newPaidAmount);
 
@@ -1042,8 +1042,7 @@ async function recordDashboardPayment(
         bookingId,
         amount: paymentAmount.toFixed(2),
         amountMinor: Math.round(paymentAmount * 100),
-        currency: booking.bookingType === 'service'
-          ? await serviceManualPaymentCurrency(executor, booking, organization) : 'USD',
+        currency,
         paymentMethod: paymentMethod || 'offline',
         paymentDate: now,
         reference: `${kind === 'check-in' ? 'CHECKIN' : 'CHECKOUT'}-${bookingId}-${Date.now()}`,
@@ -1388,6 +1387,14 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
         adjustedBalance = Math.max(0, adjustedBalance);
       }
 
+      let currency: string | undefined;
+      if (booking.bookingType === 'service' && balanceCollected > 0) {
+        const resolved = await serviceManualPaymentCurrency(tx, booking, organization);
+        if (!resolved) {
+          return { success: false, error: 'Payment currency could not be verified. Review the booking payment history before recording a payment.' };
+        }
+        currency = resolved;
+      }
       const meta = (booking.meta ?? {}) as Record<string, unknown>;
       // Preserve checkout_adjustments if they exist (charges/discounts added during checkout)
       const checkoutAdjustments = Array.isArray(meta.checkout_adjustments) ? meta.checkout_adjustments : [];
@@ -1443,8 +1450,7 @@ export async function checkOutBooking(bookingId: number, payload: CheckOutPayloa
           bookingId,
           amount: balanceCollected.toFixed(2),
           amountMinor: Math.round(balanceCollected * 100),
-          ...(booking.bookingType === 'service'
-            ? { currency: await serviceManualPaymentCurrency(tx, booking, organization) } : {}),
+          ...(currency ? { currency } : {}),
           paymentMethod: payload.paymentMethod ?? 'cash',
           paymentDate: now,
           notes: 'Balance collected at checkout',
