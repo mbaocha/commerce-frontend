@@ -5,7 +5,7 @@ import { useParams, usePathname, useSearchParams } from 'next/navigation';
 
 import { getI18nPath } from '@/utils/Helpers';
 
-export function DashboardNavigationTabs() {
+export function DashboardNavigationTabs({ dashboardPath = '/business-dashboard' }: { dashboardPath?: string } = {}) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const params = useParams();
@@ -32,20 +32,21 @@ export function DashboardNavigationTabs() {
   const activeSection = getActiveSection();
 
   return (
-    <nav className="mb-8">
-      <div className="flex items-center justify-between">
+    <nav className="mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         {/* Dashboard tabs - left side */}
-        <div className="flex w-fit space-x-1 rounded-lg bg-muted p-1">
+        <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
           {sections.map((section) => {
             const isActive = !isMembersPage && activeSection === section;
-            const href = getI18nPath('/business-dashboard', locale)
+            const href = getI18nPath(dashboardPath, locale)
               + (section !== 'dashboard' ? `?section=${section}` : '');
 
             return (
               <Link
                 key={section}
+                data-booking-information-exit
                 href={href}
-                className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${
+                className={`rounded-md px-3 py-2 text-[13px] font-semibold transition-colors ${
                   isActive
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
@@ -59,6 +60,7 @@ export function DashboardNavigationTabs() {
 
         {/* Members button - right side */}
         <Link
+          data-booking-information-exit
           href={getI18nPath('/dashboard/organization-profile/organization-members', locale)}
           className={`rounded-md border px-4 py-2 text-sm font-medium transition-colors ${
             isMembersPage

@@ -20,6 +20,7 @@ export type Service = {
 
 type ServicesFormProps = {
   initialServices?: Service[];
+  settingsVisible?: boolean;
   mode?: Mode;
   onChange?: (services: Service[]) => void;
   onSubmit?: (services: Service[]) => Promise<void> | void;
@@ -91,7 +92,10 @@ export default function ServicesForm(props: ServicesFormProps) {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
-  const [requirementsOpen, setRequirementsOpen] = useState(false);
+  const [bookingService, setBookingService] = useState<{ id: number; name: string } | null>(null);
+  useEffect(() => {
+    if (props.settingsVisible === false) setBookingService(null);
+  }, [props.settingsVisible]);
   const [refreshServiceId, setRefreshServiceId] = useState<number | null>(null);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   // Track if country has been loaded to prevent flicker
@@ -252,7 +256,6 @@ export default function ServicesForm(props: ServicesFormProps) {
   };
 
   const openForm = () => {
-    setRequirementsOpen(false);
     setError(null);
     setCategoryChanged(false);
     setCategoryEditor(null);
@@ -269,7 +272,6 @@ export default function ServicesForm(props: ServicesFormProps) {
   };
 
   const editService = (index: number) => {
-    setRequirementsOpen(false);
     setError(null);
     setCategoryChanged(false);
     setCategoryEditor(null);
@@ -333,7 +335,6 @@ export default function ServicesForm(props: ServicesFormProps) {
       if (newServiceId) {
         const saved = { ...form, id: newServiceId };
         setForm(saved);
-        setRequirementsOpen(openRequirements);
         setEditingIndex(services.length);
         setServices([...services, saved]);
       }
@@ -343,7 +344,8 @@ export default function ServicesForm(props: ServicesFormProps) {
       if (!refreshed && newServiceId) return;
 
       if (newServiceId && openRequirements) {
-        setSuccess('Service added. You can now set its booking requirements.');
+        setBookingService({ id: newServiceId, name: form.name });
+        setShowForm(false);
         return;
       }
       setSuccess(editingIndex !== null ? 'Service updated' : 'Service added');
@@ -422,6 +424,18 @@ export default function ServicesForm(props: ServicesFormProps) {
       setIsLoading(false);
     }
   };
+
+  if (bookingService && props.settingsVisible !== false) {
+    return (
+      <div className="space-y-5">
+        <button type="button" data-booking-information-exit
+          className="text-sm font-semibold text-muted-foreground hover:text-foreground disabled:opacity-50"
+          onClick={() => setBookingService(null)}>‹ Services</button>
+        <BookingRequirementsEditor key={bookingService.id} serviceId={bookingService.id}
+          serviceName={bookingService.name} />
+      </div>
+    );
+  }
 
   const price = Number.parseFloat(form.price || '0');
   const reserve = Number.parseFloat(form.reservationFee || '0');
@@ -533,6 +547,11 @@ export default function ServicesForm(props: ServicesFormProps) {
                   <td className="px-3 py-2 text-card-foreground">{s.details || 'Details'}</td>
                   <td className="px-3 py-2">
                     <div className="flex gap-2">
+                      {mode === 'settings' && s.id != null && (
+                        <button type="button" aria-label={`Booking information for ${s.name}`}
+                          className="whitespace-nowrap rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50"
+                          onClick={() => setBookingService({ id: s.id!, name: s.name })}>Booking information</button>
+                      )}
                       <button type="button" onClick={() => editService(i)} className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800">Edit</button>
                       <button type="button" onClick={() => deleteService(i)} className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800">Delete</button>
                     </div>
@@ -646,17 +665,15 @@ export default function ServicesForm(props: ServicesFormProps) {
                 Refresh service list
               </button>
             )}
-            {mode === 'settings' && (
-              form.id ? <BookingRequirementsEditor key={form.id} serviceId={form.id} initiallyOpen={requirementsOpen} /> : (
-                <details className="rounded-lg border border-border p-4">
-                  <summary className="cursor-pointer text-sm font-medium">Booking requirements</summary>
-                  <p className="mt-2 text-sm text-muted-foreground">Save this service before adding its booking requirements.</p>
-                  <button type="button" className="mt-2 rounded-md border border-border px-3 py-2 text-sm"
-                    disabled={isLoading || categoryEditor?.location === 'service'} onClick={() => void saveService(true)}>
-                    Save service and add requirements
-                  </button>
-                </details>
-              )
+            {mode === 'settings' && !form.id && (
+              <details className="rounded-lg border border-border p-4">
+                <summary className="cursor-pointer text-sm font-medium">Booking information</summary>
+                <p className="mt-2 text-sm text-muted-foreground">Save this service before adding its booking information.</p>
+                <button type="button" className="mt-2 rounded-md border border-border px-3 py-2 text-sm"
+                  disabled={isLoading || categoryEditor?.location === 'service'} onClick={() => void saveService(true)}>
+                  Save service and add information
+                </button>
+              </details>
             )}
             <div className="mt-6 flex gap-3">
               <button type="button" onClick={() => void saveService()} disabled={isLoading || refreshServiceId !== null || categoryEditor?.location === 'service'} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">

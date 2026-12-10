@@ -22,13 +22,14 @@ import type { SettingsTab } from '../business-dashboard.types';
 
 type SettingsPanelProps = {
   className?: string;
+  visible?: boolean;
   activeTab: SettingsTab;
   onSelectTab: (tab: SettingsTab) => void;
 };
 
 const DEFAULT_CONTAINER_CLASSES = 'flex flex-col gap-4 lg:flex-row lg:gap-6 relative z-10 bg-card border border-border rounded-xl p-4 shadow-xl sm:p-6';
 
-export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPanelProps) {
+export function SettingsPanel({ className, activeTab, onSelectTab, visible = true }: SettingsPanelProps) {
   const { orgId, userId } = useAuth();
   const [businessCategoryId, setBusinessCategoryId] = useState<string | null>(null);
   const [availabilitySettings, setAvailabilitySettings] = useState<any>(null);
@@ -90,14 +91,32 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
   // Check if hotel_settings exists (more accurate than just category)
   const hasHotelSettings = availabilitySettings?.config?.hotel_settings !== undefined;
 
+  const bookingInformation = activeTab === 'booking-information' && !isHospitality;
+  const redesigned = bookingInformation || (activeTab === 'services' && !isHospitality);
+  const [showSettings, setShowSettings] = useState(false);
+  const selectTab = (tab: SettingsTab) => {
+    onSelectTab(tab);
+    setShowSettings(false);
+  };
+
   return (
-    <div className={className ?? DEFAULT_CONTAINER_CLASSES}>
-      <div className="w-full shrink-0 rounded-lg lg:w-64 border border-border bg-card p-4">
+    <div className={redesigned
+      ? `${className ?? ''} bi-settings`
+      : className ?? DEFAULT_CONTAINER_CLASSES}>
+      {redesigned && (
+        <button type="button" className="bi-settings-back" aria-expanded={showSettings} onClick={() => setShowSettings(value => !value)}>
+          ‹ Settings
+        </button>
+      )}
+      <div className={redesigned
+        ? `bi-settings-nav ${showSettings ? 'bi-settings-nav-open' : ''}`
+        : 'w-full shrink-0 rounded-lg lg:w-64 border border-border bg-card p-4'}>
         <h3 className="mb-4 text-lg font-semibold text-foreground">Settings</h3>
         <nav className="space-y-2">
           {([
             'profile',
             'services',
+            ...(!isLoadingCategory && !isHospitality ? ['booking-information'] : []),
             'availability',
             ...(hasHotelSettings ? ['guest-requirements'] : []),
             'billing-subscription',
@@ -108,7 +127,9 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
             <button
               type="button"
               key={tab}
-              onClick={() => onSelectTab(tab)}
+              aria-current={activeTab === tab ? 'page' : undefined}
+              data-booking-information-exit={activeTab === tab ? undefined : ''}
+              onClick={() => selectTab(tab)}
               className={`w-full rounded-md px-3 py-2 text-left text-sm ${
                 activeTab === tab
                   ? 'bg-primary text-primary-foreground'
@@ -130,7 +151,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
           ))}
         </nav>
       </div>
-      <div className="min-w-0 flex-1 rounded-lg border border-border bg-card p-4 sm:p-6">
+      <div className={redesigned ? 'bi-settings-content' : 'min-w-0 flex-1 rounded-lg border border-border bg-card p-4 sm:p-6'}>
         {isLoadingCategory
           ? (
               <div className="py-8 text-center">
@@ -142,8 +163,10 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
                 {activeTab === 'profile' && (
                   <div className="space-y-6">
                     <ProfileForm key={JSON.stringify([userId, orgId])} mode="settings" />
-                    {!isHospitality && <BookingRequirementsEditor key={JSON.stringify([userId, orgId])} />}
                   </div>
+                )}
+                {bookingInformation && visible && (
+                  <BookingRequirementsEditor key={JSON.stringify([userId, orgId])} onServices={() => selectTab('services')} />
                 )}
                 {activeTab === 'services' && (
                   isHospitality
@@ -153,7 +176,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab }: SettingsPan
                           <RoomExtrasForm mode="settings" />
                         </div>
                       )
-                    : <ServicesForm key={JSON.stringify([userId, orgId])} mode="settings" />
+                    : <ServicesForm key={JSON.stringify([userId, orgId])} mode="settings" settingsVisible={visible} />
                 )}
                 {activeTab === 'availability' && (isHospitality ? <HotelAvailabilityForm mode="settings" /> : <GeneralAvailabilityForm mode="settings" />)}
                 {activeTab === 'guest-requirements' && hasHotelSettings && <GuestRequirementsForm mode="settings" />}

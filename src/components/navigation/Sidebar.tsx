@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import React from 'react';
@@ -94,7 +95,8 @@ export function Sidebar({ open, onClose }: SidebarProps) {
         `}
       >
         <div className="p-6 text-2xl font-bold text-[#2563EB] flex items-center justify-between">
-          DialogCart
+          <Image src="/assets/images/dialogcart-wordmark.png" alt="DialogCart" width={330} height={70}
+            className="h-[30px] w-auto dark:rounded dark:bg-white" />
           <button
             className="md:hidden rounded-md border border-gray-300 dark:border-zinc-700 px-2 py-1 text-sm hover:bg-gray-100 dark:hover:bg-zinc-800"
             onClick={onClose}
@@ -109,6 +111,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             return (
               <Link
                 key={item.key}
+                data-booking-information-exit
                 href={item.query ? { pathname: item.href, query: item.query } : item.href}
                 className={`
                   relative flex items-center gap-2 rounded-lg px-4 py-2

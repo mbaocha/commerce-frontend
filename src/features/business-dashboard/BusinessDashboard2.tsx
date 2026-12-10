@@ -40,6 +40,8 @@ import { getBookingPayments } from '@/app/actions/dashboard';
 import { loadRoomExtras } from '@/app/actions/room-extras';
 import { loadRoomTypes } from '@/app/actions/room-types';
 import MainLayout from '@/components/layout/MainLayout';
+import { DashboardNavigationTabs } from '@/components/DashboardNavigationTabs';
+import { DashboardHeader } from '@/features/onboarding/DashboardHeader';
 import { Button } from '@/components/ui/button';
 import { DateInput } from '@/components/ui/date-input';
 import {
@@ -6070,7 +6072,7 @@ export default function BusinessDashboard2() {
       setActivePaymentsTab('overview');
     }
 
-    if (tabParam && ['profile', 'services', 'availability', 'billing-subscription', 'payment-options', 'faqs'].includes(tabParam)) {
+    if (tabParam && ['profile', 'services', 'booking-information', 'availability', 'billing-subscription', 'payment-options', 'faqs'].includes(tabParam)) {
       setActiveSettingsTab(tabParam as SettingsTab);
     }
   }, [searchParams]);
@@ -6476,6 +6478,32 @@ export default function BusinessDashboard2() {
       )
     : undefined;
 
+  const selectSettingsTab = (tab: SettingsTab) => {
+    setActiveSettingsTab(tab);
+    const url = new URL(window.location.href);
+    url.searchParams.set('section', 'settings');
+    url.searchParams.set('tab', tab);
+    window.history.replaceState(null, '', url);
+  };
+
+  if (activeSection === 'settings' && (activeSettingsTab === 'booking-information' || activeSettingsTab === 'services') && !isHospitality) {
+    return (
+      <div className="min-h-screen bg-muted">
+        <header className="border-b bg-background">
+          <div className="mx-auto flex min-h-[60px] max-w-7xl items-center justify-between px-4 sm:px-10">
+            <DashboardHeader menu={[]} />
+          </div>
+        </header>
+        <main className="mx-auto max-w-7xl px-4 pb-10 pt-4 sm:px-10">
+          <div className={activeSettingsTab === 'booking-information' ? 'hidden sm:block' : undefined}>
+            <DashboardNavigationTabs dashboardPath="/business-dashboard/v2" />
+          </div>
+          <SettingsPanel activeTab={activeSettingsTab} onSelectTab={selectSettingsTab} />
+        </main>
+      </div>
+    );
+  }
+
   return (
     <>
       {toast
@@ -6559,7 +6587,7 @@ export default function BusinessDashboard2() {
         )}
 
         {activeSection === 'settings' && (
-          <SettingsPanel activeTab={activeSettingsTab} onSelectTab={setActiveSettingsTab} />
+          <SettingsPanel activeTab={activeSettingsTab} onSelectTab={selectSettingsTab} />
         )}
       </MainLayout>
 
