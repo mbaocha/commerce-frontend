@@ -105,6 +105,8 @@ export async function validateServiceStaffInterval(
     now?: Date;
     /** Create checks hold-aware overlaps under its existing scheduling locks. */
     forExactCreate?: boolean;
+    /** Manual creation preserves the legacy unconfigured and lead-time behavior. */
+    forManualCreate?: boolean;
   },
 ): Promise<{ ok: true } | { ok: false; error: IntervalValidationFailure }> {
   const now = params.now ?? new Date();
@@ -156,6 +158,7 @@ export async function validateServiceStaffInterval(
 
   const config = (settings?.config ?? null) as AvailabilityConfig | null;
   if (!config) {
+    if (params.forManualCreate) return { ok: true };
     return {
       ok: false,
       error: {
@@ -257,6 +260,8 @@ export async function validateServiceStaffInterval(
       },
     };
   }
+
+  if (params.forManualCreate) return { ok: true };
 
   const earliestHours = bookingHours(config.booking_rules?.earliestBookingHours) ?? (params.forExactCreate ? 0 : undefined);
   if (typeof earliestHours === 'number' && Number.isFinite(earliestHours)) {

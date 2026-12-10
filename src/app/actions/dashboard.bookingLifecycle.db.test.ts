@@ -874,6 +874,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
 
   it('binds an explicit manual service date and persists the configured duration without payment', async () => {
     const { booking } = await reviewedBooking();
+    await db.delete(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, booking.organizationId));
     const scope = { organizationId: booking.organizationId };
     await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' }).where(eq(organizationsSchema.id, scope.organizationId));
     await db.update(catalogItemsSchema).set({ name: 'Manual service fixture', config: { durationMinutes: 45 } })
@@ -937,6 +938,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
 
   it('rolls back related writes for an overlapping manual service booking, including under contention', async () => {
     const { booking } = await reviewedBooking();
+    await db.delete(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, booking.organizationId));
     const { organizationId } = booking;
     await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
       .where(eq(organizationsSchema.id, organizationId));
@@ -999,6 +1001,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
 
   it('retains catalogue-before-staff locking when a publication contends with manual staff creation', async () => {
     const { booking } = await reviewedBooking();
+    await db.delete(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, booking.organizationId));
     const { organizationId } = booking;
     const payload = {
       bookingType: 'service' as const, customerName: 'Publication contention customer',
@@ -1027,6 +1030,71 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       expect(created.filter(staff => staff.name === payload.staffName)).toHaveLength(1);
     } finally {
       await manual;
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces configured manual hours and unavailable staff without changing legacy lead-time behavior', async () => {
+    const { booking } = await reviewedBooking();
+    const { organizationId } = booking;
+    await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' }).where(eq(organizationsSchema.id, organizationId));
+    const [availability] = await db.select().from(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, organizationId));
+    await db.update(availabilitySettingsSchema).set({
+      config: {
+        ...availability!.config,
+        business_hours: [
+          { dayOfWeek: 6, isOpen: true, startTime: '09:00', endTime: '11:00' },
+          { dayOfWeek: 0, isOpen: false, startTime: '09:00', endTime: '11:00' },
+        ],
+        booking_rules: { earliestBookingHours: 600, latestBookingHours: 1 },
+      },
+    }).where(eq(availabilitySettingsSchema.organizationId, organizationId));
+    const [assigned] = await db.select().from(staffSchema).where(eq(staffSchema.id, booking.staffId!));
+    await db.update(catalogItemsSchema).set({ name: 'Scheduled manual service', config: { durationMinutes: 45 } })
+      .where(eq(catalogItemsSchema.id, booking.catalogItemId));
+    const payload = {
+      bookingType: 'service' as const, serviceName: 'Scheduled manual service', staffName: assigned!.name,
+      customerName: 'Scheduled manual customer', status: 'upcoming' as const,
+      appointmentDate: '2026-12-12', time: '10:00', totalPrice: 60, amountPaid: 0,
+    };
+    const footprint = async () => ({
+      customers: await db.select({ id: customersSchema.id }).from(customersSchema).where(eq(customersSchema.organizationId, organizationId)),
+      bookings: await db.select({ id: bookingsSchema.id }).from(bookingsSchema).where(eq(bookingsSchema.organizationId, organizationId)),
+      catalog: await db.select({ id: catalogItemsSchema.id }).from(catalogItemsSchema).where(eq(catalogItemsSchema.organizationId, organizationId)),
+      payments: await db.select({ id: paymentsSchema.id }).from(paymentsSchema).where(eq(paymentsSchema.organizationId, organizationId)),
+      counter: await db.select({ next: organizationsSchema.nextBookingNumber }).from(organizationsSchema)
+        .where(eq(organizationsSchema.id, organizationId)),
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-09T22:00:00Z'));
+      const before = await footprint();
+      for (const changes of [{ appointmentDate: '2026-12-13' }, { time: '10:30' }]) {
+        expect(await createManualBooking({
+          ...payload, ...changes, customerEmail: 'outside-manual-hours@example.test',
+        })).toMatchObject({ success: false, error: 'Requested interval is outside the available staff schedule.' });
+        expect(await footprint()).toEqual(before);
+      }
+      await db.update(staffSchema).set({ isAvailable: false }).where(eq(staffSchema.id, booking.staffId!));
+      expect(await createManualBooking({
+        ...payload, customerEmail: 'unavailable-manual@example.test',
+      })).toMatchObject({ success: false, error: 'Assigned staff is not available.' });
+      expect(await footprint()).toEqual(before);
+      await db.update(staffSchema).set({ isAvailable: true }).where(eq(staffSchema.id, booking.staffId!));
+      expect(await createManualBooking({ ...payload, customerEmail: 'open-manual@example.test' })).toMatchObject({ success: true });
+
+      await db.delete(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, organizationId));
+      await db.update(staffSchema).set({ isAvailable: false }).where(eq(staffSchema.id, booking.staffId!));
+      const beforeNoSettings = await footprint();
+      expect(await createManualBooking({
+        ...payload, time: '11:00', customerEmail: 'unavailable-unconfigured@example.test',
+      })).toMatchObject({ success: false, error: 'Assigned staff is not available.' });
+      expect(await footprint()).toEqual(beforeNoSettings);
+      await db.update(staffSchema).set({ isAvailable: true }).where(eq(staffSchema.id, booking.staffId!));
+      expect(await createManualBooking({
+        ...payload, time: '11:00', customerEmail: 'available-unconfigured@example.test',
+      })).toMatchObject({ success: true });
+    } finally {
       vi.useRealTimers();
     }
   });

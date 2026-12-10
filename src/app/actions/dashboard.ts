@@ -4138,6 +4138,17 @@ async function persistManualBooking(
     const duration = readServiceDuration(service.config, 60);
     endsAt = duration === null ? startsAt : new Date(startsAt.getTime() + duration * 60_000);
     if (!(endsAt > startsAt)) return { success: false as const, error: 'Selected service has an invalid configured duration.' };
+    if (staffId) {
+      const interval = await validateServiceStaffInterval(tx, {
+        organizationId: organization.id,
+        staffId,
+        startsAt,
+        endsAt,
+        timezone: resolveOrganizationTimezone(organization),
+        forManualCreate: true,
+      });
+      if (!interval.ok) return { success: false as const, error: interval.error.message };
+    }
   }
   const [booking] = await insert(executor, endsAt);
 
