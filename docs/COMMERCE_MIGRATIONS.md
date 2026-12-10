@@ -1,0 +1,81 @@
+# Commerce PostgreSQL release migrations
+
+The active journal lives under `migrations/release`. The original migrations,
+journal, and standalone SQL under `migrations` remain historical evidence.
+Release entry 0000 is the recovered PostgreSQL 16 schema. Entry 0001 applies the
+standalone deltas required by Commerce at e1e3cef and removes the legacy
+staff-required check. The staff exclusion constraint still protects overlapping
+active appointments.
+
+Use PostgreSQL and pg_dump major version 16. The supported extension versions
+are btree_gist 1.7 and vector 0.6.0. Use an approved schema owner or migration
+administrator with the privileges to install those extensions, transfer
+publication ownership and grant runtime access. The cluster administrator
+provisions the ordinary Commerce login `dcart_app` and the dedicated
+`dcart_publication_owner` NOLOGIN role before installation. If the roles do
+not already exist, use the following cluster-level setup once.
+
+```sql
+CREATE ROLE dcart_app LOGIN;
+CREATE ROLE dcart_publication_owner NOLOGIN;
+```
+
+Connect using the deployment's approved PostgreSQL authentication and TLS.
+Use a password file or the approved secret injection. Set the target explicitly.
+
+```bash
+export PGHOST='<approved hostname or Unix socket directory>'
+export PGPORT='<port>'
+export PGDATABASE='<approved Commerce database>'
+export PGUSER='<migration administrator>'
+```
+
+## Fresh installation
+
+With an empty database prepared by the administrator, run from the Commerce
+checkout with dependencies installed.
+
+```bash
+npm run db:migrate
+```
+
+The command verifies the empty public schema, applies the release journal in a
+transaction under a database advisory lock and records the SHA-256 and timestamp
+of every applied entry in `commerce_migrations.__drizzle_migrations`.
+
+## Existing database adoption
+
+Take a recoverable backup and rehearse on a populated clone. Reserve an exclusive
+migration window with all other schema writers stopped. The tool serializes
+its own migration commands and compares the target through an exported snapshot.
+The operator's migration window also fences DDL from other tools.
+
+```bash
+node scripts/commerce-migrate.mjs fingerprint
+npm run db:adopt
+npm run db:migrate
+```
+
+Adoption accepts the exact recovered predecessor or the exact release schema.
+For the predecessor it records the proven prefix and runs the reviewed release
+bridge in the same transaction. For an equivalent release schema it verifies
+publication ownership and grants before recording the two proven entries.
+Adoption preserves earlier ledgers, including `drizzle.__drizzle_migrations`.
+A third schema shape or an unexpected Commerce ledger is rejected. For divergence,
+compare a read-only export, document and separately review the minimum forward
+reconciliation, and rehearse it on an isolated clone before retrying adoption.
+Any legacy FAQ or Quick Answers chunk rows stop the predecessor bridge. Retain
+and reconcile those records through the approved content migration before
+retirement. The migration does not backfill billing activation or recalculate
+booking or financial records.
+
+## Forward migrations
+
+Generate with `npm run db:generate -- --name <name>`. Review the resulting SQL,
+snapshot and strictly increasing journal entry independently. The snapshot
+tracks the TypeScript model. Preserve PostgreSQL-specific objects and constraints
+that live only in SQL. Leave released files and timestamps immutable. Place
+transaction-compatible SQL in the journal and rehearse installation and upgrade
+on isolated PostgreSQL. Run `npm run db:migrate` from the approved exact release.
+The command verifies every applied hash and timestamp and applies only the
+remaining entries. Repeat the same invocation to verify a no-op.
