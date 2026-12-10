@@ -5,7 +5,7 @@
 import { useSearchParams } from 'next/navigation';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-import { getDashboardData, getPaymentStatistics, getReportsData, revertNoShow } from '@/app/actions/dashboard';
+import { getDashboardData, getPaymentStatistics, revertNoShow } from '@/app/actions/dashboard';
 import { getRefundQueue, listWebhookEvents, markRefundProcessedAction, resendPaymentLinkAction, searchBookingsAction } from '@/app/actions/payments-dashboard';
 import { DashboardFooter } from '@/components/DashboardFooter';
 import { DashboardNavigationTabs } from '@/components/DashboardNavigationTabs';
@@ -18,8 +18,6 @@ import type {
   PaymentStatus,
   Period,
   RefundItem,
-  ReportsFilter,
-  ReportsPeriod,
   SettingsTab,
   WebhookEvent,
 } from './business-dashboard.types';
@@ -55,9 +53,6 @@ export function BusinessDashboard() {
     }
   }, [searchParams]);
 
-  const [reportsPeriod, setReportsPeriod] = useState<ReportsPeriod>('last7days');
-  const [customDateRange, setCustomDateRange] = useState({ startDate: '', endDate: '' });
-  const [reportsFilter, setReportsFilter] = useState<ReportsFilter>('all');
   const [loading, setLoading] = useState(true);
 
   const [completedAppointments, setCompletedAppointments] = useState<Appointment[]>([]);
@@ -292,20 +287,6 @@ export function BusinessDashboard() {
       setRefundFocusCode(null);
     }
   }, [refundFocusCode, refunds]);
-
-  const [reportsData, setReportsData] = useState<
-    Array<{
-      id: number;
-      date: string;
-      service: string;
-      method: string;
-      amount: number;
-      type: string;
-      category?: ReportsFilter;
-    }>
-  >([]);
-  const [reportsSummary, setReportsSummary] = useState({ totalRevenue: 0, appointments: 0, refunds: 0 });
-  const [reportsLoading, setReportsLoading] = useState(false);
 
   useEffect(() => {
     const loadDashboardData = async () => {
@@ -620,125 +601,6 @@ export function BusinessDashboard() {
     setRefundFocusCode(bookingCode);
   };
 
-  const handleCustomDateChange = (field: 'startDate' | 'endDate', value: string) => {
-    setCustomDateRange(prev => ({ ...prev, [field]: value }));
-  };
-
-  // Load reports data when period or custom date range changes (with debouncing for date changes)
-  useEffect(() => {
-    if (activeSection !== 'reports') {
-      return;
-    }
-    // Only load if we have both dates for custom period, or if not custom period
-    if (reportsPeriod === 'custom' && (!customDateRange.startDate || !customDateRange.endDate)) {
-      return; // Don't load until both dates are set
-    }
-
-    const loadReportsData = async () => {
-      setReportsLoading(true);
-      try {
-        const result = await getReportsData(
-          reportsPeriod,
-          customDateRange.startDate || undefined,
-          customDateRange.endDate || undefined,
-        );
-
-        if (result.success && result.data) {
-          setReportsData(result.data.transactions);
-          setReportsSummary(result.data.summary);
-        }
-      } catch (error) {
-        console.error('Error loading reports data:', error);
-      } finally {
-        setReportsLoading(false);
-      }
-    };
-
-    // Debounce for date changes (but not for period changes)
-    const timeoutId = setTimeout(() => {
-      loadReportsData();
-    }, reportsPeriod === 'custom' ? 500 : 0); // 500ms debounce for custom date changes
-
-    return () => clearTimeout(timeoutId);
-  }, [activeSection, reportsPeriod, customDateRange.startDate, customDateRange.endDate]);
-
-  const handleCustomSearch = () => {
-    // Trigger reload by updating state (the useEffect will handle it)
-    setReportsPeriod('custom');
-  };
-
-  const resolveTransactionCategory = useCallback(
-    (tx: { type: string; category?: ReportsFilter }): ReportsFilter => {
-      if (tx.category) {
-        return tx.category;
-      }
-      const normalizedType = tx.type.toLowerCase();
-      if (normalizedType === 'payment') {
-        return 'payments';
-      }
-      if (normalizedType === 'refund') {
-        return 'refunds';
-      }
-      return 'other';
-    },
-    [],
-  );
-
-  const getFilteredTransactions = () => {
-    if (reportsFilter === 'all') {
-      return reportsData;
-    }
-    return reportsData.filter((tx) => {
-      const category = resolveTransactionCategory(tx);
-      switch (reportsFilter) {
-        case 'payments':
-          return category === 'payments';
-        case 'refunds':
-          return category === 'refunds';
-        case 'cancellations':
-          return category === 'cancellations';
-        case 'other':
-          return category === 'other';
-        default:
-          return true;
-      }
-    });
-  };
-
-  const getFilteredSummary = () => {
-    const filtered = getFilteredTransactions();
-    const payments = filtered.filter(tx => resolveTransactionCategory(tx) === 'payments');
-    const refunds = filtered.filter(tx => resolveTransactionCategory(tx) === 'refunds');
-    return {
-      totalRevenue: payments.reduce((s, t) => s + t.amount, 0),
-      appointments: payments.length,
-      refunds: refunds.length,
-    };
-  };
-
-  const exportToCSV = (period: ReportsPeriod, filter: ReportsFilter, customRange: { startDate: string; endDate: string }) => {
-    const filteredTransactions = getFilteredTransactions();
-
-    const csvContent = [
-      ['Date', 'Service', 'Method', 'Amount', 'Type'],
-      ...filteredTransactions.map(tx => [tx.date, tx.service, tx.method, String(tx.amount), tx.type]),
-    ]
-      .map(row => row.join(','))
-      .join('\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv' });
-    const url = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const filterSuffix = filter !== 'all' ? `-${filter}` : '';
-    const filename = period === 'custom'
-      ? `transactions-custom${filterSuffix}-${customRange.startDate}-to-${customRange.endDate}.csv`
-      : `transactions-${period}${filterSuffix}-${new Date().toISOString().split('T')[0]}.csv`;
-    link.download = filename;
-    link.click();
-    window.URL.revokeObjectURL(url);
-  };
-
   return (
     <div className="min-h-screen bg-background">
       {toast && (
@@ -816,18 +678,6 @@ export function BusinessDashboard() {
             loading={loading}
             revenuePeriod={revenuePeriod}
             setRevenuePeriod={setRevenuePeriod}
-            reportsPeriod={reportsPeriod}
-            setReportsPeriod={setReportsPeriod}
-            reportsFilter={reportsFilter}
-            setReportsFilter={setReportsFilter}
-            customDateRange={customDateRange}
-            handleCustomDateChange={handleCustomDateChange}
-            handleCustomSearch={handleCustomSearch}
-            getFilteredTransactions={getFilteredTransactions}
-            getFilteredSummary={getFilteredSummary}
-            exportToCSV={exportToCSV}
-            reportsLoading={reportsLoading}
-            reportsSummary={reportsSummary}
           />
         </div>
       </div>

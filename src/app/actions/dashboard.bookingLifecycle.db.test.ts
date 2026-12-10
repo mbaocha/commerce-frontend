@@ -341,6 +341,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     }
     expect(rowKey((await exportReportsData(...range)).data)).toEqual(verified);
     const selections = [
+      { filter: { status: 'payments' as const, serviceType: 'Ledger A' }, expected: [verified[1], verified[2]] },
       { filter: { paymentMethod: 'online', serviceType: 'Ledger A' }, expected: [verified[1], verified[3]] },
       { filter: { status: 'refunded' as const, paymentMethod: 'cash' }, expected: [] },
       { filter: { status: 'completed' as const, serviceType: 'Ledger A' }, expected: [verified[2]] },

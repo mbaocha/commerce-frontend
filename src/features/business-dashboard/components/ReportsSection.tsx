@@ -37,12 +37,12 @@ type ReportsSectionProps = {
   onFiltersChange: (filters: {
     paymentMethod?: string | null;
     serviceType?: string | null;
-    status?: 'completed' | 'refunded' | null;
+    status?: 'completed' | 'refunded' | 'payments' | null;
   }) => void;
   currentFilters: {
     paymentMethod?: string | null;
     serviceType?: string | null;
-    status?: 'completed' | 'refunded' | null;
+    status?: 'completed' | 'refunded' | 'payments' | null;
   };
   availablePaymentMethods: string[];
   availableServices: string[];
@@ -276,10 +276,11 @@ export default function ReportsSection({
             <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Status</label>
             <select
               value={currentFilters.status || ''}
-              onChange={e => onFiltersChange({ ...currentFilters, status: (e.target.value as 'completed' | 'refunded') || null })}
+              onChange={e => onFiltersChange({ ...currentFilters, status: (e.target.value as 'completed' | 'refunded' | 'payments') || null })}
               className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-zinc-600 dark:bg-zinc-800 dark:text-gray-100 dark:focus:border-indigo-400"
             >
               <option value="">All Statuses</option>
+              <option value="payments">Payments</option>
               <option value="completed">Completed</option>
               <option value="refunded">Refunded</option>
             </select>

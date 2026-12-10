@@ -1883,7 +1883,7 @@ const reportPaymentBookingScope = and(
 type ReportFilters = {
   paymentMethod?: string | null;
   serviceType?: string | null;
-  status?: 'completed' | 'refunded' | null;
+  status?: 'completed' | 'refunded' | 'payments' | null;
 };
 
 const onlinePaymentMethod = /stripe|dialog|online/;
@@ -1975,7 +1975,7 @@ function reportLedgerSelection(
         and(eq(dashboardRefundRecords.bookingType, 'room'), gt(bookingsSchema.paidAmount, '0')),
       ),
       selectedMethod ? eq(refundMethod, selectedMethod) : undefined,
-      filters?.status === 'completed' ? sql`false` : undefined,
+      filters?.status === 'completed' || filters?.status === 'payments' ? sql`false` : undefined,
     ));
 
   return unionAll(payments, refunds).as('report_ledger');

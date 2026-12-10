@@ -3,14 +3,11 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import React, { useState } from 'react';
 
-import { DateInput } from '@/components/ui/date-input';
 import { getI18nPath } from '@/utils/Helpers';
 import type {
   Appointment,
   Period,
   RefundItem,
-  ReportsFilter,
-  ReportsPeriod,
   SettingsTab,
   WebhookEvent,
 } from '../business-dashboard.types';
@@ -139,18 +136,6 @@ export function BusinessDashboardTabs(props: {
   loading?: boolean;
   revenuePeriod: Period;
   setRevenuePeriod: (p: Period) => void;
-  reportsPeriod: ReportsPeriod;
-  setReportsPeriod: (p: ReportsPeriod) => void;
-  reportsFilter: ReportsFilter;
-  setReportsFilter: (f: ReportsFilter) => void;
-  customDateRange: { startDate: string; endDate: string };
-  handleCustomDateChange: (field: 'startDate' | 'endDate', value: string) => void;
-  handleCustomSearch: () => void;
-  getFilteredTransactions: () => Array<{ id: number; date: string; service: string; method: string; amount: number; type: string }>;
-  getFilteredSummary: () => { totalRevenue: number; appointments: number; refunds: number };
-  exportToCSV: (period: ReportsPeriod, filter: ReportsFilter, custom: { startDate: string; endDate: string }) => void;
-  reportsLoading?: boolean;
-  reportsSummary?: { totalRevenue: number; appointments: number; refunds: number };
 }) {
   const {
     activeSection,
@@ -187,18 +172,6 @@ export function BusinessDashboardTabs(props: {
     loading = false,
     revenuePeriod,
     setRevenuePeriod,
-    reportsPeriod,
-    setReportsPeriod,
-    reportsFilter,
-    setReportsFilter,
-    customDateRange,
-    handleCustomDateChange,
-    handleCustomSearch: _handleCustomSearch,
-    getFilteredTransactions,
-    getFilteredSummary,
-    exportToCSV,
-    reportsLoading = false,
-    reportsSummary,
   } = props;
 
   const { locale } = useParams<{ locale: string }>();
@@ -1358,137 +1331,14 @@ export function BusinessDashboardTabs(props: {
         </div>
       )}
 
-      {/* Reports section - Keep mounted at all times */}
-      <div className={reportsClasses}>
-        <div className="flex items-center justify-between">
+      {activeSection === 'reports' && (
+        <div className={reportsClasses}>
           <h2 className="text-xl font-semibold text-foreground">Reports</h2>
-          <div className="flex items-center gap-3">
-            <select value={reportsFilter} onChange={e => setReportsFilter(e.target.value as ReportsFilter)} className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground">
-              <option value="all">All Transactions</option>
-              <option value="payments">Payments</option>
-              <option value="refunds">Refunds</option>
-              <option value="cancellations">Cancellations</option>
-              <option value="outstandings">Outstandings</option>
-              <option value="other">Other</option>
-            </select>
-            <button onClick={() => exportToCSV(reportsPeriod, reportsFilter, customDateRange)} className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/90">Export CSV</button>
-          </div>
+          <Link href={`${getI18nPath('/business-dashboard/v2', locale)}?section=reports`} className="w-fit text-sm font-medium text-primary underline">
+            Open Reports
+          </Link>
         </div>
-
-        <div className="space-y-4">
-          <div className="flex space-x-2">
-            {(['today', 'last7days', 'last30days', 'custom'] as ReportsPeriod[]).map(p => (
-              <button key={p} onClick={() => setReportsPeriod(p)} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === p ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>{p === 'last7days' ? 'Last 7 Days' : p === 'last30days' ? 'Last 30 Days' : p === 'today' ? 'Today' : 'Custom Range'}</button>
-            ))}
-          </div>
-
-          {reportsPeriod === 'custom' && (
-            <div className="rounded-lg border border-border bg-muted/50 p-4">
-              <h4 className="mb-3 text-sm font-medium text-foreground">Select Date Range</h4>
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-muted-foreground">Start Date</label>
-                  <DateInput
-                    value={customDateRange.startDate}
-                    onChange={e => handleCustomDateChange('startDate', e.target.value)}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
-                    max={new Date().toISOString().split('T')[0]}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-muted-foreground">End Date</label>
-                  <DateInput
-                    value={customDateRange.endDate}
-                    onChange={e => handleCustomDateChange('endDate', e.target.value)}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
-                    max={new Date().toISOString().split('T')[0]}
-                    min={customDateRange.startDate}
-                  />
-                </div>
-              </div>
-              {customDateRange.startDate && customDateRange.endDate && (
-                <div className="mt-3 rounded-md border border-primary/20 bg-primary/10 p-2 text-sm text-primary">
-                  Showing data from
-                  {customDateRange.startDate}
-                  {' '}
-                  to
-                  {customDateRange.endDate}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {reportsLoading
-          ? (
-              <div className="py-8 text-center">
-                <p className="text-muted-foreground">Loading reports data...</p>
-              </div>
-            )
-          : (
-              <>
-                <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-                  <div className="rounded-lg border border-green-200 bg-gradient-to-br from-green-50 to-green-100 p-6">
-                    <h3 className="mb-2 text-sm font-medium text-green-700">Total Revenue</h3>
-                    <p className="text-3xl font-bold text-green-800">
-                      $
-                      {(reportsSummary ? reportsSummary.totalRevenue : getFilteredSummary().totalRevenue).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="rounded-lg border border-blue-200 bg-gradient-to-br from-blue-50 to-blue-100 p-6">
-                    <h3 className="mb-2 text-sm font-medium text-blue-700">Appointments</h3>
-                    <p className="text-3xl font-bold text-blue-800">{reportsSummary ? reportsSummary.appointments : getFilteredSummary().appointments}</p>
-                  </div>
-                  <div className="rounded-lg border border-orange-200 bg-gradient-to-br from-orange-50 to-orange-100 p-6">
-                    <h3 className="mb-2 text-sm font-medium text-orange-700">Refunds</h3>
-                    <p className="text-3xl font-bold text-orange-800">{reportsSummary ? reportsSummary.refunds : getFilteredSummary().refunds}</p>
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-border bg-card p-6">
-                  <h3 className="mb-4 text-lg font-semibold text-foreground">Recent Transactions</h3>
-                  {getFilteredTransactions().length === 0
-                    ? (
-                        <div className="py-8 text-center">
-                          <p className="text-muted-foreground">No transactions found for the selected period</p>
-                        </div>
-                      )
-                    : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-sm">
-                            <thead>
-                              <tr className="border-b border-border">
-                                <th className="px-2 py-3 text-left">Date</th>
-                                <th className="px-2 py-3 text-left">Service</th>
-                                <th className="px-2 py-3 text-left">Method</th>
-                                <th className="px-2 py-3 text-left">Amount</th>
-                                <th className="px-2 py-3 text-left">Type</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-border">
-                              {getFilteredTransactions().map((tx, index) => (
-                                <tr key={tx.id} className={index % 2 === 0 ? 'bg-blue-50' : 'bg-white'}>
-                                  <td className="px-2 py-3">{tx.date}</td>
-                                  <td className="px-2 py-3 font-medium">{tx.service}</td>
-                                  <td className="px-2 py-3">{tx.method}</td>
-                                  <td className={`px-2 py-3 font-semibold ${tx.type === 'Payment' ? 'text-green-700' : 'text-orange-700'}`}>
-                                    {tx.type === 'Payment' ? '+' : '-'}
-                                    $
-                                    {tx.amount.toFixed(2)}
-                                  </td>
-                                  <td className="px-2 py-3">
-                                    <span className={`rounded-full px-2 py-1 text-xs ${tx.type === 'Payment' ? 'bg-green-100 text-green-800' : 'bg-orange-100 text-orange-800'}`}>{tx.type}</span>
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                </div>
-              </>
-            )}
-      </div>
+      )}
 
       {/* Settings section - Keep mounted at all times to preserve form state */}
       <SettingsPanel

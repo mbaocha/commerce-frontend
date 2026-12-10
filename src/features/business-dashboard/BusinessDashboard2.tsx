@@ -4392,7 +4392,7 @@ export default function BusinessDashboard2() {
   const [reportsFilters, setReportsFilters] = useState<{
     paymentMethod?: string | null;
     serviceType?: string | null;
-    status?: 'completed' | 'refunded' | null;
+    status?: 'completed' | 'refunded' | 'payments' | null;
   }>({});
   const reportRequest = useMemo(() => ({
     period: reportsPeriod,
