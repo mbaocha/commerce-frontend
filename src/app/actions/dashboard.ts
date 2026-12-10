@@ -145,10 +145,16 @@ export type CollectionSummary = {
   unresolvedCount: number;
 };
 
+export type CollectionMethods = Array<{
+  currency: string;
+  methods: Array<{ method: string; amountMinor: string }>;
+}>;
+
 type CollectionPeriod = 'today' | 'last7days' | 'last30days';
 
 type PaymentStats = {
   collections: Record<CollectionPeriod, CollectionSummary>;
+  collectionMethodsToday: CollectionMethods;
   todayRevenue: number;
   todayChange: number;
   last7DaysRevenue: number;
@@ -1506,7 +1512,7 @@ function settledCollectionAmountMinor() {
 
 async function getCollectionSummary(
   organizationId: number, timezone: string, now: Date, period: CollectionPeriod,
-): Promise<CollectionSummary> {
+): Promise<{ summary: CollectionSummary; byMethod: CollectionMethods }> {
   const today = scheduleDate(now, timezone);
   const days = collectionPeriods[period];
   const start = scheduleDayStart(nextScheduleDate(today, 1 - days), timezone);
@@ -1516,8 +1522,15 @@ async function getCollectionSummary(
   const current = gte(paymentsSchema.paymentDate, start);
   const prior = lt(paymentsSchema.paymentDate, start);
   const currency = sql<string | null>`upper(${paymentsSchema.currency})`;
+  const storedMethod = sql`lower(trim(coalesce(${paymentsSchema.paymentMethod}, '')))`;
+  const method = period === 'today' ? sql<string | null>`case
+    when ${storedMethod} = 'cash' then 'Cash'
+    when ${storedMethod} in ('stripe', 'dialogcart', 'dialog', 'online') then 'Online'
+    when ${storedMethod} in ('transfer', 'bank_transfer', 'pos', 'card', 'transfer/pos') then 'Transfer / POS'
+    else 'Unknown method' end` : sql<string | null>`null::text`;
   const rows = await db.select({
     currency,
+    method,
     currentCount: sql<string>`count(*) filter (where ${current})`,
     knownCount: sql<string>`count(${settledMinor}) filter (where ${current})`,
     currentMinor: sql<string>`coalesce(sum(${settledMinor}) filter (where ${current}), 0)`,
@@ -1531,10 +1544,12 @@ async function getCollectionSummary(
       gte(paymentsSchema.paymentDate, previousStart),
       lt(paymentsSchema.paymentDate, end),
     ))
-    .groupBy(currency)
-    .orderBy(currency);
+    .groupBy(currency, method)
+    .orderBy(currency, method);
 
   const summary: CollectionSummary = { currencies: [], unresolvedCount: 0 };
+  const currencies = new Map<string, CollectionSummary['currencies'][number]>();
+  const methods = new Map<string, CollectionMethods[number]>();
   for (const row of rows) {
     const currentCount = Number(row.currentCount);
     if (!row.currency || !isServiceCheckoutCurrency(row.currency)) {
@@ -1544,14 +1559,19 @@ async function getCollectionSummary(
     const knownCount = Number(row.knownCount);
     summary.unresolvedCount += currentCount - knownCount;
     if (knownCount > 0 || BigInt(row.priorMinor) > 0n) {
-      summary.currencies.push({
-        currency: row.currency,
-        amountMinor: row.currentMinor,
-        previousMinor: row.priorMinor,
-      });
+      const bucket = currencies.get(row.currency) ?? { currency: row.currency, amountMinor: '0', previousMinor: '0' };
+      bucket.amountMinor = String(BigInt(bucket.amountMinor) + BigInt(row.currentMinor));
+      bucket.previousMinor = String(BigInt(bucket.previousMinor) + BigInt(row.priorMinor));
+      currencies.set(row.currency, bucket);
+    }
+    if (row.method && knownCount > 0) {
+      const bucket = methods.get(row.currency) ?? { currency: row.currency, methods: [] };
+      bucket.methods.push({ method: row.method, amountMinor: row.currentMinor });
+      methods.set(row.currency, bucket);
     }
   }
-  return summary;
+  summary.currencies = Array.from(currencies.values());
+  return { summary, byMethod: Array.from(methods.values()) };
 }
 
 export async function getPaymentStatistics() {
@@ -1856,7 +1876,8 @@ export async function getPaymentStatistics() {
     return {
       success: true,
       data: {
-        collections: { today: todayCollections, last7days: weekCollections, last30days: monthCollections },
+        collections: { today: todayCollections.summary, last7days: weekCollections.summary, last30days: monthCollections.summary },
+        collectionMethodsToday: todayCollections.byMethod,
         todayRevenue: todayRevenueAmount,
         todayChange,
         last7DaysRevenue,
@@ -2953,6 +2974,7 @@ function defaultPaymentStats(): PaymentStats {
       last7days: { currencies: [], unresolvedCount: 0 },
       last30days: { currencies: [], unresolvedCount: 0 },
     },
+    collectionMethodsToday: [],
     todayRevenue: 0,
     todayChange: 0,
     last7DaysRevenue: 0,

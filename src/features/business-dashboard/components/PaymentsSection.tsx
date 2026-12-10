@@ -1,8 +1,11 @@
 'use client';
 
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
 import React, { useMemo } from 'react';
 
-import type { CollectionSummary } from '@/app/actions/dashboard';
+import type { CollectionMethods, CollectionSummary } from '@/app/actions/dashboard';
+import { getI18nPath } from '@/utils/Helpers';
 import CollectionValues from './CollectionValues';
 
 type PaymentStats = {
@@ -14,7 +17,7 @@ type PaymentStats = {
   pendingRefunds: number;
   pendingRefundsCount: number;
   historicalRoomRefunds?: { processedToday: number; pending: number };
-  revenueByMethod: Array<{ method: string; amount: number; percentage: number }>;
+  collectionMethodsToday: CollectionMethods;
 };
 
 type FinancialTransaction = {
@@ -105,30 +108,9 @@ export default function PaymentsSection({
     ];
   }, [paymentStats]);
 
-  const methodRows = useMemo(() => {
-    if (!paymentStats?.revenueByMethod?.length) {
-      return [
-        { method: 'Online Revenue', amount: 0, percentage: 50, isPlaceholder: true },
-        { method: 'Offline Revenue', amount: 0, percentage: 50, isPlaceholder: true },
-      ];
-    }
-
-    const methodLabels: Record<string, string> = {
-      online: 'Online Revenue',
-      offline: 'Offline Revenue',
-    };
-
-    return paymentStats.revenueByMethod.map(row => ({
-      method: methodLabels[row.method] ?? row.method,
-      amount: row.amount,
-      percentage: row.percentage,
-      isPlaceholder: false,
-    }));
-  }, [paymentStats?.revenueByMethod]);
-
-  // Removed recentTransactions - transaction history should only be in Reports → Transactions
-
-  const methodColors = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-blue-500', 'bg-rose-500'];
+  const { locale } = useParams<{ locale: string }>();
+  const methodGroups = paymentStats?.collectionMethodsToday ?? [];
+  const unresolvedToday = paymentStats?.collections?.today.unresolvedCount ?? 0;
 
   return (
     <div className="space-y-7">
@@ -185,34 +167,37 @@ export default function PaymentsSection({
       <div className="grid gap-6 lg:grid-cols-[0.7fr,1.5fr]">
         {/* Revenue by Payment Method */}
         <section className="rounded-xl border border-border bg-card p-6 shadow-sm">
-          <h3 className="text-sm font-semibold text-foreground">Revenue by Payment Method</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Track which channels are contributing the most to your revenue mix.
-          </p>
-
-          <div className="mt-6 space-y-4">
-            {methodRows.map((row, index) => (
-              <div key={`${row.method}-${index}`} className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-                    <span className={`inline-block size-2 rounded-full ${methodColors[index % methodColors.length]}`} />
-                    {row.method}
-                  </span>
-                  <span className="text-sm text-muted-foreground">
-                    {row.isPlaceholder ? '—' : formatCurrency(row.amount)}
-                    {' '}
-                    {row.isPlaceholder ? '' : `• ${row.percentage}%`}
-                  </span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded bg-muted">
-                  <div
-                    className={`h-full ${row.isPlaceholder ? 'bg-muted-foreground/30' : methodColors[index % methodColors.length]}`}
-                    style={{ width: `${row.isPlaceholder ? 35 : Math.min(100, Math.max(0, row.percentage))}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
+          <h3 className="text-sm font-semibold text-foreground">Collections Today by Payment Method</h3>
+          {methodGroups.length === 0 && (
+            <p className="mt-3 text-sm text-muted-foreground">No resolved collections today.</p>
+          )}
+          {methodGroups.map(group => {
+            const total = group.methods.reduce((sum, method) => sum + Number(method.amountMinor), 0);
+            return (
+              <section key={group.currency} aria-label={group.currency} className="mt-4">
+                <h4 className="text-sm font-medium">{group.currency}</h4>
+                <dl className="mt-1 space-y-2">
+                  {group.methods.map(method => (
+                    <div key={method.method} className="flex justify-between gap-2 text-sm">
+                      <dt>{method.method}</dt>
+                      <dd>
+                        {formatCurrency(Number(method.amountMinor) / 100, group.currency)}
+                        {' • '}
+                        {Math.round(Number(method.amountMinor) / total * 100)}%
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            );
+          })}
+          {unresolvedToday > 0 && (
+            <p className="mt-3 text-sm text-muted-foreground">
+              Collections with unresolved currency or amount:
+              {' '}
+              {unresolvedToday}
+            </p>
+          )}
         </section>
 
         {/* Refunds & Cancellations Section */}
@@ -234,9 +219,12 @@ export default function PaymentsSection({
                 </p>
               </div>
               <div className="flex flex-1 items-center justify-center p-6">
-                <p className="text-center text-sm text-muted-foreground">
-                  Refund integrations are coming soon for the new dashboard experience.
-                </p>
+                <Link
+                  href={`${getI18nPath('/business-dashboard', locale)}?section=payments&tab=refunds`}
+                  className="text-sm font-medium text-primary underline"
+                >
+                  Open refund queue
+                </Link>
               </div>
             </div>
 

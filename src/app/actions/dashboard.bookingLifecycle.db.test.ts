@@ -346,6 +346,41 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     }
   });
 
+  it('reconciles Today collection methods for each currency, including unknown methods', async () => {
+    const { booking } = await reviewedBooking();
+    const { organizationId } = booking;
+    await db.update(bookingsSchema).set({ status: 'cancelled' }).where(eq(bookingsSchema.id, booking.id));
+    const payment = {
+      organizationId, bookingType: 'service', bookingId: booking.id, paymentDate: new Date(),
+      amount: '10.00', amountMinor: 1000, currency: 'GBP', status: 'succeeded', paymentMethod: 'cash',
+    };
+    await db.insert(paymentsSchema).values([
+      payment,
+      { ...payment, paymentMethod: 'transfer' },
+      { ...payment, paymentMethod: 'legacy-method' },
+      { ...payment, paymentMethod: null, currency: 'USD' },
+      { ...payment, currency: null },
+      { ...payment, status: 'failed' },
+      { ...payment, amount: '-10.00', amountMinor: -1000, paymentMethod: 'reversal' },
+    ]);
+    const { data } = await getPaymentStatistics();
+    expect(data?.collections.today).toEqual({
+      currencies: [
+        { currency: 'GBP', amountMinor: '3000', previousMinor: '0' },
+        { currency: 'USD', amountMinor: '1000', previousMinor: '0' },
+      ],
+      unresolvedCount: 1,
+    });
+    expect(data?.collectionMethodsToday).toEqual([
+      { currency: 'GBP', methods: [
+        { method: 'Cash', amountMinor: '1000' },
+        { method: 'Transfer / POS', amountMinor: '1000' },
+        { method: 'Unknown method', amountMinor: '1000' },
+      ] },
+      { currency: 'USD', methods: [{ method: 'Unknown method', amountMinor: '1000' }] },
+    ]);
+  });
+
   it('pages the combined report once and exports the same ordered filtered ledger', async () => {
     const { booking } = await reviewedBooking();
     await db.update(catalogItemsSchema).set({ name: 'Ledger A' }).where(eq(catalogItemsSchema.id, booking.catalogItemId));

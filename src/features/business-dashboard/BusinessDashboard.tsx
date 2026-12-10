@@ -103,6 +103,11 @@ export function BusinessDashboard() {
   });
 
   const [activePaymentsTab, setActivePaymentsTab] = useState<'overview' | 'refunds'>('overview');
+  useEffect(() => {
+    if (searchParams.get('section') === 'payments' && searchParams.get('tab') === 'refunds') {
+      setActivePaymentsTab('refunds');
+    }
+  }, [searchParams]);
   const [refunds, setRefunds] = useState<{ pending: RefundItem[]; processed: RefundItem[]; failed: RefundItem[] }>({
     pending: [],
     processed: [],
