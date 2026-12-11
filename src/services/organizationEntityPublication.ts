@@ -185,10 +185,14 @@ export async function inspectPublication(organizationId: number) {
 }
 
 export async function inspectPublicationAuthoring(organizationId: number) {
-  const state = await inspectPublication(organizationId);
+  const [state, catalogue] = await Promise.all([
+    inspectPublication(organizationId),
+    getOrganizationServices(organizationId),
+  ]);
+  const services = catalogue.services.map(({ id, name, category }) => ({ id, name, category }));
   const { authoring } = await validate(state, true);
   if (!authoring) throw validatorFailure();
-  return { ...state, ...authoring };
+  return { ...state, ...authoring, services };
 }
 
 export async function validatePublication(

@@ -166,7 +166,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
                   </div>
                 )}
                 {bookingInformation && visible && (
-                  <BookingRequirementsEditor key={JSON.stringify([userId, orgId])} onServices={() => selectTab('services')} />
+                  <BookingRequirementsEditor key={JSON.stringify([userId, orgId])} />
                 )}
                 {activeTab === 'services' && (
                   isHospitality
@@ -176,7 +176,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
                           <RoomExtrasForm mode="settings" />
                         </div>
                       )
-                    : <ServicesForm key={JSON.stringify([userId, orgId])} mode="settings" settingsVisible={visible} />
+                    : <ServicesForm key={JSON.stringify([userId, orgId])} mode="settings" />
                 )}
                 {activeTab === 'availability' && (isHospitality ? <HotelAvailabilityForm mode="settings" /> : <GeneralAvailabilityForm mode="settings" />)}
                 {activeTab === 'guest-requirements' && hasHotelSettings && <GuestRequirementsForm mode="settings" />}

@@ -31,7 +31,36 @@ type Document = {
   entities: Record<string, Change>;
   service_overrides: Record<string, Record<string, Change>>;
 };
-type Editor = { key: string; label: string; change: Change; canEditDefinition: boolean };
+type Editor = { key: string; label: string; change: Change };
+type Assignment = {
+  scope: 'all' | 'selected';
+  selected: string[];
+  overrides: Record<string, Change>;
+};
+type Service = Loaded['services'][number];
+
+function serviceLabel(service: Service) {
+  return service.category ? `${service.name} (${service.category})` : service.name;
+}
+
+function effectiveAssignment(base: Change, override?: Change) {
+  return (override?.applicable ?? base.applicable) !== false;
+}
+
+function ServicesSummary({ services }: { services: Service[] }) {
+  if (!services.length) return <p className="text-xs text-muted-foreground">No active services</p>;
+  return (
+    <div className="text-xs text-muted-foreground">
+      <span>{services.slice(0, 2).map(serviceLabel).join(', ')}</span>
+      {services.length > 2 && (
+        <details>
+          <summary className="cursor-pointer underline">+{services.length - 2} more</summary>
+          <ul>{services.slice(2).map(service => <li key={service.id}>{serviceLabel(service)}</li>)}</ul>
+        </details>
+      )}
+    </div>
+  );
+}
 
 const button = 'rounded-lg border border-border bg-background px-3 py-2 text-[13px] font-semibold hover:bg-muted disabled:opacity-50';
 const primary = 'rounded-lg bg-gray-900 px-4 py-2 text-[13px] font-bold text-white hover:bg-gray-800 disabled:opacity-50';
@@ -41,14 +70,6 @@ const empty = (): Document => ({ schema_version: 1, entities: {}, service_overri
 function labelFor(name: string) {
   const label = name.replaceAll('_', ' ');
   return label.charAt(0).toUpperCase() + label.slice(1);
-}
-
-export function exclusiveToService(document: Document, field: string, service: string) {
-  if (document.entities[field]?.applicable !== false) return false;
-  const references = Object.entries(document.service_overrides).filter(([, fields]) => field in fields);
-  if (references.length !== 1 || references[0]?.[0] !== service) return false;
-  const all = [...Object.values(document.entities), ...Object.values(document.service_overrides).flatMap(Object.values)];
-  return !all.some(change => [change.applicable_when, change.required_when].some(rule => rule && field in rule));
 }
 
 function ConditionEditor({ title, value, fields, onChange }: {
@@ -94,17 +115,65 @@ function ConditionEditor({ title, value, fields, onChange }: {
   );
 }
 
-export default function BookingRequirementsEditor({ serviceId, serviceName, onServices }: {
-  serviceId?: number;
-  serviceName?: string;
-  onServices?: () => void;
+function RuleControls({ rules, conditionFields, onChange }: {
+  rules: Change;
+  conditionFields: Definition[];
+  onChange: (patch: Change) => void;
 }) {
   const id = useId();
-  const service = serviceId == null ? undefined : String(serviceId);
+  const applicability = rules.applicable_when ? 'conditional' : 'always';
+  const requirement = rules.required ? 'required' : rules.required_when ? 'conditional' : 'optional';
+  return (
+    <>
+      <fieldset className="space-y-2 border-t pt-3">
+        <legend className="float-left mb-2 w-full pt-2 text-sm font-extrabold">When should we collect this?</legend>
+        <label className="flex clear-both items-start gap-2.5 text-sm">
+          <input type="radio" name={`${id}-applicability`} className="mt-1 accent-gray-900" checked={applicability === 'always'}
+            onChange={() => onChange({ applicable_when: null })} />
+          <span>Every booking<small className="block text-xs text-muted-foreground">Asked whenever someone books.</small></span>
+        </label>
+        <label className="flex items-start gap-2.5 text-sm">
+          <input type="radio" name={`${id}-applicability`} className="mt-1 accent-gray-900" checked={applicability === 'conditional'}
+            onChange={() => onChange({ applicable_when: { '': [] } })} />
+          <span>Only when a condition is met<small className="block text-xs text-muted-foreground">Based on another answer.</small></span>
+        </label>
+        {applicability === 'conditional' && (
+          <ConditionEditor title="Ask only if" value={rules.applicable_when} fields={conditionFields}
+            onChange={rule => onChange({ applicable_when: rule })} />
+        )}
+      </fieldset>
+      <fieldset className="space-y-2">
+        <legend className="mb-2 text-sm font-extrabold">Is an answer required?</legend>
+        {([
+          ['optional', 'Optional', 'The customer can skip it.'],
+          ['required', 'Required whenever collected', 'The booking can’t be completed without it.'],
+          ['conditional', 'Required only when a condition is met', 'Otherwise the customer can skip it.'],
+        ] as const).map(([value, label, description]) => (
+          <label key={value} className="flex items-start gap-2.5 text-sm">
+            <input type="radio" name={`${id}-requiredness`} className="mt-1 accent-gray-900" checked={requirement === value}
+              onChange={() => onChange({ required: value === 'required', required_when: value === 'conditional' ? { '': [] } : null })} />
+            <span>{label}<small className="block text-xs text-muted-foreground">{description}</small></span>
+          </label>
+        ))}
+        {requirement === 'conditional' && (
+          <ConditionEditor title="Require if" value={rules.required_when} fields={conditionFields}
+            onChange={rule => onChange({ required_when: rule })} />
+        )}
+      </fieldset>
+    </>
+  );
+}
+
+export default function BookingRequirementsEditor() {
+  const id = useId();
   const [snapshot, setSnapshot] = useState<Loaded | null>(null);
   const [baseline, setBaseline] = useState<Document>(empty);
   const [document, setDocument] = useState<Document>(empty);
   const [editing, setEditing] = useState<Editor | null>(null);
+  const [assignment, setAssignment] = useState<Assignment | null>(null);
+  const [serviceSearch, setServiceSearch] = useState('');
+  const [exceptionService, setExceptionService] = useState('');
+  const activeServices = snapshot?.services ?? [];
   const [busy, setBusy] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -169,7 +238,6 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
     };
   }, [changed, editing, saving]);
 
-  const local = service ? document.service_overrides[service] ?? {} : {};
   const fields: Definition[] = [
     ...(snapshot?.definitions ?? []).filter(field => field.origin !== 'business' || field.name in document.entities),
     ...Object.entries(document.entities).flatMap(([name, field]) => (
@@ -179,18 +247,13 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
     )),
   ];
   const effectiveField = (field: Definition) => ({
-    ...field, ...document.entities[field.name], ...local[field.name],
+    ...field, ...document.entities[field.name],
   });
   const fieldLabel = (name: string) => {
     const field = fields.find(item => item.name === name);
     return (field && effectiveField(field).display_label) || labelFor(name);
   };
-  const additional = fields.filter(field => {
-    if (field.origin !== 'business') return false;
-    const effective = effectiveField(field);
-    if (effective.enabled === false) return false;
-    return !service || local[field.name]?.applicable !== undefined || effective.applicable !== false;
-  });
+  const additional = fields.filter(field => field.origin === 'business' && effectiveField(field).enabled !== false);
   const conditionFields = fields.map(effectiveField).filter(field =>
     field.name !== editing?.key && field.type === 'enum' && field.enabled !== false);
   const describe = (rule: Rule) => {
@@ -210,40 +273,44 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
     if (!stale) setError('');
     setSaved(false);
   };
-  const patchLocal = (key: string, change: Change | null) => {
-    if (!service) return document.service_overrides;
-    const overrides = { ...local };
-    const allOverrides = { ...document.service_overrides };
-    if (change) overrides[key] = change;
-    else delete overrides[key];
-    if (Object.keys(overrides).length) allOverrides[service] = overrides;
-    else delete allOverrides[service];
-    return allOverrides;
+  const initializeAssignment = (field?: Definition) => {
+    const base: Change = field ? effectiveField(field) : {};
+    const overrides = Object.fromEntries(activeServices.flatMap(({ id }) => {
+      const change = field && document.service_overrides[String(id)]?.[field.name];
+      return change ? [[String(id), change]] : [];
+    }));
+    setAssignment({
+      scope: base.applicable === false ? 'selected' : 'all',
+      selected: field ? activeServices.map(({ id }) => String(id)).filter(id => effectiveAssignment(base, overrides[id])) : [],
+      overrides,
+    });
+    setServiceSearch('');
+    setExceptionService('');
   };
   const startEdit = (field: Definition) => {
     if (field.origin !== 'business') return;
     const effective = effectiveField(field);
-    const editable = !service || exclusiveToService(document, field.name, service);
+    initializeAssignment(field);
     opener.current = window.document.activeElement as HTMLElement;
     setEditorError('');
     setEditing({
       key: field.name,
       label: effective.display_label || labelFor(field.name),
-      change: effective,
-      canEditDefinition: editable,
+      change: { ...document.entities[field.name], type: effective.type, values: effective.values },
     });
   };
 
   const add = () => {
+    initializeAssignment();
     opener.current = window.document.activeElement as HTMLElement;
     setEditorError('');
     setEditing({
-      key: '', label: '', change: { type: 'text', required: false, applicable: true }, canEditDefinition: true,
+      key: '', label: '', change: { type: 'text', required: false, applicable: true },
     });
   };
 
   const apply = () => {
-    if (!editing || !snapshot || fields.some(field => field.name === editing.key && field.origin !== 'business')) return;
+    if (!editing || !snapshot || !assignment || fields.some(field => field.name === editing.key && field.origin !== 'business')) return;
     const title = editing.label.trim();
     if (!title) {
       setEditorError('Enter a name for this information.');
@@ -252,7 +319,7 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
     const bytes = (value: string) => new TextEncoder().encode(value).length;
     const { type, values, description, required, applicable, required_when, applicable_when } = editing.change;
     const choices = values?.map(choice => ({ ...choice, value: choice.value.trim() })) ?? [];
-    if (editing.canEditDefinition && type === 'enum' && (
+    if (type === 'enum' && (
       !choices.length || choices.length > snapshot.limits.enum_values ||
       choices.some(choice => !choice.value || bytes(choice.value) > snapshot.limits.enum_value_bytes) ||
       new Set(choices.map(choice => choice.value.toLowerCase())).size !== choices.length
@@ -260,11 +327,18 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
       setEditorError('Enter unique answer choices within the supported limits.');
       return;
     }
-    if (editing.canEditDefinition && description && bytes(description) > snapshot.limits.description_bytes) {
+    if (description && bytes(description) > snapshot.limits.description_bytes) {
       setEditorError('Shorten the optional description.');
       return;
     }
-    if ([required_when, applicable_when].some(rule => rule && !Object.values(rule)[0]?.length)) {
+    if (assignment.scope === 'selected' && !assignment.selected.length
+      && (!editing.key || document.entities[editing.key]?.applicable !== false)) {
+      setEditorError('Select at least one service.');
+      return;
+    }
+    const conditions = [required_when, applicable_when, ...Object.values(assignment.overrides)
+      .flatMap(change => [change.applicable_when, change.required_when])];
+    if (conditions.some(rule => rule && !Object.values(rule)[0]?.length)) {
       setEditorError('Select at least one answer for each condition.');
       return;
     }
@@ -272,50 +346,61 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
       .replace(/^_+|_+$/g, '').slice(0, 35).replace(/_+$/g, '') || 'detail'}_${crypto.randomUUID().slice(0, 8)}`;
     const entities = { ...document.entities };
     const prior = entities[key] ?? {};
-    const field = fields.find(item => item.name === key);
-    const rules = { required, applicable, required_when, applicable_when };
-    if (editing.canEditDefinition) {
-      const update: Change = {
-        ...prior, display_label: title,
-        ...(description?.trim() ? { description: description.trim() } : {}),
-        ...(!service ? rules : {}),
-      };
-      if (!description?.trim()) delete update.description;
-      update.type = type ?? 'text';
-      update.role ??= 'booking_subject';
-      if (type === 'enum') update.values = choices;
-      else delete update.values;
-      if (!editing.key && service) update.applicable = false;
-      entities[key] = update;
+    const update: Change = {
+      ...prior,
+      display_label: title,
+      required,
+      applicable,
+      required_when,
+      applicable_when,
+      ...(description?.trim() ? { description: description.trim() } : {}),
+    };
+    if (!description?.trim()) delete update.description;
+    if ((assignment.scope === 'selected') !== (prior.applicable === false)) {
+      update.applicable = assignment.scope === 'all';
     }
-    const inherited = { required: false, applicable: true, ...field, ...entities[key] };
-    const override = Object.fromEntries(Object.entries({ ...local[key], ...rules }).filter(
-      ([name, value]) => JSON.stringify(value ?? null) !== JSON.stringify(inherited[name as keyof typeof inherited] ?? null),
-    ));
-    modify({ ...document, entities, service_overrides: service ? patchLocal(key,
-      Object.keys(override).length ? override : null,
-    ) : document.service_overrides });
+    update.type = type ?? 'text';
+    if (!editing.key) update.role = 'booking_subject';
+    if (type === 'enum') update.values = choices;
+    else delete update.values;
+    entities[key] = update;
+
+    const assignedOverrides = { ...document.service_overrides };
+    const priorScope = prior.applicable === false ? 'selected' : 'all';
+    for (const entry of activeServices) {
+      const id = String(entry.id);
+      const existing = assignedOverrides[id]?.[key];
+      const patch = { ...assignment.overrides[id] };
+      if (assignment.scope === 'selected') {
+        if (assignment.selected.includes(id)) patch.applicable = true;
+        else if (patch.applicable === true) delete patch.applicable;
+      } else if (priorScope !== assignment.scope && patch.applicable === true) {
+        delete patch.applicable;
+      }
+      if (!existing && !Object.keys(patch).length) continue;
+      const overrides = { ...assignedOverrides[id] };
+      if (Object.keys(patch).length) overrides[key] = patch;
+      else delete overrides[key];
+      if (Object.keys(overrides).length) assignedOverrides[id] = overrides;
+      else delete assignedOverrides[id];
+    }
+    modify({ ...document, entities, service_overrides: assignedOverrides });
     setEditing(null);
   };
 
   const remove = (field: Definition) => {
     if (field.origin !== 'business') return;
-    if (service && !exclusiveToService(document, field.name, service)) {
-      modify({ ...document, service_overrides: patchLocal(field.name,
-        document.entities[field.name]?.applicable === false ? null : { ...local[field.name], applicable: false }) });
-    } else {
-      const entities = { ...document.entities };
-      delete entities[field.name];
-      const service_overrides = { ...document.service_overrides };
-      for (const [serviceKey, overrides] of Object.entries(service_overrides)) {
-        if (!(field.name in overrides)) continue;
-        const remaining = { ...overrides };
-        delete remaining[field.name];
-        if (Object.keys(remaining).length) service_overrides[serviceKey] = remaining;
-        else delete service_overrides[serviceKey];
-      }
-      modify({ ...document, entities, service_overrides });
+    const entities = { ...document.entities };
+    delete entities[field.name];
+    const service_overrides = { ...document.service_overrides };
+    for (const [serviceKey, overrides] of Object.entries(service_overrides)) {
+      if (!(field.name in overrides)) continue;
+      const remaining = { ...overrides };
+      delete remaining[field.name];
+      if (Object.keys(remaining).length) service_overrides[serviceKey] = remaining;
+      else delete service_overrides[serviceKey];
     }
+    modify({ ...document, entities, service_overrides });
   };
 
   async function save() {
@@ -363,7 +448,6 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
     setEditing({ ...editing, change: { ...editing.change, ...patch } });
   };
   const drawerField = editing?.change;
-  const applicability = drawerField?.applicable === false ? 'inactive' : drawerField?.applicable_when ? 'conditional' : 'always';
   const requirement = drawerField?.required ? 'required' : drawerField?.required_when ? 'conditional' : 'optional';
   const drawerRule = { 'required': 'An answer is required whenever collected.', 'conditional': drawerField?.required_when
     ? `An answer is required if ${describe(drawerField.required_when)}.` : '', 'optional': 'The customer can skip it.' }[requirement];
@@ -374,13 +458,11 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
   );
 
   return (
-    <div className={`bi-editor space-y-8 ${service ? 'bi-service' : ''}`}>
+    <div className="bi-editor space-y-8">
       <header className="space-y-1">
         <h2 className="text-[22px] font-extrabold tracking-tight">Booking information</h2>
         <p className="max-w-[560px] text-sm leading-relaxed text-muted-foreground">
-          {service ? <>What your assistant collects for <strong className="text-foreground">{serviceName}</strong>. Customise the additional information for this service.</>
-            : <>What your assistant collects when someone books. Applies to all services unless customised in{' '}
-              <button type="button" data-booking-information-exit className="text-blue-600 hover:underline dark:text-blue-400" onClick={onServices}>Services</button>.</>}
+          Manage what your assistant collects when someone books any of your services.
         </p>
       </header>
 
@@ -434,10 +516,15 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
                     {additional.map(field => {
                       const effective = effectiveField(field);
                       const name = fieldLabel(field.name);
-                      const rule = collectionRule(effective);
-                      const when = !service && effective.applicable === false
-                        && Object.values(document.service_overrides).some(overrides => overrides[field.name]?.applicable === true)
-                        ? 'Selected services only' : collectedWhen(effective);
+                      const applicableServices = activeServices.filter(entry =>
+                        effectiveAssignment(effective, document.service_overrides[String(entry.id)]?.[field.name]));
+                      const scoped = applicableServices.map(entry => ({
+                        ...effective, ...document.service_overrides[String(entry.id)]?.[field.name],
+                      }));
+                      const variesWhen = new Set(scoped.map(collectedWhen)).size > 1;
+                      const variesRule = new Set(scoped.map(collectionRule)).size > 1;
+                      const rule = variesRule ? 'Varies by service' : collectionRule(scoped[0] ?? effective);
+                      const displayedWhen = variesWhen ? 'Varies by service' : collectedWhen(scoped[0] ?? effective);
                       return (
                         <li key={field.name} className="bi-row bi-columns py-2.5 text-[13px]">
                           <div className="min-w-0 break-words">
@@ -445,34 +532,26 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
                             <p className="text-xs text-muted-foreground">
                               {effective.type === 'enum' ? ['Choice', ...[effective.values?.map(item => item.value).join(', ')].filter(Boolean)].join(' · ')
                                 : effective.type === 'catalog' ? 'Catalogue choice' : 'Text'}
-                              {service && (local[field.name] ? ' · Customised' : ' · Inherited')}
                             </p>
-                            <p className="bi-mobile text-xs text-muted-foreground">{when} · {rule}</p>
+                            <div>
+                              <p className="text-xs font-medium">{effective.applicable === false ? 'Selected services' : 'All services by default'}</p>
+                              <ServicesSummary services={applicableServices} />
+                            </div>
+                            <p className="bi-mobile text-xs text-muted-foreground">{displayedWhen} · {rule}</p>
                           </div>
-                          <span className="bi-desktop break-words text-muted-foreground">{when}</span>
+                          <span className="bi-desktop break-words text-muted-foreground">{displayedWhen}</span>
                           <span className="bi-desktop"><span className="inline-block break-words rounded-md bg-muted px-2 py-1 text-xs">{rule}</span></span>
                           <div className="bi-desktop flex flex-wrap justify-end gap-1">
                             <button type="button" className={button} disabled={saving || busy} aria-label={`Edit ${name}`} onClick={() => startEdit(field)}>Edit</button>
-                            {service && local[field.name] && (
-                              <button type="button" className={button} disabled={saving || busy} aria-label={`Reset ${name}`}
-                                onClick={() => modify({ ...document, service_overrides: patchLocal(field.name, null) })}>Reset</button>
-                            )}
-                            {(!service || effective.applicable !== false) && (
-                              <button type="button" className="px-2 py-2 text-muted-foreground hover:text-red-700 disabled:opacity-50" disabled={saving || busy}
-                                aria-label={`${service ? 'Remove' : 'Delete'} ${name}`} onClick={() => remove(field)}>{service ? 'Remove' : 'Delete'}</button>
-                            )}
+                            <button type="button" className="px-2 py-2 text-muted-foreground hover:text-red-700 disabled:opacity-50"
+                              disabled={saving || busy} aria-label={`Delete ${name}`} onClick={() => remove(field)}>Delete</button>
                           </div>
                           <div className="bi-mobile">
                             <DropdownMenu>
                               <DropdownMenuTrigger disabled={saving || busy} className="size-11 rounded-md font-bold text-muted-foreground" aria-label={`Actions for ${name}`}>⋯</DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem onSelect={() => startEdit(field)}>Edit</DropdownMenuItem>
-                                {service && local[field.name] && (
-                                  <DropdownMenuItem onSelect={() => modify({ ...document, service_overrides: patchLocal(field.name, null) })}>Reset to business settings</DropdownMenuItem>
-                                )}
-                                {(!service || effective.applicable !== false) && (
-                                  <DropdownMenuItem onSelect={() => remove(field)}>{service ? 'Remove from service' : 'Delete'}</DropdownMenuItem>
-                                )}
+                                <DropdownMenuItem onSelect={() => remove(field)}>Delete</DropdownMenuItem>
                               </DropdownMenuContent>
                             </DropdownMenu>
                           </div>
@@ -535,93 +614,142 @@ export default function BookingRequirementsEditor({ serviceId, serviceName, onSe
                 <div className="flex-1 space-y-5 overflow-y-auto px-7 py-5">
                   <label className="block space-y-1.5 text-[13px] font-bold">
                     <span>Name</span>
-                    <input className={input} value={editing.label} readOnly={!editing.canEditDefinition}
+                    <input className={input} value={editing.label}
                       onChange={event => { setEditorError(''); setEditing({ ...editing, label: event.target.value }); }} />
                   </label>
-                  {editing.canEditDefinition && (
-                    <>
-                      <label className="block space-y-1.5 text-[13px] font-bold">
-                        <span>Description <span className="font-normal text-muted-foreground">optional</span></span>
-                        <input className={input} value={drawerField.description ?? ''} onChange={event => changeEditing({ description: event.target.value })} />
-                        <span className="block text-xs font-normal text-muted-foreground">Helps your assistant explain why it’s asking.</span>
-                      </label>
-                      {drawerField.type !== 'catalog' && (
-                        <fieldset className="space-y-2">
-                          <legend className="text-[13px] font-bold">Answer type</legend>
-                          <div className="grid grid-cols-2 rounded-lg bg-muted p-1">
-                            {([['text', 'Text'], ['enum', 'Choice']] as const).map(([type, label]) => (
-                              <button key={type} type="button" aria-pressed={drawerField.type === type}
-                                className={`rounded-md py-1.5 text-[13px] font-bold ${drawerField.type === type ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}
-                                onClick={() => changeEditing({ type })}>{label}</button>
-                            ))}
-                          </div>
-                          {drawerField.type === 'enum' && (
-                            <>
-                              {(drawerField.values ?? []).map((choice, index, values) => (
-                                <div key={index} className="flex gap-2">
-                                  <input aria-label={`Answer option ${index + 1}`} className={input} value={choice.value}
-                                    onChange={event => changeEditing({ values: values.map((item, n) => n === index ? { ...item, value: event.target.value } : item) })} />
-                                  <button type="button" className={button} aria-label={`Remove answer option ${index + 1}`}
-                                    onClick={() => changeEditing({ values: values.filter((_, n) => n !== index) })}><X size={14} /></button>
-                                </div>
-                              ))}
-                              <button type="button" className="rounded px-1 py-2 text-[13px] font-bold text-blue-600 disabled:opacity-50 dark:text-blue-400"
-                                disabled={(drawerField.values?.length ?? 0) >= (snapshot?.limits.enum_values ?? 0)}
-                                onClick={() => changeEditing({ values: [...(drawerField.values ?? []), { value: '' }] })}>+ Add option</button>
-                            </>
-                          )}
-                        </fieldset>
+                  <label className="block space-y-1.5 text-[13px] font-bold">
+                    <span>Description <span className="font-normal text-muted-foreground">optional</span></span>
+                    <input className={input} value={drawerField.description ?? ''} onChange={event => changeEditing({ description: event.target.value })} />
+                    <span className="block text-xs font-normal text-muted-foreground">Helps your assistant explain why it’s asking.</span>
+                  </label>
+                  {drawerField.type !== 'catalog' && (
+                    <fieldset className="space-y-2">
+                      <legend className="text-[13px] font-bold">Answer type</legend>
+                      <div className="grid grid-cols-2 rounded-lg bg-muted p-1">
+                        {([['text', 'Text'], ['enum', 'Choice']] as const).map(([type, label]) => (
+                          <button key={type} type="button" aria-pressed={drawerField.type === type}
+                            className={`rounded-md py-1.5 text-[13px] font-bold ${drawerField.type === type ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}
+                            onClick={() => changeEditing({ type })}>{label}</button>
+                        ))}
+                      </div>
+                      {drawerField.type === 'enum' && (
+                        <>
+                          {(drawerField.values ?? []).map((choice, index, values) => (
+                            <div key={index} className="flex gap-2">
+                              <input aria-label={`Answer option ${index + 1}`} className={input} value={choice.value}
+                                onChange={event => changeEditing({ values: values.map((item, n) => n === index ? { ...item, value: event.target.value } : item) })} />
+                              <button type="button" className={button} aria-label={`Remove answer option ${index + 1}`}
+                                onClick={() => changeEditing({ values: values.filter((_, n) => n !== index) })}><X size={14} /></button>
+                            </div>
+                          ))}
+                          <button type="button" className="rounded px-1 py-2 text-[13px] font-bold text-blue-600 disabled:opacity-50 dark:text-blue-400"
+                            disabled={(drawerField.values?.length ?? 0) >= (snapshot?.limits.enum_values ?? 0)}
+                            onClick={() => changeEditing({ values: [...(drawerField.values ?? []), { value: '' }] })}>+ Add option</button>
+                        </>
                       )}
-                    </>
+                    </fieldset>
                   )}
-                  <fieldset className="space-y-2 border-t pt-3">
-                    <legend className="float-left mb-2 w-full pt-2 text-sm font-extrabold">When should we collect this?</legend>
-                    <label className="flex clear-both items-start gap-2.5 text-sm">
-                      <input type="radio" name={`${id}-applicability`} className="mt-1 accent-gray-900" checked={applicability === 'always'}
-                        onChange={() => changeEditing({ applicable: true, applicable_when: null })} />
-                      <span>{service ? 'Every booking for this service' : 'Every booking'}<small className="block text-xs text-muted-foreground">Asked whenever someone books.</small></span>
-                    </label>
-                    <label className="flex items-start gap-2.5 text-sm">
-                      <input type="radio" name={`${id}-applicability`} className="mt-1 accent-gray-900" checked={applicability === 'conditional'}
-                        onChange={() => changeEditing({ applicable: true, applicable_when: { '': [] } })} />
-                      <span>Only when a condition is met<small className="block text-xs text-muted-foreground">Based on another answer.</small></span>
-                    </label>
-                    {applicability === 'conditional' && (
-                      <ConditionEditor title="Ask only if" value={drawerField.applicable_when} fields={conditionFields}
-                        onChange={rule => changeEditing({ applicable_when: rule })} />
-                    )}
-                    {applicability === 'inactive' && <p className="text-xs text-muted-foreground">Currently not collected.</p>}
-                  </fieldset>
-                  <fieldset className="space-y-2">
-                    <legend className="mb-2 text-sm font-extrabold">Is an answer required?</legend>
-                    {([
-                      ['optional', 'Optional', 'The customer can skip it.'],
-                      ['required', 'Required whenever collected', 'The booking can’t be completed without it.'],
-                      ['conditional', 'Required only when a condition is met', 'Otherwise the customer can skip it.'],
-                    ] as const).map(([value, label, description]) => (
-                      <label key={value} className="flex items-start gap-2.5 text-sm">
-                        <input type="radio" name={`${id}-requiredness`} className="mt-1 accent-gray-900" checked={requirement === value}
-                          onChange={() => changeEditing({ required: value === 'required', required_when: value === 'conditional' ? { '': [] } : null })} />
-                        <span>{label}<small className="block text-xs text-muted-foreground">{description}</small></span>
+                  {assignment && (
+                    <fieldset className="space-y-2 border-t pt-3">
+                      <legend className="text-[13px] font-extrabold">Applies to</legend>
+                      {(['all', 'selected'] as const).map(scope => (
+                        <label key={scope} className="flex items-center gap-2 text-sm">
+                          <input type="radio" name={`${id}-scope`} checked={assignment.scope === scope}
+                            onChange={() => { setAssignment({ ...assignment, scope }); setExceptionService(''); }} />
+                          {scope === 'all' ? 'All services, including future services' : 'Selected services'}
+                        </label>
+                      ))}
+                      {assignment.scope === 'selected' && (
+                        <>
+                          <label className="block text-sm">
+                            Search services
+                            <input type="search" className={input} value={serviceSearch} onChange={event => setServiceSearch(event.target.value)} />
+                          </label>
+                          <div className="max-h-36 space-y-2 overflow-y-auto rounded-md border p-2">
+                            {activeServices.filter(entry => serviceLabel(entry).toLowerCase().includes(serviceSearch.trim().toLowerCase()))
+                              .map(entry => {
+                                const key = String(entry.id);
+                                return (
+                                  <label key={key} className="flex items-center gap-2 text-sm">
+                                    <input type="checkbox" checked={assignment.selected.includes(key)}
+                                      onChange={event => {
+                                        const selected = event.target.checked ? [...assignment.selected, key]
+                                          : assignment.selected.filter(item => item !== key);
+                                        setAssignment({ ...assignment, selected });
+                                        if (!event.target.checked && exceptionService === key) setExceptionService('');
+                                        setEditorError('');
+                                      }} />
+                                    {serviceLabel(entry)}
+                                  </label>
+                                );
+                              })}
+                          </div>
+                        </>
+                      )}
+                    </fieldset>
+                  )}
+                  <RuleControls rules={drawerField} conditionFields={conditionFields}
+                    onChange={changeEditing} />
+                  {assignment && (
+                    <details className="rounded-lg border p-3">
+                      <summary className="cursor-pointer text-sm font-semibold">Service-specific exceptions</summary>
+                      <label className="mt-3 block text-sm">
+                        Service
+                        <select className={input} value={exceptionService} onChange={event => setExceptionService(event.target.value)}>
+                          <option value="">Choose a service</option>
+                          {activeServices.filter(entry => assignment.scope === 'all' || assignment.selected.includes(String(entry.id)))
+                            .map(entry => <option key={entry.id} value={String(entry.id)}>{serviceLabel(entry)}</option>)}
+                        </select>
                       </label>
-                    ))}
-                    {requirement === 'conditional' && (
-                      <ConditionEditor title="Require if" value={drawerField.required_when} fields={conditionFields}
-                        onChange={rule => changeEditing({ required_when: rule })} />
-                    )}
-                  </fieldset>
+                      {exceptionService && (() => {
+                        const override = assignment.overrides[exceptionService] ?? {};
+                        const effective = { ...drawerField, ...override };
+                        const applyException = (next: Change) => {
+                          setAssignment({ ...assignment, overrides: { ...assignment.overrides, [exceptionService]: next } });
+                          setEditorError('');
+                        };
+                        return (
+                          <div className="mt-3 space-y-3">
+                            {assignment.scope === 'all' && (
+                              <label className="flex items-center gap-2 text-sm">
+                                <input type="checkbox" checked={override.applicable !== false} onChange={event => {
+                                  const next = { ...override };
+                                  if (event.target.checked) delete next.applicable;
+                                  else next.applicable = false;
+                                  applyException(next);
+                                }} />
+                                Collect for this service
+                              </label>
+                            )}
+                            {(assignment.scope === 'selected' || override.applicable !== false) && (
+                              <RuleControls rules={effective} conditionFields={conditionFields}
+                                onChange={patch => applyException({ ...override, ...patch })} />
+                            )}
+                            <button type="button" className={button} onClick={() => {
+                              const next = { ...override };
+                              delete next.applicable;
+                              delete next.applicable_when;
+                              delete next.required;
+                              delete next.required_when;
+                              applyException(next);
+                            }}>Reset to shared rules</button>
+                          </div>
+                        );
+                      })()}
+                    </details>
+                  )}
                   <p className="rounded-lg bg-muted/60 px-3.5 py-3 text-[13px]">
-                    <strong>Summary:</strong> {collectedWhen(drawerField)}. {drawerRule}
+                    <strong>Summary:</strong> {collectedWhen({ ...drawerField, applicable: true })}. {drawerRule}
                   </p>
                   {editorError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{editorError}</p>}
                 </div>
                 <footer className="flex items-center justify-end gap-2 border-t px-7 py-3.5">
-                  {editing.key && (!service || drawerField.applicable !== false) && (
+                  {editing.key && (
                     <button type="button" className="mr-auto px-1 py-2 text-[13px] font-semibold text-red-700 dark:text-red-300" onClick={() => {
                       const field = fields.find(item => item.name === editing.key);
                       if (field) remove(field);
                       setEditing(null);
-                    }}>{service ? 'Remove' : 'Delete'}</button>
+                    }}>Delete</button>
                   )}
                   <Dialog.Close asChild><button type="button" className={button}>Cancel</button></Dialog.Close>
                   <button type="submit" className={primary}>Save</button>

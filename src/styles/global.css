@@ -228,10 +228,6 @@ input[type='date']:focus {
   gap: 20px;
 }
 
-.bi-service {
-  --bi-actions-width: 176px;
-}
-
 .bi-column-header {
   padding-bottom: 8px;
   border-bottom: 1px solid hsl(var(--border));
