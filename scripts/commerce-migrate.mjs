@@ -42,16 +42,17 @@ function connectionSettings() {
   return { host, port: Number(port), database, user };
 }
 
-async function schemaFingerprint(client, settings) {
+async function schemaFingerprint(client, settings, schema = 'public') {
   const { rows: [{ snapshot }] } = await client.query('SELECT pg_export_snapshot() AS snapshot');
   const dump = execFileSync('pg_dump', [
     '--host', settings.host, '--port', String(settings.port), '--username', settings.user,
-    '--dbname', settings.database, '--schema-only', '--schema=public', '--no-owner', '--no-privileges',
+    '--dbname', settings.database, '--schema-only', '--schema=' + schema, '--no-owner', '--no-privileges',
     '--no-password', '--snapshot', snapshot, '--lock-wait-timeout=5s',
   ], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   const normalized = dump.split('\n').filter(line =>
     !/^-- Dumped (from database|by pg_dump) version/.test(line)
     && !/^\\(?:un)?restrict\s/.test(line)).join('\n');
+  if (schema !== 'public') return sha256(normalized);
   const { rows: extensions } = await client.query(`
     SELECT extname, extversion FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
     WHERE n.nspname = 'public' ORDER BY extname`);
@@ -160,10 +161,72 @@ async function record(client, entry) {
   await client.query('INSERT INTO ' + ledger + ' (hash, created_at) VALUES ($1, $2)', [entry.hash, entry.when]);
 }
 
+// The operational database applied most of 0001 separately. Its logical
+// restore deparses varchar-array casts differently on PostgreSQL 16.
+const operationalSource = '6e3b6e56397680c0eab9214d5f7a90f3db0327ca0a91450bae6acb7f67088f99';
+const restoredSource = '63200f1b02d578542122d216c9ecac64cc655797b51cc64269245e652f4c07dc';
+const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f6ce7b96e0225';
+
+async function adoptOperational(client, settings, migrations, rows) {
+  const [baseline, bridge] = migrations;
+  if (migrations.length !== 2
+    || baseline.when !== 1796065315569
+    || baseline.hash !== 'ad3a16f2aa201f9ec9f30919489c56d90fad454a79823c9e2a7d9dcac71afecb'
+    || bridge.when !== 1796889600000
+    || bridge.hash !== '4af849a31cfbdb60321c2b1cf6ca18fab5cd6aeb87ffdb093f574e700ced6b79') {
+    throw new Error('Operational adoption requires the exact reviewed release journal');
+  }
+  const fingerprint = await schemaFingerprint(client, settings);
+  if (rows?.length === 2 && [operationalRelease, JSON.parse(read('schema-fingerprints.json')).release].includes(fingerprint)) {
+    await verifyPublicationPermissions(client);
+    return;
+  }
+  if (rows?.length !== 1 || ![operationalSource, restoredSource].includes(fingerprint)
+    || await schemaFingerprint(client, settings, 'commerce_migrations') !== 'a607160326b920a49c05d2184f075c446f0695d340a0d5edf3950f201bb6557d') {
+    throw new Error('Operational schema or baseline ledger differs from the reviewed starting point');
+  }
+
+  await client.query(`
+    DO $adoption$
+    BEGIN
+      IF EXISTS (SELECT FROM public.organizations WHERE entity_configuration IS NOT NULL) THEN
+        RAISE EXCEPTION 'Preserve legacy organization configuration before adoption';
+      END IF;
+    END
+    $adoption$;
+    ALTER TABLE public.organizations DROP COLUMN entity_configuration;
+    ALTER TABLE public.bookings DROP CONSTRAINT bookings_check3;
+    ALTER TABLE ${ledger}
+      ALTER COLUMN created_at SET NOT NULL,
+      ADD UNIQUE (created_at);
+    REVOKE ALL ON SCHEMA commerce_migrations FROM PUBLIC;
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    GRANT USAGE ON SCHEMA public TO dcart_app, dcart_publication_owner;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO dcart_app;
+    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO dcart_app;
+    REVOKE ALL ON public.organization_entity_publications FROM PUBLIC, dcart_app, testuser;
+    GRANT SELECT ON public.organization_entity_publications TO dcart_app;
+    REVOKE ALL ON FUNCTION public.lock_owner_entity_publication(integer, text, text, boolean),
+      public.commit_owner_entity_publication(integer, text, text, uuid, uuid, jsonb) FROM testuser;
+    GRANT EXECUTE ON FUNCTION public.lock_owner_entity_publication(integer, text, text, boolean),
+      public.commit_owner_entity_publication(integer, text, text, uuid, uuid, jsonb) TO dcart_app;
+  `);
+  if (fingerprint === restoredSource) {
+    await client.query(`
+      ALTER TABLE public.knowledge_chunks DROP CONSTRAINT knowledge_chunks_source_type_check;
+      ALTER TABLE public.knowledge_chunks ADD CONSTRAINT knowledge_chunks_source_type_check
+        CHECK (source_type IN ('document', 'service', 'room'));
+    `);
+  }
+  await verifyPublicationPermissions(client);
+  await record(client, bridge);
+  await ledgerRows(client, migrations);
+}
+
 async function main() {
   const mode = process.argv[2];
-  if (!['migrate', 'adopt', 'fingerprint'].includes(mode) || process.argv.length !== 3) {
-    throw new Error('Usage: node scripts/commerce-migrate.mjs migrate|adopt|fingerprint');
+  if (!['migrate', 'adopt', 'adopt-operational', 'fingerprint'].includes(mode) || process.argv.length !== 3) {
+    throw new Error('Usage: node scripts/commerce-migrate.mjs migrate|adopt|adopt-operational|fingerprint');
   }
   const migrations = loadRelease();
   const settings = connectionSettings();
@@ -176,6 +239,10 @@ async function main() {
     }
     await client.query(mode === 'fingerprint' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN ISOLATION LEVEL REPEATABLE READ');
     await client.query("SET LOCAL search_path = pg_catalog, public; SET LOCAL lock_timeout = '5s'");
+    if (mode === 'adopt-operational') {
+      // Fence writes before the repeatable-read snapshot, while allowing pg_dump to read.
+      await client.query(`LOCK TABLE public.organizations, ${ledger} IN SHARE ROW EXCLUSIVE MODE`);
+    }
     const { rows: [target] } = await client.query("SELECT current_database() AS db, current_setting('server_version_num')::int AS version");
     if (target.db !== settings.database || Math.floor(target.version / 10000) !== 16
       || !/^pg_dump \(PostgreSQL\) 16\./.test(execFileSync('pg_dump', ['--version'], { encoding: 'utf8' }))) {
@@ -189,6 +256,12 @@ async function main() {
 
     await verifyRoleSetup(client);
     const rows = await ledgerRows(client, migrations);
+    if (mode === 'adopt-operational') {
+      await adoptOperational(client, settings, migrations, rows);
+      await client.query('COMMIT');
+      console.log(target.db + ': Commerce operational adoption verified with 2 migration entries');
+      return;
+    }
     let applied = rows?.length ?? 0;
     if (!rows) {
       const fingerprints = JSON.parse(read('schema-fingerprints.json'));

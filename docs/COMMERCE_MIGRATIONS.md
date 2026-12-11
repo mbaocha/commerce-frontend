@@ -69,6 +69,37 @@ and reconcile those records through the approved content migration before
 retirement. The migration does not backfill billing activation or recalculate
 booking or financial records.
 
+## Adopt the verified operational dcart database
+
+Use the operational handoff during an exclusive maintenance window with all
+application and schema writers stopped. Use a migration administrator able to
+manage objects owned by both `testuser` and `dcart_publication_owner`. Provision
+and authenticate the separate `dcart_app` login before starting. Switch Commerce
+to that login before resuming writes. The old `testuser` login owns database
+objects and is unsuitable for application use.
+
+Take a full database backup and confirm that it can be restored with the
+required cluster roles and extensions. Then run:
+
+```bash
+node scripts/commerce-migrate.mjs adopt-operational
+npm run db:migrate
+```
+
+This command accepts the reviewed operational schema or its PostgreSQL 16
+logical restore and requires the exact two-entry release files. It retains the
+existing baseline row and the legacy Drizzle history. It removes the obsolete
+staff-required check and the unused organization configuration column, refusing
+adoption if any value in that column is non-NULL. It reconciles runtime grants
+and the release ledger constraints and records the already reconciled bridge in
+the same transaction. The staff overlap constraint remains in effect.
+
+The operational schema fingerprint after adoption is
+`f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f6ce7b96e0225`.
+A PostgreSQL 16 logical restore can express equivalent casts differently and
+matches the fresh release fingerprint after adoption. Use the ordinary
+`db:migrate` command for subsequent releases.
+
 ## Forward migrations
 
 Generate with `npm run db:generate -- --name <name>`. Review the resulting SQL,
