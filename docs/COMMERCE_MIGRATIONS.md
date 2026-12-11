@@ -4,7 +4,8 @@ The active journal lives under `migrations/release`. The original migrations,
 journal, and standalone SQL under `migrations` remain historical evidence.
 Release entry 0000 is the recovered PostgreSQL 16 schema. Entry 0001 applies the
 standalone deltas required by Commerce at e1e3cef and removes the legacy
-staff-required check. The staff exclusion constraint still protects overlapping
+staff-required check. Entry 0002 reconciles runtime permissions across installation
+and adoption paths. The staff exclusion constraint still protects overlapping
 active appointments.
 
 Use PostgreSQL and pg_dump major version 16 with a UTF-8 database. The supported extension versions
@@ -58,8 +59,9 @@ npm run db:migrate
 
 Adoption accepts the exact recovered predecessor or the exact release schema.
 For the predecessor it records the proven prefix and runs the reviewed release
-bridge in the same transaction. For an equivalent release schema it verifies
-publication ownership and grants before recording the two proven entries.
+bridge in the same transaction. For an equivalent release schema it records the two proven entries. Both
+paths apply pending migrations and verify effective runtime permissions and
+publication ownership before commit.
 Adoption preserves earlier ledgers, including `drizzle.__drizzle_migrations`.
 A third schema shape or an unexpected Commerce ledger is rejected. For divergence,
 compare a read-only export, document and separately review the minimum forward
@@ -87,18 +89,49 @@ npm run db:migrate
 ```
 
 This command accepts the reviewed operational schema or its PostgreSQL 16
-logical restore and requires the exact two-entry release files. It retains the
+logical restore and requires the exact reviewed first two release entries. It retains the
 existing baseline row and the legacy Drizzle history. It removes the obsolete
 staff-required check and the unused organization configuration column, refusing
-adoption if any value in that column is non-NULL. It reconciles runtime grants
-and the release ledger constraints and records the already reconciled bridge in
-the same transaction. The staff overlap constraint remains in effect.
+adoption if any value in that column is non-NULL. It reconciles the release ledger constraints, records the already reconciled
+bridge and applies the pending runtime permission migration in the same
+transaction. The staff overlap constraint remains in effect.
 
 The operational schema fingerprint after adoption is
 `f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f6ce7b96e0225`.
 A PostgreSQL 16 logical restore can express equivalent casts differently and
 matches the fresh release fingerprint after adoption. Use the ordinary
 `db:migrate` command for subsequent releases.
+
+## Runtime cutover and permission checks
+
+Apply pending migrations as the migration administrator. Give that login
+authority to administer both the Commerce objects and the publication objects.
+Keep those credentials separate from Commerce's runtime configuration.
+
+Set `DB_USER=dcart_app` and the corresponding `DB_PASSWORD`, `DB_HOST`, `DB_PORT`,
+`DB_NAME` and `DB_SSL` through the private Commerce configuration or supervisor.
+Check both sources for overrides. Restart the Commerce process so that it creates
+a new pool. Using the same runtime credentials and connection target, check:
+
+```sql
+SELECT session_user, current_user, current_database();
+SELECT has_table_privilege(current_user, 'public.organization_entity_publications', 'SELECT'),
+       has_table_privilege(current_user, 'public.organization_entity_publications', 'UPDATE');
+```
+
+Require both users to be `dcart_app`, the database to match the target, and the
+publication checks to return true and false, respectively. Check an authenticated
+organization details request for a known tenant and confirm the serving process's
+database sessions connect as `dcart_app` before resuming writes. A matching
+migration ledger alone does not verify which credentials a running process uses.
+
+Entry 0002 grants only the SQL operations used by Commerce. Reporting, staff
+leave and publication records have read access. Audit logs are append-only for
+Commerce. Serial keys used for inserts have sequence USAGE. The runtime has no
+direct publication writes, schema creation or migration ledger writes. Owner
+publication continues through the two existing routines owned by
+`dcart_publication_owner`. A repeated migration checks effective privileges,
+including inherited grants, without reapplying recorded entries.
 
 ## Forward migrations
 

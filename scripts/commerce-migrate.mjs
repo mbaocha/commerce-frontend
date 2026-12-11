@@ -64,9 +64,9 @@ async function verifyRoleSetup(client) {
     SELECT (SELECT count(*) = 2 FROM pg_roles
               WHERE rolname IN ($1, $2) AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
                 AND rolcanlogin = (rolname = $1))
-      AND NOT pg_has_role($1, $2, 'MEMBER')
+      AND NOT has_database_privilege($1, current_database(), 'CREATE')
       AND NOT EXISTS (
-        SELECT 1 FROM pg_auth_members WHERE member = (SELECT oid FROM pg_roles WHERE rolname = $2)
+        SELECT 1 FROM pg_auth_members WHERE member IN (SELECT oid FROM pg_roles WHERE rolname IN ($1, $2))
       ) AS valid`, [role, publicationOwner]);
   if (!check.valid) throw new Error('Commerce roles do not meet the release privilege contract');
 }
@@ -92,22 +92,8 @@ async function verifyPublicationPermissions(client) {
         WHERE NOT has_table_privilege($2, format('public.%I', name), 'SELECT')
            OR NOT has_column_privilege($2, format('public.%I', name), 'id', 'UPDATE')
       )
-      AND NOT EXISTS (
-        SELECT 1 FROM pg_class runtime_table
-        WHERE runtime_table.relnamespace = n.oid AND runtime_table.relkind IN ('r', 'p')
-          AND runtime_table.oid <> c.oid
-          AND EXISTS (
-            SELECT 1 FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS required(privilege)
-            WHERE NOT has_table_privilege($1, runtime_table.oid, privilege)
-          )
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM pg_class runtime_sequence
-        WHERE runtime_sequence.relnamespace = n.oid AND runtime_sequence.relkind = 'S'
-          AND (NOT has_sequence_privilege($1, runtime_sequence.oid, 'USAGE')
-            OR NOT has_sequence_privilege($1, runtime_sequence.oid, 'SELECT'))
-      )
       AND NOT has_schema_privilege($1, n.oid, 'CREATE')
+      AND NOT has_schema_privilege($1, n.oid, 'USAGE WITH GRANT OPTION')
       AND NOT has_schema_privilege($2, n.oid, 'CREATE')
       AND (SELECT count(*) = 2 FROM pg_proc p
            WHERE p.oid IN (
@@ -124,6 +110,58 @@ async function verifyPublicationPermissions(client) {
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE c.oid = 'public.organization_entity_publications'::regclass`, [role, publicationOwner]);
   if (!check?.valid) throw new Error('Publication ownership or effective grants differ from the release contract');
+}
+
+async function verifyRuntimePermissions(client) {
+  const { rows } = await client.query(`
+    WITH expected(name, privileges) AS (VALUES
+      ('audit_logs', 'a'), ('availability_settings', 'arw'), ('billing_subscriptions', 'arw'),
+      ('bookings', 'arw'), ('cancellations', 'arwd'), ('catalog_items', 'arwd'),
+      ('customers', 'arw'), ('dashboard_refund_records', 'r'), ('holidays', 'ard'),
+      ('idempotency_records', 'arwd'), ('knowledge_chunks', 'ard'), ('knowledge_documents', 'arwd'),
+      ('organization_entity_publications', 'r'), ('organization_members', 'ar'),
+      ('organizations', 'arw'), ('payment_options_settings', 'arw'), ('payments', 'arw'),
+      ('service_refund_operations', 'arw'), ('staff', 'arwd'), ('staff_leave', 'r'),
+      ('staff_services', 'ard'), ('subscription_cancellations', 'arw'),
+      ('webhook_events', 'ar'), ('whatsapp_integrations', 'arw')
+    ), public_objects AS (
+      SELECT oid, relname, relkind FROM pg_class
+      WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+    ), table_privileges(code, privilege) AS (VALUES
+      ('a', 'INSERT'), ('r', 'SELECT'), ('w', 'UPDATE'), ('d', 'DELETE'),
+      ('D', 'TRUNCATE'), ('x', 'REFERENCES'), ('t', 'TRIGGER')
+    )
+    SELECT coalesce(c.relname, e.name) AS object, p.privilege
+    FROM (SELECT * FROM public_objects WHERE relkind <> 'S') c
+    FULL JOIN expected e ON e.name = c.relname
+    CROSS JOIN table_privileges p
+    WHERE c.oid IS NULL
+       OR has_table_privilege($1, c.oid, p.privilege) <> (strpos(coalesce(e.privileges, ''), p.code) > 0)
+       OR has_table_privilege($1, c.oid, p.privilege || ' WITH GRANT OPTION')
+       OR (p.code IN ('a', 'r', 'w', 'x') AND EXISTS (
+         SELECT FROM pg_attribute a
+         WHERE a.attrelid = c.oid AND a.attacl IS NOT NULL
+           AND (has_column_privilege($1, c.oid, a.attnum, p.privilege)
+              AND strpos(coalesce(e.privileges, ''), p.code) = 0
+             OR has_column_privilege($1, c.oid, a.attnum, p.privilege || ' WITH GRANT OPTION'))
+       ))
+    UNION ALL
+    SELECT c.relname, p.privilege
+    FROM public_objects c
+    CROSS JOIN (VALUES ('USAGE'), ('SELECT'), ('UPDATE')) p(privilege)
+    WHERE c.relkind = 'S'
+      AND (has_sequence_privilege($1, c.oid, p.privilege) <> (
+         p.privilege = 'USAGE' AND EXISTS (
+           SELECT FROM pg_depend d JOIN expected e ON e.name || '_id_seq' = c.relname
+           WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
+             AND d.deptype IN ('a', 'i') AND strpos(e.privileges, 'a') > 0
+         )
+       ) OR has_sequence_privilege($1, c.oid, p.privilege || ' WITH GRANT OPTION'))
+    ORDER BY 1, 2`, [role]);
+  if (rows.length) {
+    throw new Error('Commerce runtime grants differ from the release contract: '
+      + rows.map(({ object, privilege }) => object + ' ' + privilege).join(', '));
+  }
 }
 
 async function ledgerRows(client, migrations) {
@@ -169,17 +207,15 @@ const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f
 
 async function adoptOperational(client, settings, migrations, rows) {
   const [baseline, bridge] = migrations;
-  if (migrations.length !== 2
-    || baseline.when !== 1796065315569
+  if (baseline.when !== 1796065315569
     || baseline.hash !== 'ad3a16f2aa201f9ec9f30919489c56d90fad454a79823c9e2a7d9dcac71afecb'
     || bridge.when !== 1796889600000
     || bridge.hash !== '4af849a31cfbdb60321c2b1cf6ca18fab5cd6aeb87ffdb093f574e700ced6b79') {
     throw new Error('Operational adoption requires the exact reviewed release journal');
   }
   const fingerprint = await schemaFingerprint(client, settings);
-  if (rows?.length === 2 && [operationalRelease, JSON.parse(read('schema-fingerprints.json')).release].includes(fingerprint)) {
-    await verifyPublicationPermissions(client);
-    return;
+  if (rows?.length >= 2 && [operationalRelease, JSON.parse(read('schema-fingerprints.json')).release].includes(fingerprint)) {
+    return rows.length;
   }
   if (rows?.length !== 1 || ![operationalSource, restoredSource].includes(fingerprint)
     || await schemaFingerprint(client, settings, 'commerce_migrations') !== 'a607160326b920a49c05d2184f075c446f0695d340a0d5edf3950f201bb6557d') {
@@ -202,8 +238,6 @@ async function adoptOperational(client, settings, migrations, rows) {
     REVOKE ALL ON SCHEMA commerce_migrations FROM PUBLIC;
     REVOKE CREATE ON SCHEMA public FROM PUBLIC;
     GRANT USAGE ON SCHEMA public TO dcart_app, dcart_publication_owner;
-    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO dcart_app;
-    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO dcart_app;
     REVOKE ALL ON public.organization_entity_publications FROM PUBLIC, dcart_app, testuser;
     GRANT SELECT ON public.organization_entity_publications TO dcart_app;
     REVOKE ALL ON FUNCTION public.lock_owner_entity_publication(integer, text, text, boolean),
@@ -218,9 +252,8 @@ async function adoptOperational(client, settings, migrations, rows) {
         CHECK (source_type IN ('document', 'service', 'room'));
     `);
   }
-  await verifyPublicationPermissions(client);
   await record(client, bridge);
-  await ledgerRows(client, migrations);
+  return 2;
 }
 
 async function main() {
@@ -256,20 +289,15 @@ async function main() {
 
     await verifyRoleSetup(client);
     const rows = await ledgerRows(client, migrations);
-    if (mode === 'adopt-operational') {
-      await adoptOperational(client, settings, migrations, rows);
-      await client.query('COMMIT');
-      console.log(target.db + ': Commerce operational adoption verified with 2 migration entries');
-      return;
-    }
     let applied = rows?.length ?? 0;
-    if (!rows) {
+    if (mode === 'adopt-operational') {
+      applied = await adoptOperational(client, settings, migrations, rows);
+    } else if (!rows) {
       const fingerprints = JSON.parse(read('schema-fingerprints.json'));
       const fingerprint = await schemaFingerprint(client, settings);
       if (mode === 'migrate') {
         if (fingerprint !== fingerprints.empty) throw new Error('Nonempty Commerce schema requires explicit adoption');
       } else if (fingerprint === fingerprints.release) {
-        await verifyPublicationPermissions(client);
         applied = 2;
       } else if (fingerprint === fingerprints.predecessor) {
         applied = 1;
@@ -280,7 +308,7 @@ async function main() {
       for (const entry of migrations.slice(0, applied)) await record(client, entry);
     } else if (mode === 'adopt') {
       const { release: accepted } = JSON.parse(read('schema-fingerprints.json'));
-      if (applied !== 2 || await schemaFingerprint(client, settings) !== accepted) {
+      if (applied < 2 || await schemaFingerprint(client, settings) !== accepted) {
         throw new Error('Existing Commerce ledger or schema requires separate review; use migrate for reviewed forward entries');
       }
     }
@@ -296,6 +324,8 @@ async function main() {
       await record(client, entry);
     }
     await verifyPublicationPermissions(client);
+    await verifyRuntimePermissions(client);
+    await ledgerRows(client, migrations);
     await client.query('COMMIT');
     console.log(target.db + ': Commerce release ledger matches ' + migrations.length + ' migration(s)');
   } catch (error) {
