@@ -162,7 +162,7 @@
   },
   "release": {
     "branches": [
-      "main"
+      "integrate-global-config-json"
     ],
     "plugins": [
       [
