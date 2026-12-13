@@ -1,8 +1,9 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, gt, or } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { knowledgeChunksSchema, knowledgeDocumentsSchema } from '@/models/Schema';
+import { canonicalId, knowledgeScope, validScope } from '@/services/knowledgeScope';
 import { chunkText } from '@/utils/chunking';
 import { embedBatch } from '@/utils/embeddings';
 import { deleteFile, storeFile } from '@/utils/storage';
@@ -27,9 +28,44 @@ export async function POST(request: Request) {
     }
 
     const formData = await request.formData();
-    const file = formData.get('file') as File | null;
+    const classify = formData.get('operation') === 'classify';
+    const allowed = classify ? ['operation', 'document_id', 'scope'] : ['file', 'scope'];
+    for (const key of formData.keys()) {
+      if (!allowed.includes(key) || formData.getAll(key).length !== 1) return fail('Invalid knowledge request', 422);
+    }
 
-    if (!file) {
+    let classification: { serviceIds: number[] | null; comparison: boolean } = { serviceIds: null, comparison: false };
+    if (formData.has('scope') || classify) {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(String(formData.get('scope')));
+      } catch {
+        return fail('Invalid knowledge scope', 422);
+      }
+      const parsed = knowledgeScope.safeParse(raw);
+      if (!parsed.success) return fail('Invalid knowledge scope', 422);
+      classification = parsed.data;
+    }
+
+    if (classify) {
+      const rawId = formData.get('document_id');
+      const id = canonicalId.safeParse(Number(rawId));
+      if (!id.success || String(id.data) !== rawId) return fail('Invalid document', 422);
+      return await db.transaction(async (tx) => {
+        if (!await validScope(organization, classification.serviceIds, tx)) return fail('Invalid knowledge scope', 422);
+        const docs = knowledgeDocumentsSchema;
+        const [document] = await tx.update(docs).set({ ...classification, status: 'indexed', updatedAt: new Date() })
+          .where(and(eq(docs.orgId, organization.id), eq(docs.id, id.data),
+            or(eq(docs.status, 'indexed'), and(eq(docs.status, 'pending'), gt(docs.chunkCount, 0)))))
+          .returning();
+        return document ? ok({ document }) : fail('Document unavailable', 404);
+      });
+    }
+
+    if (!await validScope(organization, classification.serviceIds)) return fail('Invalid knowledge scope', 422);
+    const file = formData.get('file');
+
+    if (!file || typeof file === 'string') {
       return fail('No file provided', 400);
     }
 
@@ -53,6 +89,7 @@ export async function POST(request: Request) {
       fileType,
       fileSizeBytes: file.size,
       status: 'processing',
+      ...classification,
     }).returning().catch(async (error) => {
       await deleteFile(organization.id, fileUrl).catch(cleanup => console.error('[knowledge/upload] Failed to clean up upload', cleanup));
       throw error;
@@ -79,6 +116,10 @@ export async function POST(request: Request) {
       failure = 'Could not index this document. Try uploading it again.';
       const embeddings = await embedBatch(chunks.map(chunk => chunk.embedText));
       const updated = await db.transaction(async (tx) => {
+        if (!await validScope(organization, classification.serviceIds, tx)) {
+          failure = 'Service scope changed during indexing.';
+          throw new Error(failure);
+        }
         const [current] = await tx.select({ id: knowledgeDocumentsSchema.id })
           .from(knowledgeDocumentsSchema).where(scope).for('update');
         if (!current) return null;
@@ -91,7 +132,11 @@ export async function POST(request: Request) {
           embedding: embeddings[index]!,
         })));
         const [published] = await tx.update(knowledgeDocumentsSchema)
-          .set({ status: 'indexed', chunkCount: chunks.length, updatedAt: new Date() })
+          .set({
+            status: classification.serviceIds === null ? 'pending' : 'indexed',
+            chunkCount: chunks.length,
+            updatedAt: new Date(),
+          })
           .where(scope).returning();
         return published;
       });

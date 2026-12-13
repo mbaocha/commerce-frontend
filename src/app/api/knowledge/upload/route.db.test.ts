@@ -6,23 +6,27 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { deleteDocument, loadDocuments } from '@/app/actions/knowledge';
 import { db } from '@/libs/DB';
-import { knowledgeChunksSchema, knowledgeDocumentsSchema, organizationsSchema } from '@/models/Schema';
+import { POST as retrieve } from '@/app/api/internal/faq/retrieve/route';
+import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
+import { catalogItemsSchema, knowledgeChunksSchema, knowledgeDocumentsSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 
 import { POST } from './route';
 
 const mocks = vi.hoisted(() => ({
-  organization: vi.fn(),
+  auth: vi.fn(),
+  embed: vi.fn(async () => [1, ...Array<number>(511).fill(0)]),
   embedBatch: vi.fn(async (texts: string[]) => texts.map(() => [1, ...Array<number>(511).fill(0)])),
 }));
-vi.mock('@/utils/organization', () => ({ getOrganization: mocks.organization }));
-vi.mock('@/utils/embeddings', () => ({ embedBatch: mocks.embedBatch }));
+vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }));
+vi.mock('@/utils/embeddings', () => ({ embed: mocks.embed, embedBatch: mocks.embedBatch }));
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && /^dialogcart_test[a-z0-9_]*$/.test(process.env.DB_NAME ?? '')
   && process.env.DB_HOST?.startsWith('/') === true;
 
-function upload(name: string, content: string | Uint8Array, type = 'text/plain') {
+function upload(name: string, content: string | Uint8Array, type = 'text/plain', scope: unknown = { type: 'tenant' }) {
   const data = new FormData();
+  if (scope !== null) data.append('scope', JSON.stringify(scope));
   data.append('file', new File([content], name, { type }));
   return POST(new Request('http://localhost/api/knowledge/upload', { method: 'POST', body: data }));
 }
@@ -53,7 +57,7 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
       { userId: crypto.randomUUID(), businessName: 'Synthetic Knowledge Tenant' },
       { userId: crypto.randomUUID(), businessName: 'Synthetic Foreign Tenant' },
     ]).returning();
-    mocks.organization.mockResolvedValue(tenant);
+    mocks.auth.mockResolvedValue({ userId: tenant!.userId });
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const responses = await Promise.all([
@@ -76,10 +80,10 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
       const retried = await (await upload('retry.txt', 'Dogs are welcome in reception.')).json();
       expect(retried.data.document.status).toBe('indexed');
 
-      mocks.organization.mockResolvedValue(foreign);
+      mocks.auth.mockResolvedValue({ userId: foreign!.userId });
       expect(await deleteDocument(docs[0].id)).toMatchObject({ success: false });
       expect((await loadDocuments()).data).toEqual([]);
-      mocks.organization.mockResolvedValue(tenant);
+      mocks.auth.mockResolvedValue({ userId: tenant!.userId });
       expect(await deleteDocument(docs[0].id)).toEqual({ success: true });
       await expect(access(docs[0].fileUrl)).rejects.toMatchObject({ code: 'ENOENT' });
       expect((await loadDocuments()).data?.some(doc => doc.id === docs[1].id)).toBe(true);
@@ -109,10 +113,157 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
       expect(await db.select().from(knowledgeChunksSchema).where(eq(knowledgeChunksSchema.sourceId, processing!.id))).toEqual([]);
     } finally {
       log.mockRestore();
-      mocks.organization.mockResolvedValue(tenant);
+      mocks.auth.mockResolvedValue({ userId: tenant!.userId });
       const documents = await db.select().from(knowledgeDocumentsSchema).where(eq(knowledgeDocumentsSchema.orgId, tenant!.id));
       await Promise.all(documents.map(doc => deleteDocument(doc.id)));
       await db.delete(organizationsSchema).where(eq(organizationsSchema.id, tenant!.id));
+      await db.delete(organizationsSchema).where(eq(organizationsSchema.id, foreign!.id));
+    }
+  });
+  it('publishes current authorized service guides, preserves legacy scope and withdraws comparisons', async () => {
+    const [tenant, foreign] = await db.insert(organizationsSchema).values(['dental', 'photography'].map(category => ({
+      userId: crypto.randomUUID(), clerkOrgId: crypto.randomUUID(), businessName: category, businessCategoryId: category,
+    }))).returning();
+    const org = tenant!.id;
+    const [a, b, other, room, retired] = (await db.insert(catalogItemsSchema).values([
+      { organizationId: org, type: 'service', name: 'A', config: { details: 'Current A' } },
+      { organizationId: org, type: 'service', name: 'B' },
+      { organizationId: foreign!.id, type: 'service', name: 'Foreign' },
+      { organizationId: org, type: 'reservation', name: 'Room', canonicalKey: 'room' },
+      { organizationId: org, type: 'service', name: 'Retired', isActive: false },
+    ]).returning()).map(item => item.id) as [number, number, number, number, number];
+    await db.insert(organizationMembersSchema).values([tenant!, foreign!].map(item => ({
+      clerkUserId: item.userId, organizationId: item.id, role: 'owner',
+    })));
+    const identity = { userId: tenant!.userId, orgId: tenant!.clerkOrgId };
+    const common = { type: 'tenant' };
+    const services = (...ids: number[]) => ({ type: 'services', service_ids: ids });
+    const compare = { ...services(a, b), comparison: true };
+    const classify = async (id: number, scope: unknown) => {
+      const body = new FormData();
+      body.append('operation', 'classify');
+      body.append('document_id', String(id));
+      body.append('scope', JSON.stringify(scope));
+      return POST(new Request('http://localhost/api/knowledge/upload', { method: 'POST', body }));
+    };
+    const guide = async (name: string, scope: unknown) =>
+      (await (await upload(name, name, 'text/plain', scope)).json()).data.document;
+    const key = 'isolated-faq-read';
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    setInternalAuthSecretForTests(key);
+    const read = async (ids?: unknown, structured_only = false, booking_domains?: string[]) => {
+      const response = await retrieve(new Request('http://localhost/api/internal/faq/retrieve', {
+        method: 'POST', headers: { 'x-internal-service-key': key },
+        body: JSON.stringify({ organization_id: org, query: 'Synthetic guide', service_ids: ids, structured_only, booking_domains }),
+      }));
+      return { status: response.status, ...await response.json() };
+    };
+    const sources = async (ids?: number[]) => (await read(ids)).data.chunks.map((row: { source_id: number }) => row.source_id);
+    mocks.auth.mockResolvedValue(identity);
+    try {
+      mocks.auth.mockResolvedValueOnce({ ...identity, orgId: foreign!.clerkOrgId });
+      expect((await upload('private.txt', 'Test')).status).toBe(401);
+      mocks.embedBatch.mockClear();
+      for (const scope of [services(), services(a, a), services(other), services(room), services(retired),
+        { ...services(a), comparison: true }, { ...common, organization_id: foreign!.id }]) {
+        expect((await upload('invalid.txt', 'Test', 'text/plain', scope)).status).toBe(422);
+      }
+      expect(mocks.embedBatch).not.toHaveBeenCalled();
+      expect((await loadDocuments()).data).toEqual([]);
+      mocks.embed.mockClear();
+      for (const ids of [null, [], [a, a], [a, other], [room], [retired], [String(a)]]) {
+        expect((await read(ids)).status).toBe(422);
+      }
+      expect((await read([a], false, ['reservation'])).status).toBe(422);
+      expect(mocks.embed).not.toHaveBeenCalled();
+
+      const legacy = await guide('legacy', common);
+      await db.update(knowledgeDocumentsSchema).set({ serviceIds: null }).where(eq(knowledgeDocumentsSchema.id, legacy.id));
+      const stage = await guide('staged', null);
+      expect(stage.status).toBe('pending');
+      expect(await sources()).toEqual([legacy.id]);
+      expect((await read([a])).data.retrieval_status).toBe('miss');
+      mocks.auth.mockResolvedValueOnce({ userId: foreign!.userId, orgId: foreign!.clerkOrgId });
+      expect((await classify(stage.id, common)).status).toBe(404);
+      expect((await classify(stage.id, services(other))).status).toBe(422);
+      expect((await classify(stage.id, common)).status).toBe(200);
+      expect(await sources([a])).toEqual([stage.id]);
+      expect((await classify(legacy.id, services(b))).status).toBe(200);
+      expect(await sources()).toEqual([stage.id]);
+      await db.update(catalogItemsSchema).set({ config: { details: 'Current A', category: 'uncategorized' } })
+        .where(eq(catalogItemsSchema.id, a));
+      await db.update(catalogItemsSchema).set({ name: 'A' }).where(eq(catalogItemsSchema.id, b));
+      expect((await read([a], true)).status).toBe(422);
+      expect((await read(undefined, true)).data.structured_context.services[0]).not.toHaveProperty('scoped_label');
+      await db.update(catalogItemsSchema).set({ config: { category: 'Layout' } }).where(eq(catalogItemsSchema.id, b));
+      expect((await read([a], true)).data.structured_context.services).toMatchObject([
+        { id: a, scoped_label: 'A (Uncategorized)', scoped_peer_count: 2, config: { category: null } },
+      ]);
+      expect((await read([b])).data.structured_context.services).toMatchObject([
+        { id: b, scoped_label: 'A (Layout)', scoped_peer_count: 2 },
+      ]);
+      const shared = await guide('shared', services(a, b));
+      expect((await read([a])).data.chunks.find((c: any) => c.source_id === shared.id))
+        .toMatchObject({ service_ids: [a], comparison: false });
+      await deleteDocument(shared.id);
+      await deleteDocument(stage.id);
+      for (let i = 0; i < 6; i++) await guide('Same side ' + i, services(a));
+      const [third] = await db.insert(catalogItemsSchema).values({
+        organizationId: org, type: 'service', name: 'C',
+      }).returning();
+      const stronger = await guide('Unrelated A/C distinction', { ...services(a, third!.id), comparison: true });
+      mocks.embedBatch.mockResolvedValueOnce([[0.8, 0.6, ...Array<number>(510).fill(0)]]);
+      const link = await guide('Approved distinction', compare);
+      const named = (await read([a], false, ['service', 'reservation'])).data;
+      expect(named.structured_context.services.map((s: any) => s.id)).toEqual([a]);
+      expect(named.structured_context.reservations).toEqual([]);
+      expect(named.chunks).toHaveLength(5);
+      expect(named.chunks).toContainEqual(expect.objectContaining({ source_id: stronger.id, service_ids: [a, third!.id], comparison: true }));
+      expect(await sources([b])).toEqual([legacy.id, link.id]);
+      const pair = await sources([b, a]);
+      expect(pair).toEqual(expect.arrayContaining([legacy.id, link.id]));
+      expect(pair).not.toContain(stronger.id);
+      expect((await read([a], true)).data).toMatchObject({ chunks: [], retrieval_status: 'skipped' });
+
+      mocks.embed.mockImplementationOnce(async () => {
+        await classify(link.id, services(b));
+        await db.update(catalogItemsSchema).set({ config: { details: 'Changed A' } }).where(eq(catalogItemsSchema.id, a));
+        return [1, ...Array<number>(511).fill(0)];
+      });
+      const revised = (await read([a])).data;
+      expect(revised.structured_context.services[0].config.details).toBe('Changed A');
+      expect(revised.chunks.some((c: any) => c.source_id === link.id)).toBe(false);
+      const withdrawn = (await read([a, b])).data.chunks;
+      expect(withdrawn.some((c: any) => c.comparison || c.source_id === stronger.id)).toBe(false);
+      expect(await deleteDocument(stronger.id)).toEqual({ success: true });
+      expect((await classify(link.id, compare)).status).toBe(200);
+      expect((await read([a])).data.chunks).toContainEqual(expect.objectContaining({
+        source_id: link.id, service_ids: [a, b], comparison: true,
+      }));
+      mocks.embed.mockImplementationOnce(async () => {
+        await db.update(catalogItemsSchema).set({ isActive: false }).where(eq(catalogItemsSchema.id, b));
+        throw new Error('Synthetic outage');
+      });
+      expect((await read([b])).status).toBe(422);
+      expect(await sources([a])).not.toContain(link.id);
+      expect(await deleteDocument(link.id)).toEqual({ success: true });
+      expect((await classify(link.id, common)).status).toBe(404);
+      mocks.embedBatch.mockImplementationOnce(async () => {
+        await db.update(catalogItemsSchema).set({ isActive: false }).where(eq(catalogItemsSchema.id, a));
+        return [[1, ...Array<number>(511).fill(0)]];
+      });
+      const failed = await guide('Retired during indexing', services(a));
+      expect(failed.status).toBe('failed');
+      expect(log).toHaveBeenCalledWith('[knowledge retrieval] Supplementary search unavailable', expect.any(Error));
+      expect(log).toHaveBeenCalledWith('[knowledge/upload] Processing failed:', expect.any(Error));
+      expect((await classify(failed.id, common)).status).toBe(404);
+      expect(await sources()).toEqual([]);
+    } finally {
+      log.mockRestore();
+      resetInternalAuthForTests();
+      mocks.auth.mockResolvedValue(identity);
+      for (const doc of (await loadDocuments()).data) await deleteDocument(doc.id);
+      await db.delete(organizationsSchema).where(eq(organizationsSchema.id, org));
       await db.delete(organizationsSchema).where(eq(organizationsSchema.id, foreign!.id));
     }
   });

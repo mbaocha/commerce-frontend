@@ -22,27 +22,27 @@ type AvailabilityResult =
   }
   | null;
 
-export async function getOrganizationDetails(organizationId: number, includePublication = false) {
+export async function getOrganizationDetails(organizationId: number, includePublication = false, reader: Pick<typeof db, 'select'> = db) {
   const scope = eq(organizationsSchema.id, organizationId);
   const [row]: {
     organization: typeof organizationsSchema.$inferSelect;
     publication?: typeof organizationEntityPublicationsSchema.$inferSelect | null;
   }[] = includePublication
-    ? await db.select({
+    ? await reader.select({
         organization: organizationsSchema,
         publication: organizationEntityPublicationsSchema,
       }).from(organizationsSchema).leftJoin(
         organizationEntityPublicationsSchema,
         eq(organizationEntityPublicationsSchema.organizationId, organizationsSchema.id),
       ).where(scope)
-    : await db.select({ organization: organizationsSchema }).from(organizationsSchema).where(scope);
+    : await reader.select({ organization: organizationsSchema }).from(organizationsSchema).where(scope);
   const organization = row?.organization;
 
   if (!organization) {
     return null;
   }
 
-  const catalogItems = await db
+  const catalogItems = await reader
     .select()
     .from(catalogItemsSchema)
     .where(
@@ -62,7 +62,7 @@ export async function getOrganizationDetails(organizationId: number, includePubl
     extras: catalogItems.filter(item => item.type === 'reservation' && item.canonicalKey === 'extra'),
   };
 
-  const [availabilitySettings] = await db
+  const [availabilitySettings] = await reader
     .select()
     .from(availabilitySettingsSchema)
     .where(eq(availabilitySettingsSchema.organizationId, organizationId))

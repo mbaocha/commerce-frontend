@@ -584,6 +584,8 @@ export const knowledgeDocumentsSchema = pgTable('knowledge_documents', {
   fileSizeBytes: integer('file_size_bytes').notNull(),
   status: varchar('status', { length: 20 }).notNull().default('pending'),
   error: text('error'),
+  serviceIds: integer('service_ids').array(),
+  comparison: boolean('comparison').notNull().default(false),
   chunkCount: integer('chunk_count'),
   createdAt: timestamp('created_at', { mode: 'date' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { mode: 'date' }).defaultNow().notNull(),

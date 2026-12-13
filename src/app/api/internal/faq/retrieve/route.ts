@@ -7,6 +7,10 @@ import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { holidaysSchema, paymentOptionsSettingsSchema } from '@/models/Schema';
 import { extractServiceReservationFee, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
 import { supportsAppointments } from '@/services/serviceScheduling';
+import { canonicalId, serviceIds } from '@/services/knowledgeScope';
+import { getBusinessTypeForOrg } from '@/utils/businessType';
+import { qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
+import { categoryLabel, servicePhraseKey } from '@/utils/serviceCategory';
 import { embed } from '@/utils/embeddings';
 import { getOrganizationDetails } from '@/services/organizationDetails';
 
@@ -14,22 +18,16 @@ const NO_HIT_THRESHOLD = 0.55;
 const MAX_CHUNKS = 5;
 
 const RetrieveRequestSchema = z.object({
-  organization_id: z.number().int().positive(),
+  organization_id: canonicalId,
+  service_ids: serviceIds.optional(),
   query: z.string().min(1),
   structured_only: z.boolean().optional(),
   booking_domains: z.array(z.enum(['service', 'reservation'])).min(1).optional(),
-});
-
-type Chunk = {
-  id: number;
-  source_type: string;
-  source_id: number;
-  content: string;
-  score: number;
-};
+}).strict();
 
 function buildStructuredContext(
   details: NonNullable<Awaited<ReturnType<typeof getOrganizationDetails>>>,
+  peerCounts?: Map<string, number>,
   bookingDomains?: Array<'service' | 'reservation'>,
 ) {
   const { organization, catalog, availability } = details;
@@ -52,13 +50,18 @@ function buildStructuredContext(
     services: (bookingDomains && !bookingDomains.includes('service') ? [] : catalog.services).map(s => ({
       id: s.id,
       name: s.name,
+      ...(peerCounts && {
+        scoped_peer_count: peerCounts.get(servicePhraseKey(s.name)),
+        scoped_label: peerCounts.get(servicePhraseKey(s.name)) === 1
+          ? s.name.trim() : qualifyServiceName(s.name, s.config.category),
+      }),
       type: s.type,
       ...(Object.hasOwn(s.config, 'completionOperation') ? {
         completion_operation: supportsAppointments(s.config) ? 'appointment'
           : s.config.completionOperation === 'information' ? 'information' : null,
       } : {}),
       config: {
-        category: s.config.category,
+        category: peerCounts ? categoryLabel(s.config.category) : s.config.category,
         details: s.config.details,
         price: s.config.price,
         ...(supportsAppointments(s.config) ? {
@@ -101,89 +104,116 @@ export async function POST(request: Request) {
       return fail('Invalid request', 422, parsed.error.flatten() as any);
     }
 
-    const { organization_id, query, booking_domains, structured_only } = parsed.data;
-    const [details, payments, holidays] = await Promise.all([
-      getOrganizationDetails(organization_id),
-      db.select({ config: paymentOptionsSettingsSchema.config }).from(paymentOptionsSettingsSchema)
-        .where(eq(paymentOptionsSettingsSchema.organizationId, organization_id)).limit(1),
-      db.select({ date: holidaysSchema.date }).from(holidaysSchema)
-        .where(eq(holidaysSchema.organizationId, organization_id)),
-    ]);
-    if (!details) return fail('Organization not found', 404);
+    const { organization_id, query, booking_domains, structured_only, service_ids } = parsed.data;
+    const domains = service_ids ? ['service' as const] : booking_domains;
+    const validSelection = (details: NonNullable<Awaited<ReturnType<typeof getOrganizationDetails>>>) =>
+      !service_ids || (getBusinessTypeForOrg(details.organization) === 'services'
+        && service_ids.every(id => details.catalog.services.some(item => item.id === id)));
+    if (service_ids && booking_domains && !booking_domains.includes('service')) return fail('Invalid service scope', 422);
 
-    const structured_context = {
-      ...buildStructuredContext(details, booking_domains),
-      holiday_dates: holidays.map(row => row.date),
-      payment_methods: payments[0]?.config.paymentMethods
-        .filter(method => method.enabled)
-        .map(method => method.fullName) ?? null,
-    };
+    // Don't send an invalid scope to the provider. No transaction stays open during embedding.
+    if (!structured_only) {
+      const details = await getOrganizationDetails(organization_id);
+      if (!details) return fail('Organization not found', 404);
+      if (!validSelection(details)) return fail('Invalid service scope', 422);
+    }
 
-    if (structured_only) return ok({ chunks: [], structured_context, retrieval_status: 'skipped' });
-    try {
-      const queryEmbedding = await embed(query);
-      // pgvector cosine similarity search
-      // sql.raw avoids pg driver type-inference conflicts with the ::vector cast
-      const embeddingLiteral = sql.raw(`'[${queryEmbedding.join(',')}]'::vector`);
+    const read = (embedding?: number[]) => db.transaction(async (tx) => {
+      const details = await getOrganizationDetails(organization_id, false, tx);
+      if (!details) return fail('Organization not found', 404);
+      if (!validSelection(details)) return fail('Invalid service scope', 422);
+      // Qualify against the current full catalogue, returning only requested rows.
+      const peers = service_ids ? new Map<string, number>() : undefined;
+      if (service_ids && peers) {
+        const labels = details.catalog.services.map(s => ({ name: s.name, category: s.config.category }));
+        if (serviceLabelConflict(labels)) return fail('Ambiguous service catalogue', 422);
+        for (const { name } of labels) {
+          const key = servicePhraseKey(name);
+          peers.set(key, (peers.get(key) ?? 0) + 1);
+        }
+        details.catalog.services = details.catalog.services.filter(item => service_ids.includes(item.id));
+      }
 
-      // source_type is the only domain metadata currently stored on chunks.
-      // Apply this predicate before ORDER BY/LIMIT so other domains cannot consume top-k.
-      const domainFilter = booking_domains
-        ? sql`AND source_type IN (${sql.join([
-          sql`'document'`,
-          ...(booking_domains.includes('service') ? [sql`'service'`] : []),
-          ...(booking_domains.includes('reservation') ? [sql`'room'`] : []),
-        ], sql`, `)})`
-        : sql``;
+      const [payments, holidays] = await Promise.all([
+        tx.select({ config: paymentOptionsSettingsSchema.config }).from(paymentOptionsSettingsSchema)
+          .where(eq(paymentOptionsSettingsSchema.organizationId, organization_id)).limit(1),
+        tx.select({ date: holidaysSchema.date }).from(holidaysSchema)
+          .where(eq(holidaysSchema.organizationId, organization_id)),
+      ]);
+      const structured_context = {
+        ...buildStructuredContext(details, peers, domains),
+        holiday_dates: holidays.map(row => row.date),
+        payment_methods: payments[0]?.config.paymentMethods
+          .filter(method => method.enabled)
+          .map(method => method.fullName) ?? null,
+      };
 
-      const result = await db.execute(sql`
-        SELECT
-          id,
-          source_type,
-          source_id,
-          content,
-          1 - (embedding <=> ${embeddingLiteral}) AS score
-        FROM knowledge_chunks
-        WHERE org_id = ${organization_id}
-        ${domainFilter}
-        AND (
-          (source_type = 'document' AND EXISTS (
-            SELECT 1 FROM knowledge_documents AS document
-            WHERE document.id = knowledge_chunks.source_id
-              AND document.org_id = knowledge_chunks.org_id
-              AND document.status = 'indexed'
-          ))
-          OR EXISTS (
-            SELECT 1 FROM catalog_items AS item
-            WHERE item.id = knowledge_chunks.source_id
-              AND item.organization_id = ${organization_id}
-              AND item.is_active = true
-              AND (
-                (source_type = 'service' AND item.type = 'service'
-                  AND btrim(item.config->>'details') = knowledge_chunks.content)
-                OR (source_type = 'room' AND item.type = 'reservation' AND item.canonical_key = 'room'
-                  AND btrim(item.config->>'description') = knowledge_chunks.content)
-              )
+      if (!embedding) return ok({ chunks: [], structured_context, retrieval_status: structured_only ? 'skipped' : 'unavailable' });
+
+      const vector = sql`${JSON.stringify(embedding)}::vector`;
+      const requested = service_ids ? sql`ARRAY[${sql.join(service_ids.map(id => sql`${id}`), sql`, `)}]::integer[]` : sql`NULL::integer[]`;
+      const allowServices = !domains || domains.includes('service');
+      const allowRooms = !domains || domains.includes('reservation');
+      // Materialize only eligible sources. A shared guide is not itself a comparison.
+      const result = await tx.execute(sql`
+        WITH eligible AS MATERIALIZED (
+          SELECT c.id, c.source_type, c.source_id, c.content,
+            1 - (embedding <=> ${vector}) AS score,
+            COALESCE(d.comparison, false) AS comparison,
+            CASE WHEN c.source_type = 'service' THEN ARRAY[c.source_id]
+              WHEN d.comparison OR ${requested} IS NULL THEN d.service_ids
+              ELSE ARRAY(SELECT unnest(d.service_ids) INTERSECT SELECT unnest(${requested}))
+            END AS service_ids
+          FROM knowledge_chunks c
+          LEFT JOIN knowledge_documents d ON c.source_type = 'document'
+            AND d.org_id = c.org_id AND d.id = c.source_id AND d.status = 'indexed'
+          WHERE c.org_id = ${organization_id} AND (
+            (d.id IS NOT NULL AND (
+              cardinality(d.service_ids) = 0
+              OR (d.service_ids IS NULL AND ${requested} IS NULL)
+              OR (d.service_ids && ${requested}
+                -- A named service may carry a cross-reference. An explicit comparison must match all and only its sides.
+                AND (NOT d.comparison OR cardinality(${requested}) = 1
+                  OR (d.service_ids @> ${requested} AND d.service_ids <@ ${requested}))
+                AND cardinality(d.service_ids) = (
+                  SELECT count(*) FROM catalog_items a WHERE a.organization_id = c.org_id
+                    AND a.type = 'service' AND a.is_active AND a.id = ANY(d.service_ids)
+                ))
+            ))
+            OR EXISTS (
+              SELECT 1 FROM catalog_items i WHERE i.organization_id = c.org_id
+                AND i.id = c.source_id AND i.is_active AND (
+                  (${allowServices} AND c.source_type = 'service' AND i.type = 'service'
+                    AND (${requested} IS NULL OR i.id = ANY(${requested}))
+                    AND btrim(i.config->>'details') = c.content)
+                  OR (${allowRooms} AND c.source_type = 'room' AND i.type = 'reservation'
+                    AND i.canonical_key = 'room' AND btrim(i.config->>'description') = c.content)
+                )
+            )
           )
+        ), coverage AS (
+          -- Reserve the strongest match for each requested side and approved distinction.
+          SELECT DISTINCT ON (side) e.id
+          FROM eligible e CROSS JOIN unnest(${requested} || 0) side
+          WHERE ${requested} IS NOT NULL AND e.score >= ${NO_HIT_THRESHOLD}
+            AND ((side = 0 AND e.comparison) OR (NOT e.comparison AND side = ANY(e.service_ids)))
+          ORDER BY side, e.score DESC, e.id
         )
-        ORDER BY embedding <=> ${embeddingLiteral}
+        SELECT * FROM eligible
+        WHERE score >= ${NO_HIT_THRESHOLD}
+        ORDER BY id IN (SELECT id FROM coverage) DESC, score DESC, id
         LIMIT ${MAX_CHUNKS}
       `);
-
-      const chunks: Chunk[] = (result.rows as any[])
-        .map((row: any) => ({
-          id: Number(row.id),
-          source_type: row.source_type as string,
-          source_id: Number(row.source_id),
-          content: row.content as string,
-          score: Number(row.score),
-        }))
-        .filter(c => c.score >= NO_HIT_THRESHOLD);
-
+      const chunks = result.rows;
       return ok({ chunks, structured_context, retrieval_status: chunks.length ? 'hit' : 'miss' });
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+
+    if (structured_only) return await read();
+    try {
+      return await read(await embed(query));
     } catch (error) {
       console.error('[knowledge retrieval] Supplementary search unavailable', error);
-      return ok({ chunks: [], structured_context, retrieval_status: 'unavailable' });
+      return await read();
     }
   } catch (err) {
     console.error('[POST /api/internal/faq/retrieve]', err);

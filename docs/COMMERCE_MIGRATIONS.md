@@ -9,6 +9,11 @@ and adoption paths. Entry 0003 admits schema versions 1 and 2. Publish with
 compatible readers in place. To replace or remove a v2 document, supply
 `expected_schema_version` of 2 along with the current revision. Restore v1
 through validated publication before reverting to readers that only support v1.
+Entry 0004 adds document scope. Existing rows remain unclassified. Upgrade all
+FAQ readers before classifying sources. File-only uploads stage pending review.
+Use authenticated knowledge upload with explicit tenant or active service scope.
+Before reverting readers, disable scoped writes and withdraw classified service
+guides from retrieval. Older readers do not enforce service boundaries.
 The staff exclusion constraint still protects overlapping
 active appointments.
 
@@ -61,13 +66,13 @@ npm run db:adopt
 npm run db:migrate
 ```
 
-Adoption accepts the exact recovered predecessor or the exact release schema.
-For the predecessor it records the proven prefix and runs the reviewed release
-bridge in the same transaction. For an equivalent release schema it records the two proven entries. Both
-paths apply pending migrations and verify effective runtime permissions and
+Adoption recognizes exact fingerprints for the recovered predecessor, the
+release before typed publications, the typed release and the current release.
+It records one, two, four or five proven entries respectively. The same
+transaction applies pending migrations and verifies effective permissions and
 publication ownership before commit.
 Adoption preserves earlier ledgers, including `drizzle.__drizzle_migrations`.
-A third schema shape or an unexpected Commerce ledger is rejected. For divergence,
+An unknown schema shape or an unexpected Commerce ledger is rejected. For divergence,
 compare a read-only export, document and separately review the minimum forward
 reconciliation, and rehearse it on an isolated clone before retrying adoption.
 Any legacy FAQ or Quick Answers chunk rows stop the predecessor bridge. Retain

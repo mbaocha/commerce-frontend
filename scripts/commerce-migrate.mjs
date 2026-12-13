@@ -207,9 +207,9 @@ const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f
 
 // 0002 changes privileges only. Reapply those grants when adopting an untracked schema.
 function matchesRelease(fingerprint, applied) {
-  const { beforeTypedPublications, release } = JSON.parse(read('schema-fingerprints.json'));
+  const { beforeTypedPublications, beforeKnowledgeScope, release } = JSON.parse(read('schema-fingerprints.json'));
   return (applied === 2 || applied === 3) ? fingerprint === beforeTypedPublications
-    : applied === 4 && fingerprint === release;
+    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 && fingerprint === release;
 }
 
 async function adoptOperational(client, settings, migrations, rows) {
@@ -306,6 +306,8 @@ async function main() {
       if (mode === 'migrate') {
         if (fingerprint !== fingerprints.empty) throw new Error('Nonempty Commerce schema requires explicit adoption');
       } else if (fingerprint === fingerprints.release) {
+        applied = 5;
+      } else if (fingerprint === fingerprints.beforeKnowledgeScope) {
         applied = 4;
       } else if (fingerprint === fingerprints.beforeTypedPublications) {
         applied = 2;

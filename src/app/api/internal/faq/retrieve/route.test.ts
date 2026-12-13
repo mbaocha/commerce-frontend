@@ -10,7 +10,10 @@ import { POST } from './route';
 const internalSecret = 'faq-route-test-key';
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn(), details: vi.fn(), embed: vi.fn() }));
-vi.mock('@/libs/DB', () => ({ db: { execute: mocks.execute, select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve([]), { limit: async () => [] }) }) }) } }));
+vi.mock('@/libs/DB', () => {
+  const db = { transaction: (read: (tx: unknown) => unknown) => read(db), execute: mocks.execute, select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve([]), { limit: async () => [] }) }) }) };
+  return { db };
+});
 vi.mock('@/services/organizationDetails', () => ({ getOrganizationDetails: mocks.details }));
 vi.mock('@/utils/embeddings', () => ({ embed: mocks.embed }));
 
@@ -33,7 +36,7 @@ describe('FAQ booking domain retrieval', () => {
       CREATE TABLE catalog_items (id int, organization_id int, type text, canonical_key text, is_active boolean, config jsonb);
       INSERT INTO catalog_items VALUES (1,1,'service',null,true,'{"price":50,"details":"Salon","duration_minutes":40}'),(2,1,'reservation','room',true,'{"description":"Room"}'),
         (3,1,'reservation','extra',true,'{}'),(4,1,'service',null,false,'{}'),(5,2,'service',null,true,'{}');
-      CREATE TABLE knowledge_documents (id int, org_id int, status text);
+      CREATE TABLE knowledge_documents (id int, org_id int, status text, service_ids integer[], comparison boolean DEFAULT false);
       INSERT INTO knowledge_documents VALUES (10,1,'indexed'),(11,1,'indexed'),
         (12,2,'indexed'),(13,1,'processing'),(14,1,'failed');
       CREATE TABLE knowledge_chunks (id int, org_id int, source_type text, source_id int, content text, distance float);
@@ -62,7 +65,7 @@ describe('FAQ booking domain retrieval', () => {
       // Same active, organization-scoped input contract as getOrganizationDetails.
       const { rows } = await database.query<any>('SELECT * FROM catalog_items WHERE organization_id = $1 AND is_active = true', [organizationId]);
       return {
-        organization: { id: organizationId, businessName: 'Mixed business' },
+        organization: { id: organizationId, businessName: 'Mixed business', businessCategoryId: 'dental' },
         availability: { config: { business_hours: '9-5', cancellation_rules: 'Cancellation policy' } },
         catalog: {
           services: rows.filter(r => r.type === 'service'),
@@ -75,8 +78,7 @@ describe('FAQ booking domain retrieval', () => {
       const { sql, params } = dialect.sqlToQuery(statement);
       // Execute the actual predicates/order/limit in Postgres, substituting only
       // pgvector distance with fixture distances (PGlite has no vector extension).
-      return database.query(sql.replaceAll(/\(embedding <=> '\[1,0\]'::vector\)/g, 'distance')
-        .replaceAll(/embedding <=> '\[1,0\]'::vector/g, 'distance'), params);
+      return database.query(sql.replace(/embedding <=> (\$\d+)::vector/g, '(distance + 0 * length($1::text))'), params);
     });
   });
 
@@ -88,7 +90,9 @@ describe('FAQ booking domain retrieval', () => {
       config: { price: 30, durationMinutes: 60, reservationFee: 4, completionOperation: mode },
     }));
     delete rows[0].config.completionOperation;
-    mocks.details.mockResolvedValueOnce({ ...details, catalog: { ...details.catalog, services: rows } });
+    const current = { ...details, catalog: { ...details.catalog, services: rows } };
+    if (!only) mocks.details.mockResolvedValueOnce(current);
+    mocks.details.mockResolvedValueOnce(current);
     const result = await retrieve(['service'], 1, only);
     const services = result.data.structured_context.services;
     expect(services.map((row: any) => row.completion_operation)).toEqual([undefined, 'appointment', 'information', null, null]);
