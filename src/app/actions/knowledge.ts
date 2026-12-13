@@ -54,7 +54,7 @@ export async function deleteDocument(docId: number) {
     if (!doc) return { success: false, error: 'Document not found' };
 
     try {
-      await deleteFile(doc.fileUrl);
+      await deleteFile(organization.id, doc.fileUrl);
       return { success: true };
     } catch (error) {
       console.error('[deleteDocument] Failed to remove stored file for document', docId, error);

@@ -44,7 +44,6 @@ export async function POST(request: Request) {
 
     const buffer = Buffer.from(await file.arrayBuffer());
 
-    // Store file on disk
     const fileUrl = await storeFile(organization.id, file.name, buffer);
 
     const [doc] = await db.insert(knowledgeDocumentsSchema).values({
@@ -55,12 +54,12 @@ export async function POST(request: Request) {
       fileSizeBytes: file.size,
       status: 'processing',
     }).returning().catch(async (error) => {
-      await deleteFile(fileUrl).catch(cleanup => console.error('[knowledge/upload] Failed to clean up upload', cleanup));
+      await deleteFile(organization.id, fileUrl).catch(cleanup => console.error('[knowledge/upload] Failed to clean up upload', cleanup));
       throw error;
     });
 
     if (!doc) {
-      await deleteFile(fileUrl);
+      await deleteFile(organization.id, fileUrl);
       return fail('Failed to create document record', 500);
     }
 

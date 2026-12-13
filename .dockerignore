@@ -1,0 +1,16 @@
+*
+!package.json
+!package-lock.json
+!*.config.*
+!next-env.d.ts
+!tsconfig.json
+!i18n.ts
+!sentry.*.ts
+!messages/
+!public/
+!scripts/
+!migrations/release/
+!src/
+**/.*
+**/*.pem
+**/*.key
