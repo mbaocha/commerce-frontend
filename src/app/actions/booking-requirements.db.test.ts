@@ -189,6 +189,79 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     expect((await service()).config.completionOperation).toBe('appointment');
   });
 
+  it('rejects malformed versions in both the owner function and the table without advancing revision', async () => {
+    const read = () => actors.run(first, actions.readBookingRequirements);
+    const before = await read();
+    if (!before.ok) throw new Error(before.message);
+    for (const version of [undefined, '2', 3, null, true]) {
+      const revision = randomUUID();
+      const document = JSON.stringify({ ...draft, revision, schema_version: version });
+      const result = await connection.query(
+        'SELECT public.commit_owner_entity_publication($1,$2,$3,$4,$5,$6) AS status',
+        [firstId, first.userId, first.orgId, before.data.revision, revision, document],
+      );
+      expect(result.rows[0].status).toBe('invalid');
+      await expect(admin.query(
+        'UPDATE organization_entity_publications SET revision=$2, entity_configuration=$3 WHERE organization_id=$1',
+        [firstId, revision, document],
+      )).rejects.toMatchObject({ code: '23514', constraint: 'organization_entity_publications_document_check' });
+      expect(await read()).toEqual(before);
+    }
+  });
+
+  it('requires explicit awareness of the current typed document across edits and rollback', async () => {
+    const read = () => actors.run(first, actions.readBookingRequirements);
+    const initial = await read();
+    if (!initial.ok) throw new Error('Read failed');
+    const id = (await connection.query(
+      'SELECT id FROM catalog_items WHERE organization_id=$1 ORDER BY id', [firstId],
+    )).rows[0].id;
+    const typed = {
+      schema_version: 2,
+      entities: { budget: { type: 'money', currency: 'GBP', applicable: false } },
+      service_overrides: { [id]: { budget: { applicable: true, required: true } } },
+    };
+    const on = [{ service_id: id, completion_operation: 'information' }];
+    const off = [{ service_id: id, completion_operation: 'appointment' }];
+    const owner = <T>(work: () => Promise<T>) => actors.run(first, work);
+    const publish = (doc: unknown, rev: string | null, changes: unknown, version?: number) =>
+      owner(() => actions.publishBookingRequirements(doc, rev, changes, version));
+    expect(await publish(typed, initial.data.revision, off)).toMatchObject({ ok: false });
+    const created = await publish(typed, initial.data.revision, on);
+    if (!created.ok) throw new Error(created.message);
+    const revision = created.data.revision;
+    const current = await read();
+    expect(current).toMatchObject({ data: { entity_configuration: { ...typed, revision } } });
+    expect(await owner(actions.readBookingRequirementsEditor)).toMatchObject({ ok: false, code: 'invalid' });
+    expect(await owner(() => actions.validateBookingRequirements(draft, revision))).toMatchObject({ ok: false });
+    expect(await owner(() => actions.validateBookingRequirements(typed, revision, 2))).toMatchObject({ ok: true });
+    expect(await publish(draft, revision, off)).toMatchObject({ ok: false, code: 'invalid' });
+    expect(await owner(() => actions.removeBookingRequirements(revision))).toMatchObject({ ok: false });
+    expect(await actors.run(actor(first.orgId, second.userId), () => actions.removeBookingRequirements(revision, 2)))
+      .toMatchObject({ ok: false, code: 'forbidden' });
+    expect(await publish(typed, revision, off, 2)).toMatchObject({ ok: false });
+    expect(await read()).toEqual(current);
+    const update = await publish(typed, revision, undefined, 2);
+    if (!update.ok) throw new Error(update.message);
+    expect(await owner(() => actions.removeBookingRequirements(revision, 2))).toMatchObject({ code: 'stale' });
+    await expect(admin.query(
+      'UPDATE organization_entity_publications SET entity_configuration=NULL WHERE organization_id=$1', [firstId],
+    )).rejects.toThrow('cannot replace typed');
+    await expect(connection.query(
+      'SELECT public.commit_owner_entity_publication($1,$2,$3,$4,gen_random_uuid(),NULL)',
+      [firstId, first.userId, first.orgId, update.data.revision],
+    )).rejects.toThrow('cannot replace typed');
+    const restored = await publish(draft, update.data.revision, off, 2);
+    if (!restored.ok) throw new Error(restored.message);
+    expect(await read()).toMatchObject({ data: { entity_configuration: { ...draft, revision: restored.data.revision } } });
+    const next = await publish(typed, restored.data.revision, on);
+    if (!next.ok) throw new Error(next.message);
+    const removed = await owner(() => actions.removeBookingRequirements(next.data.revision, 2));
+    if (!removed.ok) throw new Error(removed.message);
+    expect(removed.data.revision).not.toBe(next.data.revision);
+    expect(await publish(draft, removed.data.revision, off)).toMatchObject({ ok: true });
+  });
+
   it('rejects changed catalogue, staff or ownership after validation', async () => {
     const current = await actors.run(first, actions.readBookingRequirements);
     if (!current.ok) throw new Error('Owner could not read configuration');

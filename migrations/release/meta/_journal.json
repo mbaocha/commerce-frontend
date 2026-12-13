@@ -4,6 +4,7 @@
   "entries": [
     {"idx": 0, "version": "7", "when": 1796065315569, "tag": "0000_commerce_baseline", "breakpoints": false},
     {"idx": 1, "version": "7", "when": 1796889600000, "tag": "0001_release_reconciliation", "breakpoints": false},
-    {"idx": 2, "version": "7", "when": 1796889600001, "tag": "0002_runtime_permissions", "breakpoints": false}
+    {"idx": 2, "version": "7", "when": 1796889600001, "tag": "0002_runtime_permissions", "breakpoints": false},
+    {"idx": 3, "version": "7", "when": 1796889600002, "tag": "0003_typed_publications", "breakpoints": false}
   ]
 }

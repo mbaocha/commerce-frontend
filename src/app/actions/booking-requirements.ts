@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { db } from '@/libs/DB';
 import { organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import {
+  expectedSchemaVersion,
   inspectPublication,
   inspectPublicationAuthoring,
   PublicationError,
@@ -64,21 +65,23 @@ export async function readBookingRequirementsEditor() {
   return action(owner => inspectPublicationAuthoring(owner.organizationId));
 }
 
-export async function validateBookingRequirements(document: unknown, expectedRevision: unknown) {
-  return action(owner => validatePublication(owner.organizationId, revisionSchema.parse(expectedRevision), draft(document)));
+export async function validateBookingRequirements(document: unknown, expectedRevision: unknown, expectedVersion?: unknown) {
+  return action(owner => validatePublication(owner.organizationId, revisionSchema.parse(expectedRevision), draft(document), expectedSchemaVersion.parse(expectedVersion)));
 }
 
-export async function publishBookingRequirements(document: unknown, expectedRevision: unknown, operations?: unknown) {
+export async function publishBookingRequirements(document: unknown, expectedRevision: unknown, operations?: unknown, expectedVersion?: unknown) {
   return action(owner => writePublication({
     action: 'publish', organization_id: owner.organizationId,
+    expected_schema_version: expectedSchemaVersion.parse(expectedVersion),
     expected_revision: revisionSchema.parse(expectedRevision), document: draft(document),
     service_operations: serviceOperations.parse(operations),
   }, owner));
 }
 
-export async function removeBookingRequirements(expectedRevision: unknown) {
+export async function removeBookingRequirements(expectedRevision: unknown, expectedVersion?: unknown) {
   return action(owner => writePublication({
     action: 'remove', organization_id: owner.organizationId,
+    expected_schema_version: expectedSchemaVersion.parse(expectedVersion),
     expected_revision: revisionSchema.parse(expectedRevision),
   }, owner));
 }

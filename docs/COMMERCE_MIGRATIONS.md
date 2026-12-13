@@ -5,7 +5,11 @@ journal, and standalone SQL under `migrations` remain historical evidence.
 Release entry 0000 is the recovered PostgreSQL 16 schema. Entry 0001 applies the
 standalone deltas required by Commerce at e1e3cef and removes the legacy
 staff-required check. Entry 0002 reconciles runtime permissions across installation
-and adoption paths. The staff exclusion constraint still protects overlapping
+and adoption paths. Entry 0003 admits schema versions 1 and 2. Publish with
+compatible readers in place. To replace or remove a v2 document, supply
+`expected_schema_version` of 2 along with the current revision. Restore v1
+through validated publication before reverting to readers that only support v1.
+The staff exclusion constraint still protects overlapping
 active appointments.
 
 Use PostgreSQL and pg_dump major version 16 with a UTF-8 database. The supported extension versions
@@ -93,14 +97,17 @@ logical restore and requires the exact reviewed first two release entries. It re
 existing baseline row and the legacy Drizzle history. It removes the obsolete
 staff-required check and the unused organization configuration column, refusing
 adoption if any value in that column is non-NULL. It reconciles the release ledger constraints, records the already reconciled
-bridge and applies the pending runtime permission migration in the same
+bridge and applies the remaining release migrations in the same
 transaction. The staff overlap constraint remains in effect.
 
-The operational schema fingerprint after adoption is
-`f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f6ce7b96e0225`.
-A PostgreSQL 16 logical restore can express equivalent casts differently and
-matches the fresh release fingerprint after adoption. Use the ordinary
-`db:migrate` command for subsequent releases.
+The historical operational fingerprint
+`f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f6ce7b96e0225`
+is an input only for a reviewed ledger through 0001 or 0002. For canonical
+PostgreSQL 16 installations compare the current result with `release` in
+[`schema-fingerprints.json`](../migrations/release/schema-fingerprints.json).
+A logical restore can express equivalent casts differently. Stop for separate
+review on an unknown fingerprint. Use the ordinary `db:migrate` command for
+subsequent releases.
 
 ## Runtime cutover and permission checks
 

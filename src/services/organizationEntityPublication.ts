@@ -13,12 +13,15 @@ import { getOrganizationServices } from '@/services/organizationServices';
 import { getOrganizationStaff } from '@/services/organizationStaff';
 
 const requestScope = { organization_id: z.number().int().positive().max(2147483647) };
-const writeScope = { ...requestScope, expected_revision: z.string().uuid().nullable() };
+export const expectedSchemaVersion = z.literal(2).optional();
+const writeScope = {
+  ...requestScope, expected_revision: z.string().uuid().nullable(), expected_schema_version: expectedSchemaVersion,
+};
 const jsonMap = z.custom<Record<string, unknown>>(
   value => value !== null && typeof value === 'object' && !Array.isArray(value),
 );
 export const publicationDocument = z.object({
-  schema_version: z.literal(1),
+  schema_version: z.union([z.literal(1), z.literal(2)]),
   entities: jsonMap,
   service_overrides: jsonMap,
 }).strict();
@@ -190,22 +193,30 @@ export async function inspectPublication(organizationId: number) {
   return { organization_id: organizationId, ...state };
 }
 
+function requireCompatibleWriter(document: Record<string, unknown> | null, expected?: 2) {
+  if ((document?.schema_version === 2) !== (expected === 2)) {
+    throw new PublicationError('invalid', 'Use a compatible publisher for these service requirements.');
+  }
+}
+
 export async function inspectPublicationAuthoring(organizationId: number) {
   const [state, catalogue] = await Promise.all([
     inspectPublication(organizationId),
     getOrganizationServices(organizationId),
   ]);
   const services = catalogue.services.map(({ id, name, category }) => ({ id, name, category }));
+  requireCompatibleWriter(state.entity_configuration);
   const { authoring } = await validate(state, true);
   if (!authoring) throw validatorFailure();
   return { ...state, ...authoring, services };
 }
 
 export async function validatePublication(
-  organizationId: number, expectedRevision: string | null, input: PublicationDocument,
+  organizationId: number, expectedRevision: string | null, input: PublicationDocument, expected?: 2,
 ) {
   const document = { ...input, revision: randomUUID() };
   const original = await publicationSnapshot(organizationId, expectedRevision, true);
+  requireCompatibleWriter(original.state.entity_configuration, expected);
   const { retired } = await validate({
     ...original.catalogue,
     business_category_id: original.state.business_category_id,
@@ -231,6 +242,7 @@ export async function writePublication(
 ) {
   const organizationId = request.organization_id;
   const original = await publicationSnapshot(organizationId, request.expected_revision, request.action === 'publish');
+  requireCompatibleWriter(original.state.entity_configuration, request.expected_schema_version);
   const revision = randomUUID();
   const document = request.action === 'publish' ? { ...request.document, revision } : null;
   const changes = request.action === 'publish' ? request.service_operations ?? [] : [];
@@ -283,6 +295,9 @@ export async function writePublication(
 
     if (validated && !isDeepStrictEqual(validated.manifest, await servingManifest())) {
       throw validatorFailure();
+    }
+    if (request.expected_schema_version === 2) {
+      await tx.execute(sql`SELECT set_config('dialogcart.publication_revision', ${state.revision}, true)`);
     }
     for (const change of changes) {
       const updated = await tx.update(catalogItemsSchema).set({

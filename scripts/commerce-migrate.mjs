@@ -205,6 +205,13 @@ const operationalSource = '6e3b6e56397680c0eab9214d5f7a90f3db0327ca0a91450bae6ac
 const restoredSource = '63200f1b02d578542122d216c9ecac64cc655797b51cc64269245e652f4c07dc';
 const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f6ce7b96e0225';
 
+// 0002 changes privileges only. Reapply those grants when adopting an untracked schema.
+function matchesRelease(fingerprint, applied) {
+  const { beforeTypedPublications, release } = JSON.parse(read('schema-fingerprints.json'));
+  return (applied === 2 || applied === 3) ? fingerprint === beforeTypedPublications
+    : applied === 4 && fingerprint === release;
+}
+
 async function adoptOperational(client, settings, migrations, rows) {
   const [baseline, bridge] = migrations;
   if (baseline.when !== 1796065315569
@@ -214,7 +221,8 @@ async function adoptOperational(client, settings, migrations, rows) {
     throw new Error('Operational adoption requires the exact reviewed release journal');
   }
   const fingerprint = await schemaFingerprint(client, settings);
-  if (rows?.length >= 2 && [operationalRelease, JSON.parse(read('schema-fingerprints.json')).release].includes(fingerprint)) {
+  if (matchesRelease(fingerprint, rows?.length)
+    || ((rows?.length === 2 || rows?.length === 3) && fingerprint === operationalRelease)) {
     return rows.length;
   }
   if (rows?.length !== 1 || ![operationalSource, restoredSource].includes(fingerprint)
@@ -298,6 +306,8 @@ async function main() {
       if (mode === 'migrate') {
         if (fingerprint !== fingerprints.empty) throw new Error('Nonempty Commerce schema requires explicit adoption');
       } else if (fingerprint === fingerprints.release) {
+        applied = 4;
+      } else if (fingerprint === fingerprints.beforeTypedPublications) {
         applied = 2;
       } else if (fingerprint === fingerprints.predecessor) {
         applied = 1;
@@ -307,8 +317,7 @@ async function main() {
       await createLedger(client);
       for (const entry of migrations.slice(0, applied)) await record(client, entry);
     } else if (mode === 'adopt') {
-      const { release: accepted } = JSON.parse(read('schema-fingerprints.json'));
-      if (applied < 2 || await schemaFingerprint(client, settings) !== accepted) {
+      if (!matchesRelease(await schemaFingerprint(client, settings), applied)) {
         throw new Error('Existing Commerce ledger or schema requires separate review; use migrate for reviewed forward entries');
       }
     }
