@@ -1,4 +1,5 @@
 /* eslint-disable simple-import-sort/imports */
+import { supportsAppointments } from '@/services/serviceScheduling';
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
@@ -284,8 +285,14 @@ async function createServiceBooking(
   return outcome.result;
 }
 
+// Catalogue writers take FOR UPDATE on the tenant before changing services.
+// KEY SHARE preserves that order without blocking concurrent booking code allocation.
+async function lockCatalogueOwner(tx: BookingTx, organizationId: number) {
+  await tx.execute(sql`SELECT id FROM organizations WHERE id = ${organizationId} FOR KEY SHARE`);
+}
+
 async function exactServiceScopeError(
-  reader: Pick<DBClient, 'select'>,
+  reader: BookingTx,
   { organizationId, customerId, itemId, staffId, addons }: ServiceBookingPayload,
 ): Promise<BookingErrorCode | null> {
   const [customer] = await reader.select({ id: customersSchema.id })
@@ -295,6 +302,7 @@ async function exactServiceScopeError(
     .for('share');
   if (!customer) return 'BOOKING_CUSTOMER_NOT_FOUND';
 
+  await lockCatalogueOwner(reader, organizationId);
   const [service] = await reader.select({ id: catalogItemsSchema.id })
     .from(catalogItemsSchema)
     .where(and(
@@ -527,9 +535,10 @@ export async function quoteExactServiceBooking(payload: ServiceBookingPayload) {
   return db.transaction(async (tx) => {
     const scopeError = await exactServiceScopeError(tx, payload);
     if (scopeError) throw new BookingError(scopeError);
-    const [item] = await tx.select({ config: catalogItemsSchema.config }).from(catalogItemsSchema)
+    const [item] = await tx.select().from(catalogItemsSchema)
       .where(eq(catalogItemsSchema.id, payload.itemId));
-    const config = (item?.config ?? {}) as Record<string, unknown>;
+    if (!item?.isActive || !supportsAppointments(item.config)) throw new BookingError('BOOKING_CONFLICT');
+    const config = item.config;
     if (payload.expectedEndTime!.getTime() - payload.startTime.getTime() !== (readServiceDuration(config) ?? 0) * 60000) {
       throw new BookingError('BOOKING_CONFLICT');
     }
@@ -561,7 +570,7 @@ async function placeServiceBooking(
     )
     .limit(1);
 
-  if (!serviceItem) {
+  if (!serviceItem?.isActive || !supportsAppointments(serviceItem.config)) {
     throw new BookingError(expectedEnd ? 'BOOKING_CONFLICT' : 'SERVICE_NOT_FOUND', { service_id: payload.itemId });
   }
 
@@ -633,6 +642,18 @@ async function placeServiceBooking(
   // Advisory lock + conflict check + code allocation + insert must share one transaction.
   // Overlap-row FOR UPDATE alone cannot serialize empty-slot races.
   const insertBooking = async (trx: BookingTx) => {
+    // Exact creates already hold the catalogue row through exactServiceScopeError.
+    if (!transaction) {
+      await lockCatalogueOwner(trx, payload.organizationId);
+      const [current] = await trx.select({ config: catalogItemsSchema.config }).from(catalogItemsSchema)
+        .where(and(
+          eq(catalogItemsSchema.id, payload.itemId),
+          eq(catalogItemsSchema.organizationId, payload.organizationId),
+          eq(catalogItemsSchema.type, 'service'),
+          eq(catalogItemsSchema.isActive, true),
+        )).for('share');
+      if (!current || !supportsAppointments(current.config)) throw new BookingError('BOOKING_CONFLICT');
+    }
     await acquireServiceStaffSchedulingLocks(trx, payload.organizationId, staffIds);
 
     const now = clock.now();

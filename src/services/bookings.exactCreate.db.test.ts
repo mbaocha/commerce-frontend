@@ -28,6 +28,7 @@ import { bindReservationDates } from '@/services/reservationAvailability';
 import { lookupRescheduleOutcome, rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
 import { rescheduleBooking } from '@/services/rescheduleBooking';
 import { findAvailableServiceSlots } from '@/services/serviceAvailability';
+import { lockServiceCatalogue } from '@/services/serviceCategories';
 import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixture';
 import { getStaffAvailability } from '@/services/staffAvailability';
 import * as idempotency from '@/services/idempotency';
@@ -73,6 +74,103 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
   function bookings(organizationId: number) {
     return db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, organizationId));
   }
+
+  it.each([
+    ['information', true], ['unsupported', true], [null, true], ['appointment', false],
+  ] as const)('enforces scheduling eligibility for %s (active %s)', async (completionOperation, isActive) => {
+    const { payload, options } = await fixture();
+    const { organizationId, itemId: serviceId, startTime: date } = payload;
+    const dateString = date.toISOString().slice(0, 10);
+    await db.update(catalogItemsSchema).set({ isActive, config: { durationMinutes: 30, completionOperation } })
+      .where(eq(catalogItemsSchema.id, serviceId));
+    expect(await findAvailableServiceSlots({ organizationId, serviceId, dateString, date: undefined }))
+      .toHaveProperty('violation');
+    expect(await getStaffAvailability({
+      organizationId, serviceId, dateString, date, durationMinutes: 30,
+      timeFrom: undefined, timeTo: undefined, role: undefined,
+    })).toMatchObject({ total_available: 0, staff: [] });
+    await expect(quoteExactServiceBooking(payload)).rejects.toMatchObject({ code: 'BOOKING_CONFLICT' });
+    await expect(createBooking(payload, options)).rejects.toMatchObject({ code: 'BOOKING_CONFLICT' });
+    await expect(createBooking({ ...payload, expectedEndTime: undefined }, {}))
+      .rejects.toMatchObject({ code: 'SERVICE_NOT_FOUND' });
+    expect(await bookings(organizationId)).toEqual([]);
+  });
+
+  it('rejects foreign service scheduling and rechecks a concurrent change before legacy insertion', async () => {
+    const { payload, options } = await fixture();
+    const { payload: other } = await fixture();
+    const { organizationId, itemId } = payload;
+    const foreign = { ...payload, itemId: other.itemId };
+    expect(await findAvailableServiceSlots({
+      organizationId, serviceId: other.itemId, dateString: payload.startTime.toISOString().slice(0, 10), date: undefined,
+    })).toHaveProperty('violation');
+    await expect(createBooking(foreign, options)).rejects.toMatchObject({ code: 'BOOKING_CONFLICT' });
+    let result: Promise<unknown> | undefined;
+    try {
+      await db.transaction(async (tx) => {
+        await tx.update(catalogItemsSchema).set({ config: { durationMinutes: 30, completionOperation: 'information' } })
+          .where(eq(catalogItemsSchema.id, itemId));
+        result = createBooking({ ...payload, expectedEndTime: undefined }, {}).catch(error => error);
+        await vi.waitFor(async () => {
+          await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+          const { rows } = await tx.execute(sql`
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked
+          `);
+          expect(rows[0]?.blocked).toBe(true);
+        });
+      });
+    } finally {
+      await result;
+    }
+    expect(await result).toMatchObject({ code: 'BOOKING_CONFLICT' });
+    expect(await bookings(organizationId)).toEqual([]);
+    expect(await bookings(other.organizationId)).toEqual([]);
+  });
+
+  it.each([true, false])('waits for catalogue writer locks before taking the service row (exact %s)', async (exact) => {
+    const { payload, options } = await fixture();
+    const { organizationId, itemId } = payload;
+    let result: Promise<unknown> | undefined;
+    try {
+      await db.transaction(async (tx) => {
+        await lockServiceCatalogue(tx, organizationId);
+        result = createBooking(exact ? payload : { ...payload, expectedEndTime: undefined }, options)
+          .catch(error => error);
+        await vi.waitFor(async () => {
+          await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+          const { rows } = await tx.execute(sql`
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked
+          `);
+          expect(rows[0]?.blocked).toBe(true);
+        });
+        // No create may already hold a conflicting service lock.
+        await tx.execute(sql`SELECT id FROM catalog_items WHERE id = ${itemId} FOR UPDATE NOWAIT`);
+        await tx.update(catalogItemsSchema).set({ config: { durationMinutes: 30, completionOperation: 'information' } })
+          .where(eq(catalogItemsSchema.id, itemId));
+      });
+    } finally {
+      await result;
+    }
+    expect(await result).toMatchObject({ code: 'BOOKING_CONFLICT' });
+    expect(await bookings(organizationId)).toEqual([]);
+  });
+
+  it('rechecks scheduling eligibility on move while preserving the original receipt', async () => {
+    const { payload, options } = await fixture();
+    const { organizationId, customerId, itemId, expectedEndTime } = payload;
+    const change = (completionOperation: string) => db.update(catalogItemsSchema)
+      .set({ config: { durationMinutes: 30, price: 60, completionOperation } }).where(eq(catalogItemsSchema.id, itemId));
+    await change('appointment');
+    const created = await createBooking(payload, options);
+    const [before] = await bookings(organizationId);
+    await change('information');
+    expect(await createBooking(payload, options)).toEqual(created);
+    expect(await rescheduleBooking(organizationId, created.booking.booking_code, {
+      bookingId: before!.id, customerId, bookingType: 'service', expectedRevision: toProviderRevision(before!.updatedAt),
+    }, { startsAt: expectedEndTime, endsAt: new Date(expectedEndTime.getTime() + 1800000) }))
+      .toMatchObject({ success: false, error: { type: 'conflict' } });
+    expect(await bookings(organizationId)).toEqual([before]);
+  });
 
   it.each([0, 15])('quotes and books exact terms with an upfront fee of %s', async (fee) => {
     const { payload, options } = await fixture(fee);

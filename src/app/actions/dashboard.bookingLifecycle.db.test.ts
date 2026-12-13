@@ -1165,6 +1165,19 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     expect((await records(booking)).payments).toEqual(before.payments);
   });
 
+  it('checks scheduling eligibility for a manual catalogue match', async () => {
+    const { payload } = await tenant();
+    await db.update(catalogItemsSchema).set({ config: { durationMinutes: 30, completionOperation: 'information' } })
+      .where(eq(catalogItemsSchema.id, payload.itemId));
+    expect(await createManualBooking({
+      bookingType: 'service', customerId: payload.customerId, customerName: 'Existing synthetic customer',
+      serviceName: 'Exact create fixture service', status: 'upcoming',
+      appointmentDate: payload.startTime.toISOString().slice(0, 10), time: '10:00', totalPrice: 60, amountPaid: 0,
+    })).toMatchObject({ success: false, error: 'This service does not support appointments.' });
+    expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, payload.organizationId)))
+      .toEqual([]);
+  });
+
   it('binds an explicit manual service date and persists the configured duration without payment', async () => {
     const { booking } = await reviewedBooking();
     await db.delete(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, booking.organizationId));

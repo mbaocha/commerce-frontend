@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { clock } from '@/libs/clock';
 import { db } from '@/libs/DB';
+import { catalogItemsSchema } from '@/models/Schema';
 import { createBooking } from '@/services/bookings';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
 
@@ -38,7 +39,7 @@ function mockServiceSelects(serviceItem: Record<string, unknown>) {
       return {
         from: () => ({
           where: () => ({
-            limit: vi.fn().mockResolvedValue([serviceItem]),
+            limit: vi.fn().mockResolvedValue([{ isActive: true, ...serviceItem }]),
           }),
         }),
       } as never;
@@ -71,8 +72,8 @@ function mockTransactions(returningRow?: Record<string, unknown>) {
         rows: [{ booking_code_prefix: 'TEST', next_booking_number: 42 }],
       }),
       select: vi.fn(() => ({
-        from: vi.fn(() => ({
-          where: vi.fn().mockResolvedValue([]),
+        from: vi.fn((table: unknown) => ({
+          where: () => table === catalogItemsSchema ? { for: async () => [{ config: {} }] } : Promise.resolve([]),
         })),
       })),
       update: vi.fn(() => ({

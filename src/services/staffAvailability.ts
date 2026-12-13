@@ -1,3 +1,4 @@
+import { supportsAppointments } from '@/services/serviceScheduling';
 import { formatInTimeZone } from 'date-fns-tz';
 import { and, eq, gt, gte, inArray, isNotNull, lt, lte, notInArray } from 'drizzle-orm';
 
@@ -85,11 +86,11 @@ export async function getStaffAvailability(
       )
       .limit(1);
 
-    if (service) {
-      const config = (service.config ?? {}) as Record<string, any>;
-      serviceDurationMinutes
-        = Number(config.durationMinutes ?? config.duration_minutes ?? config.duration) || 60;
+    if (!service?.isActive || !supportsAppointments(service.config)) {
+      return { date: input.dateString, service_duration_minutes: null, staff: [], total_available: 0, total_staff: 0 };
     }
+    const config = service.config;
+    serviceDurationMinutes = Number(config.durationMinutes ?? config.duration_minutes ?? config.duration) || 60;
   }
 
   const durationMinutes = serviceDurationMinutes ?? input.durationMinutes;

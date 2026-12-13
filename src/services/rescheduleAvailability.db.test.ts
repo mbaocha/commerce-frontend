@@ -175,6 +175,23 @@ describe.skipIf(!dbConfigured)('getRescheduleAvailability (live DB)', () => {
     }
   });
 
+  it('enforces scheduling eligibility for replacement offers', async () => {
+    const tenant = await seedFixture();
+    try {
+      const booking = await insertAppointment({
+        ...tenant, ...futureSlot(48), bookingCode: `AV-${randomUUID().slice(0, 6)}`,
+      });
+      await db.update(catalogItemsSchema).set({ config: { durationMinutes: 60, completionOperation: 'information' } })
+        .where(eq(catalogItemsSchema.id, tenant.serviceId));
+      expect(await getRescheduleAvailability({
+        organizationId: tenant.organizationId, customerId: tenant.customerId, bookingCode: booking.bookingCode!,
+        date: localDateFor(futureSlot(72).startsAt), expectedRevision: toProviderRevision(booking.updatedAt),
+      })).toMatchObject({ ok: true, data: { available_slots: [] } });
+    } finally {
+      await cleanupOrg(tenant.organizationId);
+    }
+  });
+
   it('returns slots for owned active appointment without mutating row', async () => {
     const slot = futureSlot(48);
     const booking = await insertAppointment({

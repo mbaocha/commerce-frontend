@@ -2,6 +2,7 @@
 
 /* eslint-disable no-console */
 
+import { supportsAppointments } from '@/services/serviceScheduling';
 import { auth } from '@clerk/nextjs/server';
 import { addDays, format, startOfDay, subDays } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
@@ -3388,7 +3389,10 @@ async function findOrCreateManualService(
   ));
   const key = servicePhraseKey(name);
   const matches = services.filter(service => servicePhraseKey(service.name) === key);
-  if (matches.length === 1) return { id: matches[0]!.id };
+  const matched = (service: typeof services[number]) => supportsAppointments(service.config)
+    ? { id: service.id }
+    : { error: 'This service does not support appointments.' };
+  if (matches.length === 1) return matched(matches[0]!);
   const nameCounts = new Map<string, number>();
   for (const service of services) {
     const phrase = servicePhraseKey(service.name);
@@ -3401,7 +3405,7 @@ async function findOrCreateManualService(
   if (matches.length > 1 || qualified.length > 1) {
     return { error: 'Multiple active services have that name. Enter the service name with its category in parentheses.' };
   }
-  if (qualified.length === 1) return { id: qualified[0]!.id };
+  if (qualified.length === 1) return matched(qualified[0]!);
   const conflict = serviceLabelConflict([
     ...services.map(service => ({ name: service.name, category: service.config.category })),
     { name, category: null },

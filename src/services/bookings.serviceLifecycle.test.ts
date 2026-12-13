@@ -48,7 +48,7 @@ function mockServiceSelects(serviceItem: Record<string, unknown>) {
       return {
         from: () => ({
           where: () => ({
-            limit: vi.fn().mockResolvedValue([serviceItem]),
+            limit: vi.fn().mockResolvedValue([{ isActive: true, ...serviceItem }]),
           }),
         }),
       } as never;
@@ -81,8 +81,8 @@ function mockTransactions(returningRow?: Record<string, unknown>) {
         rows: [{ booking_code_prefix: 'TEST', next_booking_number: 42 }],
       }),
       select: vi.fn(() => ({
-        from: vi.fn(() => ({
-          where: vi.fn().mockResolvedValue([]),
+        from: vi.fn((table: unknown) => ({
+          where: () => table === catalogItemsSchema ? { for: async () => [{ config: {} }] } : Promise.resolve([]),
         })),
       })),
       update: vi.fn(() => ({
@@ -260,7 +260,7 @@ describe('exact service placement under the scheduling transaction', () => {
               : { limit: async () => {
                 if (table === customersSchema) return [{ id: 10 }];
                 if (table === catalogItemsSchema) {
-                  return [{ config: { durationMinutes: 45, reservationFee: options.fee ?? 0 } }];
+                  return [{ isActive: true, config: { durationMinutes: 45, reservationFee: options.fee ?? 0 } }];
                 }
                 if (table === staffSchema) {
                   candidate = (options.eligible ?? [7, 8])[candidate === 0 ? 0 : 1] ?? 7;

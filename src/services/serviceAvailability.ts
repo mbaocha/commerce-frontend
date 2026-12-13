@@ -1,3 +1,4 @@
+import { supportsAppointments } from '@/services/serviceScheduling';
 import {
   and,
   eq,
@@ -98,7 +99,7 @@ export async function findAvailableServiceSlots(
 
   const serviceRecord = service[0];
 
-  if (!serviceRecord || serviceRecord.isActive === false) {
+  if (!serviceRecord?.isActive || !supportsAppointments(serviceRecord.config)) {
     return { violation: { message: 'Service not found or inactive.' } };
   }
 

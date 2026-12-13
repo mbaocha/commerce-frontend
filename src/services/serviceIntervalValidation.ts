@@ -3,6 +3,7 @@
  * Uses organization-local timezone (never UTC date-string slicing).
  */
 
+import { supportsAppointments } from '@/services/serviceScheduling';
 import {
   and,
   eq,
@@ -18,6 +19,7 @@ import type { db } from '@/libs/DB';
 import {
   availabilitySettingsSchema,
   bookingsSchema,
+  catalogItemsSchema,
   holidaysSchema,
   staffLeaveSchema,
   staffSchema,
@@ -172,11 +174,18 @@ export async function validateServiceStaffInterval(
     const error = reschedulePolicyError(config.rescheduling_policy, params.reschedule.originalStartsAt, now);
     if (error && !params.reschedule.overridePolicy) return { ok: false, error };
 
-    const [assignment] = await client.select({ staffId: staffServicesSchema.staffId })
+    const [assignment] = await client.select({ config: catalogItemsSchema.config })
       .from(staffServicesSchema)
-      .where(and(eq(staffServicesSchema.staffId, staffId), eq(staffServicesSchema.serviceId, params.reschedule.serviceId)))
-      .limit(1);
-    if (!assignment) {
+      .innerJoin(catalogItemsSchema, eq(catalogItemsSchema.id, staffServicesSchema.serviceId))
+      .where(and(
+        eq(staffServicesSchema.staffId, staffId),
+        eq(staffServicesSchema.serviceId, params.reschedule.serviceId),
+        eq(catalogItemsSchema.organizationId, organizationId),
+        eq(catalogItemsSchema.type, 'service'),
+        eq(catalogItemsSchema.isActive, true),
+      ))
+      .limit(1).for('share', { of: catalogItemsSchema });
+    if (!assignment || !supportsAppointments(assignment.config)) {
       return { ok: false, error: { code: 'replacement_unavailable', message: 'Staff is not eligible for this service.' } };
     }
   }
