@@ -12,6 +12,7 @@ export type OrganizationServicesResult = {
   price: string;
   duration: number;
   is_active: boolean;
+  completion_operation?: unknown;
 };
 
 export async function getOrganizationServices(
@@ -63,6 +64,9 @@ export async function getOrganizationServices(
         price: String(config.price ?? '0'),
         duration: Number(config.durationMinutes ?? 0),
         is_active: service.isActive ?? false,
+        ...(typeof config !== 'object' || Array.isArray(config) || service.config === null
+          ? { completion_operation: null }
+          : Object.hasOwn(config, 'completionOperation') ? { completion_operation: config.completionOperation } : {}),
       };
     })
     .filter(service => service !== null) as OrganizationServicesResult[];

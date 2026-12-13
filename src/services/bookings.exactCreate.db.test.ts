@@ -23,6 +23,7 @@ import { getCanonicalAppointment, toProviderRevision } from '@/services/appointm
 import { createBooking, lookupExactServiceCreate, quoteExactServiceBooking, resolveExactServiceCreate } from '@/services/bookings';
 import { cancelAppointmentByCode, getCanonicalCancellationQuote, lookupCancellationOutcome } from '@/services/cancelAppointment';
 import { expireServiceCheckoutHold, reconcileServiceCheckoutHolds } from '@/services/serviceCheckoutExpiry';
+import { getOrganizationServices } from '@/services/organizationServices';
 import { getOrganizationDetails } from '@/services/organizationDetails';
 import { bindReservationDates } from '@/services/reservationAvailability';
 import { lookupRescheduleOutcome, rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
@@ -74,6 +75,20 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
   function bookings(organizationId: number) {
     return db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, organizationId));
   }
+
+  it('projects the declared completion operation without defaulting malformed data', async () => {
+    const { payload: { organizationId, itemId } } = await fixture();
+    const read = async () => (await getOrganizationServices(organizationId, { includeRetired: true }))
+      .services.find(service => service.id === itemId);
+    expect(await read()).not.toHaveProperty('completion_operation');
+    for (const config of [{ completionOperation: 'information' }, { completionOperation: 'unsupported' }, []]) {
+      await db.update(catalogItemsSchema).set({ config: sql`${JSON.stringify(config)}::jsonb` })
+        .where(eq(catalogItemsSchema.id, itemId));
+      expect(await read()).toHaveProperty('completion_operation', Array.isArray(config) ? null : config.completionOperation);
+    }
+    await db.update(catalogItemsSchema).set({ isActive: false }).where(eq(catalogItemsSchema.id, itemId));
+    expect(await read()).toBeUndefined();
+  });
 
   it.each([
     ['information', true], ['unsupported', true], [null, true], ['appointment', false],
