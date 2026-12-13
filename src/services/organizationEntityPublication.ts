@@ -4,11 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { db } from '@/libs/DB';
-import { organizationEntityPublicationsSchema as publications, organizationsSchema } from '@/models/Schema';
+import { catalogItemsSchema, organizationEntityPublicationsSchema as publications, organizationsSchema } from '@/models/Schema';
 import { getOrganizationServices } from '@/services/organizationServices';
 import { getOrganizationStaff } from '@/services/organizationStaff';
 
@@ -22,12 +22,18 @@ export const publicationDocument = z.object({
   entities: jsonMap,
   service_overrides: jsonMap,
 }).strict();
+export const serviceOperations = z.array(z.object({
+  service_id: z.number().int().positive().max(2147483647),
+  completion_operation: z.enum(['appointment', 'information']),
+}).strict()).refine(changes => Buffer.byteLength(JSON.stringify(changes)) <= 256 * 1024).optional();
+
 export const commandSchema = z.discriminatedUnion('action', [
   z.object({ ...requestScope, action: z.literal('inspect') }).strict(),
   z.object({
     ...writeScope,
     action: z.literal('publish'),
     document: publicationDocument,
+    service_operations: serviceOperations,
   }).strict(),
   z.object({ ...writeScope, action: z.literal('remove') }).strict(),
 ]);
@@ -227,14 +233,30 @@ export async function writePublication(
   const original = await publicationSnapshot(organizationId, request.expected_revision, request.action === 'publish');
   const revision = randomUUID();
   const document = request.action === 'publish' ? { ...request.document, revision } : null;
+  const changes = request.action === 'publish' ? request.service_operations ?? [] : [];
+  const operations = new Map(changes.map(change => [change.service_id, change.completion_operation]));
+  const services = original.catalogue?.services.map((service) => {
+    const mode = operations.get(service.id);
+    return mode ? { ...service, completion_operation: mode } : service;
+  });
+  if (changes.length !== operations.size || changes.some(change =>
+    !services?.some(service => service.id === change.service_id))) {
+    throw new PublicationError('invalid', 'Select distinct active services from this catalogue.');
+  }
   const validated = original.catalogue ? await validate({
-    ...original.catalogue,
+    ...original.catalogue, services,
     business_category_id: original.state.business_category_id,
     entity_configuration: document,
   }) : null;
 
   await db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+    if (changes.length) {
+      // Acquire write intent before the tenant lock. Avoid upgrading a shared table lock.
+      await tx.execute(owner
+        ? sql`LOCK TABLE public.catalog_items IN ROW EXCLUSIVE MODE`
+        : sql`LOCK TABLE public.catalog_items IN SHARE ROW EXCLUSIVE MODE`);
+    }
     if (owner) {
       const lock = await tx.execute(sql`SELECT public.lock_owner_entity_publication(
         ${organizationId}, ${owner.userId}, ${owner.clerkOrgId}, ${document !== null}
@@ -261,6 +283,19 @@ export async function writePublication(
 
     if (validated && !isDeepStrictEqual(validated.manifest, await servingManifest())) {
       throw validatorFailure();
+    }
+    for (const change of changes) {
+      const updated = await tx.update(catalogItemsSchema).set({
+        config: sql`jsonb_set(${catalogItemsSchema.config}, '{completionOperation}', to_jsonb(${change.completion_operation}::text))`,
+        updatedAt: new Date(),
+      }).where(and(
+        eq(catalogItemsSchema.id, change.service_id),
+        eq(catalogItemsSchema.organizationId, organizationId),
+        eq(catalogItemsSchema.type, 'service'),
+        eq(catalogItemsSchema.isActive, true),
+        sql`jsonb_typeof(${catalogItemsSchema.config}) = 'object'`,
+      )).returning({ id: catalogItemsSchema.id });
+      if (updated.length !== 1) throw new PublicationError('changed', 'Service configuration changed.');
     }
     if (owner) {
       const committed = await tx.execute(sql`SELECT public.commit_owner_entity_publication(

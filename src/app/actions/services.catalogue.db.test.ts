@@ -55,6 +55,14 @@ describe.skipIf(!isolated)('category-qualified service catalogue', () => {
       await expect(saveServiceCategory('delete', 'General'))
         .resolves.toMatchObject({ success: false, error: expect.stringContaining('Assign one to a different category') });
       expect(await activeRows()).toEqual(baseline);
+      await db.update(catalogItemsSchema).set({
+        config: { ...baseline[0]!.config, completionOperation: 'information' },
+      }).where(eq(catalogItemsSchema.id, baseline[0]!.id));
+      await expect(saveServices(request.map(row => ({ ...row, completionOperation: 'appointment' }))))
+        .resolves.toMatchObject({ success: false });
+      await expect(saveServices(request)).resolves.toMatchObject({ success: true });
+      expect((await activeRows())[0]!.config.completionOperation).toBe('information');
+
 
       await expect(saveServiceCategory('rename', 'General', 'Orthodontics'))
         .resolves.toMatchObject({ success: true });

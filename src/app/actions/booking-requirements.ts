@@ -11,6 +11,7 @@ import {
   inspectPublicationAuthoring,
   PublicationError,
   publicationDocument,
+  serviceOperations,
   validatePublication,
   writePublication,
 } from '@/services/organizationEntityPublication';
@@ -67,10 +68,11 @@ export async function validateBookingRequirements(document: unknown, expectedRev
   return action(owner => validatePublication(owner.organizationId, revisionSchema.parse(expectedRevision), draft(document)));
 }
 
-export async function publishBookingRequirements(document: unknown, expectedRevision: unknown) {
+export async function publishBookingRequirements(document: unknown, expectedRevision: unknown, operations?: unknown) {
   return action(owner => writePublication({
     action: 'publish', organization_id: owner.organizationId,
     expected_revision: revisionSchema.parse(expectedRevision), document: draft(document),
+    service_operations: serviceOperations.parse(operations),
   }, owner));
 }
 

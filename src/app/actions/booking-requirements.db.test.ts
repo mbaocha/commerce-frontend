@@ -134,6 +134,61 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       .toMatchObject({ ok: true });
   });
 
+  it('publishes service operations with the validated revision and preserves omissions', async () => {
+    const read = () => actors.run(first, actions.readBookingRequirements);
+    const initial = await read();
+    if (!initial.ok) throw new Error('Owner could not inspect the publication');
+    const original = initial.data.revision;
+    const query = 'SELECT id,config FROM catalog_items WHERE organization_id=$1 ORDER BY id';
+    const service = async () => (await connection.query(query, [firstId])).rows[0];
+    const id = (await service()).id;
+    const foreign = (await connection.query(query, [secondId])).rows[0].id;
+    const retired = (await admin.query(
+      "INSERT INTO catalog_items(organization_id,type,name,is_active) VALUES ($1,'service','Retired',false) RETURNING id",
+      [firstId],
+    )).rows[0].id;
+    const mode = { service_id: id, completion_operation: 'information' };
+    const publish = (changes: unknown, revision = original) =>
+      actors.run(first, () => actions.publishBookingRequirements(draft, revision, changes));
+    expect(await actors.run(actor(first.orgId, second.userId), () =>
+      actions.publishBookingRequirements(draft, original, [mode]))).toMatchObject({ ok: false, code: 'forbidden' });
+    for (const invalid of [
+      [mode, mode], [mode, { ...mode, service_id: foreign }], [{ ...mode, service_id: retired }],
+      [{ ...mode, service_id: 2147483647 }], [{ ...mode, completion_operation: 'unsupported' }],
+      [{ ...mode, completion_operation: null }],
+    ]) {
+      expect(await publish(invalid)).toMatchObject({ ok: false, code: 'invalid' });
+    }
+    expect(await read()).toEqual(initial);
+    expect((await service()).config).not.toHaveProperty('completionOperation');
+    const malformed = (await admin.query(
+      "INSERT INTO catalog_items(organization_id,type,name,config) VALUES ($1,'service','Invalid','[]') RETURNING id",
+      [firstId],
+    )).rows[0].id;
+    try {
+      expect(await publish([mode, { ...mode, service_id: malformed }])).toMatchObject({ ok: false, code: 'changed' });
+      expect(await read()).toEqual(initial);
+      expect((await service()).config).not.toHaveProperty('completionOperation');
+    } finally {
+      await admin.query('DELETE FROM catalog_items WHERE id=$1 AND organization_id=$2', [malformed, firstId]);
+    }
+    const written = await publish([mode]);
+    if (!written.ok) throw new Error(written.message);
+    const revision = written.data.revision;
+    expect(revision).not.toBe(original);
+    expect(await read()).toMatchObject({ data: { revision, entity_configuration: { ...draft, revision } } });
+    expect((await service()).config.completionOperation).toBe('information');
+    const scheduled = { ...mode, completion_operation: 'appointment' };
+    expect(await publish([scheduled])).toMatchObject({ ok: false, code: 'stale' });
+    const edited = await publish(undefined, revision);
+    if (!edited.ok) throw new Error(edited.message);
+    const removed = await actors.run(first, () => actions.removeBookingRequirements(edited.data.revision));
+    if (!removed.ok) throw new Error(removed.message);
+    expect((await service()).config.completionOperation).toBe('information');
+    expect(await publish([scheduled], removed.data.revision)).toMatchObject({ ok: true });
+    expect((await service()).config.completionOperation).toBe('appointment');
+  });
+
   it('rejects changed catalogue, staff or ownership after validation', async () => {
     const current = await actors.run(first, actions.readBookingRequirements);
     if (!current.ok) throw new Error('Owner could not read configuration');
@@ -155,7 +210,7 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       "UPDATE organizations SET clerk_org_id='remapped-clerk-fixture' WHERE id=$1",
       "UPDATE organization_members SET role='member' WHERE organization_id=$1 AND role='owner'",
     ]) {
-      const contender = await connection.connect();
+      const contender = await (change.startsWith('UPDATE organization_members') ? admin : connection).connect();
       try {
         await contender.query('BEGIN');
         await contender.query('SELECT id FROM organizations WHERE id=$1 FOR UPDATE', [firstId]);

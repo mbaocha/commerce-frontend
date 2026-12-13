@@ -56,6 +56,11 @@ export async function saveServices(services: any[]) {
 
       // Normalize and filter incoming services
       const existingById = new Map(existingServices.map(service => [service.id, service]));
+      if (services.some(service => Object.hasOwn(service ?? {}, 'completionOperation')
+        || Object.hasOwn(service ?? {}, 'completion_operation'))
+        || existingServices.some(row => !row.config || typeof row.config !== 'object' || Array.isArray(row.config))) {
+        return { success: false as const, error: 'Use the requirements publication process to manage scheduling.' };
+      }
       const servicesToSave = services
         .map((service: any) => {
           const name = String(service?.name ?? '').trim();
@@ -87,6 +92,8 @@ export async function saveServices(services: any[]) {
 
           return {
             id,
+            operation: previous && Object.hasOwn(previous.config, 'completionOperation')
+              ? { completionOperation: previous.config.completionOperation } : {},
             category,
             name,
             priceStr,
@@ -116,6 +123,7 @@ export async function saveServices(services: any[]) {
         const fields = {
           name: service.name,
           config: {
+            ...service.operation,
             price: Number.parseFloat(service.priceStr) || 0,
             durationMinutes: Number.parseInt(service.durationStr, 10) || 0,
             details: service.details,
