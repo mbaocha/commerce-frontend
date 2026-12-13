@@ -6,6 +6,7 @@ import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { holidaysSchema, paymentOptionsSettingsSchema } from '@/models/Schema';
 import { extractServiceReservationFee, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
+import { supportsAppointments } from '@/services/serviceScheduling';
 import { embed } from '@/utils/embeddings';
 import { getOrganizationDetails } from '@/services/organizationDetails';
 
@@ -52,13 +53,19 @@ function buildStructuredContext(
       id: s.id,
       name: s.name,
       type: s.type,
+      ...(Object.hasOwn(s.config, 'completionOperation') ? {
+        completion_operation: supportsAppointments(s.config) ? 'appointment'
+          : s.config.completionOperation === 'information' ? 'information' : null,
+      } : {}),
       config: {
         category: s.config.category,
         details: s.config.details,
         price: s.config.price,
-        durationMinutes: s.config.durationMinutes ?? s.config.duration_minutes
-          ?? s.config.duration ?? s.config.defaultDuration,
-        reservationFee: extractServiceReservationFee(s.config),
+        ...(supportsAppointments(s.config) ? {
+          durationMinutes: s.config.durationMinutes ?? s.config.duration_minutes
+            ?? s.config.duration ?? s.config.defaultDuration,
+          reservationFee: extractServiceReservationFee(s.config),
+        } : {}),
         currency: resolveUnpaidServiceCurrency({}, s.config, organization.country),
       },
     })),

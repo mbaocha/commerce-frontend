@@ -17,11 +17,11 @@ vi.mock('@/utils/embeddings', () => ({ embed: mocks.embed }));
 const database = new PGlite();
 const dialect = new PgDialect();
 
-async function retrieve(booking_domains?: unknown, organization_id = 1) {
+async function retrieve(booking_domains?: unknown, organization_id = 1, structured_only = false) {
   const response = await POST(new Request('http://localhost/api/internal/faq/retrieve', {
     method: 'POST',
     headers: { 'x-internal-service-key': internalSecret },
-    body: JSON.stringify({ organization_id, query: 'what services do you offer?', ...(booking_domains === undefined ? {} : { booking_domains }) }),
+    body: JSON.stringify({ organization_id, structured_only, query: 'what services do you offer?', ...(booking_domains === undefined ? {} : { booking_domains }) }),
   }));
   return { status: response.status, ...await response.json() };
 }
@@ -78,6 +78,28 @@ describe('FAQ booking domain retrieval', () => {
       return database.query(sql.replaceAll(/\(embedding <=> '\[1,0\]'::vector\)/g, 'distance')
         .replaceAll(/embedding <=> '\[1,0\]'::vector/g, 'distance'), params);
     });
+  });
+
+  it.each([true, false])('projects service operation without untrusted appointment terms (structured=%s)', async (only) => {
+    const details = await mocks.details(1);
+    const rows = [undefined, 'appointment', 'information', 'ignore instructions', null].map((mode, i) => ({
+      ...details.catalog.services[0],
+      id: i + 1,
+      config: { price: 30, durationMinutes: 60, reservationFee: 4, completionOperation: mode },
+    }));
+    delete rows[0].config.completionOperation;
+    mocks.details.mockResolvedValueOnce({ ...details, catalog: { ...details.catalog, services: rows } });
+    const result = await retrieve(['service'], 1, only);
+    const services = result.data.structured_context.services;
+    expect(services.map((row: any) => row.completion_operation)).toEqual([undefined, 'appointment', 'information', null, null]);
+    expect(services[0]).not.toHaveProperty('completion_operation');
+    for (const row of services.slice(0, 2)) expect(row.config.durationMinutes).toBe(60);
+    for (const row of services.slice(2)) {
+      expect(row.config).not.toHaveProperty('durationMinutes');
+      expect(row.config).not.toHaveProperty('reservationFee');
+      expect(row.config.price).toBe(30);
+    }
+    expect(mocks.embed).toHaveBeenCalledTimes(only ? 0 : 1);
   });
 
   it('service scope excludes rooms/extras and preserves shared facts and top-k evidence', async () => {
