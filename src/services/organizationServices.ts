@@ -2,6 +2,8 @@ import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { catalogItemsSchema, organizationsSchema } from '@/models/Schema';
+import { serviceAppointmentTerms } from '@/services/serviceBookingLifecycle';
+import { supportsAppointments } from '@/services/serviceScheduling';
 import { categoryLabel } from '@/utils/serviceCategory';
 
 export type OrganizationServicesResult = {
@@ -13,6 +15,7 @@ export type OrganizationServicesResult = {
   duration: number;
   is_active: boolean;
   completion_operation?: unknown;
+  appointment_terms?: ReturnType<typeof serviceAppointmentTerms>;
 };
 
 export async function getOrganizationServices(
@@ -21,12 +24,12 @@ export async function getOrganizationServices(
     category?: string;
     isActive?: boolean;
     includeRetired?: boolean;
+    includeAppointmentTerms?: boolean;
   },
   executor: Pick<typeof db, "select"> = db,
 ) {
-  // Get organization to access businessCategoryId
   const [organization] = await executor
-    .select({ businessCategoryId: organizationsSchema.businessCategoryId })
+    .select({ businessCategoryId: organizationsSchema.businessCategoryId, country: organizationsSchema.country })
     .from(organizationsSchema)
     .where(eq(organizationsSchema.id, organizationId))
     .limit(1);
@@ -56,7 +59,11 @@ export async function getOrganizationServices(
         return null;
       }
 
+      const terms = options?.includeAppointmentTerms && organization && service.isActive && supportsAppointments(config)
+        ? serviceAppointmentTerms(config, organization.country)
+        : undefined;
       return {
+        ...(terms && { appointment_terms: terms }),
         id: service.id,
         name: service.name ?? '',
         description: (config.details as string) ?? null,

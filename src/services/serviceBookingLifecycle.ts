@@ -110,6 +110,23 @@ export function resolveUnpaidServiceCurrency(
   return readApprovedServiceCurrency(meta) ?? extractCatalogCurrency(config ?? {}) ?? defaultCurrencyForCountry(country);
 }
 
+/** Per-service catalogue amounts, before any extras or exact booking quote. */
+export function serviceAppointmentTerms(config: Record<string, unknown>, country: string | null) {
+  const price = extractNumber(config.price);
+  const fee = extractNumber(config.reservationFee ?? config.reservation_fee ?? config.deposit ?? 0);
+  if (price === null || !Number.isFinite(price) || price < 0
+    || fee === null || !Number.isFinite(fee) || fee < 0 || fee > price) {
+    return undefined;
+  }
+  const currency = resolveUnpaidServiceCurrency({}, config, country);
+  const reservationFee = extractServiceReservationFee(config);
+  if (!Intl.supportedValuesOf('currency').includes(currency)
+    || (isServicePaymentRequiredBeforeConfirmation(reservationFee) && !isServiceCheckoutCurrency(currency))) {
+    return undefined;
+  }
+  return { price: roundCurrency(price), currency, reservationFee };
+}
+
 export function resolveServicePaymentCurrency(
   meta: Record<string, unknown>, creditedCurrencies: Array<string | null>, paidAmount: string,
   config: Record<string, unknown> | null, country: string | null,

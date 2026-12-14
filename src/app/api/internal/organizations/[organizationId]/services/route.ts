@@ -43,6 +43,7 @@ export async function GET(request: Request, context: RouteContext) {
         category,
         isActive,
         includeRetired,
+        includeAppointmentTerms: true,
       }),
       db
         .select({
