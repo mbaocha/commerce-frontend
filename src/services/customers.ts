@@ -3,6 +3,7 @@ import { and, eq, ilike, or, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import type {
+  CustomerCreationInput,
   CustomerLookupInput,
   CustomerRegistrationInput,
 } from '@/libs/validation/customer';
@@ -30,6 +31,18 @@ function normalizePhone(phone: string | null | undefined): string | null {
   // Otherwise, try to normalize (requires phone code which we don't have here)
   // For now, return as-is if not E.164 - frontend should send E.164
   return phone.trim() || null;
+}
+
+// Let the tenant-scoped phone and lower(email) unique indexes arbitrate
+// concurrent attempts. Never select, return or modify a conflicting record.
+export async function createCustomerOnly(input: CustomerCreationInput) {
+  const [created] = await db.insert(customersSchema).values({
+    organizationId: input.organization_id,
+    name: input.name,
+    phone: input.phone,
+    email: input.email,
+  }).onConflictDoNothing().returning();
+  return created;
 }
 
 export async function upsertCustomer(

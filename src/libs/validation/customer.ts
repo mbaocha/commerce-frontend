@@ -112,6 +112,23 @@ const customerNameSchema = z
     return name;
   });
 
+// Match the existing lowercase email lookup without changing the authorized name.
+const createOnlySchema = z.object({
+  create_only: z.object({
+    organization_id: z.number().int().positive().max(2147483647),
+    name: z.string().max(CUSTOMER_NAME_MAX_LENGTH)
+      .refine(value => value === value.trim() && !/\p{Cc}/u.test(value) && customerNameSchema.safeParse(value).success),
+    phone: z.string().regex(/^\+[1-9]\d{1,14}$/).optional(),
+    email: z.string().max(255).email().toLowerCase().optional(),
+  }).strict().refine(data => Boolean(data.phone) !== Boolean(data.email)),
+}).strict();
+
+export function validateCustomerCreation(data: unknown) {
+  return createOnlySchema.safeParse(data);
+}
+
+export type CustomerCreationInput = z.infer<typeof createOnlySchema>['create_only'];
+
 const customerNameUpdateBodySchema = z.object(
   {
     name: customerNameSchema,
