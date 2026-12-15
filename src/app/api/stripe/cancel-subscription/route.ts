@@ -6,10 +6,12 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
+import { stripeKey } from '@/libs/stripeMode.mjs';
+
 import { db } from '@/libs/DB';
 import { billingSubscriptionsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
+const stripe = new Stripe(stripeKey(), {
   apiVersion: '2024-06-20',
 });
 
@@ -45,6 +47,7 @@ export async function POST(request: NextRequest) {
       if (customerId) {
         const subs = await stripe.subscriptions.list({ customer: customerId, status: 'active', limit: 20 });
         for (const sub of subs.data) {
+          if (sub.livemode !== (process.env.STRIPE_MODE === 'live')) throw new Error('Invalid subscription mode');
           if (sub.customer !== customerId) continue;
           const cancelled = await stripe.subscriptions.cancel(sub.id, {
             cancellation_details: {
@@ -89,7 +92,7 @@ export async function POST(request: NextRequest) {
         }
       }
     } catch (err) {
-      console.error('Stripe cancel error:', err);
+      return NextResponse.json({ error: 'Subscription cancellation unavailable' }, { status: 502 });
     }
 
     // Mark plan inactive

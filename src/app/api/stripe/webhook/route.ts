@@ -5,12 +5,15 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
+import { stripeKey } from '@/libs/stripeMode.mjs';
+
+import { stripeEvent } from '@/services/stripeEvent';
 import { db } from '@/libs/DB';
 import { billingSubscriptionsSchema, organizationsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
 import { hasConflictingStripeCustomerBinding, lockStripeBillingCustomer, stripeSubscriptionTenant, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2024-06-20' });
-const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET!;
+const stripe = new Stripe(stripeKey(), { apiVersion: '2024-06-20' });
+
 
 export async function POST(req: NextRequest) {
   const body = await req.text();
@@ -22,7 +25,7 @@ export async function POST(req: NextRequest) {
     if (!signature) {
       throw new Error('Missing stripe-signature header');
     }
-    event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
+    event = stripeEvent(stripe, body, signature, false);
   } catch {
     console.warn('Webhook signature verification failed');
     return NextResponse.json({ error: 'Invalid signature' }, { status: 400 });
@@ -76,10 +79,10 @@ export async function POST(req: NextRequest) {
             || await hasConflictingStripeCustomerBinding(organization.id, customerId, tx)) return null;
 
           const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-          if (subscription.customer !== customerId) return null;
+          if (subscription.livemode !== event.livemode || subscription.customer !== customerId) return null;
           if (organization.stripeSubscriptionId && organization.stripeSubscriptionId !== subscription.id) {
             const current = await stripe.subscriptions.retrieve(organization.stripeSubscriptionId);
-            if (current.customer !== customerId || current.created >= subscription.created) return null;
+            if (current.livemode !== event.livemode || current.customer !== customerId || current.created >= subscription.created) return null;
           }
           await tx.update(organizationsSchema).set({
             stripeCustomerId: customerId,
@@ -112,7 +115,7 @@ export async function POST(req: NextRequest) {
         try {
           const subs = await stripe.subscriptions.list({ customer: customerId, status: 'active', limit: 100 });
           for (const sub of subs.data) {
-            if (sub.id !== bound.id && sub.customer === customerId && sub.created < bound.created) {
+            if (sub.livemode === event.livemode && sub.id !== bound.id && sub.customer === customerId && sub.created < bound.created) {
               await stripe.subscriptions.cancel(sub.id);
               console.log('Cancelled previous active subscription:', sub.id);
             }

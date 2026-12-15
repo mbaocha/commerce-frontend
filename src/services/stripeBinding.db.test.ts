@@ -57,6 +57,36 @@ describe.skipIf(!isolated)('tenant Stripe binding on competing requests', () => 
     return organization!;
   }
 
+  it('rejects wrong plan, currency and mode before creating subscription checkout', async () => {
+    const organization = await tenant();
+    auth.mockResolvedValue({ userId: organization.userId });
+    vi.stubEnv('NEXT_PUBLIC_STRIPE_PRICES', 'basic-gbp=price_123,premium-gbp=price_456');
+    try {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const create = vi.spyOn(Object.getPrototypeOf(stripe.checkout.sessions), 'create')
+        .mockResolvedValue({ id: 'cs_fixture' });
+      const price = { id: 'price_123', active: true, currency: 'gbp', livemode: false,
+        recurring: { interval: 'month', interval_count: 1 } };
+      const lookup = vi.spyOn(Object.getPrototypeOf(stripe.prices), 'retrieve')
+        .mockResolvedValueOnce({ ...price, currency: 'usd' })
+        .mockResolvedValueOnce({ ...price, livemode: true })
+        .mockResolvedValue(price);
+      const buy = (priceId: string) => checkout(new Request('http://localhost/checkout', {
+        method: 'POST', body: JSON.stringify({ plan: 'basic', priceId }),
+      }));
+      expect((await buy('price_456')).status).toBe(400);
+      expect(lookup).not.toHaveBeenCalled();
+      expect((await buy('price_123')).status).toBe(500);
+      expect((await buy('price_123')).status).toBe(500);
+      expect(create).not.toHaveBeenCalled();
+      expect((await buy('price_123')).status).toBe(200);
+      expect(create).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('provisions one Connect account when two authorized entry points compete', async () => {
     const organization = await tenant();
     const started = latch();
@@ -88,13 +118,13 @@ describe.skipIf(!isolated)('tenant Stripe binding on competing requests', () => 
     const retrieve = vi.spyOn(subscriptionResource, 'retrieve').mockImplementation(async () => {
       started.open();
       await resume.pending;
-      return { id: 'sub_winner', customer: 'cus_winner', items: { data: [] }, status: 'active' };
+      return { id: 'sub_winner', customer: 'cus_winner', livemode: false, items: { data: [] }, status: 'active' };
     });
     const list = vi.spyOn(subscriptionResource, 'list').mockResolvedValue({ data: [] });
     const cancel = vi.spyOn(subscriptionResource, 'cancel');
     const deliver = (customer: string, subscription: string) => {
       const body = JSON.stringify({
-        type: 'checkout.session.completed',
+        livemode: false, type: 'checkout.session.completed',
         data: { object: {
           mode: 'subscription', status: 'complete', customer, subscription,
           metadata: { organizationId: String(organization.id), userId: organization.userId, plan: customer },
@@ -133,7 +163,7 @@ describe.skipIf(!isolated)('tenant Stripe binding on competing requests', () => 
     const finishOlder = latch();
     const subscriptionResource = Object.getPrototypeOf(stripe.subscriptions);
     const subscription = (id: string, created: number) => ({
-      id, created, customer: 'cus_shared_fixture', items: { data: [] }, status: 'active',
+      id, created, customer: 'cus_shared_fixture', livemode: false, items: { data: [] }, status: 'active',
     });
     const older = subscription('sub_older_fixture', 1_780_000_000);
     const newer = subscription('sub_newer_fixture', 1_780_000_001);
@@ -149,7 +179,7 @@ describe.skipIf(!isolated)('tenant Stripe binding on competing requests', () => 
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const deliver = (which: typeof older) => {
       const body = JSON.stringify({
-        type: 'checkout.session.completed',
+        livemode: false, type: 'checkout.session.completed',
         data: { object: {
           mode: 'subscription', status: 'complete', customer: which.customer, subscription: which.id,
           metadata: { organizationId: String(organization.id), userId: organization.userId, plan: which.id },
@@ -194,7 +224,7 @@ describe.skipIf(!isolated)('tenant Stripe binding on competing requests', () => 
     const before = await db.select().from(organizationsSchema).where(eq(organizationsSchema.stripeCustomerId, customer));
     const subscriptions = Object.getPrototypeOf(stripe.subscriptions);
     const retrieve = vi.spyOn(subscriptions, 'retrieve').mockResolvedValue({
-      id: 'sub_second_fixture', customer, created: 1_780_000_000, items: { data: [] },
+      id: 'sub_second_fixture', customer, created: 1_780_000_000, livemode: false, items: { data: [] },
     });
     const list = vi.spyOn(subscriptions, 'list').mockResolvedValue({ data: [] });
     const cancel = vi.spyOn(subscriptions, 'cancel').mockResolvedValue(undefined);
@@ -202,7 +232,7 @@ describe.skipIf(!isolated)('tenant Stripe binding on competing requests', () => 
     const create = vi.spyOn(Object.getPrototypeOf(stripe.checkout.sessions), 'create').mockResolvedValue(undefined);
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const body = JSON.stringify({
-      type: 'checkout.session.completed',
+      livemode: false, type: 'checkout.session.completed',
       data: { object: {
         mode: 'subscription', status: 'complete', customer, subscription: 'sub_second_fixture',
         metadata: { organizationId: String(second.id), userId: second.userId, plan: 'basic' },
@@ -230,9 +260,9 @@ describe.skipIf(!isolated)('tenant Stripe binding on competing requests', () => 
       ['customer.subscription.updated', { id: 'sub_first_fixture', customer, status: 'canceled' }],
       ['customer.subscription.deleted', { id: 'sub_second_fixture', customer }],
     ] as const) {
-      const eventBody = JSON.stringify({ type, data: { object } });
+      const eventBody = JSON.stringify({ livemode: false, account: type === 'account.updated' ? account : undefined, type, data: { object } });
       const eventSignature = stripe.webhooks.generateTestHeaderString({
-        payload: eventBody, secret: process.env.STRIPE_WEBHOOK_SECRET!,
+        payload: eventBody, secret: type === 'account.updated' ? 'whsec_connect' : process.env.STRIPE_WEBHOOK_SECRET!,
       });
       expect((await POST(new Request('http://localhost/webhook', {
         method: 'POST', body: eventBody, headers: { 'stripe-signature': eventSignature },
@@ -259,7 +289,7 @@ describe.skipIf(!isolated)('tenant Stripe binding on competing requests', () => 
     }).returning();
     const client = Object.getPrototypeOf(stripe.subscriptions);
     vi.spyOn(client, 'list').mockResolvedValue({
-      data: [{ id: subscription, customer }, { id: 'foreign_provider_sub', customer: 'another_customer' }],
+      data: [{ livemode: false, id: subscription, customer }, { livemode: false, id: 'foreign_provider_sub', customer: 'another_customer' }],
     });
     const cancel = vi.spyOn(client, 'cancel').mockResolvedValue({ id: subscription });
     auth.mockResolvedValue({ userId: organization.userId });

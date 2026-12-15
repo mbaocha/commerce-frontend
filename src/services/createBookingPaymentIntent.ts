@@ -8,6 +8,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
+import { stripeKey } from '@/libs/stripeMode.mjs';
+
 import { db } from '@/libs/DB';
 import {
   bookingsSchema,
@@ -30,14 +32,10 @@ import {
   resolveServiceConfirmationPaymentAmount,
 } from '@/services/serviceBookingLifecycle';
 
-const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
-
-if (!stripeSecretKey) {
-  throw new Error('STRIPE_SECRET_KEY is not configured.');
-}
+const stripeSecretKey = stripeKey();
 
 const stripe = new Stripe(stripeSecretKey);
-const stripeLiveMode = /^(?:sk|rk)_live_/.test(stripeSecretKey);
+const stripeLiveMode = process.env.STRIPE_MODE === 'live';
 
 export const PAYMENT_INTENT_OPERATION = 'booking.payment_intent';
 const HOLD_MINUTES = 15;
@@ -569,13 +567,13 @@ export async function createBookingPaymentIntent(
 
   const returnUrl = checkoutReturnUrl();
   let verifiedAccount: string | null = null;
-  if (organization.stripeConnectAccountId && returnUrl) {
+  if (organization.stripeConnectAccountId && (stripeLiveMode || returnUrl)) {
     const booking = await loadBookingForUpdate(db, input.bookingId);
     if (booking?.organizationId === input.organizationId
       && (input.recoveryCustomerId === undefined || booking.customerId === input.recoveryCustomerId)
-      && booking.type === 'service'
-      && booking.meta.service_checkout === true && !validateBookingEligibility(booking)
-      && !Object.hasOwn(booking.meta, 'checkout_issuance_started') && booking.meta.payment_reference == null) {
+      && ((stripeLiveMode && (booking.type !== 'service' || booking.meta.service_checkout !== true))
+        || (booking.type === 'service' && booking.meta.service_checkout === true && !validateBookingEligibility(booking)
+          && !Object.hasOwn(booking.meta, 'checkout_issuance_started') && booking.meta.payment_reference == null))) {
       try {
         const id = organization.stripeConnectAccountId;
         const account = await stripe.accounts.retrieve(id, {}, { timeout: 3000, maxNetworkRetries: 0 });
@@ -634,6 +632,10 @@ export async function createBookingPaymentIntent(
       }
 
       const serviceCheckout = provisionalBooking.type === 'service' && provisionalBooking.meta.service_checkout === true;
+      if (!serviceCheckout && stripeLiveMode && (!verifiedAccount
+        || (await loadOrganization(input.organizationId, tx))?.stripeConnectAccountId !== verifiedAccount)) {
+        return unavailableCheckout;
+      }
       if (serviceCheckout
         && (!provisionalBooking.startsAt || provisionalBooking.startsAt.getTime() <= Date.now()
           || !provisionalBooking.holdExpiresAt || provisionalBooking.holdExpiresAt.getTime() <= Date.now()

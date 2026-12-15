@@ -26,6 +26,7 @@ const hold = {
 };
 
 const linkedSession = {
+  livemode: false,
   id: hold.meta.payment_reference.checkout_session_id,
   metadata: { booking_id: String(hold.id), booking_type: 'service' },
 };
@@ -56,6 +57,7 @@ it('closes checkout before releasing a hold with no payment', async () => {
 
 it.each([
   { id: 'cs_other' },
+  { livemode: true },
   { metadata: { ...linkedSession.metadata, booking_id: '2' } },
   { metadata: { ...linkedSession.metadata, booking_type: 'reservation' } },
   { metadata: null },
@@ -149,7 +151,7 @@ it('preserves a hold with a malformed checkout reference', async () => {
 
 it('checks linked checkout evidence even when the issuance marker is malformed', async () => {
   provider.retrieve.mockResolvedValue({ ...expiredUnpaidSession, payment_intent: 'pi_test' });
-  provider.intent.mockResolvedValue({ status: 'canceled' });
+  provider.intent.mockResolvedValue({ livemode: false, status: 'canceled' });
   expect(await expireServiceCheckoutHold({
     ...hold, meta: { ...hold.meta, checkout_issuance_started: null },
   })).toBe(true);

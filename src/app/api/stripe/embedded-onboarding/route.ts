@@ -2,11 +2,13 @@ import { auth, currentUser } from '@clerk/nextjs/server';
 import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
+import { stripeKey } from '@/libs/stripeMode.mjs';
+
 import { getPhoneCodeFromCountry } from '@/config/countries';
 import { establishStripeConnectAccount, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 import { getOrganization } from '@/utils/organization';
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+const stripe = new Stripe(stripeKey());
 const DEBUG = process.env.NEXT_PUBLIC_DEBUG_STRIPE === '1' && process.env.NODE_ENV !== 'production';
 
 function onboardingStatus(account: Stripe.Account) {

@@ -1,5 +1,7 @@
 import Stripe from 'stripe';
 
+import { stripeKey } from '@/libs/stripeMode.mjs';
+
 import { db } from '@/libs/DB';
 
 import { fetchBookingWithRelations, getBookingByCode } from './bookings';
@@ -44,7 +46,7 @@ async function readVerifiedServiceLink(
     has_payment_intent: false,
   };
   const reference = readCheckoutReference(booking);
-  const key = process.env.STRIPE_SECRET_KEY;
+  const key = stripeKey();
   if (!reference || !key) return result;
   try {
     const receipt = await readIdempotencyReceipt(
@@ -62,7 +64,7 @@ async function readVerifiedServiceLink(
     if (session.id !== reference.id || session.mode !== 'payment' || session.status !== 'open'
       || session.payment_status !== 'unpaid' || session.metadata?.booking_id !== String(booking.id)
       || session.metadata?.booking_type !== 'service'
-      || session.livemode !== /^(?:sk|rk)_live_/.test(key) || !Number.isSafeInteger(session.expires_at)
+      || session.livemode !== (process.env.STRIPE_MODE === 'live') || !Number.isSafeInteger(session.expires_at)
       || session.expires_at * 1000 <= Date.now()
       || typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0
       || typeof currency !== 'string' || !/^[a-z]{3}$/.test(currency)

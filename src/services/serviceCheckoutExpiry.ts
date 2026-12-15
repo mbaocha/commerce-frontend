@@ -1,6 +1,8 @@
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
+import { stripeKey } from '@/libs/stripeMode.mjs';
+
 import { db } from '@/libs/DB';
 import { bookingsSchema, paymentsSchema } from '@/models/Schema';
 
@@ -100,13 +102,13 @@ async function reconcileHold(
       || (reference.stripe_account !== null && typeof reference.stripe_account !== 'string')) {
       return reference == null ? 'checkout_reference_missing' : 'checkout_reference_invalid';
     }
-    const key = process.env.STRIPE_SECRET_KEY;
+    const key = stripeKey();
     if (!key) return 'stripe_not_configured';
     const stripe = new Stripe(key, { timeout: 3000, maxNetworkRetries: 0 });
     const options = reference.stripe_account ? { stripeAccount: reference.stripe_account } : {};
     const sessionId = reference.checkout_session_id;
     const matchesHold = (session: Stripe.Checkout.Session) =>
-      session.id === sessionId
+      session.livemode === (process.env.STRIPE_MODE === 'live') && session.id === sessionId
       && session.metadata?.booking_id === String(id)
       && session.metadata?.booking_type === 'service';
     try {
@@ -130,7 +132,7 @@ async function reconcileHold(
         const intentId = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent.id;
         const intent = reference.stripe_account ? await stripe.paymentIntents.retrieve(intentId, {}, options)
           : await stripe.paymentIntents.retrieve(intentId);
-        if (intent.status !== 'canceled') return 'payment_intent_not_canceled';
+        if (intent.livemode !== (process.env.STRIPE_MODE === 'live') || intent.status !== 'canceled') return 'payment_intent_not_canceled';
       }
     } catch {
       // Includes completion winning the race against expiration. A later
@@ -223,7 +225,7 @@ export async function reconcileCancelledCheckoutSessions({ limit = 25, afterId =
     pending: 0,
     nextAfterId: rows.length > limit ? batch[batch.length - 1]!.id : null,
   };
-  const key = process.env.STRIPE_SECRET_KEY;
+  const key = stripeKey();
   if (!batch.length || !key) return { ...result, pending: batch.length };
   const stripe = new Stripe(key, { timeout: 3000, maxNetworkRetries: 0 });
   for (const row of batch) {
@@ -238,7 +240,7 @@ export async function reconcileCancelledCheckoutSessions({ limit = 25, afterId =
     const id = ref.checkout_session_id;
     const options = ref.stripe_account ? { stripeAccount: ref.stripe_account } : {};
     const matches = (session: Stripe.Checkout.Session) =>
-      session.id === id && session.metadata?.booking_id === String(row.id)
+      session.livemode === (process.env.STRIPE_MODE === 'live') && session.id === id && session.metadata?.booking_id === String(row.id)
       && session.metadata?.booking_type === 'service';
     try {
       let session = ref.stripe_account ? await stripe.checkout.sessions.retrieve(id, {}, options)

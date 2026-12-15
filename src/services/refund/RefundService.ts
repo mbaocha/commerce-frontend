@@ -8,6 +8,8 @@
 
 import { eq, and, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
+
+import { stripeKey } from '@/libs/stripeMode.mjs';
 import { db } from '@/libs/DB';
 import { paymentsSchema, cancellationsSchema, bookingsSchema, organizationsSchema } from '@/models/Schema';
 import { policyEngine } from '@/services/policy/PolicyEngine';
@@ -17,7 +19,7 @@ import type { RefundMethod, RefundContext } from '@/types/policy';
 import { dispatchServiceRefund, quoteServiceRefund, reserveServiceRefund, serviceRefundStripe } from './ServiceRefund';
 export { ServiceRefundError } from './ServiceRefund';
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || '', {
+const stripe = new Stripe(stripeKey(), {
   apiVersion: '2024-12-18.acacia' as Stripe.LatestApiVersion,
 });
 
@@ -320,7 +322,8 @@ export async function processRefund(input: ProcessRefundInput): Promise<ProcessR
         // Find Stripe payment to refund
         const stripePayment = payments.find(p => p.stripePaymentIntentId);
         
-        if (!stripePayment || !stripePayment.stripePaymentIntentId) {
+        if (!stripePayment || !stripePayment.stripePaymentIntentId
+          || stripePayment.raw.livemode !== (process.env.STRIPE_MODE === 'live')) {
           throw new Error('No Stripe payment found for automatic refund');
         }
 

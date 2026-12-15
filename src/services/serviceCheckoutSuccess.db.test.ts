@@ -495,7 +495,7 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
     const session = {
       id: `cs_${randomUUID()}`,
       metadata: { booking_id: String(booking.id), booking_type: 'service' },
-      status: 'expired',
+      status: 'expired', livemode: false,
     };
     let entered!: () => void;
     let release!: () => void;

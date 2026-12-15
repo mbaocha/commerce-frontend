@@ -13,14 +13,14 @@ import { POST as billingWebhook } from './route';
 
 const stripe = new Stripe('sk_test_signature_fixture');
 const body = JSON.stringify({
-  id: 'evt_signature_fixture',
+  livemode: false, account: 'acct_signature_fixture', id: 'evt_signature_fixture',
   type: 'account.updated',
   data: { object: { id: 'acct_signature_fixture', charges_enabled: true } },
 });
 
-function sign(payload: string) {
+function sign(payload: string, secret = 'whsec_signature_fixture') {
   return stripe.webhooks.generateTestHeaderString({
-    payload, secret: 'whsec_signature_fixture',
+    payload, secret,
   });
 }
 
@@ -28,6 +28,7 @@ describe.each([
   { path: '/api/stripe/webhook', handler: billingWebhook, effect: 'update' },
   { path: '/api/internal/payments/webhook', handler: bookingWebhook, effect: 'insert' },
 ] as const)('Stripe admission on $path', ({ path, handler, effect }) => {
+  const secret = handler === billingWebhook ? 'whsec_connect' : 'whsec_connected_payment';
   function deliver(payload: string, signature?: string) {
     const headers = new Headers();
     if (signature !== undefined) headers.set('stripe-signature', signature);
@@ -44,21 +45,30 @@ describe.each([
   });
 
   it('accepts raw-body signatures and calls the authorized handler', async () => {
-    expect((await deliver(body, sign(body))).status).toBe(200);
+    expect((await deliver(body, sign(body, secret))).status).toBe(200);
     expect(database[effect]).toHaveBeenCalledOnce();
+  });
+
+  it('blocks wrong destination, missing mode and wrong mode before any database call', async () => {
+    expect((await deliver(body, sign(body, handler === billingWebhook ? 'whsec_connected_payment' : 'whsec_connect'))).status).toBe(400);
+    for (const livemode of [true, undefined]) {
+      const payload = JSON.stringify({ ...JSON.parse(body), livemode });
+      expect((await deliver(payload, sign(payload, secret))).status).toBe(400);
+    }
+    for (const call of Object.values(database)) expect(call).not.toHaveBeenCalled();
   });
 
   it('denies absent, invalid and altered signatures before database work', async () => {
     expect((await deliver(body)).status).toBe(400);
     expect((await deliver(body, 'invalid')).status).toBe(400);
-    expect((await deliver(body + ' ', sign(body))).status).toBe(400);
+    expect((await deliver(body + ' ', sign(body, secret))).status).toBe(400);
     for (const call of Object.values(database)) expect(call).not.toHaveBeenCalled();
   });
 });
 
 describe('signed subscription checkout attribution', () => {
   const checkout = JSON.stringify({
-    id: 'evt_checkout_fixture',
+    livemode: false, id: 'evt_checkout_fixture',
     type: 'checkout.session.completed',
     data: { object: {
       mode: 'subscription', status: 'complete', customer: 'cus_fixture', subscription: 'sub_fixture',
@@ -84,7 +94,7 @@ describe('signed subscription checkout attribution', () => {
   it('dispatches only for the single bound tenant', async () => {
     const retrieve = vi.spyOn(Object.getPrototypeOf(stripe.subscriptions), 'retrieve')
       .mockResolvedValueOnce({
-        id: 'sub_fixture', customer: 'cus_fixture', items: { data: [] }, status: 'active',
+        id: 'sub_fixture', customer: 'cus_fixture', livemode: false, items: { data: [] }, status: 'active',
       });
     vi.spyOn(Object.getPrototypeOf(stripe.subscriptions), 'list').mockResolvedValueOnce({ data: [] });
     database.select.mockReturnValueOnce({

@@ -315,7 +315,7 @@ const buildStripeWebhookPayload = ({
   currency,
   status,
 }) => ({
-  id: eventId,
+  id: eventId, livemode: false,
   type,
   data: {
     object: {
@@ -359,9 +359,9 @@ const fireStripeWebhook = async ({
   status = 'succeeded',
 }) => {
   console.log('Firing webhook', { eventId, type, bookingId, bookingCode, bookingType });
-  const secret = process.env.STRIPE_WEBHOOK_SECRET;
+  const secret = process.env.STRIPE_PAYMENT_WEBHOOK_SECRET;
   if (!secret) {
-    throw new Error('STRIPE_WEBHOOK_SECRET must be set for webhook tests');
+    throw new Error('STRIPE_PAYMENT_WEBHOOK_SECRET must be set for webhook tests');
   }
 
   const payload = buildStripeWebhookPayload({

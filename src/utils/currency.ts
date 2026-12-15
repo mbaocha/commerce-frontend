@@ -1,4 +1,5 @@
 import { countryToCurrency as countryToCurrencyConfig, type Currency, getCurrencyFromCountry as getCurrencyFromCountryConfig, getCurrencySymbol as getCurrencySymbolConfig } from '@/config/countries';
+import { priceEntries } from '@/libs/stripeMode.mjs';
 import type { PlanId } from '@/config/plans';
 
 import { STRIPE_PRICE_AMOUNTS, STRIPE_PRICE_IDS } from './stripe-prices';
@@ -15,8 +16,10 @@ export function getPriceId(plan: string, currency: string): string | null {
   const planLower = plan.toLowerCase() as PlanId;
   const currencyLower = currency.toLowerCase() as Currency;
 
-  // Try static config first (works for client-side and when bundled)
-  // Use type assertion since we know currency is valid from config
+  const prices = process.env.NEXT_PUBLIC_STRIPE_PRICES;
+  if (prices) {
+    return priceEntries(prices).find(([p, c]) => p === planLower && c === currencyLower)?.[2] ?? null;
+  }
   const fromConfig = (STRIPE_PRICE_IDS[planLower] as Record<string, string | null> | undefined)?.[currencyLower];
   if (fromConfig) {
     return fromConfig;

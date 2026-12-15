@@ -7,6 +7,7 @@ import { defaultConfig } from '@/config/defaults';
 import { findBusinessCategoryIdByDisplayName } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { holidaysSchema, organizationEntityPublicationsSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
+import { stripeKey } from '@/libs/stripeMode.mjs';
 import { establishStripeConnectAccount, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 import { getOrganization } from '@/utils/organization';
 import { validateOrganizationTimezone } from '@/utils/whatsapp-formatting';
@@ -300,7 +301,7 @@ export async function ensureStripeConnectAccount() {
     }
 
     const Stripe = (await import('stripe')).default;
-    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+    const stripe = new Stripe(stripeKey());
 
     const accountId = await establishStripeConnectAccount(org.id, () => stripe.accounts.create({
       type: 'express',
@@ -369,7 +370,7 @@ export async function saveOnboardingStep(step: string) {
     if (step === 'success' && !org.stripeConnectAccountId) {
       try {
         const Stripe = (await import('stripe')).default;
-        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        const stripe = new Stripe(stripeKey());
 
         await establishStripeConnectAccount(org.id, () => stripe.accounts.create({
           type: 'express',

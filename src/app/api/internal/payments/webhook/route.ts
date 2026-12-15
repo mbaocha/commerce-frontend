@@ -1,8 +1,11 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
+import { stripeKey } from '@/libs/stripeMode.mjs';
+
 import { commitServiceRefundEvent } from '@/services/refund/serviceRefundWebhook';
 
+import { stripeEvent } from '@/services/stripeEvent';
 import { db } from '@/libs/DB';
 import { fail, ok } from '@/libs/http/responses';
 import {
@@ -19,18 +22,7 @@ import {
   type WebhookTx,
 } from '@/services/bookingPaymentSuccess';
 
-const stripeSecret = process.env.STRIPE_SECRET_KEY;
-const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-
-if (!stripeSecret) {
-  throw new Error('STRIPE_SECRET_KEY is not configured.');
-}
-
-if (!webhookSecret) {
-  throw new Error('STRIPE_WEBHOOK_SECRET is not configured.');
-}
-
-const stripe = new Stripe(stripeSecret);
+const stripe = new Stripe(stripeKey());
 
 type BookingType = 'room' | 'service';
 
@@ -44,7 +36,7 @@ export async function POST(request: Request) {
 
   let event: Stripe.Event;
   try {
-    event = stripe.webhooks.constructEvent(payload, signature as string, webhookSecret as string);
+    event = stripeEvent(stripe, payload, signature, true);
   } catch {
     return fail('Invalid signature', 400);
   }

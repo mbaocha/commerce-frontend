@@ -9,9 +9,35 @@ async function main() {
       'after-id': { type: 'string', default: '0' },
       cancelled: { type: 'boolean' },
       refunds: { type: 'boolean' },
+      'stripe-cutover-check': { type: 'boolean' },
       help: { type: 'boolean' },
     },
   });
+  if (values['stripe-cutover-check']) {
+    if (process.env.STRIPE_MODE !== 'test' || process.argv.slice(2).join(' ') !== '--stripe-cutover-check') {
+      throw new Error('Cutover inspection requires test mode and no other options');
+    }
+    const { db, connection } = await import('../src/libs/DB');
+    try {
+      const { eq } = await import('drizzle-orm');
+      const { bookingsSchema } = await import('../src/models/Schema');
+      const { readCancellationPaymentBalance, readCustomerCancellationRefund } = await import('../src/services/refund/ServiceRefund');
+      const rows = await db.select().from(bookingsSchema).where(eq(bookingsSchema.bookingType, 'service'));
+      for (const booking of rows) {
+        const balance = await db.transaction(tx => readCancellationPaymentBalance(tx, booking), { accessMode: 'read only' });
+        const refund = await readCustomerCancellationRefund(booking);
+        if (balance.kind === 'held' || (refund && (!['completed', 'not_eligible', 'none_recorded'].includes(refund.status)
+          || ('refundable_amount' in refund && (refund.refundable_amount || refund.pending_amount || refund.submitted_amount
+            || refund.initiated_amount))))) {
+          throw new Error('Unresolved service ledger');
+        }
+      }
+      console.log('Stripe cutover ledgers verified');
+    } finally {
+      await connection.end();
+    }
+    return;
+  }
   loadEnvConfig(process.cwd(), process.env.NODE_ENV === 'development');
   if (values.help) {
     console.log('Usage: npm run --silent bookings:reconcile-holds -- [--limit 1..50] [--after-id ID] [--cancelled | --refunds]');

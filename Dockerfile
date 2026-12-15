@@ -11,7 +11,9 @@ ARG NEXT_PUBLIC_APP_URL
 ARG NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
 ARG NEXT_PUBLIC_CLERK_SIGN_IN_URL
 ARG NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
-RUN CLERK_SECRET_KEY=sk_test_build STRIPE_SECRET_KEY=sk_test_build STRIPE_WEBHOOK_SECRET=whsec_build BILLING_PLAN_ENV=prod npm run build
+ARG NEXT_PUBLIC_STRIPE_PRICES=none
+RUN case "$NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY" in pk_live_*) mode=live ;; pk_test_*) mode=test ;; *) exit 1 ;; esac && \
+    CLERK_SECRET_KEY=sk_test_build STRIPE_MODE=$mode STRIPE_SECRET_KEY=sk_${mode}_build STRIPE_WEBHOOK_SECRET=whsec_build BILLING_PLAN_ENV=prod npm run build
 
 RUN mv .next/cache /next-build-cache
 

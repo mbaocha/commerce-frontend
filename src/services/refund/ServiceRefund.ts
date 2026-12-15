@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
+import { stripeKey } from '@/libs/stripeMode.mjs';
+
 import { db } from '@/libs/DB';
 import { bookingsSchema, cancellationsSchema, idempotencyRecordsSchema, organizationMembersSchema, organizationsSchema, paymentsSchema, serviceRefundOperationsSchema } from '@/models/Schema';
 import type { WebhookTx } from '@/services/bookingPaymentSuccess';
@@ -24,7 +26,7 @@ const holdReason = 'Refund balance is on hold because the payment or refund hist
 export const providerKey = (operation: Operation) => `service-refund-${operation.providerKey}`;
 const isProviderRefund = (method: RefundMethod) => method === 'stripe_automatic' || method === 'stripe_manual';
 
-export const serviceRefundStripe = new Stripe(process.env.STRIPE_SECRET_KEY || '', {
+export const serviceRefundStripe = new Stripe(stripeKey(), {
   timeout: 5000,
   maxNetworkRetries: 0,
 });
@@ -185,7 +187,8 @@ async function corroborateServiceRefundPayment(
       || Boolean(payment.raw.stripe_event_id) };
   }
   const account = paymentAccount(payment);
-  if (account === undefined || !payment.stripePaymentIntentId || !payment.stripeChargeId) return { held: true };
+  if (payment.raw.livemode !== (process.env.STRIPE_MODE === 'live')
+    || account === undefined || !payment.stripePaymentIntentId || !payment.stripeChargeId) return { held: true };
   const processed = tied.filter(operation => operation.status === 'processed');
   const accounted = processed.reduce((total, operation) => total + operation.amountMinor, 0);
   const completeRetrieval = async (snapshot: ChargeRefundSnapshot, cutoff: number) => {
@@ -650,7 +653,8 @@ export async function dispatchServiceRefund(stripe: Stripe, reserved: Operation)
     const { payments, cancellations } = await serviceRefundBalanceRecords(tx, booking);
     if (operation.providerRef) {
       const target = payments.find(payment => payment.id === operation.paymentId);
-      if (!target || paymentAccount(target) !== operation.stripeAccount
+      if (!target || target.raw.livemode !== (process.env.STRIPE_MODE === 'live')
+        || paymentAccount(target) !== operation.stripeAccount
         || target.stripeChargeId !== charge || target.stripePaymentIntentId !== operation.stripePaymentIntentId) {
         return { operation };
       }

@@ -194,6 +194,26 @@ describe('createBookingPaymentIntent', () => {
     vi.useRealTimers();
   });
 
+  it('never falls back to platform charges before live Connect onboarding', async () => {
+    vi.stubEnv('STRIPE_MODE', 'live');
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_live_fixture');
+    vi.stubEnv('NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'pk_live_fixture');
+    try {
+      vi.resetModules();
+      const live = await import('./createBookingPaymentIntent');
+      mockOrganizationSelect({ id: 1, country: 'US', stripeConnectAccountId: null });
+      mockBookingSelect(baseBooking);
+      expect(await live.createBookingPaymentIntent({
+        organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe',
+      })).toMatchObject({ ok: false, code: 'checkout_unavailable' });
+      expect(idempotencyMocks.claimIdempotencyKey).not.toHaveBeenCalled();
+      expect(stripeMocks.paymentIntentsCreate).not.toHaveBeenCalled();
+      expect(stripeMocks.checkoutCreate).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('rejects an unready Connect account before claiming or creating Checkout', async () => {
     vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://commerce.test');
     try {
