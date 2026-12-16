@@ -43,7 +43,7 @@ cancellationsRows.forEach((row) => {
 
 Added checks before inserting cancellation records. If a cancellation already exists, it updates the existing record instead of creating a duplicate:
 
-```typescript
+```text
 // Check if cancellation record already exists
 const existingCancellations = await tx
   .select({ id: cancellationsSchema.id })
@@ -64,50 +64,30 @@ if (existingCancellations.length > 0) {
 
 ### 3. Database-Level Constraint ✅
 
-**File**: `migrations/0023_add_cancellations_unique_constraint.sql`
+**File**: `migrations/legacy/0023_add_cancellations_unique_constraint.sql`
 
 Added a unique constraint at the database level:
 
 ```sql
 ALTER TABLE cancellations
-ADD CONSTRAINT cancellations_booking_unique 
+ADD CONSTRAINT cancellations_booking_unique
 UNIQUE (organization_id, booking_type, booking_id);
 ```
 
 **Benefit**: Database enforces uniqueness, preventing duplicates even if application logic fails
 
-## Migration Steps
+## Historical migration
 
-### Step 1: Clean Up Existing Duplicates
-
-Run the cleanup script **before** running the migration:
-
-```bash
-psql -d your_database -f scripts/cleanup-duplicate-cancellations.sql
-```
-
-Or manually run the SQL queries in `scripts/cleanup-duplicate-cancellations.sql`
-
-### Step 2: Run Migration
-
-Apply the unique constraint migration:
-
-```bash
-npm run db:migrate
-```
-
-Or manually run:
-
-```bash
-psql -d your_database -f migrations/0023_add_cancellations_unique_constraint.sql
-```
+The archived script deletes cancellation records. Do not run it or the standalone
+cleanup script on an existing database. Follow the [Commerce migration runbook](COMMERCE_MIGRATIONS.md)
+and review any conflicting records separately before changing them.
 
 ## Verification
 
 After implementing the fixes:
 
 1. **Check UI**: Cancelled bookings should appear only once in the "Cancelled" tab
-2. **Check Database**: Run the verification query in `scripts/cleanup-duplicate-cancellations.sql` to confirm no duplicates remain
+2. **Check Database**: Verify uniqueness with a read-only query
 3. **Test Cancellation**: Try canceling a booking multiple times - should update existing record instead of creating duplicates
 
 ## Files Changed
@@ -115,12 +95,10 @@ After implementing the fixes:
 - ✅ `src/app/actions/dashboard.ts` - Added deduplication in query
 - ✅ `src/services/cancellation/CancellationService.ts` - Added check before insert
 - ✅ `src/services/bookings.ts` - Added check before insert in `cancelBookingByCode`
-- ✅ `migrations/0023_add_cancellations_unique_constraint.sql` - Added unique constraint
+- ✅ `migrations/legacy/0023_add_cancellations_unique_constraint.sql` - Added unique constraint
 - ✅ `scripts/cleanup-duplicate-cancellations.sql` - Cleanup script
 
 ## Notes
 
-- The unique constraint migration will automatically clean up duplicates before adding the constraint
 - Existing code paths that already check for duplicates (`RefundService`, `[bookingId]/cancellation/route.ts`) remain unchanged as they already handle this correctly
 - The deduplication in the UI ensures immediate fix even before migration is run
-

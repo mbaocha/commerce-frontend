@@ -1,12 +1,11 @@
 import { defineConfig } from 'drizzle-kit';
 
+// Connection settings for db:studio. Generation uses drizzle.release.config.ts.
 export default defineConfig({
-  schema: './src/models/Schema.ts',
-  out: './migrations',
   dialect: 'postgresql',
   dbCredentials: {
     host: process.env.DB_HOST || 'localhost',
-    port: parseInt(process.env.DB_PORT || '5432'),
+    port: Number.parseInt(process.env.DB_PORT || '5432'),
     user: process.env.DB_USER || 'postgres',
     password: process.env.DB_PASSWORD || '',
     database: process.env.DB_NAME || 'dialogcart',

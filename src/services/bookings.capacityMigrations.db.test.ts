@@ -11,9 +11,9 @@ const isolatedDatabase = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
 
 describe.skipIf(!isolatedDatabase)('service capacity migrations in isolated PostgreSQL', () => {
   it('releases historical slots in order and preserves enforcement after a rejected rebuild', async () => {
-    const originalExclusions = readFileSync('migrations/0013_create_bookings_table.sql', 'utf8');
-    const releaseCancelled = readFileSync('migrations/0042_release_cancelled_service_slots.sql', 'utf8');
-    const releaseExpired = readFileSync('migrations/0043_release_expired_service_slots.sql', 'utf8');
+    const originalExclusions = readFileSync('migrations/legacy/0013_create_bookings_table.sql', 'utf8');
+    const releaseCancelled = readFileSync('migrations/legacy/0042_release_cancelled_service_slots.sql', 'utf8');
+    const releaseExpired = readFileSync('migrations/legacy/0043_release_expired_service_slots.sql', 'utf8');
     const client = await connection.connect();
 
     // A session-local table lets the committed SQL address bookings unchanged.
@@ -25,7 +25,9 @@ describe.skipIf(!isolatedDatabase)('service capacity migrations in isolated Post
         WHERE conrelid = 'pg_temp.bookings'::regclass AND contype = 'x'
         ORDER BY conname
       `);
+
       expect(rows.map(row => row.name)).toEqual(['bookings_room_time_excl', 'bookings_staff_time_excl']);
+
       return rows;
     }
 
@@ -53,6 +55,7 @@ describe.skipIf(!isolatedDatabase)('service capacity migrations in isolated Post
         SELECT id, status, starts_at::text, ends_at::text
         FROM bookings WHERE id BETWEEN 1 AND 4 ORDER BY id
       `);
+
       expect(rows).toEqual(history);
     }
 
@@ -68,13 +71,17 @@ describe.skipIf(!isolatedDatabase)('service capacity migrations in isolated Post
              starts_at, ends_at, staff_id)
           VALUES ($1, 1, 1, 1, 'service', $2, $3, $4, 1)
         `, [id, status, start, end]);
+
         await expect(insertOverlap(id + 4, id)).rejects.toMatchObject(staffConflict);
       }
       await expectHistory();
 
       await client.query(releaseCancelled);
+
       expect((await exclusions())[0]).toEqual(room);
+
       await expectHistory();
+
       await expect(insertOverlap(5, 1)).resolves.toMatchObject({ rowCount: 1 });
       await expect(insertOverlap(6, 2)).rejects.toMatchObject(staffConflict);
       await expect(insertOverlap(7, 3)).rejects.toMatchObject(staffConflict);
@@ -82,15 +89,20 @@ describe.skipIf(!isolatedDatabase)('service capacity migrations in isolated Post
 
       await client.query(releaseExpired);
       const currentExclusions = await exclusions();
+
       expect(currentExclusions[0]).toEqual(room);
+
       await expectHistory();
+
       await expect(insertOverlap(6, 2)).resolves.toMatchObject({ rowCount: 1 });
       await expect(insertOverlap(7, 3)).rejects.toMatchObject(staffConflict);
       await expect(insertOverlap(8, 4)).rejects.toMatchObject(staffConflict);
 
       await expect(client.query(releaseCancelled)).rejects.toMatchObject(staffConflict);
       expect(await exclusions()).toEqual(currentExclusions);
+
       await expectHistory();
+
       await expect(insertOverlap(7, 3)).rejects.toMatchObject(staffConflict);
       await expect(insertOverlap(8, 4)).rejects.toMatchObject(staffConflict);
     } finally {

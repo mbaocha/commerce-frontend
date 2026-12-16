@@ -4,14 +4,15 @@ import path from 'node:path';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-const migrationsDir = path.resolve(process.cwd(), 'migrations');
+const migrationsDir = path.resolve(process.cwd(), 'migrations', 'legacy');
 
-describe('bookings.booking_subject migration & fresh schema', () => {
-  it('fresh schema.sql defines bookings.booking_subject JSONB', () => {
+describe('bookings.booking_subject migration & archived schema', () => {
+  it('archived schema.sql defines bookings.booking_subject JSONB', () => {
     const schemaSql = fs.readFileSync(path.join(migrationsDir, 'schema.sql'), 'utf8');
     const bookingsBlock = schemaSql.match(
       /CREATE TABLE IF NOT EXISTS bookings \(([\s\S]*?)\);/,
     );
+
     expect(bookingsBlock).not.toBeNull();
     expect(bookingsBlock![1]).toMatch(/booking_subject\s+JSONB/i);
     expect(bookingsBlock![1]).not.toMatch(/booked_for\s+JSONB/i);
@@ -22,14 +23,17 @@ describe('bookings.booking_subject migration & fresh schema', () => {
       path.join(migrationsDir, '0039_add_booked_for.sql'),
       'utf8',
     );
+
     expect(migration).toMatch(
       /ALTER TABLE bookings\s+ADD COLUMN IF NOT EXISTS booked_for JSONB/i,
     );
+
     // Preceding create (0013) has no booked_for — upgrade path is ADD COLUMN.
     const preceding = fs.readFileSync(
       path.join(migrationsDir, '0013_create_bookings_table.sql'),
       'utf8',
     );
+
     expect(preceding).not.toMatch(/booked_for/i);
   });
 
@@ -38,6 +42,7 @@ describe('bookings.booking_subject migration & fresh schema', () => {
       path.join(migrationsDir, '0039_add_booked_for.sql'),
       'utf8',
     );
+
     expect(migration).toMatch(/booking_type = 'service'/);
     expect(migration).toMatch(/UPDATE bookings b\s+SET booked_for/i);
   });
@@ -47,6 +52,7 @@ describe('bookings.booking_subject migration & fresh schema', () => {
       path.join(migrationsDir, '0040_rename_booked_for_to_booking_subject.sql'),
       'utf8',
     );
+
     expect(migration).toMatch(/RENAME COLUMN booked_for TO booking_subject/i);
     expect(migration).toMatch(/column_name = 'booked_for'/);
     expect(migration).toMatch(/column_name = 'booking_subject'/);
@@ -91,6 +97,7 @@ describe('bookings.booking_subject upgrade from preceding schema (live DB)', () 
     if (!client) {
       // Env not loaded in this worker — file-level tests above still cover contract.
       expect(true).toBe(true);
+
       return;
     }
 
@@ -123,6 +130,7 @@ describe('bookings.booking_subject upgrade from preceding schema (live DB)', () 
        WHERE table_name = $1 AND column_name = 'booking_subject'`,
       [table],
     );
+
     expect(after.rowCount).toBe(1);
     expect(after.rows[0].data_type).toBe('jsonb');
     expect(after.rows[0].is_nullable).toBe('YES');
@@ -132,6 +140,7 @@ describe('bookings.booking_subject upgrade from preceding schema (live DB)', () 
        WHERE table_name = $1 AND column_name = 'booked_for'`,
       [table],
     );
+
     expect(legacy.rowCount).toBe(0);
   });
 });
