@@ -284,6 +284,13 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
         Date.parse('2026-05-01T13:30:00Z') / 1000,
       ]);
 
+      // Legacy 0023 predates 0045. Reconstruct its uniqueness guarantee only
+      // in this rollback-only legacy fixture if using the squashed release DB.
+      const existing = (await tx.execute(constraints)).rows;
+      if (!existing.some(row => row.conname === 'cancellations_booking_unique')) {
+        await tx.execute(sql`ALTER TABLE cancellations ADD CONSTRAINT cancellations_booking_unique
+          UNIQUE (organization_id, booking_type, booking_id)`);
+      }
       const beforeConstraints = (await tx.execute(constraints)).rows;
 
       expect(beforeConstraints).toHaveLength(5);
@@ -328,10 +335,10 @@ describe.skipIf(!isolated)('service refunds in isolated PostgreSQL', () => {
 
   it('preserves reservation refund outcomes without audit or customer notification side effects', async () => {
     const f = await fixture();
-    await db.update(bookingsSchema).set({ bookingType: 'reservation' }).where(eq(bookingsSchema.id, f.bookingId));
+    await db.update(bookingsSchema).set({ bookingType: 'room', staffId: null, roomId: f.booking.catalogItemId }).where(eq(bookingsSchema.id, f.bookingId));
     await db.update(catalogItemsSchema).set({ type: 'reservation' }).where(eq(catalogItemsSchema.id, f.booking.catalogItemId));
-    await db.update(cancellationsSchema).set({ bookingType: 'reservation' }).where(eq(cancellationsSchema.id, f.cancellationId));
-    await db.update(paymentsSchema).set({ bookingType: 'reservation' }).where(eq(paymentsSchema.bookingId, f.bookingId));
+    await db.update(cancellationsSchema).set({ bookingType: 'room' }).where(eq(cancellationsSchema.id, f.cancellationId));
+    await db.update(paymentsSchema).set({ bookingType: 'room' }).where(eq(paymentsSchema.bookingId, f.bookingId));
     await db.update(customersSchema).set({ phone: '+15550100000' }).where(eq(customersSchema.id, f.booking.customerId));
 
     expect((await submit({ cancellationId: f.cancellationId }, 20)).status).toBe(200);

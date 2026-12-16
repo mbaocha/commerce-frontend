@@ -38,7 +38,7 @@ const grants = [
   ['GET', 'organizations/[organizationId]/customers'],
   ['PATCH', 'organizations/[organizationId]/customers/[customerId]'],
   ['GET', 'organizations/[organizationId]/details'],
-  ['GET', 'organizations/[organizationId]/faqs'],
+
   ['GET', 'organizations/[organizationId]/services'],
   ['GET', 'organizations/[organizationId]/staff'],
 ];
@@ -54,6 +54,10 @@ async function getHandler(method: string, route: string): Promise<Handler> {
 }
 
 describe('Core-to-Commerce route admission', () => {
+  it('keeps the retired Quick Answers endpoint absent', () => {
+    expect(routes['./organizations/[organizationId]/faqs/route.ts']).toBeUndefined();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllEnvs();
