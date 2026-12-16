@@ -72,7 +72,9 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     stripeMocks.constructEvent.mockReturnValue({
-      id: 'evt_service_1', livemode: false, created: timelyEvent.created,
+      id: 'evt_service_1',
+      livemode: false,
+      created: timelyEvent.created,
       type: 'payment_intent.succeeded',
       data: { object: intent },
     });
@@ -199,7 +201,11 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
 
   it('preserves a pending hold on delayed success and records the Stripe timestamp', async () => {
     stripeMocks.constructEvent.mockReturnValue({
-      id: 'evt_delayed', livemode: false, created: 1788167100, type: 'payment_intent.succeeded', data: { object: intent },
+      id: 'evt_delayed',
+      livemode: false,
+      created: 1788167100,
+      type: 'payment_intent.succeeded',
+      data: { object: intent },
     });
     const { updateSet, paymentValues } = wireSuccess();
     const response = await POST(makeWebhookRequest('{}'));

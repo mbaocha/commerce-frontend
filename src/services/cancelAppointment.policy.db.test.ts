@@ -226,8 +226,19 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
     const { organizationId, customerId, itemId } = payload;
     const bookingCode = randomUUID();
     const [booking] = await db.insert(bookingsSchema).values({
-      organizationId, customerId, catalogItemId: itemId, bookingType: 'service', status: 'pending',
-      bookingCode, startsAt, endsAt, staffId: staff[0]!.id, totalAmount: '60', balanceDue: '60', paidAmount: '0', refundBalanceVerified: true,
+      organizationId,
+      customerId,
+      catalogItemId: itemId,
+      bookingType: 'service',
+      status: 'pending',
+      bookingCode,
+      startsAt,
+      endsAt,
+      staffId: staff[0]!.id,
+      totalAmount: '60',
+      balanceDue: '60',
+      paidAmount: '0',
+      refundBalanceVerified: true,
     }).returning();
     const condition = eq(bookingsSchema.id, booking!.id);
     const scope = { organizationId, customerId, bookingCode };
@@ -272,6 +283,7 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
       amount: '10', amountMinor: 1000, currency: 'GBP', paymentDate: new Date(now), paymentMethod: 'card',
     });
     await db.update(bookingsSchema).set({ paidAmount: '10', balanceDue: '50' }).where(condition);
+
     expect(await quote()).toMatchObject({
       eligible: true,
       financial_evidence: { currency: 'GBP', paid_amount: 10, refundable_amount: 3, retained_amount: 7 },
@@ -292,8 +304,10 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
       expect(await cancel(held)).toMatchObject({ ok: false });
     }
     await db.update(bookingsSchema).set({ status: 'confirmed', bookingType: 'room', staffId: null, roomId: itemId }).where(condition);
+
     expect(await quote()).toMatchObject({ eligible: false, reason_code: 'not_service' });
     expect(await cancel(held)).toMatchObject({ ok: false, code: 'not_service' });
+
     await db.update(bookingsSchema).set({ bookingType: 'service', roomId: null, staffId: staff[0]!.id }).where(condition);
     vi.setSystemTime(startsAt);
     expect(await quote()).toMatchObject({ eligible: false, reason_code: 'appointment_started' });
@@ -441,8 +455,19 @@ describe.skipIf(process.env.RUN_EXACT_CREATE_DB_TESTS !== '1')('persisted servic
     const scope = { organizationId, customerId, bookingCode };
     vi.setSystemTime(new Date(startsAt.getTime() - 48 * HOUR));
     const [booking] = await db.insert(bookingsSchema).values({
-      organizationId, customerId, catalogItemId: itemId, bookingType: 'service', status: 'confirmed',
-      bookingCode, startsAt, endsAt, staffId: staff[0]!.id, totalAmount: '60', balanceDue: '0', paidAmount: '60', refundBalanceVerified: true,
+      organizationId,
+      customerId,
+      catalogItemId: itemId,
+      bookingType: 'service',
+      status: 'confirmed',
+      bookingCode,
+      startsAt,
+      endsAt,
+      staffId: staff[0]!.id,
+      totalAmount: '60',
+      balanceDue: '0',
+      paidAmount: '60',
+      refundBalanceVerified: true,
     }).returning();
     const payment = {
       organizationId, bookingId: booking!.id, bookingType: 'service',
