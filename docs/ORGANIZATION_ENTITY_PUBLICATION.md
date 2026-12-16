@@ -21,6 +21,15 @@ Commerce trusts its runtime SQL principal to invoke publication routines. A call
 
 The Booking Requirements editors, draft validation and publication use `DIALOGCART_SERVING_VALIDATOR_MANIFEST`. Set it to the absolute path of a release-controlled JSON manifest with `release_root`, `python` and `serving_artifacts`. Use the immutable serving Core release and its deployed Linux Python interpreter and dependencies. Compute each serving release's artifact fingerprint in its `src` directory with its interpreter using `-B -m core.config.validate_entity_publication --fingerprint`. Collect those fingerprints from the serving release inventory. Pause admission and drain in-flight publication writes before changing serving releases or their validator manifest. The commit path verifies the manifest again after acquiring its locks. A changed or mixed fingerprint closes publication until the release validator and all serving Core releases converge. Keep publication paused when the deployment inventory cannot establish validator compatibility.
 
+After draining publication writes and collecting every serving fingerprint, generate or refresh the manifest from the validator release's `src` directory. Run as the account that supplies the manifest to Commerce, or arrange read access for Commerce when provisioning the deployment.
+
+```sh
+../.venv/bin/python -B -m core.config.validate_entity_publication \
+  --release-manifest "$DIALOGCART_SERVING_VALIDATOR_MANIFEST" "$core_fingerprint"
+```
+
+Pass one fingerprint per serving Core release. The generator requires every supplied fingerprint to match the validator release and replaces the file atomically on success. Use a deployment-controlled directory. Resume publication after verifying the Commerce runtime can read the file and invoke its validator. `npm run start` uses the explicitly configured release manifest.
+
 ## Operator commands
 
 Set the explicit operator connection variables `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and the applicable credential settings. Run:
@@ -46,7 +55,7 @@ from the release journal.
 
 ## Local validator manifest
 
-Run `npm run dev` from Commerce with `../dialogcart/.venv/bin/python` installed. Development startup generates a private validator manifest from the sibling checkout and pins that manifest for the lifetime of Next.js. Restart Commerce after edits that change the Core artifact. If running Core for local chat, use the same checkout and interpreter with `.venv/bin/python run.py core` and restart Core after those edits. The editors and publication can run without Core and NLU HTTP services.
+Run `npm ci` from Commerce and install the sibling DialogCart Python requirements into `../dialogcart/.venv`. Start Commerce with `npm run dev`. Development startup generates a private validator manifest from the sibling checkout and pins it for the lifetime of Next.js. Restart Commerce after edits that change the Core artifact to regenerate it automatically. If running Core for local chat, use the same checkout and interpreter with `.venv/bin/python run.py core` and restart Core after those edits. The editors and publication can run without Core and NLU HTTP services.
 
 For an explicit validator release, export `DIALOGCART_SERVING_VALIDATOR_MANIFEST` in the launch shell before starting Commerce. For a deployed environment, use the release-controlled manifest with fingerprints from the serving inventory.
 
