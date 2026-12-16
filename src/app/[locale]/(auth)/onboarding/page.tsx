@@ -2,7 +2,7 @@
 import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
-import DashboardIndexPage from '@/app/[locale]/(auth)/dashboard/page';
+import DashboardIndexPage from '@/features/onboarding/DashboardIndexPage';
 import { db } from '@/libs/DB';
 import { organizationsSchema } from '@/models/Schema';
 
