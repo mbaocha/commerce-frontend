@@ -1,4 +1,5 @@
 import { ensureGlobalConfigLoaded } from '@/config/globalConfig';
+import { signals } from '@/libs/operations';
 
 // Ensure semantic global config is loaded once at startup
 ensureGlobalConfigLoaded();
@@ -10,6 +11,22 @@ if (typeof globalThis.self === 'undefined') {
 }
 
 export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs' && process.env.DC_OTLP_ENDPOINT) {
+    // Keep free-form legacy console output out of the monitoring profile.
+    for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      globalThis.console[method] = () => {
+        try {
+          signals.dcSignal?.('application', method === 'error' ? 'error' : method === 'warn' ? 'warning' : 'info');
+        } catch {}
+      };
+    }
+    try {
+      (await import('./libs/telemetry')).registerTelemetry();
+    } catch {
+      process.stderr.write('{"event":"telemetry.unavailable"}\n');
+    }
+    return;
+  }
   // Only initialize Sentry if we have a DSN configured
   if (!process.env.NEXT_PUBLIC_SENTRY_DSN) {
     return;

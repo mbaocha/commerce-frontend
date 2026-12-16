@@ -3,6 +3,7 @@ import Stripe from 'stripe';
 
 import { stripeKey } from '@/libs/stripeMode.mjs';
 
+import { observe } from '@/libs/operations';
 import { db } from '@/libs/DB';
 import { bookingsSchema, paymentsSchema } from '@/models/Schema';
 
@@ -194,12 +195,14 @@ export async function reconcileServiceCheckoutHolds({ limit = 25, afterId = 0 } 
       if (outcome === 'expired' || outcome === 'recovered') {
         result[outcome] += 1;
       } else if (outcome === 'provider_failure') {
+        observe('recovery', 'failed');
         result.failed += 1;
       } else {
         result.skipped += 1;
         result.skipReasons[outcome] = (result.skipReasons[outcome] ?? 0) + 1;
       }
     } catch {
+      observe('recovery', 'failed');
       result.failed += 1;
     }
   }
@@ -252,6 +255,7 @@ export async function reconcileCancelledCheckoutSessions({ limit = 25, afterId =
       if (!matches(session) || (session.status !== 'expired'
         && !(session.status === 'complete' && session.payment_status === 'paid'
           && await recoverCheckoutSuccess(stripe, session, ref.stripe_account, options, true)))) {
+        observe('recovery', 'pending');
         result.pending++;
         continue;
       }
@@ -261,8 +265,12 @@ export async function reconcileCancelledCheckoutSessions({ limit = 25, afterId =
           sql`${bookingsSchema.meta}->'payment_reference' = ${JSON.stringify(ref)}::jsonb`))
         .returning({ id: bookingsSchema.id });
       if (cleared) result.completed++;
-      else result.pending++;
+      else {
+        observe('recovery', 'pending');
+        result.pending++;
+      }
     } catch {
+      observe('recovery', 'failed');
       result.pending++;
     }
   }

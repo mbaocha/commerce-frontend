@@ -2,6 +2,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { PHASE_PRODUCTION_BUILD } from 'next/dist/shared/lib/constants';
 import { Pool } from 'pg';
 
+import { signals } from '@/libs/operations';
 import * as schema from '@/models/Schema';
 
 let connection: Pool;
@@ -54,5 +55,14 @@ if (process.env.NEXT_PHASE !== PHASE_PRODUCTION_BUILD) {
 
 // Migrations should be run manually via CLI: npm run db:migrate
 // Do NOT run migrations automatically on DB initialization
+
+if (process.env.DC_OTLP_ENDPOINT) {
+  signals.dcPool = () => ({
+    pool_size: connection.totalCount,
+    pool_available: connection.idleCount,
+    pool_max: connection.options.max,
+    requests_waiting: connection.waitingCount,
+  });
+}
 
 export { db, connection };

@@ -4,6 +4,7 @@ import { bookingKeyHash } from '@/libs/bookingLog';
 import { BookingError, bookingErrorResponse } from '@/libs/errors/bookingErrors';
 import { ok } from '@/libs/http/responses';
 import { assertInternalServiceAuth } from '@/libs/internalAuth';
+import { observe } from '@/libs/operations';
 import { validateBookingPayload } from '@/libs/validation/booking';
 import { createBooking } from '@/services/bookings';
 
@@ -14,6 +15,7 @@ export async function POST(request: Request) {
   let idempotencyKey: string | undefined;
 
   function respondWithFailure(error: BookingError) {
+    observe('booking', error.status >= 500 ? 'failed' : 'rejected');
     const log = error.status >= 500 ? console.error : console.warn;
     log('booking.create.failed', {
       operation: 'booking.create',

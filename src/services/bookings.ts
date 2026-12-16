@@ -1,4 +1,5 @@
 /* eslint-disable simple-import-sort/imports */
+import { observe } from '@/libs/operations';
 import { supportsAppointments } from '@/services/serviceScheduling';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -253,7 +254,7 @@ async function createServiceBooking(
       if (typeof result?.booking?.id !== 'number' || !result.booking.booking_code) {
         throw new BookingError('INTERNAL_ERROR');
       }
-      return { status: 'succeeded' as const, result };
+      return { status: 'succeeded' as const, result, replay: true };
     }
 
     // Keep the key claimed in the outer transaction while the booking work
@@ -282,6 +283,9 @@ async function createServiceBooking(
     }
   });
   if (outcome.status === 'failed') throw outcome.failure.error;
+  if (!('replay' in outcome)) {
+    observe('booking', 'committed', payload.organizationId, outcome.result.booking.id);
+  }
   return outcome.result;
 }
 
@@ -349,6 +353,7 @@ export async function resolveExactServiceCreate(payload: ServiceBookingPayload, 
   if (!payload.expectedEndTime) return null;
   const requestFingerprint = fingerprintExactServiceBooking(payload, payload.expectedEndTime);
   function logUnknown(errorCode: 'IDEMPOTENCY_CONFLICT' | 'IDEMPOTENCY_IN_PROGRESS' | '55P03') {
+    observe('recovery', 'unknown');
     console.warn('booking.exact_create.resolve_unknown', {
       operation: 'booking.create_exact.resolve',
       outcome: 'unknown',

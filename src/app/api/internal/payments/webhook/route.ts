@@ -1,3 +1,4 @@
+import { observe } from '@/libs/operations';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
@@ -45,8 +46,12 @@ export async function POST(request: Request) {
     && event.data.object.metadata?.booking_type === 'service') {
     try {
       const { duplicate } = await commitServicePaymentSuccess(stripe, event);
+      if (!duplicate) {
+        observe('payment', 'committed');
+      }
       return ok({ received: true, duplicate });
     } catch {
+      observe('payment', 'failed');
       return fail('Service payment processing could not be committed.', 503);
     }
   }
@@ -55,8 +60,12 @@ export async function POST(request: Request) {
     && event.data.object.metadata?.booking_type === 'service') {
     try {
       const duplicate = await commitServicePaymentFailure(event);
+      if (!duplicate) {
+        observe('payment', 'rejected');
+      }
       return ok({ received: true, duplicate });
     } catch {
+      observe('payment', 'failed');
       return fail('Service payment failure processing could not be committed.', 503);
     }
   }
@@ -67,6 +76,7 @@ export async function POST(request: Request) {
       const result = await commitServiceRefundEvent(stripe, event);
       if (result) return ok({ received: true, duplicate: result.duplicate });
     } catch {
+      observe('refund', 'failed');
       return fail('Service refund processing could not be committed.', 503);
     }
   }
@@ -83,6 +93,7 @@ export async function POST(request: Request) {
     } else if (eventType === 'payment_intent.payment_failed') {
       const intent = event.data.object as Stripe.PaymentIntent;
       await handlePaymentFailed(intent);
+      observe('payment', 'rejected');
     } else if (eventType === 'charge.refunded' || eventType === 'refund.succeeded') {
       await handleRefund(event);
     }
@@ -92,6 +103,7 @@ export async function POST(request: Request) {
     } else {
       console.error('Stripe webhook processing error:', err);
     }
+    observe(eventType.includes('refund') ? 'refund' : 'payment', 'failed');
     // Always acknowledge the webhook to avoid retries; rely on logs/alerts for investigation.
   }
 

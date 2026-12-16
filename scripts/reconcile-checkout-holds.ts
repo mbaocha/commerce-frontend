@@ -48,23 +48,35 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  const { connection } = await import('../src/libs/DB');
-  try {
-    if (values.refunds) {
-      const { reconcileCancellationRefunds } = await import('../src/services/refund/ServiceRefund');
-      const result = await reconcileCancellationRefunds({ limit: Number(values.limit), afterId: Number(values['after-id']) });
-      console.log(JSON.stringify({ operation: 'reconcile_cancellation_refunds', ...result }));
-      return;
+  let run = async (job: () => Promise<void>) => job();
+  if (process.env.DC_OTLP_ENDPOINT) {
+    try {
+      run = (await import('../src/libs/telemetry')).observeRecovery;
+    } catch {
+      // Reconciliation stays available without instrumentation.
     }
-    const { reconcileServiceCheckoutHolds, reconcileCancelledCheckoutSessions } = await import('../src/services/serviceCheckoutExpiry');
-    const reconcile = values.cancelled ? reconcileCancelledCheckoutSessions : reconcileServiceCheckoutHolds;
-    const result = await reconcile({
-      limit: Number(values.limit),
-      afterId: Number(values['after-id']),
-    });
-    console.log(JSON.stringify({ operation: values.cancelled ? 'reconcile_cancelled_checkout_sessions' : 'reconcile_checkout_holds', ...result }));
-  } finally {
-    await connection.end();
+  }
+  await run(reconcileBatch);
+
+  async function reconcileBatch() {
+    const { connection } = await import('../src/libs/DB');
+    try {
+      if (values.refunds) {
+        const { reconcileCancellationRefunds } = await import('../src/services/refund/ServiceRefund');
+        const result = await reconcileCancellationRefunds({ limit: Number(values.limit), afterId: Number(values['after-id']) });
+        console.log(JSON.stringify({ operation: 'reconcile_cancellation_refunds', ...result }));
+        return;
+      }
+      const { reconcileServiceCheckoutHolds, reconcileCancelledCheckoutSessions } = await import('../src/services/serviceCheckoutExpiry');
+      const reconcile = values.cancelled ? reconcileCancelledCheckoutSessions : reconcileServiceCheckoutHolds;
+      const result = await reconcile({
+        limit: Number(values.limit),
+        afterId: Number(values['after-id']),
+      });
+      console.log(JSON.stringify({ operation: values.cancelled ? 'reconcile_cancelled_checkout_sessions' : 'reconcile_checkout_holds', ...result }));
+    } finally {
+      await connection.end();
+    }
   }
 }
 

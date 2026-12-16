@@ -32,6 +32,11 @@ function secretsEqual(provided: string, expected: string): boolean {
   return timingSafeEqual(a, b);
 }
 
+export function trustedServiceHeader(header: string | string[] | undefined) {
+  const secret = resolveConfiguredSecret();
+  return !!secret && typeof header === 'string' && secretsEqual(header, secret);
+}
+
 /**
  * Server-to-server auth for Core-facing `/api/internal` booking routes.
  * Trust comes only from the configured secret header — never from body/query.

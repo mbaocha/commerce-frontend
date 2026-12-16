@@ -1,3 +1,4 @@
+import { observe } from '@/libs/operations';
 import { createHash } from 'node:crypto';
 
 import { and, eq, gt, sql } from 'drizzle-orm';
@@ -592,6 +593,7 @@ export async function reconcileCancellationRefunds({ limit, afterId }: { limit: 
     try {
       outcomes.push({ bookingId: booking.id, ...await settleCancellationRefund(booking.organizationId, booking.id) });
     } catch {
+      observe('recovery', 'failed', booking.organizationId, booking.id);
       outcomes.push({ bookingId: booking.id, status: 'error' });
     }
   }
@@ -745,6 +747,9 @@ export async function dispatchServiceRefund(stripe: Stripe, reserved: Operation)
         error: 'Refund status requires reconciliation. Retry with the same submission.',
       };
     }
+  }
+  if (operation.status === 'pending' || operation.status === 'failed') {
+    observe('refund', operation.status, operation.organizationId, operation.bookingId);
   }
   return {
     success: operation.status !== 'failed',
