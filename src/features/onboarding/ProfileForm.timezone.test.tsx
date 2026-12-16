@@ -52,39 +52,79 @@ describe('business timezone selection', () => {
   it('supports every enabled country with IANA zones recognized by Intl', () => {
     for (const { timezones } of ENABLED_COUNTRIES) {
       expect(timezones.length).toBeGreaterThan(0);
+
       for (const timeZone of timezones) {
         expect(() => new Intl.DateTimeFormat('en', { timeZone })).not.toThrow();
       }
     }
   });
 
-  it('automatically selects the only timezone and updates choices on country change', () => {
+  it('shows timezone choices only for onboarding countries with multiple zones', () => {
     const onChange = vi.fn();
     render(<ProfileForm initialData={initialData} mode="onboarding" onChange={onChange} />);
     const country = screen.getByLabelText('Country');
+
+    expect(screen.queryByLabelText('Business timezone')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Tell us about your business'), {
+      target: { value: 'Example description' },
+    });
+
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      country: 'GB',
+      timezone: 'Europe/London',
+    }));
+
+    fireEvent.change(country, { target: { value: 'US' } });
     const timezone = screen.getByLabelText('Business timezone');
 
-    expect(timezone).toHaveValue('Europe/London');
-    expect(timezone).toBeDisabled();
-    fireEvent.change(country, { target: { value: 'US' } });
     expect(timezone).toBeEnabled();
     expect(timezone).toHaveValue('');
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      country: 'US',
+      timezone: '',
+    }));
     expect(within(timezone).getByRole('option', { name: 'Los Angeles' })).toBeInTheDocument();
     expect(within(timezone).queryByRole('option', { name: 'London' })).not.toBeInTheDocument();
 
     fireEvent.change(timezone, { target: { value: 'America/Los_Angeles' } });
+
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
       country: 'US',
       timezone: 'America/Los_Angeles',
     }));
 
     fireEvent.change(country, { target: { value: 'SG' } });
-    expect(timezone).toHaveValue('Asia/Singapore');
-    expect(timezone).toBeDisabled();
+
+    expect(screen.queryByLabelText('Business timezone')).not.toBeInTheDocument();
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
       country: 'SG',
       timezone: 'Asia/Singapore',
     }));
+  });
+
+  it('preserves a saved timezone when onboarding hides the selector', () => {
+    const onChange = vi.fn();
+    render(<ProfileForm initialData={{ ...initialData, timezone: 'UTC' }} mode="onboarding" onChange={onChange} />);
+
+    expect(screen.queryByLabelText('Business timezone')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Tell us about your business'), {
+      target: { value: 'Example description' },
+    });
+
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      country: 'GB',
+      timezone: 'UTC',
+    }));
+  });
+
+  it('shows the only supported timezone in business settings', () => {
+    render(<ProfileForm initialData={initialData} mode="settings" />);
+    const timezone = screen.getByLabelText('Business timezone');
+
+    expect(timezone).toHaveValue('Europe/London');
+    expect(timezone).toBeDisabled();
   });
 
   it.each(['America/Vancouver', 'US/Pacific'])('preserves a saved profile timezone %s', async (saved) => {
@@ -94,7 +134,9 @@ describe('business timezone selection', () => {
 
     expect(timezone).toHaveValue(saved);
     expect(within(timezone).getByRole('option', { name: 'Toronto' })).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ timezone: saved }));
     expect(await screen.findByText(/Saved successfully/)).toBeInTheDocument();
   });

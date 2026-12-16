@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { expect, test, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import ServicesForm from './ServicesForm';
 
@@ -18,7 +18,7 @@ vi.mock('@/app/actions/services', () => ({
   saveServices,
 }));
 
-test('creates and edits services without a separate booking-information action', async () => {
+it('creates and edits services without a separate booking-information action', async () => {
   const savedService = {
     id: 42,
     name: 'Consultation',
@@ -69,9 +69,12 @@ test('creates and edits services without a separate booking-information action',
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
   });
+
   expect(screen.getByRole('heading', { name: 'Edit Service' })).toBeVisible();
   expect(screen.getByLabelText('Service Name')).toHaveValue('Consultation');
+
   fireEvent.click(screen.getByRole('button', { name: 'Update Service' }));
+
   expect(await screen.findByText('Service updated')).toBeVisible();
   expect(saveServices).toHaveBeenLastCalledWith([{
     id: 42,

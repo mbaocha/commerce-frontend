@@ -95,7 +95,6 @@ export default function ProfileForm(props: ProfileFormProps) {
               || prev.country !== initialData.country
               || prev.timezone !== initialData.timezone;
             if (hasChanged) {
-              console.log('[ProfileForm] Updating formData from initialData, country:', initialData.country);
               return initialData as ProfileFormData;
             }
             return prev;
@@ -162,7 +161,6 @@ export default function ProfileForm(props: ProfileFormProps) {
     }
     setFormData(updated);
     if (onChange) {
-      console.log('[ProfileForm] Calling onChange with updated data, country:', updated.country);
       onChange(updated);
     }
   };
@@ -236,8 +234,8 @@ export default function ProfileForm(props: ProfileFormProps) {
       <div className="rounded-lg border border-border bg-card p-6 md:p-8">
         <div className="grid gap-5">
           {/* Business Type Selection */}
-          <div>
-            <label className="mb-3 block text-sm font-medium text-card-foreground">What best describes you?</label>
+          <fieldset>
+            <legend className="mb-3 block text-sm font-medium text-card-foreground">What best describes you?</legend>
             <div className="space-y-3">
               <label className={`flex items-center space-x-3 ${mode === 'settings' ? 'cursor-default' : 'cursor-pointer'}`}>
                 <input
@@ -264,7 +262,7 @@ export default function ProfileForm(props: ProfileFormProps) {
                 <span className="text-sm text-card-foreground">Company/Business</span>
               </label>
             </div>
-          </div>
+          </fieldset>
 
           {/* Business/Individual Name */}
           {formData.businessType === 'individual'
@@ -350,24 +348,26 @@ export default function ProfileForm(props: ProfileFormProps) {
             </p>
           </div>
 
-          <div>
-            <label htmlFor="timezone" className="block text-sm font-medium text-card-foreground">Business timezone</label>
-            <select
-              id="timezone"
-              value={timezone}
-              onChange={e => handleInputChange('timezone', e.target.value)}
-              disabled={timezoneOptions.length === 1}
-              className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm disabled:opacity-70"
-            >
-              {!timezone && <option value="" disabled>Select a timezone</option>}
-              {timezoneOptions.map(option => (
-                <option key={option} value={option}>
-                  {option === 'UTC' ? 'UTC' : option.split('/').slice(1).join(' / ').replaceAll('_', ' ')}
-                  {!countryTimezones.includes(option) && ' (current setting)'}
-                </option>
-              ))}
-            </select>
-          </div>
+          {(mode === 'settings' || countryTimezones.length > 1) && (
+            <div>
+              <label htmlFor="timezone" className="block text-sm font-medium text-card-foreground">Business timezone</label>
+              <select
+                id="timezone"
+                value={timezone}
+                onChange={e => handleInputChange('timezone', e.target.value)}
+                disabled={timezoneOptions.length === 1}
+                className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm disabled:opacity-70"
+              >
+                {!timezone && <option value="" disabled>Select a timezone</option>}
+                {timezoneOptions.map(option => (
+                  <option key={option} value={option}>
+                    {option === 'UTC' ? 'UTC' : option.split('/').slice(1).join(' / ').replaceAll('_', ' ')}
+                    {!countryTimezones.includes(option) && ' (current setting)'}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div>
             <label htmlFor="bizPhone" className="block text-sm font-medium text-card-foreground">
@@ -404,6 +404,7 @@ export default function ProfileForm(props: ProfileFormProps) {
       {mode === 'settings' && (
         <div className="mt-6">
           <button
+            type="button"
             onClick={save}
             disabled={isLoading || !timezone || (!onSubmit && !savedProfile)}
             className="rounded-md bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
