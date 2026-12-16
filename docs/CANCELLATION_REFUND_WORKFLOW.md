@@ -1,5 +1,7 @@
 # Universal Cancellation & Refund Workflow
 
+> Historical dashboard implementation reference. The approved canonical service workflow now requires Commerce to initiate policy-eligible refunds after explicitly authorized cancellation. The policy supplies advance authorization. Operator selection is for discretionary refunds and overrides. The examples below describe the earlier implementation and do not specify future acceptance. [Current proposal and acceptance](../../dialogcart/.agents/skills/refund-stabilization/journeys.md#implementation-proposal)
+
 ## Overview
 
 This document describes the universal cancellation and refund workflow for DialogCart's business dashboard. The system is designed to work across all business types (salons, clinics, spas, barbershops, hotels, etc.) without modification.
@@ -10,7 +12,7 @@ This document describes the universal cancellation and refund workflow for Dialo
 
 1. **Universal Booking Model**: All businesses use the same booking schema with business-specific data stored in metadata
 2. **Policy-Driven**: Business-specific rules are handled via pluggable policy modules
-3. **Separation of Concerns**: Cancellation and refund are separate, independent workflows
+3. **Separation of Concerns**: Cancellation commit and refund execution have separate outcomes
 4. **Payment-Based Refunds**: Refunds are based on payments, not booking type
 
 ### Components
@@ -62,7 +64,7 @@ Standalone cancellation engine:
 - Logs audit trail entry
 - Sends WhatsApp notifications
 - Applies business-specific policies via PolicyEngine
-- **Never performs refunds** (handled separately)
+- **Legacy behavior.** This dashboard service did not initiate refunds. The approved target requires Commerce to commit the obligation with cancellation and execute the refund after commit. Implementation and verification are pending.
 
 **Usage:**
 
@@ -165,7 +167,7 @@ Universal cancellation UI that:
   onSuccess={() => {
     // Refresh bookings list
   }}
-/>
+/>;
 ```
 
 ### RefundModal (`src/features/business-dashboard/components/RefundModal.tsx`)
@@ -189,7 +191,7 @@ Universal refund UI that:
   onSuccess={() => {
     // Refresh refund queue
   }}
-/>
+/>;
 ```
 
 ## Database Schema
@@ -299,7 +301,7 @@ const result = hotelPolicyPlugin.evaluateCancellationPolicy({
 ### Integration Tests
 
 Test cancellation and refund workflows:
-```typescript
+```text
 import { cancelBooking } from '@/services/cancellation/CancellationService';
 import { processRefund } from '@/services/refund/RefundService';
 
@@ -344,7 +346,7 @@ if (booking.bookingType === 'room') {
 ```
 
 **After:**
-```typescript
+```text
 import { cancelBooking } from '@/services/cancellation/CancellationService';
 
 // Works for all booking types
@@ -362,4 +364,3 @@ For questions or issues, please refer to:
 - Policy Engine: `src/services/policy/PolicyEngine.ts`
 - Cancellation Service: `src/services/cancellation/CancellationService.ts`
 - Refund Service: `src/services/refund/RefundService.ts`
-

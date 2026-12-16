@@ -1,5 +1,7 @@
 # Cancellation & Refund Workflow - Implementation Summary
 
+> Historical dashboard implementation reference. The approved canonical service workflow now requires Commerce to initiate policy-eligible refunds after explicitly authorized cancellation. The policy supplies advance authorization. Operator selection is for discretionary refunds and overrides. The examples below describe the earlier implementation and do not specify future acceptance. [Current proposal and acceptance](../../dialogcart/.agents/skills/refund-stabilization/journeys.md#implementation-proposal)
+
 ## ✅ Completed Deliverables
 
 ### 1. Universal Booking Model ✅
@@ -9,7 +11,7 @@
 - Includes `UniversalBooking`, `BookingMetadata`, `BookingCustomer`, `BookingService`, `BookingPayment` interfaces
 
 ### 2. Policy Engine ✅
-- **Files**: 
+- **Files**:
   - `src/services/policy/PolicyEngine.ts` - Core engine
   - `src/services/policy/plugins/DefaultPolicyPlugin.ts` - Default fallback
   - `src/services/policy/plugins/HotelPolicyPlugin.ts` - Hotel policies
@@ -27,7 +29,7 @@
 - Logs audit trail entry
 - Sends WhatsApp notifications
 - Applies business-specific policies via PolicyEngine
-- **Never performs refunds** (handled separately)
+- **Legacy behavior.** This dashboard service did not initiate refunds. The approved target requires Commerce to commit the obligation with cancellation and execute the refund after commit. Implementation and verification are pending.
 
 ### 4. Refund Service ✅
 - **File**: `src/services/refund/RefundService.ts`
@@ -43,7 +45,7 @@
 ### 5. Audit Service ✅
 - **File**: `src/services/audit/AuditService.ts`
 - **Schema**: Added to `src/models/Schema.ts` as `auditLogsSchema`
-- **Migration**: `migrations/0022_create_audit_logs_table.sql`
+- **Migration**: `migrations/legacy/0022_create_audit_logs_table.sql`
 - Logs all cancellation and refund actions
 - Tracks: `booking_cancelled`, `booking_refunded`, `refund_processed`, `refund_failed`
 
@@ -83,7 +85,7 @@
 
 ### Separation of Concerns
 - ✅ Cancellation and refund are separate, independent services
-- ✅ Cancellation never performs refunds
+- ✅ Historical dashboard cancellation left refunds for separate operator action
 - ✅ Refunds are payment-based, not booking-type-based
 
 ### Extensibility
@@ -170,15 +172,18 @@ const result = await processRefund({
 
 ```typescript
 // src/services/policy/plugins/ClinicPolicyPlugin.ts
-import type { PolicyPlugin, PolicyContext, RefundContext } from '@/types/policy';
+import type { PolicyContext, PolicyPlugin, RefundContext } from '@/types/policy';
+
+// Register in src/services/policy/plugins/index.ts
+import { clinicPolicyPlugin } from './ClinicPolicyPlugin';
 
 export const clinicPolicyPlugin: PolicyPlugin = {
   businessCategory: 'clinic',
-  
+
   evaluateCancellationPolicy(context: PolicyContext) {
     // Clinic-specific cancellation logic
     const hoursUntilStart = (context.scheduledStart.getTime() - context.cancelledAt.getTime()) / (1000 * 60 * 60);
-    
+
     if (hoursUntilStart >= 48) {
       return {
         canCancel: true,
@@ -186,14 +191,14 @@ export const clinicPolicyPlugin: PolicyPlugin = {
         refundPercentage: 100,
       };
     }
-    
+
     // ... more logic
   },
-  
+
   evaluateRefundPolicy(context: RefundContext) {
     // Clinic-specific refund logic
     const totalPaid = context.payments.reduce((sum, p) => sum + p.amount, 0);
-    
+
     return {
       canRefund: true,
       refundableAmount: totalPaid,
@@ -201,15 +206,12 @@ export const clinicPolicyPlugin: PolicyPlugin = {
     };
   },
 };
-
-// Register in src/services/policy/plugins/index.ts
-import { clinicPolicyPlugin } from './ClinicPolicyPlugin';
 policyEngine.registerPlugin(clinicPolicyPlugin);
 ```
 
 ## Next Steps
 
-1. **Run Migration**: Apply `migrations/0022_create_audit_logs_table.sql`
+1. Follow the [Commerce migration runbook](COMMERCE_MIGRATIONS.md). Archived SQL is historical evidence only.
 2. **Test**: Test cancellation and refund workflows for different business types
 3. **Integrate UI**: Add CancellationModal and RefundModal to business dashboard
 4. **Add More Plugins**: Create plugins for spa, clinic, barbershop as needed
@@ -231,4 +233,3 @@ policyEngine.registerPlugin(clinicPolicyPlugin);
 ## Support
 
 See `docs/CANCELLATION_REFUND_WORKFLOW.md` for detailed documentation.
-

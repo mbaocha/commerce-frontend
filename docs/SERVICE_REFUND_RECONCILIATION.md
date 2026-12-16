@@ -1,5 +1,7 @@
 # Service refund reconciliation
 
+The automatic cancellation refund proposal adds durable policy obligations to the existing Commerce recovery path. Until implemented and verified, this runbook describes the current manual recovery behavior. After implementation, include the original cancellation receipt and obligation in the incident and recover through the same operation and Stripe key. Cancellation remains committed while the refund is unresolved. [Release proposal](../../dialogcart/.agents/skills/refund-stabilization/journeys.md#implementation-proposal)
+
 A refund balance hold blocks new refunds while payment or refund evidence is unresolved.
 The operator should leave the hold in place while a settlement owner reviews the case.
 

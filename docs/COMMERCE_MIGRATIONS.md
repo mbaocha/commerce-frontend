@@ -3,8 +3,10 @@
 The active journal lives under `migrations/release`. Use `npm run db:generate` for generation and the release runner below for execution.
 The default Drizzle config supplies Studio connection settings only.
 The SQL, snapshots and incomplete journal under `migrations/legacy` are archived
-for regression fixtures and provenance. The SQL in `migrations/standalone` is also historical.
-Never replay these files or use them for adoption.
+for regression fixtures and provenance. Never replay these files or use them for adoption.
+The separate `migrations/standalone` scripts are outside the release journal.
+The local owner bootstrap still includes its publication actions script.
+
 Release entry 0000 is the recovered PostgreSQL 16 schema. Entry 0001 applies the
 standalone deltas required by Commerce at e1e3cef and removes the legacy
 staff-required check. Entry 0002 reconciles runtime permissions across installation
