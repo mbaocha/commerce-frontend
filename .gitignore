@@ -51,3 +51,12 @@ local
 
 # vercel
 .vercel
+
+# Runtime knowledge files and local design exports
+/uploads/
+/mock/
+*:Zone.Identifier
+
+# Local source bundles and compiler output
+/src*.zip
+*.tsbuildinfo
