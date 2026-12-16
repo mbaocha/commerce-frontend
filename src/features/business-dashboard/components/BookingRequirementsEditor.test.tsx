@@ -1,14 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 import { publishBookingRequirements, readBookingRequirementsEditor } from '@/app/actions/booking-requirements';
+
+import BookingRequirementsEditor from './BookingRequirementsEditor';
 
 vi.mock('@/app/actions/booking-requirements', () => ({
   publishBookingRequirements: vi.fn(),
   readBookingRequirementsEditor: vi.fn(),
 }));
-
-import BookingRequirementsEditor from './BookingRequirementsEditor';
 
 const read = vi.mocked(readBookingRequirementsEditor);
 const save = vi.mocked(publishBookingRequirements);
@@ -22,8 +22,8 @@ const configuration = {
     shared_service_field: { type: 'text', applicable: false },
   },
   service_overrides: {
-    '1': { patient_name: { required: true }, shared_service_field: { applicable: true } },
-    '2': { shared_service_field: { applicable: true } },
+    1: { patient_name: { required: true }, shared_service_field: { applicable: true } },
+    2: { shared_service_field: { applicable: true } },
   },
 };
 const snapshot: Snapshot = {
@@ -52,87 +52,106 @@ beforeEach(() => {
   save.mockResolvedValue({ ok: true, data: { organization_id: 1, revision: 'b12889ff-8518-4f4d-8ed3-77cc297b61ee', retired_override_service_ids: [] } });
 });
 
-test('locks standard fields and discards locally without changing previously saved configuration', async () => {
+it('locks standard fields and discards locally without changing previously saved configuration', async () => {
   render(<BookingRequirementsEditor />);
   const standard = await screen.findByRole('region', { name: 'Standard booking information' });
+
   expect(within(standard).getByText('Legacy patient name')).toBeVisible();
   expect(within(standard).queryByRole('button')).not.toBeInTheDocument();
   expect(screen.getAllByText('Selected services')[0]).toBeInTheDocument();
+
   fireEvent.click(screen.getByRole('button', { name: 'Delete Registration number' }));
+
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+
   fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+
   expect(screen.getByRole('button', { name: 'Edit Registration number' })).toBeVisible();
   expect(save).not.toHaveBeenCalled();
   expect(read).toHaveBeenCalledTimes(1);
 });
 
-test('retains edits after a save failure and reloads the latest revision when a conflict is discarded', async () => {
+it('retains edits after a save failure and reloads the latest revision when a conflict is discarded', async () => {
   save.mockResolvedValueOnce({ ok: false, code: 'validator', message: 'Publication validator is currently unavailable' })
     .mockResolvedValueOnce({ ok: false, code: 'stale', message: 'Stale expected revision' });
   render(<BookingRequirementsEditor />);
   fireEvent.click(await screen.findByRole('button', { name: 'Delete Registration number' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
   expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t save changes. Try again.');
   expect(screen.queryByRole('button', { name: 'Edit Registration number' })).not.toBeInTheDocument();
+
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Someone else saved changes.'));
+
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+
   read.mockResolvedValueOnce({ ok: true, data: { ...snapshot, revision: 'latest' } });
   fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+
   expect(await screen.findByRole('button', { name: 'Edit Registration number' })).toBeVisible();
   expect(read).toHaveBeenCalledTimes(2);
 });
 
-test('deletes a shared service field together with its own overrides', async () => {
+it('deletes a shared service field together with its own overrides', async () => {
   render(<BookingRequirementsEditor />);
   fireEvent.click(await screen.findByRole('button', { name: 'Delete Shared service field' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await screen.findByText('Changes saved.');
   const { shared_service_field: _removed, ...entities } = configuration.entities;
+
   expect(save).toHaveBeenCalledWith({
     ...configuration,
     entities,
-    service_overrides: { '1': { patient_name: { required: true } } },
+    service_overrides: { 1: { patient_name: { required: true } } },
   }, 'original');
 });
 
-test('assigns one new definition to several services in a single revisioned save', async () => {
+it('assigns one new definition to several services in a single revisioned save', async () => {
   render(<BookingRequirementsEditor />);
   fireEvent.click(await screen.findByRole('button', { name: /add information/i }));
   const drawer = screen.getByRole('dialog');
   fireEvent.change(within(drawer).getByRole('textbox', { name: 'Name' }), { target: { value: 'Preferred time' } });
   fireEvent.click(within(drawer).getByRole('radio', { name: 'Selected services' }));
   fireEvent.change(within(drawer).getByRole('searchbox'), { target: { value: 'general' } });
+
   expect(within(drawer).queryByRole('checkbox', { name: 'Cleaning' })).not.toBeInTheDocument();
+
   fireEvent.click(within(drawer).getByRole('checkbox', { name: 'Consultation (General)' }));
   fireEvent.change(within(drawer).getByRole('searchbox'), { target: { value: '' } });
   fireEvent.click(within(drawer).getByRole('checkbox', { name: 'Cleaning' }));
   fireEvent.click(within(drawer).getByRole('button', { name: 'Save' }));
+
   expect(save).not.toHaveBeenCalled();
+
   const row = screen.getByText('Preferred time').closest('li')!;
+
   expect(within(row).getByText('Consultation (General), Cleaning')).toBeVisible();
+
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await screen.findByText('Changes saved.');
 
   expect(save).toHaveBeenCalledTimes(1);
+
   const [payload, revision] = save.mock.calls[0]!;
   const draft = payload as { entities: Record<string, { applicable?: boolean }>; service_overrides: unknown };
   const key = Object.keys(draft.entities).find(name => name.startsWith('requirement_preferred_time_'))!;
+
   expect(draft.entities[key]).toMatchObject({ applicable: false, display_label: 'Preferred time' });
   expect(draft.service_overrides).toEqual({
-    '1': { ...configuration.service_overrides['1'], [key]: { applicable: true } },
-    '2': { ...configuration.service_overrides['2'], [key]: { applicable: true } },
+    1: { ...configuration.service_overrides['1'], [key]: { applicable: true } },
+    2: { ...configuration.service_overrides['2'], [key]: { applicable: true } },
   });
   expect(revision).toBe('original');
 });
 
-test('preserves a dormant override and clears an inherited condition for one active service', async () => {
+it('preserves a dormant override and clears an inherited condition for one active service', async () => {
   const dormant = { shared_service_field: { applicable: true }, registration_number: { required: false } };
   read.mockResolvedValue({
     ok: true,
     data: { ...snapshot, entity_configuration: {
       ...configuration,
-      service_overrides: { ...configuration.service_overrides, '99': dormant },
+      service_overrides: { ...configuration.service_overrides, 99: dormant },
     } },
   });
   render(<BookingRequirementsEditor />);
@@ -145,13 +164,18 @@ test('preserves a dormant override and clears an inherited condition for one act
   fireEvent.click(within(drawer).getByRole('button', { name: 'Save' }));
 
   const row = screen.getByText('Registration number').closest('li')!;
+
   expect(within(row).getByText('Varies by service')).toBeVisible();
   expect(within(row).getByText('+1 more')).toBeVisible();
   expect(within(row).getByText('Follow-up')).not.toBeVisible();
+
   fireEvent.click(within(row).getByText('+1 more'));
+
   expect(within(row).getByText('Follow-up')).toBeVisible();
+
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await screen.findByText('Changes saved.');
+
   expect(save).toHaveBeenCalledWith({
     ...configuration,
     entities: expect.objectContaining({ registration_number: expect.objectContaining({
@@ -159,13 +183,13 @@ test('preserves a dormant override and clears an inherited condition for one act
     }) }),
     service_overrides: {
       ...configuration.service_overrides,
-      '1': { ...configuration.service_overrides['1'], registration_number: { applicable_when: null } },
-      '99': dormant,
+      1: { ...configuration.service_overrides['1'], registration_number: { applicable_when: null } },
+      99: dormant,
     },
   }, 'original');
 });
 
-test('resetting a selected service to shared rules preserves membership and other override properties', async () => {
+it('resetting a selected service to shared rules preserves membership and other override properties', async () => {
   read.mockResolvedValue({
     ok: true,
     data: {
@@ -174,7 +198,7 @@ test('resetting a selected service to shared rules preserves membership and othe
         ...configuration,
         service_overrides: {
           ...configuration.service_overrides,
-          '1': {
+          1: {
             ...configuration.service_overrides['1'],
             shared_service_field: { applicable: true, required: true, availability_criteria: true },
           },
@@ -185,7 +209,9 @@ test('resetting a selected service to shared rules preserves membership and othe
   render(<BookingRequirementsEditor />);
   fireEvent.click(await screen.findByRole('button', { name: 'Edit Shared service field' }));
   const drawer = screen.getByRole('dialog');
+
   expect(within(drawer).getByRole('radio', { name: 'Selected services' })).toBeChecked();
+
   fireEvent.click(within(drawer).getByText('Service-specific exceptions'));
   fireEvent.change(within(drawer).getByRole('combobox', { name: 'Service' }), { target: { value: '1' } });
   fireEvent.click(within(drawer).getByRole('button', { name: 'Reset to shared rules' }));
@@ -196,7 +222,7 @@ test('resetting a selected service to shared rules preserves membership and othe
 
   expect(save).toHaveBeenCalledWith(expect.objectContaining({
     service_overrides: {
-      '1': {
+      1: {
         ...configuration.service_overrides['1'],
         shared_service_field: { applicable: true, availability_criteria: true },
       },
@@ -204,27 +230,89 @@ test('resetting a selected service to shared rules preserves membership and othe
   }), 'original');
 });
 
-test('all services sets the business default while supporting active service exclusions', async () => {
+it('all services sets the business default while supporting active service exclusions', async () => {
   render(<BookingRequirementsEditor />);
   fireEvent.click(await screen.findByRole('button', { name: /add information/i }));
   const drawer = screen.getByRole('dialog');
+
   expect(within(drawer).getByRole('radio', { name: /all services/i })).toBeChecked();
+
   fireEvent.change(within(drawer).getByRole('textbox', { name: 'Name' }), { target: { value: 'Access instructions' } });
   fireEvent.click(within(drawer).getByText('Service-specific exceptions'));
   fireEvent.change(within(drawer).getByRole('combobox', { name: 'Service' }), { target: { value: '2' } });
+  const exceptions = within(within(drawer).getByText('Service-specific exceptions').closest('details')!);
+  fireEvent.click(exceptions.getByRole('radio', { name: /required only when a condition is met/i }));
   fireEvent.click(within(drawer).getByRole('checkbox', { name: 'Collect for this service' }));
   fireEvent.click(within(drawer).getByRole('button', { name: 'Save' }));
 
   const row = screen.getByText('Access instructions').closest('li')!;
+
   expect(within(row).getByText('All services by default')).toBeVisible();
   expect(within(row).getByText('Consultation (General), Follow-up')).toBeVisible();
+
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await screen.findByText('Changes saved.');
   const draft = save.mock.calls[0]![0] as { entities: Record<string, { applicable?: boolean }>; service_overrides: unknown };
   const key = Object.keys(draft.entities).find(name => name.startsWith('requirement_access_instructions_'))!;
+
   expect(draft.entities[key]?.applicable).not.toBe(false);
   expect(draft.service_overrides).toEqual({
     ...configuration.service_overrides,
-    '2': { ...configuration.service_overrides['2'], [key]: { applicable: false } },
+    2: { ...configuration.service_overrides['2'], [key]: { applicable: false } },
   });
+});
+
+it.each([false, true])('handles an incomplete exception when reselected is %s', async (reselect) => {
+  const existing = { applicable: true, required: true, availability_criteria: true };
+  read.mockResolvedValue({
+    ok: true,
+    data: {
+      ...snapshot,
+      entity_configuration: {
+        ...configuration,
+        service_overrides: {
+          ...configuration.service_overrides,
+          1: { ...configuration.service_overrides['1'], shared_service_field: existing },
+        },
+      },
+    },
+  });
+  render(<BookingRequirementsEditor />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Shared service field' }));
+  const drawer = screen.getByRole('dialog');
+  const controls = within(drawer);
+  fireEvent.click(controls.getByText('Service-specific exceptions'));
+  const exceptions = within(controls.getByText('Service-specific exceptions').closest('details')!);
+  const service = exceptions.getByRole('combobox', { name: 'Service' });
+  fireEvent.change(service, { target: { value: '1' } });
+  fireEvent.click(exceptions.getByRole('radio', { name: /required only when a condition is met/i }));
+  const consultation = controls.getByRole('checkbox', { name: 'Consultation (General)' });
+  fireEvent.click(consultation);
+
+  if (reselect) {
+    fireEvent.click(consultation);
+    fireEvent.change(service, { target: { value: '1' } });
+
+    expect(exceptions.getByRole('radio', { name: /required only when a condition is met/i })).toBeChecked();
+
+    fireEvent.click(controls.getByRole('button', { name: 'Save' }));
+
+    expect(controls.getByRole('alert')).toHaveTextContent('Select at least one answer for each condition.');
+
+    fireEvent.click(consultation);
+  }
+
+  fireEvent.click(controls.getByRole('button', { name: 'Save' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    service_overrides: {
+      ...configuration.service_overrides,
+      1: {
+        ...configuration.service_overrides['1'],
+        shared_service_field: { required: true, availability_criteria: true },
+      },
+    },
+  }), 'original');
 });
