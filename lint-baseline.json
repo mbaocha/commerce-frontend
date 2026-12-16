@@ -1,14 +1,6 @@
 {
   "version": 1,
   "entries": [
-    ["ACTIVITY_FEED_WIDTH_ISSUE.md", "style/no-multiple-empty-lines", 2, "2f835f2c8fc0407c7615d0d70d5bdf08359fb4685857975c1e189645e6ed1e83", 1],
-    ["docs/UI_UX_INTEGRATION_GUIDE.md", "style/no-multiple-empty-lines", 2, "4bcd48745654d900bc583cc3df27639e156f4a36ad0e41ad440848ab3b3e2951", 1],
-    ["docs/UI_UX_INTEGRATION_GUIDE.md", "style/no-trailing-spaces", 2, "3abb714965cc977fdbf575af9e27a22758df0ed13ce8f5689b0d74193bb80161", 1],
-    ["docs/UI_UX_INTEGRATION_GUIDE.md", "style/no-trailing-spaces", 2, "74157b33ca9798195ac736616bfc16ecbfead4d1d0ff2aba737bbcdf3cad69cb", 1],
-    ["docs/UI_UX_INTEGRATION_GUIDE.md", "style/no-trailing-spaces", 2, "8cd0a08bdeec2d01bd25096e9eb14ebb1b6277cb837a208ffd019c75a59b2dc2", 1],
-    ["docs/UI_UX_INTEGRATION_GUIDE.md", "style/no-trailing-spaces", 2, "8d7b7aff975b06ce1ae5b0fe22ee45659a0c815ba689712c29be55b4099714c1", 1],
-    ["docs/UI_UX_INTEGRATION_GUIDE.md", "style/no-trailing-spaces", 2, "a42072bd0388ab414e5b48d16def1f7733e0053d75cdee2d18f209dc8db23e0e", 1],
-    ["docs/UI_UX_INTEGRATION_GUIDE.md", "style/no-trailing-spaces", 2, "a5d094b84c7eaf9d0e08786ada91e01add0a756db6b20f36ba5b6548935ffe49", 1],
     ["i18n.ts", "style/no-multiple-empty-lines", 2, "e13419046ecbad0e43ca2e9b1d7c27c7b42416539f8a3325300b856570419b84", 1],
     ["messages/en.json", "style/no-multiple-empty-lines", 2, "4738a6e78a9bc8452693a650f43eb0752d345628c79c436e642fa4513ee7e5e9", 1],
     ["messages/fr.json", "style/no-multiple-empty-lines", 2, "4738a6e78a9bc8452693a650f43eb0752d345628c79c436e642fa4513ee7e5e9", 1],
