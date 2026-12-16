@@ -11,6 +11,7 @@ env:
   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk' }}
   NEXT_PUBLIC_CLERK_SIGN_IN_URL: /sign-in
   CLERK_SECRET_KEY: sk_test_build
+  STRIPE_MODE: test
 
 jobs:
   build:
