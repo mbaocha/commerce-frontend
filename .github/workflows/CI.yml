@@ -95,6 +95,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y postgresql-16 postgresql-client-16 postgresql-16-pgvector
 
+      - name: Verify fresh and upgraded Commerce schemas
+        run: bash scripts/test-schema.sh
+
       - name: Run authenticated Playwright and Percy
         env:
           E2E_CHROMIUM_EXECUTABLE: /usr/bin/google-chrome

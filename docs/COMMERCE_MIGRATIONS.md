@@ -160,3 +160,11 @@ transaction-compatible SQL in the journal and rehearse installation and upgrade
 on isolated PostgreSQL. Run `npm run db:migrate` from the approved exact release.
 The command verifies every applied hash and timestamp and applies only the
 remaining entries. Repeat the same invocation to verify a no-op.
+
+## Read-only readiness and reconciliation
+
+Use the approved PostgreSQL 16 operator environment above and run `npm run db:verify` on the intended target. It checks the full journal, public fingerprint, roles and privileges in a read-only transaction. A historical fingerprint, incomplete ledger or unknown drift fails verification. Never grant the application migration access to make verification pass.
+
+For the local database last verified through 0002, confirm the live ledger hashes and timestamps against the release journal and compare the fingerprint with the documented starting shapes. Stop on unexplained drift. Before writes obtain explicit owner approval, back up the database, confirm restore and rehearse the forward upgrade on a private clone. Drain writers and run the normal `npm run db:migrate` from the approved revision for a verified existing prefix, then `npm run db:verify`. Never edit ledger rows or replay archived SQL. Preserve legacy unclassified documents until scope is explicitly assigned.
+
+Development (`npm run dev:next`), the E2E probe and the deployed Commerce health check use the restricted runtime connection. They check knowledge and publication capabilities without applying migrations. Verify a fresh runtime pool and successful `/api/health` before returning traffic. A 503 also covers connection failures. Use `bash scripts/test-schema.sh` with PostgreSQL 16 and pgvector for isolated upgrade and drift tests.

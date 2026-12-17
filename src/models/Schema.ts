@@ -28,8 +28,7 @@ import {
 // 2. Generate a new migration by running: `npm run db:generate`
 
 // The generated migration file will reflect your schema changes.
-// The migration is automatically applied during the next database interaction,
-// so there's no need to run it manually or restart the Next.js server.
+// Apply reviewed releases separately. See docs/COMMERCE_MIGRATIONS.md.
 
 // Need a database for production? Check out https://www.prisma.io/?via=saasboilerplatesrc
 // Tested and compatible with Next.js Boilerplate

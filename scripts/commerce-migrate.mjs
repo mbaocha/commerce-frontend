@@ -291,19 +291,20 @@ async function adoptOperational(client, settings, migrations, rows) {
 
 async function main() {
   const mode = process.argv[2];
-  if (!['migrate', 'adopt', 'adopt-operational', 'fingerprint'].includes(mode) || process.argv.length !== 3) {
-    throw new Error('Usage: node scripts/commerce-migrate.mjs migrate|adopt|adopt-operational|fingerprint');
+  if (!['migrate', 'adopt', 'adopt-operational', 'verify', 'fingerprint'].includes(mode) || process.argv.length !== 3) {
+    throw new Error('Usage: node scripts/commerce-migrate.mjs migrate|adopt|adopt-operational|verify|fingerprint');
   }
   const migrations = loadRelease();
   const settings = connectionSettings();
   const client = new pg.Client(settings);
   await client.connect();
   try {
-    if (mode !== 'fingerprint') {
+    const readOnly = mode === 'fingerprint' || mode === 'verify';
+    if (!readOnly) {
       await client.query('SET lock_timeout = \'5s\'');
       await client.query('SELECT pg_advisory_lock(hashtext(\'commerce_release_migration\'), 1)');
     }
-    await client.query(mode === 'fingerprint' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN ISOLATION LEVEL REPEATABLE READ');
+    await client.query(readOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN ISOLATION LEVEL REPEATABLE READ');
     await client.query('SET LOCAL search_path = pg_catalog, public; SET LOCAL lock_timeout = \'5s\'');
     if (mode === 'adopt-operational') {
       // Fence writes before the repeatable-read snapshot, while allowing pg_dump to read.
@@ -323,6 +324,19 @@ async function main() {
     await verifyRoleSetup(client);
     const rows = await ledgerRows(client, migrations);
     let applied = rows?.length ?? 0;
+    if (mode === 'verify') {
+      if (applied !== migrations.length) {
+        throw new Error('Commerce release migrations are pending');
+      }
+      if (await schemaFingerprint(client, settings) !== JSON.parse(read('schema-fingerprints.json')).release) {
+        throw new Error('Commerce public schema differs from the approved release');
+      }
+      await verifyPublicationPermissions(client);
+      await verifyRuntimePermissions(client);
+      await client.query('COMMIT');
+      console.log('Commerce release verified');
+      return;
+    }
     if (mode === 'adopt-operational') {
       applied = await adoptOperational(client, settings, migrations, rows);
     } else if (!rows) {
