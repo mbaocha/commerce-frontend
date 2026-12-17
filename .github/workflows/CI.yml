@@ -90,11 +90,21 @@ jobs:
       - name: Run storybook tests
         run: npm run test-storybook:ci
 
-      - name: Run E2E tests
-        run: npx percy exec -- npm run test:e2e
+      - name: Install isolated browser database dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-16 postgresql-client-16 postgresql-16-pgvector
+
+      - name: Run authenticated Playwright and Percy
         env:
-          PERCY_TOKEN: ${{ secrets.PERCY_TOKEN }}
-          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+          E2E_CHROMIUM_EXECUTABLE: /usr/bin/google-chrome
+          CLERK_SECRET_KEY: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CLERK_SECRET_KEY || '' }}
+          E2E_CLERK_USER: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.E2E_CLERK_USER || '' }}
+          E2E_CLERK_PASSWORD: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.E2E_CLERK_PASSWORD || '' }}
+          E2E_CLERK_USER_ID: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.E2E_CLERK_USER_ID || '' }}
+          E2E_CLERK_ORG_ID: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.E2E_CLERK_ORG_ID || '' }}
+          PERCY_TOKEN: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.PERCY_TOKEN || '' }}
+        run: bash scripts/ci-playwright.sh
 
       - uses: actions/upload-artifact@v4
         if: always()

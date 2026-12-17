@@ -186,3 +186,9 @@ Set the following in the runtime environment or the private local dotenv file.
 ## License
 
 See [LICENSE](LICENSE) file for details.
+
+### Hosted Playwright and Percy
+
+Set the Actions variable `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` before building and supply the matching test-instance secret `CLERK_SECRET_KEY`. Configure a dedicated password-based test operator with one active test organization and admin membership. Store its identifier, password, user ID and organization ID in Actions secrets `E2E_CLERK_USER`, `E2E_CLERK_PASSWORD`, `E2E_CLERK_USER_ID` and `E2E_CLERK_ORG_ID`. Set `PERCY_TOKEN` to the write token for the Commerce Percy web project. Only the public English and French landing pages are submitted to Percy.
+
+Trusted CI runs sign in through the existing Clerk UI and verify the active test identity before saving a private, short-lived local state file. Both browsers run against separate disposable PostgreSQL databases. Missing credentials, an interactive sign-in challenge or a mismatched account block the job. Fork PRs cannot access those secrets and require a trusted run after review. Never commit session state or upload a personal login.

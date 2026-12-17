@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parse } from 'dotenv';
 import type { Browser } from 'playwright-core';
 
+const hosted = process.argv.includes('--ci');
 const BASE_URL = process.env.E2E_BASE_URL ?? 'http://localhost:3000';
 const STORAGE_STATE_PATH = path.resolve(
   process.env.E2E_STORAGE_STATE_PATH ?? 'tests/e2e/.auth/storageState.json',
@@ -29,11 +30,25 @@ async function saveSandboxAuthState() {
     throw new Error('Sandbox session output directory must be private and outside the workspace.');
   }
 
-  const settings = parse(await fs.promises.readFile('.env.local', 'utf8'));
+  const settings = hosted
+    ? {
+        USER: process.env.E2E_CLERK_USER,
+        PWD: process.env.E2E_CLERK_PASSWORD,
+        CLERK_SECRET_KEY: process.env.CLERK_SECRET_KEY,
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
+      }
+    : parse(await fs.promises.readFile('.env.local', 'utf8'));
   if (!settings.USER || !settings.PWD || !settings.CLERK_SECRET_KEY?.startsWith('sk_test_')
     || !settings.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.startsWith('pk_test_')) {
     throw new Error('Sandbox login requires USER, PWD and Clerk test keys in .env.local.');
   }
+  const expectedUser = process.env.E2E_CLERK_USER_ID;
+  const expectedOrg = process.env.E2E_CLERK_ORG_ID;
+  if (hosted && (!expectedUser?.startsWith('user_') || !expectedOrg?.startsWith('org_'))) {
+    throw new Error('Expected a dedicated Clerk test user and organization.');
+  }
+  delete process.env.E2E_CLERK_USER;
+  delete process.env.E2E_CLERK_PASSWORD;
   delete process.env.DEBUG;
   delete process.env.PWDEBUG;
   const { chromium } = await import('@playwright/test');
@@ -70,6 +85,24 @@ async function saveSandboxAuthState() {
       return window.location.origin === origin && clerk?.session?.status === 'active';
     }, base.origin, { timeout: 45_000 });
 
+    if (hosted) {
+      requireLocalPage();
+      const authorized = await page.evaluate(({ expectedUser, expectedOrg, key }) => {
+        const clerk = (window as Window & { Clerk?: {
+          publishableKey?: string;
+          session?: { status?: string; user?: { id?: string } };
+          organization?: { id?: string };
+          user?: { id?: string; organizationMemberships?: { organization: { id: string }; role: string }[] };
+        }; }).Clerk;
+        return clerk?.publishableKey === key && clerk?.session?.status === 'active'
+          && clerk.session.user?.id === expectedUser && clerk.user?.id === expectedUser
+          && clerk.organization?.id === expectedOrg
+          && clerk.user?.organizationMemberships?.some(m => m.organization.id === expectedOrg && m.role === 'org:admin');
+      }, { expectedUser, expectedOrg, key: settings.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY });
+      if (!authorized) {
+        throw new Error('Unexpected Clerk test identity or active organization.');
+      }
+    }
     const state = await context.storageState();
     await fs.promises.writeFile(STORAGE_STATE_PATH, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
     console.log('Sandbox Clerk session saved. Verify its operator role before making any writes.');
@@ -116,7 +149,7 @@ async function main() {
   }
 }
 
-const sandbox = process.argv.includes('--sandbox');
+const sandbox = hosted || process.argv.includes('--sandbox');
 (sandbox ? saveSandboxAuthState() : main())
   .then(() => {
     process.exit(0);

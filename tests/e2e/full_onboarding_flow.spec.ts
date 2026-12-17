@@ -9,6 +9,10 @@ const SESSION_EXPIRED_MESSAGE
 
 test.use({
   storageState: STORAGE_STATE_PATH,
+  // Authenticated traces and video may capture session material.
+  trace: 'off',
+  video: 'off',
+  screenshot: 'off',
 });
 
 async function assertAuthenticated(page: import('@playwright/test').Page) {
