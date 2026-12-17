@@ -7,24 +7,31 @@ import {
   catalogItemsSchema,
   holidaysSchema,
 } from '@/models/Schema';
-
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 import { scheduleDate, scheduleInstants } from './scheduleTime';
 
 export async function bindReservationDates<T extends Record<string, unknown>>(input: T): Promise<T> {
   const dateOnly = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
-  if (!dateOnly(input.check_in) && !dateOnly(input.check_out)) return input;
+  if (!dateOnly(input.check_in) && !dateOnly(input.check_out)) {
+    return input;
+  }
   const organizationId = Number(input.organization_id);
-  if (!Number.isSafeInteger(organizationId) || organizationId <= 0) return input;
+  if (!Number.isSafeInteger(organizationId) || organizationId <= 0) {
+    return input;
+  }
   const timezone = await getOrganizationTimezone(organizationId);
   const [settings] = await db.select({ config: availabilitySettingsSchema.config })
     .from(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, organizationId)).limit(1);
   const hotel = settings?.config.hotel_settings;
   const bound = (value: unknown, clock: string) => {
-    if (!dateOnly(value)) return value;
+    if (!dateOnly(value)) {
+      return value;
+    }
     const parsed = new Date(`${value}T00:00:00Z`);
-    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) return value;
+    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+      return value;
+    }
     const instants = scheduleInstants(value, clock, timezone);
     return instants.length === 1 ? instants[0]!.toISOString() : value;
   };
@@ -294,7 +301,6 @@ async function hasHolidayConflict(
   arrival: string,
   departure: string,
 ) {
-
   const holidays = await db
     .select({ date: holidaysSchema.date })
     .from(holidaysSchema)

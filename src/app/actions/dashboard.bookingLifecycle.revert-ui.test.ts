@@ -65,8 +65,12 @@ it('submits the displayed no-show revision and waits for a fresh display after a
   let resolveRefresh!: (snapshot: typeof refreshed) => void;
   getDashboardData
     .mockResolvedValueOnce(original)
-    .mockImplementationOnce(() => new Promise(resolve => { resolveOlderRefresh = resolve; }))
-    .mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve; }));
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      resolveOlderRefresh = resolve;
+    }))
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      resolveRefresh = resolve;
+    }));
   revertNoShow
     .mockResolvedValueOnce({ success: true })
     .mockResolvedValueOnce({ success: false, stale: true, error: 'Review the latest entry before reverting.' })
@@ -75,23 +79,36 @@ it('submits the displayed no-show revision and waits for a fresh display after a
   render(createElement(BusinessDashboard));
   const otherRow = within(await screen.findByRole('row', { name: /Other customer.*Revert/ }));
   const noShowRow = within(screen.getByRole('row', { name: /Original customer.*Revert/ }));
-  await act(async () => { fireEvent.click(otherRow.getByRole('button', { name: 'Revert' })); });
+  await act(async () => {
+    fireEvent.click(otherRow.getByRole('button', { name: 'Revert' }));
+  });
+
   expect(getDashboardData).toHaveBeenCalledTimes(2);
+
   fireEvent.click(noShowRow.getByRole('button', { name: 'Revert' }));
+
   expect(revertNoShow).toHaveBeenNthCalledWith(2, 42, reviewedAt.toISOString());
 
   expect(await screen.findByText('Review the latest entry before reverting.')).toBeVisible();
   expect(noShowRow.getByText('Original customer')).toBeVisible();
-  expect(noShowRow.queryByRole('button', { name: 'Revert' })).toBeNull();
+  expect(noShowRow.queryByRole('button', { name: 'Revert' })).not.toBeInTheDocument();
 
-  await act(async () => { resolveOlderRefresh(older); });
+  await act(async () => {
+    resolveOlderRefresh(older);
+  });
+
   expect(noShowRow.getByText('Customer from overlapping refresh')).toBeVisible();
-  expect(noShowRow.queryByRole('button', { name: 'Revert' })).toBeNull();
+  expect(noShowRow.queryByRole('button', { name: 'Revert' })).not.toBeInTheDocument();
   expect(revertNoShow).toHaveBeenCalledTimes(2);
 
-  await act(async () => { resolveRefresh(refreshed); });
+  await act(async () => {
+    resolveRefresh(refreshed);
+  });
+
   expect(noShowRow.getByText('Refreshed customer')).toBeVisible();
+
   fireEvent.click(noShowRow.getByRole('button', { name: 'Revert' }));
+
   expect(revertNoShow).toHaveBeenNthCalledWith(3, 42, refreshedAt.toISOString());
   expect(await screen.findByText('No-show history not found')).toBeVisible();
 });

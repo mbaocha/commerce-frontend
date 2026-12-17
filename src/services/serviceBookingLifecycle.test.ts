@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildCreateServiceBookingResponse,
@@ -30,6 +30,7 @@ describe('serviceBookingLifecycle — create response contract', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-31T09:05:00.000Z'));
   });
+
   afterEach(() => vi.useRealTimers());
 
   it('zero fee → confirmed, no hold, not_required payment', () => {
@@ -105,6 +106,7 @@ describe('serviceBookingLifecycle — hold expiry and availability', () => {
 
   it('expired pending hold does not block availability', () => {
     const expiredHold = new Date('2026-08-31T09:10:00.000Z');
+
     expect(
       serviceBookingBlocksAvailability('pending', expiredHold, new Date('2026-08-31T09:00:00.000Z')),
     ).toBe(false);
@@ -112,6 +114,7 @@ describe('serviceBookingLifecycle — hold expiry and availability', () => {
 
   it('unexpired pending hold still blocks availability', () => {
     const activeHold = new Date('2026-08-31T09:30:00.000Z');
+
     expect(
       serviceBookingBlocksAvailability('pending', activeHold, new Date('2026-08-31T09:00:00.000Z')),
     ).toBe(true);
@@ -123,6 +126,7 @@ describe('serviceBookingLifecycle — hold expiry and availability', () => {
 
   it('detects expired hold for payment intent gate', () => {
     const expiredHold = new Date('2026-08-31T09:10:00.000Z');
+
     expect(
       isServicePendingHoldExpired('pending', expiredHold, new Date('2026-08-31T09:00:00.000Z')),
     ).toBe(true);
@@ -135,6 +139,7 @@ describe('serviceBookingLifecycle — payment intent amount', () => {
       { confirmation_reservation_fee: 20 },
       { price: 80, reservationFee: 20 },
     );
+
     expect(amount).toBe(20);
   });
 
@@ -143,6 +148,7 @@ describe('serviceBookingLifecycle — payment intent amount', () => {
       {},
       { reservation_fee: 15, price: 100 },
     );
+
     expect(amount).toBe(15);
   });
 });
@@ -152,6 +158,7 @@ describe('serviceBookingLifecycle — payment completion evidence', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-31T09:05:00.000Z'));
   });
+
   afterEach(() => vi.useRealTimers());
 
   it('confirmed after payment shows paid lifecycle', () => {

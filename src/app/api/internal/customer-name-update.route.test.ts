@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PATCH } from '@/app/api/internal/organizations/[organizationId]/customers/[customerId]/route';
+import { INTERNAL_SERVICE_KEY_HEADER, resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
 import { updateCustomerName } from '@/services/customers';
 
 vi.mock('@/services/customers', () => ({
@@ -10,7 +11,7 @@ vi.mock('@/services/customers', () => ({
 function makeRequest(body: unknown) {
   return new Request('http://localhost/api/internal/organizations/1/customers/2', {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: 'customer-update-test-only' },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
 }
@@ -24,7 +25,10 @@ function context(organizationId: string, customerId: string) {
 describe('PATCH /api/internal/organizations/{organizationId}/customers/{customerId}', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setInternalAuthSecretForTests('customer-update-test-only');
   });
+
+  afterEach(resetInternalAuthForTests);
 
   it('returns the persisted customer projection for a valid name update', async () => {
     const persisted = {

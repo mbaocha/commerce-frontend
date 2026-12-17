@@ -20,13 +20,18 @@ export const knowledgeScope = z.discriminatedUnion('type', [
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 // Check before storing files and again under the service writer's lock at publication.
-export async function validScope(organization: { id: number; businessCategoryId: string | null },
-  ids: number[] | null, tx?: Transaction) {
-  if (!ids?.length) return true;
+export async function validScope(organization: { id: number; businessCategoryId: string | null }, ids: number[] | null, tx?: Transaction) {
+  if (!ids?.length) {
+    return true;
+  }
   const current = tx ? await lockServiceCatalogue(tx, organization.id, 'no key update') : organization;
-  if (getBusinessTypeForOrg(current) !== 'services') return false;
+  if (getBusinessTypeForOrg(current) !== 'services') {
+    return false;
+  }
   const query = (tx ?? db).select({ id: catalogItemsSchema.id }).from(catalogItemsSchema).where(and(
-    organizationServiceScope(organization.id), eq(catalogItemsSchema.isActive, true), inArray(catalogItemsSchema.id, ids),
+    organizationServiceScope(organization.id),
+    eq(catalogItemsSchema.isActive, true),
+    inArray(catalogItemsSchema.id, ids),
   ));
   const rows = await (tx ? query.for('share') : query);
   return rows.length === ids.length;

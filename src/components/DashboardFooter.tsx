@@ -14,17 +14,17 @@ export function DashboardFooter() {
             <h4 className="mb-3 font-semibold text-foreground">Support</h4>
             <div className="space-y-2">
               <a href="mailto:support@dialogcart.com" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">support@dialogcart.com</a>
-              <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Help Center</a>
-              <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Documentation</a>
-              <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">FAQ</a>
+              <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Help Center</span>
+              <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Documentation</span>
+              <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">FAQ</span>
             </div>
           </div>
           <div>
             <h4 className="mb-3 font-semibold text-foreground">Legal & System</h4>
             <div className="space-y-2">
-              <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Privacy Policy</a>
-              <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Terms of Service</a>
-              <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Cookie Policy</a>
+              <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Privacy Policy</span>
+              <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Terms of Service</span>
+              <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Cookie Policy</span>
               <div className="mt-3 text-xs text-muted-foreground">
                 <p>Version 1.2.3</p>
                 <p>

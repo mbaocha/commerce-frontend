@@ -56,10 +56,10 @@ function parseNotes(notes: string | null): unknown {
     return null;
   }
 
-  const looksLikeJson =
-    trimmed.startsWith('{') ||
-    trimmed.startsWith('[') ||
-    (trimmed.startsWith('"') && trimmed.endsWith('"'));
+  const looksLikeJson
+    = trimmed.startsWith('{')
+    || trimmed.startsWith('[')
+    || (trimmed.startsWith('"') && trimmed.endsWith('"'));
 
   if (!looksLikeJson) {
     return trimmed;
@@ -241,7 +241,7 @@ export async function getRefundQueue(filters?: GetRefundQueueFilters) {
       const bookingRecord = bookingById.get(row.bookingId);
       const meta = normalizeBookingMeta(bookingRecord?.meta);
       // Prioritize top-level bookingCode, fallback to meta, then use ID
-      const bookingCode = bookingRecord?.bookingCode 
+      const bookingCode = bookingRecord?.bookingCode
         || (meta.booking_code && typeof meta.booking_code === 'string' ? meta.booking_code : null)
         || `#${row.bookingId}`;
 
@@ -352,7 +352,9 @@ export async function markRefundProcessedAction(payload: MarkRefundProcessedPayl
       return { notes: updatedNotes };
     });
 
-    if (result.error) return { success: false, error: result.error };
+    if (result.error) {
+      return { success: false, error: result.error };
+    }
     return { success: true, data: { notes: result.notes } };
   } catch (error) {
     console.error('[payments-dashboard] markRefundProcessedAction error', error);
@@ -536,19 +538,19 @@ export async function searchBookingsAction(input: SearchBookingsInput) {
     const bookingRows = await db
       .select({
         id: bookingsSchema.id,
-          bookingType: bookingsSchema.bookingType,
-          status: bookingsSchema.status,
-          paidAmount: bookingsSchema.paidAmount,
-          creditCurrencies: scopedBookingCreditCurrencies(),
-          startsAt: bookingsSchema.startsAt,
-          endsAt: bookingsSchema.endsAt,
-          meta: bookingsSchema.meta,
-          bookingCode: bookingsSchema.bookingCode, // Include top-level booking_code column
-          customerName: customersSchema.name,
-          customerEmail: customersSchema.email,
-          customerPhone: customersSchema.phone,
-          itemName: catalogItemsSchema.name,
-        })
+        bookingType: bookingsSchema.bookingType,
+        status: bookingsSchema.status,
+        paidAmount: bookingsSchema.paidAmount,
+        creditCurrencies: scopedBookingCreditCurrencies(),
+        startsAt: bookingsSchema.startsAt,
+        endsAt: bookingsSchema.endsAt,
+        meta: bookingsSchema.meta,
+        bookingCode: bookingsSchema.bookingCode, // Include top-level booking_code column
+        customerName: customersSchema.name,
+        customerEmail: customersSchema.email,
+        customerPhone: customersSchema.phone,
+        itemName: catalogItemsSchema.name,
+      })
       .from(bookingsSchema)
       .innerJoin(customersSchema, eq(bookingsSchema.customerId, customersSchema.id))
       .innerJoin(catalogItemsSchema, eq(bookingsSchema.catalogItemId, catalogItemsSchema.id))
@@ -566,7 +568,7 @@ export async function searchBookingsAction(input: SearchBookingsInput) {
       const endIso = row.endsAt instanceof Date ? row.endsAt.toISOString() : new Date(row.endsAt).toISOString();
 
       // Prioritize top-level bookingCode, fallback to meta, then use ID
-      const bookingCode = row.bookingCode 
+      const bookingCode = row.bookingCode
         || (typeof meta.booking_code === 'string' ? meta.booking_code : null)
         || `#${row.id}`;
 
@@ -580,9 +582,9 @@ export async function searchBookingsAction(input: SearchBookingsInput) {
         end: endIso,
         ...(row.bookingType === 'room'
           ? {
-            check_in: startIso,
-            check_out: endIso,
-          }
+              check_in: startIso,
+              check_out: endIso,
+            }
           : {}),
         paid: Number(row.paidAmount),
         currency,

@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+
 import { getBookingRefundTotals } from '@/app/actions/dashboard';
 
-interface RefundPaymentButtonProps {
+type RefundPaymentButtonProps = {
   bookingId: number;
   paidAmount: number;
   onIssueRefund: () => void;
@@ -12,12 +13,12 @@ interface RefundPaymentButtonProps {
     totalRefunded: number;
     currency: string;
   } | null;
-}
+};
 
 /**
  * Refund Payment Button Component
  * Only shows button if netPaid > 0 (i.e., refund is still possible)
- * 
+ *
  * Performance: Uses batch-fetched refundTotals if provided to avoid individual API calls
  */
 export function RefundPaymentButton({
@@ -27,7 +28,7 @@ export function RefundPaymentButton({
   refundTotals: initialRefundTotals,
 }: RefundPaymentButtonProps) {
   const [refundTotals, setRefundTotals] = useState<{ totalRefunded: number } | null>(
-    initialRefundTotals ? { totalRefunded: initialRefundTotals.totalRefunded } : null
+    initialRefundTotals ? { totalRefunded: initialRefundTotals.totalRefunded } : null,
   );
   const [isLoading, setIsLoading] = useState(false);
 
@@ -42,14 +43,14 @@ export function RefundPaymentButton({
     if (paidAmount > 0) {
       setIsLoading(true);
       getBookingRefundTotals(bookingId)
-        .then(result => {
+        .then((result) => {
           if (result.success && result.data) {
             setRefundTotals({
               totalRefunded: result.data.totalRefunded,
             });
           }
         })
-        .catch(error => {
+        .catch((error) => {
           console.error('[RefundPaymentButton] Error fetching refund totals:', error);
         })
         .finally(() => {
@@ -82,4 +83,3 @@ export function RefundPaymentButton({
     </button>
   );
 }
-

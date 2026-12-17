@@ -54,6 +54,7 @@ describe('GET /api/internal/bookings/{bookingCode}/reschedule/availability', () 
       ),
       ctx('ABC'),
     );
+
     expect(res.status).toBe(401);
   });
 
@@ -65,6 +66,7 @@ describe('GET /api/internal/bookings/{bookingCode}/reschedule/availability', () 
       ),
       ctx('ABC'),
     );
+
     expect(res.status).toBe(422);
     expect(getRescheduleAvailability).not.toHaveBeenCalled();
   });
@@ -85,6 +87,7 @@ describe('GET /api/internal/bookings/{bookingCode}/reschedule/availability', () 
       ctx('ABC'),
     );
     const json = await res.json();
+
     expect(res.status).toBe(409);
     expect(json.data.code).toBe('stale_revision');
   });
@@ -103,6 +106,7 @@ describe('GET /api/internal/bookings/{bookingCode}/reschedule/availability', () 
       ctx('ABC'),
     );
     const json = await res.json();
+
     expect(res.status).toBe(200);
     expect(json.success).toBe(true);
     expect(json.data.target.booking_code).toBe('ABC');

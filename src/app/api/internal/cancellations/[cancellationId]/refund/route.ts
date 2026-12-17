@@ -1,15 +1,16 @@
 /**
  * Universal Refund API Route
- * 
+ *
  * Processes refunds using the universal RefundService.
  * Supports Stripe automatic refunds and manual refunds.
  */
 
 import { auth } from '@clerk/nextjs/server';
+import { z } from 'zod';
+
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { processRefund, ServiceRefundError } from '@/services/refund/RefundService';
 import { getOrganization } from '@/utils/organization';
-import { z } from 'zod';
 
 type RouteContext = {
   params: Promise<{
@@ -50,8 +51,8 @@ export async function POST(request: Request, context: RouteContext) {
     }
 
     const params = await context.params;
-    const cancellationId = parseInt(params.cancellationId, 10);
-    
+    const cancellationId = Number.parseInt(params.cancellationId, 10);
+
     if (!Number.isInteger(cancellationId) || cancellationId <= 0) {
       return fail('Invalid cancellation ID', 400);
     }
@@ -78,8 +79,7 @@ export async function POST(request: Request, context: RouteContext) {
     });
 
     if (!result.success) {
-      return fail(result.error || 'Failed to process refund', 422,
-        result.operationId ? { operation_id: result.operationId, status: result.refundStatus } : null);
+      return fail(result.error || 'Failed to process refund', 422, result.operationId ? { operation_id: result.operationId, status: result.refundStatus } : null);
     }
 
     return ok({
@@ -99,7 +99,9 @@ export async function POST(request: Request, context: RouteContext) {
       return fail('Invalid JSON payload', 400);
     }
 
-    if (err instanceof ServiceRefundError) return fail(err.message, err.status, { retryable: false });
+    if (err instanceof ServiceRefundError) {
+      return fail(err.message, err.status, { retryable: false });
+    }
 
     if (err instanceof Error) {
       return fail(err.message, 422);
@@ -108,5 +110,3 @@ export async function POST(request: Request, context: RouteContext) {
     return errorResponse(err);
   }
 }
-
-

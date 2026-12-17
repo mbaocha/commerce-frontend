@@ -1,9 +1,11 @@
 const Stripe = require('stripe');
 require('dotenv').config({ path: '.env.local' });
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+let stripe;
 
 async function createStripePrices() {
+  const { stripeKey, priceEntries, verifyPrice } = await import('../src/libs/stripeMode.mjs');
+  stripe = new Stripe(stripeKey());
   try {
     console.log('Creating Stripe products and prices...');
 
@@ -14,7 +16,7 @@ async function createStripePrices() {
     });
 
     const professionalProduct = await stripe.products.create({
-      name: 'Professional Plan', 
+      name: 'Professional Plan',
       description: 'Up to 200 bookings/month with priority support',
     });
 
@@ -26,7 +28,7 @@ async function createStripePrices() {
     console.log('Products created:', {
       basic: basicProduct.id,
       professional: professionalProduct.id,
-      premium: premiumProduct.id
+      premium: premiumProduct.id,
     });
 
     // Create prices
@@ -57,18 +59,22 @@ async function createStripePrices() {
       },
     });
 
+    const allowlist = Object.entries({ basic: basicPrice, professional: professionalPrice, premium: premiumPrice })
+      .map(([plan, price]) => {
+        verifyPrice(price, price.id, 'gbp', process.env.STRIPE_MODE === 'live');
+        return `${plan}-gbp=${price.id}`;
+      }).join(',');
+    priceEntries(allowlist);
     console.log('Prices created:', {
       basic: basicPrice.id,
       professional: professionalPrice.id,
-      premium: premiumPrice.id
+      premium: premiumPrice.id,
     });
 
     console.log('\n🎉 Add these to your .env.local file:');
-    console.log(`NEXT_PUBLIC_STRIPE_BASIC_PLAN_MONTHLY_PRICE_ID=${basicPrice.id}`);
-    console.log(`NEXT_PUBLIC_STRIPE_PROFESSIONAL_PLAN_MONTHLY_PRICE_ID=${professionalPrice.id}`);
-    console.log(`NEXT_PUBLIC_STRIPE_PREMIUM_PLAN_MONTHLY_PRICE_ID=${premiumPrice.id}`);
-
+    console.log(`NEXT_PUBLIC_STRIPE_PRICES=${allowlist}`);
   } catch (error) {
+    process.exitCode = 1;
     console.error('Error creating Stripe prices:', error);
   }
 }

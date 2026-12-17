@@ -17,6 +17,9 @@ export async function POST(request: Request, context: { params: Promise<{ bookin
   }
 
   return ok(await lookupRescheduleOutcome({
-    ...parsed.data, newEndsAt: parsed.data.newEndsAt, bookingCode, idempotencyKey,
+    ...parsed.data,
+    newEndsAt: parsed.data.newEndsAt,
+    bookingCode,
+    idempotencyKey,
   }));
 }

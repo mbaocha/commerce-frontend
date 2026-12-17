@@ -3,6 +3,7 @@
  */
 
 import { auth } from '@clerk/nextjs/server';
+
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { getCancellationQuote } from '@/services/cancellation/CancellationService';
 import { getOrganization } from '@/utils/organization';

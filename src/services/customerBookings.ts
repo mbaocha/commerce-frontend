@@ -1,6 +1,7 @@
-import { and, desc, eq, gte, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
+import { parseStoredBookedFor, projectPublicBookedFor } from '@/libs/validation/bookedFor';
 import type { CustomerBookingsQueryInput } from '@/libs/validation/customer-bookings';
 import {
   bookingsSchema,
@@ -9,10 +10,10 @@ import {
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
+import type { PublicBookedForProjection } from '@/types/bookedFor';
+
 import { getCustomerByContact } from './customers';
 import { resolveServiceRecipient } from './serviceRecipient';
-import type { PublicBookedForProjection } from '@/types/bookedFor';
-import { projectPublicBookedFor, parseStoredBookedFor } from '@/libs/validation/bookedFor';
 
 export type CustomerBookingResult = {
   id: number;
@@ -149,18 +150,18 @@ export async function getCustomerBookings(
   );
 
   // Format results
-  const results: CustomerBookingResult[] = bookings.map(booking => {
+  const results: CustomerBookingResult[] = bookings.map((booking) => {
     const payment = paymentsByBookingId.get(booking.id);
     const totalPaid = payment?.totalPaid ?? booking.paidAmount ?? '0';
     const currency = payment?.currency ?? null;
     const isService = booking.bookingType === 'service';
     const serviceRecipient = isService
       ? resolveServiceRecipient({
-          bookingType: booking.bookingType,
-          bookedFor: booking.bookedFor,
-          meta: (booking.meta ?? {}) as Record<string, unknown>,
-          contactName: booking.customerName,
-        })
+        bookingType: booking.bookingType,
+        bookedFor: booking.bookedFor,
+        meta: (booking.meta ?? {}) as Record<string, unknown>,
+        contactName: booking.customerName,
+      })
       : null;
 
     return {
@@ -195,4 +196,3 @@ export async function getCustomerBookings(
 
   return { bookings: results, total };
 }
-

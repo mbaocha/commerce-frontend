@@ -169,7 +169,10 @@ Set the following in the runtime environment or the private local dotenv file.
 
 - PostgreSQL runtime pool uses `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_SSL`. The separate migration command uses the `PG*` variables in the [migration runbook](docs/COMMERCE_MIGRATIONS.md).
 - Clerk uses `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and `NEXT_PUBLIC_CLERK_SIGN_IN_URL`.
-- Stripe uses `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, and `BILLING_PLAN_ENV` (`dev`, `test`, or `prod`).
+- Next development and local Playwright use `STRIPE_MODE=test` from `.env.development`. Set matching `STRIPE_SECRET_KEY` and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` in private `.env.local`. Keep `BILLING_PLAN_ENV` separate (`dev`, `test`, or `prod`).
+- For a local production build and start, explicitly supply `STRIPE_MODE=test` to both commands. Price provisioning scripts read the mode and keys from the shell or `.env.local` and can create real provider objects. Vitest uses offline fixtures.
+- Webhooks require four distinct signing secrets, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CONNECT_WEBHOOK_SECRET`, `STRIPE_PAYMENT_WEBHOOK_SECRET` and `STRIPE_CONNECTED_PAYMENT_WEBHOOK_SECRET`. Never reuse a destination secret. A single legacy value cannot verify deliveries.
+- Deploy with the same mode and publishable key at build and runtime. Docker derives the build mode from that public key. Supply private credentials only at runtime. Set `NEXT_PUBLIC_STRIPE_PRICES` consistently to `none` to disable subscriptions or a comma-separated allowlist such as `basic-gbp=price_ABC`. The HTTPS entry point checks active monthly prices, currency and mode before listening. Live transition requires separate approval.
 - Set `NEXT_PUBLIC_APP_URL` to the application origin and supply the shared `INTERNAL_API_SECRET` for trusted Core requests.
 - Booking Information publication uses the absolute `DIALOGCART_SERVING_VALIDATOR_MANIFEST` path. Error tracking uses the optional `NEXT_PUBLIC_SENTRY_DSN`.
 

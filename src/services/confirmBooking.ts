@@ -2,6 +2,7 @@ import { and, eq, ne } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { bookingsSchema } from '@/models/Schema';
+
 import { getBookingByCode } from './bookings';
 
 export type ConfirmBookingResult = {
@@ -27,7 +28,7 @@ export async function confirmBooking(
 ): Promise<
   | { success: true; data: ConfirmBookingResult }
   | { success: false; error: ConfirmBookingError }
-> {
+  > {
   const booking = await getBookingByCode(organizationId, bookingCode);
 
   if (!booking) {
@@ -105,4 +106,3 @@ export async function confirmBooking(
     },
   };
 }
-

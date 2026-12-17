@@ -14,10 +14,11 @@ import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 import {
   findOwnedBookingByCode,
   fingerprintRescheduleRequest,
+  type OwnedBookingRow,
   toCanonicalAppointment,
   toProviderRevision,
-  type OwnedBookingRow,
 } from './appointments';
+import { getAvailabilitySettings } from './availabilitySettings';
 import {
   claimIdempotencyKey,
   completeIdempotencyKey,
@@ -25,7 +26,6 @@ import {
   lockBookingRowForUpdate,
   readIdempotencyReceipt,
 } from './idempotency';
-import { getAvailabilitySettings } from './availabilitySettings';
 import { acquireServiceStaffSchedulingLocks } from './schedulingLock';
 import { findEligibleRescheduleStaff, type IntervalValidationFailure, reschedulePolicyError, validateServiceStaffInterval } from './serviceIntervalValidation';
 
@@ -94,7 +94,9 @@ function validRescheduleAssignment(
   input: RescheduleStaffConstraint,
   current: Pick<CanonicalAppointment, 'staff_id' | 'provider_revision'>,
 ): boolean {
-  if (input.staffAssignment !== 'flexible') return true;
+  if (input.staffAssignment !== 'flexible') {
+    return true;
+  }
   const committed = receipt.appointment?.staff_id;
   return typeof committed === 'number' && Number.isSafeInteger(committed) && committed > 0
     && (input.preferredStaffId === undefined || committed === input.preferredStaffId)
@@ -123,7 +125,9 @@ export async function lookupRescheduleOutcome(
     return { status: 'uncommitted' as const };
   }
   const row = await findOwnedBookingByCode(input);
-  if (!row || row.bookingType !== 'service') return { status: 'conflict' as const };
+  if (!row || row.bookingType !== 'service') {
+    return { status: 'conflict' as const };
+  }
 
   const currentAppointment = await toCanonicalAppointment(row);
   const receipt = record.response as unknown as CanonicalRescheduleResult | null;
@@ -212,7 +216,8 @@ export async function rescheduleAppointmentByCode(
           ? await findOwnedBookingByCode({ ...input, client: tx as unknown as typeof db })
           : preview;
         if (!current || !validRescheduleAssignment(stored, input, {
-          provider_revision: toProviderRevision(current.updatedAt), staff_id: current.staffId,
+          provider_revision: toProviderRevision(current.updatedAt),
+          staff_id: current.staffId,
         })) {
           return {
             ok: false as const,
@@ -370,7 +375,8 @@ export async function rescheduleAppointmentByCode(
             .map(member => member.id)
         : [locked.staffId!];
       await acquireServiceStaffSchedulingLocks(tx, input.organizationId, [
-        ...(locked.staffId ? [locked.staffId] : []), ...candidateIds,
+        ...(locked.staffId ? [locked.staffId] : []),
+        ...candidateIds,
       ]);
       candidateIds.sort((left, right) => Number(right === locked.staffId) - Number(left === locked.staffId) || left - right);
       const now = new Date();
@@ -398,7 +404,9 @@ export async function rescheduleAppointmentByCode(
             break;
           }
           failureReason = interval.error;
-          if (interval.error.code !== 'replacement_unavailable') break;
+          if (interval.error.code !== 'replacement_unavailable') {
+            break;
+          }
         }
       }
 

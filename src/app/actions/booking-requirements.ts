@@ -1,5 +1,7 @@
 'use server';
 
+import { Buffer } from 'node:buffer';
+
 import { auth } from '@clerk/nextjs/server';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -10,8 +12,8 @@ import {
   expectedSchemaVersion,
   inspectPublication,
   inspectPublicationAuthoring,
-  PublicationError,
   publicationDocument,
+  PublicationError,
   serviceOperations,
   validatePublication,
   writePublication,
@@ -71,16 +73,19 @@ export async function validateBookingRequirements(document: unknown, expectedRev
 
 export async function publishBookingRequirements(document: unknown, expectedRevision: unknown, operations?: unknown, expectedVersion?: unknown) {
   return action(owner => writePublication({
-    action: 'publish', organization_id: owner.organizationId,
+    action: 'publish',
+    organization_id: owner.organizationId,
     expected_schema_version: expectedSchemaVersion.parse(expectedVersion),
-    expected_revision: revisionSchema.parse(expectedRevision), document: draft(document),
+    expected_revision: revisionSchema.parse(expectedRevision),
+    document: draft(document),
     service_operations: serviceOperations.parse(operations),
   }, owner));
 }
 
 export async function removeBookingRequirements(expectedRevision: unknown, expectedVersion?: unknown) {
   return action(owner => writePublication({
-    action: 'remove', organization_id: owner.organizationId,
+    action: 'remove',
+    organization_id: owner.organizationId,
     expected_schema_version: expectedSchemaVersion.parse(expectedVersion),
     expected_revision: revisionSchema.parse(expectedRevision),
   }, owner));

@@ -134,9 +134,9 @@ export function DashboardTabs(props: DashboardTabsProps) {
 
           <div className="rounded-lg bg-muted p-2">
             <div className="mb-2 flex gap-2">
-              <button onClick={() => setRevenuePeriod('daily')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'daily' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Daily</button>
-              <button onClick={() => setRevenuePeriod('weekly')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'weekly' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Weekly</button>
-              <button onClick={() => setRevenuePeriod('monthly')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'monthly' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Monthly</button>
+              <button type="button" onClick={() => setRevenuePeriod('daily')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'daily' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Daily</button>
+              <button type="button" onClick={() => setRevenuePeriod('weekly')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'weekly' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Weekly</button>
+              <button type="button" onClick={() => setRevenuePeriod('monthly')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'monthly' ? 'bg-primary text-primary-foreground' : 'bg-card'}`}>Monthly</button>
             </div>
             <LineChart data={revenueSeries[revenuePeriod]} />
           </div>
@@ -147,7 +147,7 @@ export function DashboardTabs(props: DashboardTabsProps) {
         <div className="space-y-6 rounded-xl border border-border bg-card p-6 shadow-xl">
           <div className="flex items-center justify-between">
             <h2 className="text-xl font-semibold text-foreground">Payments</h2>
-            <button onClick={onOpenWalkInModal} className="rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground">+ Walk‑in Booking/Payment</button>
+            <button type="button" onClick={onOpenWalkInModal} className="rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground">+ Walk‑in Booking/Payment</button>
           </div>
 
           <div className="space-y-3">
@@ -194,10 +194,10 @@ export function DashboardTabs(props: DashboardTabsProps) {
           </div>
 
           <div className="flex gap-2">
-            <button onClick={() => setReportsPeriod('today')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'today' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Today</button>
-            <button onClick={() => setReportsPeriod('last7days')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'last7days' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Last 7 Days</button>
-            <button onClick={() => setReportsPeriod('last30days')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'last30days' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Last 30 Days</button>
-            <button onClick={() => setReportsPeriod('custom')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'custom' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Custom</button>
+            <button type="button" onClick={() => setReportsPeriod('today')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'today' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Today</button>
+            <button type="button" onClick={() => setReportsPeriod('last7days')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'last7days' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Last 7 Days</button>
+            <button type="button" onClick={() => setReportsPeriod('last30days')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'last30days' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Last 30 Days</button>
+            <button type="button" onClick={() => setReportsPeriod('custom')} className={`rounded-md px-3 py-1 text-sm ${reportsPeriod === 'custom' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>Custom</button>
           </div>
 
           {reportsPeriod === 'custom' && (
@@ -242,7 +242,7 @@ export function DashboardTabs(props: DashboardTabsProps) {
                 </thead>
                 <tbody className="divide-y divide-border">
                   {filtered.map((tx, i) => (
-                    <tr key={i} className={i % 2 === 0 ? 'bg-muted/40' : 'bg-card'}>
+                    <tr key={JSON.stringify(tx)} className={i % 2 === 0 ? 'bg-muted/40' : 'bg-card'}>
                       <td className="p-2">{tx.date}</td>
                       <td className="p-2">{tx.service}</td>
                       <td className="p-2">{tx.method}</td>
@@ -269,7 +269,7 @@ export function DashboardTabs(props: DashboardTabsProps) {
             <h3 className="mb-4 text-lg font-semibold text-foreground">Settings</h3>
             <nav className="space-y-2">
               {(['profile', 'services', 'staff', 'business-hours', 'holidays', 'payment-methods', 'faqs'] as SettingsTab[]).map(tab => (
-                <button key={tab} onClick={() => setActiveSettingsTab(tab)} className={`w-full rounded-md px-3 py-2 text-left text-sm ${activeSettingsTab === tab ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>{tab.replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())}</button>
+                <button type="button" key={tab} onClick={() => setActiveSettingsTab(tab)} className={`w-full rounded-md px-3 py-2 text-left text-sm ${activeSettingsTab === tab ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>{tab.replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())}</button>
               ))}
             </nav>
           </div>

@@ -90,8 +90,8 @@ export function Dashboard() {
     }
   };
 
-  const collectBalance = (appointmentId: number) => {
-    console.log('Collecting balance for appointment:', appointmentId);
+  const collectBalance = (_appointmentId: number) => {
+
   };
 
   const openWalkInModal = () => {
@@ -152,7 +152,7 @@ export function Dashboard() {
             <h1 className="text-2xl font-bold text-foreground">Business Dashboard</h1>
             <div className="flex items-center space-x-4">
               <span className="text-sm text-muted-foreground">Welcome back!</span>
-              <button className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground">Logout</button>
+              <button type="button" className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground">Logout</button>
             </div>
           </div>
         </div>
@@ -161,10 +161,10 @@ export function Dashboard() {
       <div className="container mx-auto px-4 py-6">
         <nav className="mb-8">
           <div className="flex w-fit space-x-1 rounded-lg bg-muted p-1">
-            <button onClick={() => setActiveSection('dashboard')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'dashboard' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Dashboard</button>
-            <button onClick={() => setActiveSection('payments')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'payments' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Payments</button>
-            <button onClick={() => setActiveSection('reports')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'reports' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Reports</button>
-            <button onClick={() => setActiveSection('settings')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'settings' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Settings</button>
+            <button type="button" onClick={() => setActiveSection('dashboard')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'dashboard' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Dashboard</button>
+            <button type="button" onClick={() => setActiveSection('payments')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'payments' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Payments</button>
+            <button type="button" onClick={() => setActiveSection('reports')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'reports' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Reports</button>
+            <button type="button" onClick={() => setActiveSection('settings')} className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${activeSection === 'settings' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>Settings</button>
           </div>
         </nav>
 
@@ -198,17 +198,17 @@ export function Dashboard() {
               <h4 className="mb-3 font-semibold text-foreground">Support</h4>
               <div className="space-y-2">
                 <a href="mailto:support@dialogcart.com" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">support@dialogcart.com</a>
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Help Center</a>
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Documentation</a>
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">FAQ</a>
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Help Center</span>
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Documentation</span>
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">FAQ</span>
               </div>
             </div>
             <div>
               <h4 className="mb-3 font-semibold text-foreground">Legal & System</h4>
               <div className="space-y-2">
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Privacy Policy</a>
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Terms of Service</a>
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Cookie Policy</a>
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Privacy Policy</span>
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Terms of Service</span>
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">Cookie Policy</span>
                 <div className="mt-3 text-xs text-muted-foreground">
                   <p>Version 1.2.3</p>
                   <p>

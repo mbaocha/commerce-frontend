@@ -14,7 +14,10 @@ type Loaded = Extract<Awaited<ReturnType<typeof readBookingRequirementsEditor>>,
 type Definition = Loaded['definitions'][number];
 type Rule = Record<string, string[]>;
 type Change = {
-  type?: 'text' | 'enum' | 'catalog';
+  type?: Definition['type'];
+  currency?: string;
+  unit?: string;
+  activate_on_selection?: boolean;
   role?: 'booking_subject';
   display_label?: string;
   description?: string;
@@ -26,7 +29,7 @@ type Change = {
   required_when?: Rule | null;
 };
 type Document = {
-  schema_version: 1;
+  schema_version: 1 | 2;
   entities: Record<string, Change>;
   service_overrides: Record<string, Record<string, Change>>;
 };
@@ -71,6 +74,20 @@ function ServicesSummary({ services }: { services: Service[] }) {
 const button = 'rounded-lg border border-border bg-background px-3 py-2 text-[13px] font-semibold hover:bg-muted disabled:opacity-50';
 const primary = 'rounded-lg bg-gray-900 px-4 py-2 text-[13px] font-bold text-white hover:bg-gray-800 disabled:opacity-50';
 const input = 'w-full rounded-md border border-input bg-background px-3 py-2 text-sm';
+const answerTypes = [
+  ['text', 'Text'],
+  ['enum', 'Choice'],
+  ['boolean', 'Yes or no'],
+  ['integer', 'Whole number'],
+  ['decimal', 'Decimal'],
+  ['money', 'Money'],
+  ['calendar_date', 'Calendar date'],
+] as const;
+
+function typed(type: Change['type']) {
+  return !!type && !['text', 'enum', 'catalog'].includes(type);
+}
+
 const empty = (): Document => ({ schema_version: 1, entities: {}, service_overrides: {} });
 
 function labelFor(name: string) {
@@ -222,7 +239,9 @@ export default function BookingRequirementsEditor() {
   const [assignment, setAssignment] = useState<Assignment | null>(null);
   const [serviceSearch, setServiceSearch] = useState('');
   const [exceptionService, setExceptionService] = useState('');
+  const [operations, setOperations] = useState<Record<number, 'information' | 'appointment'>>({});
   const activeServices = snapshot?.services ?? [];
+  const isInformation = (service: Service) => (operations[service.id] ?? service.completion_operation) === 'information';
   const [busy, setBusy] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -231,7 +250,7 @@ export default function BookingRequirementsEditor() {
   const [editorError, setEditorError] = useState('');
   const opener = useRef<HTMLElement | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
-  const changed = JSON.stringify(document) !== JSON.stringify(baseline);
+  const changed = Object.keys(operations).length > 0 || JSON.stringify(document) !== JSON.stringify(baseline);
 
   async function load() {
     setBusy(true);
@@ -244,10 +263,11 @@ export default function BookingRequirementsEditor() {
       }
       const configuration = result.data.entity_configuration as Partial<Document> | null;
       const current: Document = {
-        schema_version: 1,
+        schema_version: configuration?.schema_version === 2 ? 2 : 1,
         entities: configuration?.entities ?? {},
         service_overrides: configuration?.service_overrides ?? {},
       };
+      setOperations({});
       setSnapshot(result.data);
       setBaseline(current);
       setDocument(current);
@@ -413,6 +433,11 @@ export default function BookingRequirementsEditor() {
       setEditorError('Select at least one service.');
       return;
     }
+    if (typed(type) && (assignment.scope !== 'selected' || !assignment.selected.length
+      || activeServices.some(service => assignment.selected.includes(String(service.id)) && !isInformation(service)))) {
+      setEditorError('Select only non-scheduled services for typed answers.');
+      return;
+    }
     const incompleteCondition = (rule?: Rule | null) => rule && !Object.values(rule)[0]?.length;
     const serviceRules = Object.fromEntries(Object.entries(assignment.overrides).map(([id, change]) => {
       const allServices = assignment.scope === 'all';
@@ -450,7 +475,18 @@ export default function BookingRequirementsEditor() {
       update.applicable = assignment.scope === 'all';
     }
     update.type = type ?? 'text';
-    if (!editing.key) {
+    delete update.currency;
+    delete update.unit;
+    if (typed(type)) {
+      delete update.role;
+      update.applicable = false;
+      if (type === 'money') {
+        update.currency = editing.change.currency ?? 'GBP';
+      }
+      if ((type === 'integer' || type === 'decimal') && editing.change.unit?.trim()) {
+        update.unit = editing.change.unit.trim();
+      }
+    } else if (!editing.key || typed(prior.type)) {
       update.role = 'booking_subject';
     }
     if (type === 'enum') {
@@ -466,6 +502,9 @@ export default function BookingRequirementsEditor() {
       const id = String(entry.id);
       const existing = assignedOverrides[id]?.[key];
       const patch = { ...serviceRules[id] };
+      if (!patch.applicable_when || (assignment.scope === 'all' && patch.applicable === false) || (assignment.scope === 'selected' && !assignment.selected.includes(id))) {
+        delete patch.activate_on_selection;
+      }
       if (assignment.scope === 'selected') {
         if (assignment.selected.includes(id)) {
           patch.applicable = true;
@@ -490,7 +529,10 @@ export default function BookingRequirementsEditor() {
         delete assignedOverrides[id];
       }
     }
-    modify({ ...document, entities, service_overrides: assignedOverrides });
+    const version = typed(type) || Object.values(serviceRules).some(rule => rule.activate_on_selection !== undefined)
+      ? 2
+      : document.schema_version;
+    modify({ ...document, schema_version: version, entities, service_overrides: assignedOverrides });
     setEditing(null);
   };
 
@@ -523,7 +565,13 @@ export default function BookingRequirementsEditor() {
     setSaving(true);
     setError('');
     try {
-      const result = await publishBookingRequirements(document, snapshot.revision);
+      const changes = Object.entries(operations).map(([id, completion_operation]) => ({
+        service_id: Number(id),
+        completion_operation,
+      }));
+      const result = changes.length || baseline.schema_version === 2
+        ? await publishBookingRequirements(document, snapshot.revision, changes, baseline.schema_version === 2 ? 2 : undefined)
+        : await publishBookingRequirements(document, snapshot.revision);
       if (!result.ok) {
         const conflict = result.code === 'stale' || result.code === 'changed';
         setStale(conflict);
@@ -534,7 +582,15 @@ export default function BookingRequirementsEditor() {
             : 'Couldn’t save changes. Try again.');
         return;
       }
-      setSnapshot({ ...snapshot, revision: result.data.revision });
+      setSnapshot({
+        ...snapshot,
+        revision: result.data.revision,
+        services: activeServices.map(service => ({
+          ...service,
+          completion_operation: operations[service.id] ?? service.completion_operation,
+        })),
+      });
+      setOperations({});
       setBaseline(document);
       setSaved(true);
     } catch {
@@ -668,7 +724,7 @@ export default function BookingRequirementsEditor() {
                                 <p className="text-xs text-muted-foreground">
                                   {effective.type === 'enum'
                                     ? ['Choice', ...[effective.values?.map(item => item.value).join(', ')].filter(Boolean)].join(' · ')
-                                    : effective.type === 'catalog' ? 'Catalogue choice' : 'Text'}
+                                    : effective.type === 'catalog' ? 'Catalogue choice' : answerTypes.find(([type]) => type === effective.type)?.[1]}
                                 </p>
                                 <div>
                                   <p className="text-xs font-medium">{effective.applicable === false ? 'Selected services' : 'All services by default'}</p>
@@ -714,6 +770,35 @@ export default function BookingRequirementsEditor() {
             </div>
             <button ref={addButton} type="button" disabled={busy || saving} className={`${primary} bi-add`} onClick={add}>+ Add information</button>
           </section>
+          {activeServices.length > 0 && (
+            <fieldset disabled={saving || busy} className="space-y-2">
+              <legend className="font-bold">Service scheduling</legend>
+              {activeServices.map(service => (
+                <label key={service.id} className="flex items-center justify-between gap-3 text-sm">
+                  {serviceLabel(service)}
+                  <select
+                    className={input}
+                    value={isInformation(service) ? 'information' : 'appointment'}
+                    onChange={(event) => {
+                      const next = { ...operations };
+                      const value = event.target.value === 'information' ? 'information' : 'appointment';
+                      if ((service.completion_operation ?? 'appointment') === value) {
+                        delete next[service.id];
+                      } else {
+                        next[service.id] = value;
+                      }
+                      setOperations(next);
+                      setSaved(false);
+                      setError('');
+                    }}
+                  >
+                    <option value="appointment">Scheduled appointment</option>
+                    <option value="information">Non-scheduled information</option>
+                  </select>
+                </label>
+              ))}
+            </fieldset>
+          )}
           {(changed || error || stale) && (
             <div className={`sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-[10px] p-3 sm:px-4 ${error ? 'bg-red-50 text-red-900 dark:bg-red-950 dark:text-red-200' : 'bg-gray-900 text-white'}`}>
               <p role={error ? 'alert' : 'status'} className="text-sm font-semibold">{error || (saving ? 'Saving changes…' : 'Unsaved changes')}</p>
@@ -726,6 +811,7 @@ export default function BookingRequirementsEditor() {
                     if (stale) {
                       void load();
                     } else {
+                      setOperations({});
                       setDocument(baseline);
                       setError('');
                     }
@@ -817,18 +903,38 @@ export default function BookingRequirementsEditor() {
                     <fieldset className="space-y-2">
                       <legend className="text-[13px] font-bold">Answer type</legend>
                       <div className="grid grid-cols-2 rounded-lg bg-muted p-1">
-                        {([['text', 'Text'], ['enum', 'Choice']] as const).map(([type, label]) => (
+                        {answerTypes.map(([type, label]) => (
                           <button
                             key={type}
                             type="button"
                             aria-pressed={drawerField.type === type}
                             className={`rounded-md py-1.5 text-[13px] font-bold ${drawerField.type === type ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}
-                            onClick={() => changeEditing({ type })}
+                            onClick={() => {
+                              changeEditing({ type });
+                              if (typed(type) && assignment) {
+                                setAssignment({ ...assignment, scope: 'selected' });
+                              }
+                            }}
                           >
                             {label}
                           </button>
                         ))}
                       </div>
+                      {typed(drawerField.type) && <p className="text-sm">Available for non-scheduled services only.</p>}
+                      {drawerField.type === 'money' && (
+                        <label className="block text-sm">
+                          Currency
+                          <select className={input} value={drawerField.currency ?? 'GBP'} onChange={event => changeEditing({ currency: event.target.value })}>
+                            {['GBP', 'EUR', 'USD'].map(code => <option key={code}>{code}</option>)}
+                          </select>
+                        </label>
+                      )}
+                      {(drawerField.type === 'integer' || drawerField.type === 'decimal') && (
+                        <label className="block text-sm">
+                          Unit (optional)
+                          <input className={input} maxLength={32} value={drawerField.unit ?? ''} onChange={event => changeEditing({ unit: event.target.value })} />
+                        </label>
+                      )}
                       {drawerField.type === 'enum' && (
                         <>
                           {(drawerField.values ?? []).map((choice, index, values) => (
@@ -870,6 +976,7 @@ export default function BookingRequirementsEditor() {
                           <input
                             type="radio"
                             name={`${id}-scope`}
+                            disabled={scope === 'all' && typed(drawerField.type)}
                             checked={assignment.scope === scope}
                             onChange={() => {
                               setAssignment({ ...assignment, scope });
@@ -893,6 +1000,7 @@ export default function BookingRequirementsEditor() {
                                   <label key={key} className="flex items-center gap-2 text-sm">
                                     <input
                                       type="checkbox"
+                                      disabled={typed(drawerField.type) && !isInformation(entry) && !assignment.selected.includes(key)}
                                       checked={assignment.selected.includes(key)}
                                       onChange={(event) => {
                                         const selected = event.target.checked
@@ -950,6 +1058,7 @@ export default function BookingRequirementsEditor() {
                                       delete next.applicable;
                                     } else {
                                       next.applicable = false;
+                                      delete next.activate_on_selection;
                                     }
                                     applyException(next);
                                   }}
@@ -964,6 +1073,24 @@ export default function BookingRequirementsEditor() {
                                 onChange={patch => applyException({ ...override, ...patch })}
                               />
                             )}
+                            {(assignment.scope === 'selected' || override.applicable !== false) && override.applicable_when && activeServices.some(service => String(service.id) === exceptionService && isInformation(service)) && (
+                              <label className="flex items-center gap-2 text-sm">
+                                <input
+                                  type="checkbox"
+                                  checked={override.activate_on_selection === true}
+                                  onChange={(event) => {
+                                    const next = { ...override };
+                                    if (event.target.checked) {
+                                      next.activate_on_selection = true;
+                                    } else {
+                                      delete next.activate_on_selection;
+                                    }
+                                    applyException(next);
+                                  }}
+                                />
+                                Activate this optional component only when selected
+                              </label>
+                            )}
                             <button
                               type="button"
                               className={button}
@@ -971,6 +1098,7 @@ export default function BookingRequirementsEditor() {
                                 const next = { ...override };
                                 delete next.applicable;
                                 delete next.applicable_when;
+                                delete next.activate_on_selection;
                                 delete next.required;
                                 delete next.required_when;
                                 applyException(next);

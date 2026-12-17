@@ -1,21 +1,22 @@
 /**
  * Audit Service
- * 
+ *
  * Logs all cancellation and refund actions for audit trail.
  */
 
 import { and, eq } from 'drizzle-orm';
+
 import { db } from '@/libs/DB';
 import { auditLogsSchema } from '@/models/Schema';
 
-export type AuditAction = 
+export type AuditAction =
   | 'booking_cancelled'
   | 'booking_refunded'
   | 'refund_processed'
   | 'refund_failed'
   | 'cancellation_updated';
 
-export interface AuditLogEntry {
+export type AuditLogEntry = {
   organizationId: number;
   action: AuditAction;
   entityType: 'booking' | 'cancellation' | 'refund';
@@ -23,7 +24,7 @@ export interface AuditLogEntry {
   userId?: string;
   metadata?: Record<string, unknown>;
   description?: string;
-}
+};
 
 /**
  * Create an audit log entry
@@ -72,4 +73,3 @@ export async function getAuditLogs(
     ))
     .orderBy(auditLogsSchema.createdAt);
 }
-

@@ -42,20 +42,30 @@ it('blocks a mismatched display and quote until a fresh booking and its quote ar
   let resolveQuote!: (response: Response) => void;
   const fetch = vi.fn()
     .mockResolvedValueOnce(quote(refreshed))
-    .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveQuote = resolve; }));
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      resolveQuote = resolve;
+    }));
   vi.stubGlobal('fetch', fetch);
   const props = { isOpen: true, onClose: vi.fn(), onSuccess: vi.fn(), onRefreshBooking: vi.fn().mockResolvedValue(undefined) };
   const { rerender } = render(<CancellationModal {...props} booking={booking} />);
   chooseReason();
 
   await waitFor(() => expect(props.onRefreshBooking).toHaveBeenCalledTimes(1));
+
   expect(submit()).toBeDisabled();
+
   fireEvent.submit(submit().closest('form')!);
+
   expect(fetch).toHaveBeenCalledTimes(1);
 
   rerender(<CancellationModal {...props} booking={refreshed} />);
+
   expect(submit()).toBeDisabled();
-  await act(async () => { resolveQuote(quote(refreshed)); });
+
+  await act(async () => {
+    resolveQuote(quote(refreshed));
+  });
+
   expect(screen.getByText(/January 8, 2031/)).toBeVisible();
   expect(submit()).toBeEnabled();
 });
@@ -63,7 +73,9 @@ it('blocks a mismatched display and quote until a fresh booking and its quote ar
 it('ignores a late quote from a superseded display', async () => {
   let resolveOldQuote!: (response: Response) => void;
   const fetch = vi.fn()
-    .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveOldQuote = resolve; }))
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      resolveOldQuote = resolve;
+    }))
     .mockResolvedValueOnce(quote(refreshed));
   vi.stubGlobal('fetch', fetch);
   const props = { isOpen: true, onClose: vi.fn(), onSuccess: vi.fn(), onRefreshBooking: vi.fn() };
@@ -72,14 +84,19 @@ it('ignores a late quote from a superseded display', async () => {
   rerender(<CancellationModal {...props} booking={refreshed} />);
 
   await waitFor(() => expect(submit()).toBeEnabled());
-  await act(async () => { resolveOldQuote(quote(booking)); });
+  await act(async () => {
+    resolveOldQuote(quote(booking));
+  });
+
   expect(props.onRefreshBooking).not.toHaveBeenCalled();
   expect(submit()).toBeEnabled();
 });
 
 it('reuses the reviewed request key after a lost response and refreshes on a stale conflict', async () => {
   let finishRefresh!: () => void;
-  const onRefreshBooking = vi.fn(() => new Promise<void>(resolve => { finishRefresh = resolve; }));
+  const onRefreshBooking = vi.fn(() => new Promise<void>((resolve) => {
+    finishRefresh = resolve;
+  }));
   const fetch = vi.fn()
     .mockResolvedValueOnce(quote(booking))
     .mockRejectedValueOnce(new Error('Response lost'))
@@ -97,6 +114,7 @@ it('reuses the reviewed request key after a lost response and refreshes on a sta
   fireEvent.click(submit());
   await waitFor(() => expect(onRefreshBooking).toHaveBeenCalledTimes(1));
   const [first, retry] = fetch.mock.calls.slice(1, 3);
+
   expect(first).toEqual(retry);
   expect(first?.[1].headers['Idempotency-Key']).toBeTruthy();
   expect(JSON.parse(first?.[1].body)).toMatchObject({ expected_revision: booking.updatedAt.toISOString() });
@@ -107,5 +125,6 @@ it('reuses the reviewed request key after a lost response and refreshes on a sta
     finishRefresh();
   });
   await waitFor(() => expect(submit()).toBeEnabled());
+
   expect(props.onSuccess).not.toHaveBeenCalled();
 });

@@ -48,7 +48,9 @@ describe.skipIf(!isolatedDatabase)('manual booking confirmation in isolated Post
     alias?: string,
   ) {
     const [item] = await db.insert(catalogItemsSchema).values({
-      organizationId: booking.organizationId, type: 'reservation', name: 'Confirmation fixture room',
+      organizationId: booking.organizationId,
+      type: 'reservation',
+      name: 'Confirmation fixture room',
     }).returning();
     const [row] = await db.insert(bookingsSchema).values({
       ...booking,
@@ -74,14 +76,14 @@ describe.skipIf(!isolatedDatabase)('manual booking confirmation in isolated Post
     const bookingId = before!.id;
     const paymentsBefore = paid
       ? await db.insert(paymentsSchema).values({
-          organizationId: values.organizationId,
-          bookingId,
-          amount: '60.00',
-          amountMinor: 6000,
-          currency: 'GBP',
-          paymentMethod: 'cash',
-          paymentDate: values.updatedAt,
-        }).returning()
+        organizationId: values.organizationId,
+        bookingId,
+        amount: '60.00',
+        amountMinor: 6000,
+        currency: 'GBP',
+        paymentMethod: 'cash',
+        paymentDate: values.updatedAt,
+      }).returning()
       : [];
 
     const response = await confirmBooking(values.organizationId, 'SERVICE');
@@ -107,7 +109,9 @@ describe.skipIf(!isolatedDatabase)('manual booking confirmation in isolated Post
       success: true,
       data: { booking: { id: booking.id, booking_code: 'STORED', status: 'confirmed', previous_status: 'pending' } },
     });
+
     const [updated] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
+
     expect(updated).toEqual({ ...booking, status: 'confirmed', updatedAt: expect.any(Date) });
     expect(updated?.updatedAt).not.toEqual(booking.updatedAt);
   });
@@ -116,9 +120,14 @@ describe.skipIf(!isolatedDatabase)('manual booking confirmation in isolated Post
     const values = await fixture();
     const room = await insertNonService(values, 'room', 'SHARED');
     const resolvedRoom = await getBookingByCode(values.organizationId, 'SHARED');
+
     expect(resolvedRoom?.id).toBe(room.id);
+
     const [service] = await db.insert(bookingsSchema).values({
-      ...values, bookingType: 'service', bookingCode: 'SERVICE', meta: { booking_code: 'SHARED' },
+      ...values,
+      bookingType: 'service',
+      bookingCode: 'SERVICE',
+      meta: { booking_code: 'SHARED' },
     }).returning();
 
     // Pin the lookup to the room because both rows match the requested code or alias.
@@ -128,7 +137,9 @@ describe.skipIf(!isolatedDatabase)('manual booking confirmation in isolated Post
     expect(response.success).toBe(true);
     expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, service!.id)))
       .toEqual([service]);
+
     const [updatedRoom] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, room.id));
+
     expect(updatedRoom?.status).toBe('confirmed');
   });
 });

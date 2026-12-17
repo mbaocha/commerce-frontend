@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
+import { parseStoredBookedFor, projectPublicBookedFor } from '@/libs/validation/bookedFor';
 import type { BookingSearchInput } from '@/libs/validation/booking-search';
 import {
   bookingsSchema,
@@ -9,15 +10,15 @@ import {
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
-import { ACTIVE_CANCELLABLE_STATUSES, type CanonicalAppointment } from '@/types/appointment';
-import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
-import { projectPublicBookedFor, parseStoredBookedFor } from '@/libs/validation/bookedFor';
-import type { PublicBookedForProjection } from '@/types/bookedFor';
 import { extractCatalogCurrency, parseServiceHoldExpiresAt } from '@/services/serviceBookingLifecycle';
+import { ACTIVE_CANCELLABLE_STATUSES, type CanonicalAppointment } from '@/types/appointment';
+import type { PublicBookedForProjection } from '@/types/bookedFor';
+import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
+
 import { toProviderRevision } from './appointments';
 import { getCustomerByContact } from './customers';
-import { resolveServiceRecipient } from './serviceRecipient';
 import { serviceHoldDeadline } from './serviceCheckoutExpiry';
+import { resolveServiceRecipient } from './serviceRecipient';
 
 export type BookingSearchResult = {
   id: number;
@@ -93,7 +94,7 @@ export async function searchBookings(
     dateStart.setHours(0, 0, 0, 0);
     const dateEnd = new Date(input.date);
     dateEnd.setHours(23, 59, 59, 999);
-    
+
     conditions.push(
       and(
         lte(bookingsSchema.startsAt, dateEnd),
@@ -275,7 +276,7 @@ export async function searchBookings(
   const timezone = await getOrganizationTimezone(input.organization_id);
 
   // Format results
-  const results: BookingSearchResult[] = actualBookings.map(booking => {
+  const results: BookingSearchResult[] = actualBookings.map((booking) => {
     // Guardrails: booking domain must match catalog item type (canonical_key is a subtype)
     if (booking.bookingType === 'service' && booking.itemType !== 'service') {
       throw new Error(
@@ -305,11 +306,11 @@ export async function searchBookings(
     const isService = booking.bookingType === 'service';
     const serviceRecipient = isService
       ? resolveServiceRecipient({
-          bookingType: booking.bookingType,
-          bookedFor: booking.bookedFor,
-          meta: (booking.meta ?? {}) as Record<string, unknown>,
-          contactName: booking.customerName,
-        })
+        bookingType: booking.bookingType,
+        bookedFor: booking.bookedFor,
+        meta: (booking.meta ?? {}) as Record<string, unknown>,
+        contactName: booking.customerName,
+      })
       : null;
 
     const subject = input.include_inquiry_facts && isService

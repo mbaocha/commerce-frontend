@@ -316,3 +316,101 @@ it.each([false, true])('handles an incomplete exception when reselected is %s', 
     },
   }), 'original');
 });
+
+it.each([
+  ['Yes or no', 'boolean'],
+  ['Whole number', 'integer'],
+  ['Decimal', 'decimal'],
+  ['Money', 'money'],
+  ['Calendar date', 'calendar_date'],
+])('publishes %s only on selected non-scheduled services', async (label, kind) => {
+  render(<BookingRequirementsEditor />);
+  fireEvent.change(await screen.findByRole('combobox', { name: 'Cleaning' }), { target: { value: 'information' } });
+  fireEvent.click(screen.getByRole('button', { name: /add information/i }));
+  const drawer = within(screen.getByRole('dialog'));
+  fireEvent.change(drawer.getByRole('textbox', { name: 'Name' }), { target: { value: 'Details' } });
+  fireEvent.click(drawer.getByRole('button', { name: label }));
+
+  expect(drawer.getByRole('checkbox', { name: 'Consultation (General)' })).toBeDisabled();
+
+  fireEvent.click(drawer.getByRole('checkbox', { name: 'Cleaning' }));
+  if (kind === 'money') {
+    fireEvent.change(drawer.getByRole('combobox', { name: 'Currency' }), { target: { value: 'EUR' } });
+  }
+  if (kind === 'integer' || kind === 'decimal') {
+    fireEvent.change(drawer.getByRole('textbox', { name: 'Unit (optional)' }), { target: { value: 'kg' } });
+  }
+  fireEvent.click(drawer.getByRole('button', { name: 'Save' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+  const [document, revision, changes] = save.mock.calls[0]!;
+  const { entities, service_overrides } = document as { entities: Record<string, unknown>; service_overrides: Record<string, unknown> };
+  const key = Object.keys(entities).find(name => name.startsWith('requirement_details_'))!;
+
+  expect(document).toMatchObject({ schema_version: 2 });
+  expect(revision).toBe('original');
+  expect(changes).toEqual([{ service_id: 2, completion_operation: 'information' }]);
+  expect(entities[key]).not.toHaveProperty('role');
+  expect(entities[key]).toMatchObject({
+    type: kind,
+    applicable: false,
+    ...(kind === 'money' ? { currency: 'EUR' } : {}),
+    ...(['integer', 'decimal'].includes(kind!) ? { unit: 'kg' } : {}),
+  });
+  expect(service_overrides[2]).toMatchObject({ [key]: { applicable: true } });
+});
+
+it.each(['rename', 'exclude', 'restore'])('preserves a v2 selection marker only for an uninterrupted assignment on %s', async (action) => {
+  const rule = { applicable: true, applicable_when: { patient_type: ['New patient'] }, activate_on_selection: true };
+  read.mockResolvedValue({
+    ok: true,
+    data: {
+      ...snapshot,
+      services: [{ id: 1, name: 'Consultation', category: null, completion_operation: 'information' }],
+      entity_configuration: {
+        ...configuration,
+        entities: {
+          ...configuration.entities,
+          patient_type: { ...configuration.entities.patient_type, role: 'booking_subject' },
+          shared_service_field: { type: 'text', role: 'booking_subject', applicable: true },
+        },
+        schema_version: 2,
+        service_overrides: { 1: { shared_service_field: rule } },
+      },
+    },
+  });
+  render(<BookingRequirementsEditor />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Shared service field' }));
+  const drawer = within(screen.getByRole('dialog'));
+  fireEvent.change(drawer.getByRole('textbox', { name: 'Name' }), { target: { value: 'Changed' } });
+  fireEvent.click(drawer.getByText('Service-specific exceptions'));
+  fireEvent.change(drawer.getByRole('combobox', { name: 'Service' }), { target: { value: '1' } });
+
+  const marker = { name: /activate this optional component/i };
+
+  expect(drawer.getByRole('checkbox', marker)).toBeChecked();
+
+  if (action !== 'rename') {
+    const collect = drawer.getByRole('checkbox', { name: 'Collect for this service' });
+    fireEvent.click(collect);
+
+    expect(drawer.queryByRole('checkbox', marker)).not.toBeInTheDocument();
+
+    if (action === 'restore') {
+      fireEvent.click(collect);
+
+      expect(drawer.getByRole('checkbox', marker)).not.toBeChecked();
+    }
+  }
+
+  fireEvent.click(drawer.getByRole('button', { name: 'Save' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    schema_version: 2,
+    service_overrides: { 1: { shared_service_field: action === 'rename'
+      ? rule
+      : { applicable_when: rule.applicable_when, ...(action === 'exclude' ? { applicable: false } : {}) } } },
+  }), 'original', [], 2);
+});

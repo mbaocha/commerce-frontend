@@ -121,7 +121,7 @@ export function RecordPaymentModal({
 
     // Validate amount
     const amountNum = Number.parseFloat(amount);
-    if (!amount || isNaN(amountNum) || amountNum <= 0) {
+    if (!amount || Number.isNaN(amountNum) || amountNum <= 0) {
       newErrors.amount = 'Amount must be greater than zero';
     } else if (amountNum > balanceDue) {
       newErrors.amount = `Amount cannot exceed balance due of ${formatAmount(balanceDue)}`;
@@ -305,7 +305,7 @@ export function RecordPaymentModal({
               || balanceDue <= 0
               || !amount
               || amount.trim() === ''
-              || isNaN(Number.parseFloat(amount))
+              || Number.isNaN(Number.parseFloat(amount))
               || Number.parseFloat(amount) <= 0
               || Number.parseFloat(amount) > balanceDue
               || !paymentMethod

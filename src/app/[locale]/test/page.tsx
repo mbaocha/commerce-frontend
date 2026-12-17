@@ -28,6 +28,7 @@ export default function Test() {
             <div className="mb-4 flex flex-wrap gap-2">
               {steps.map(step => (
                 <button
+                  type="button"
                   key={step.id}
                   onClick={() => setCurrentStep(step.id)}
                   className={`rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
@@ -80,8 +81,8 @@ export default function Test() {
                     { date: '2024-12-25', notes: 'Christmas Day' },
                     { date: '2025-01-01', notes: 'New Year\'s Day' },
                     { date: '2025-07-04', notes: 'Independence Day' },
-                  ].map((holiday, index) => (
-                    <div key={index} className="flex items-center justify-between rounded bg-muted px-3 py-2">
+                  ].map(holiday => (
+                    <div key={JSON.stringify(holiday)} className="flex items-center justify-between rounded bg-muted px-3 py-2">
                       <span className="text-sm font-medium">{holiday.date}</span>
                       <span className="text-sm text-muted-foreground">{holiday.notes}</span>
                     </div>
@@ -97,8 +98,8 @@ export default function Test() {
                     { name: 'Haircut', price: '$25', duration: '30 min' },
                     { name: 'Hair Color', price: '$80', duration: '2 hours' },
                     { name: 'Manicure', price: '$35', duration: '45 min' },
-                  ].map((service, index) => (
-                    <div key={index} className="flex items-center justify-between rounded bg-muted px-3 py-2">
+                  ].map(service => (
+                    <div key={JSON.stringify(service)} className="flex items-center justify-between rounded bg-muted px-3 py-2">
                       <div>
                         <span className="text-sm font-medium">{service.name}</span>
                         <span className="ml-2 text-sm text-muted-foreground">

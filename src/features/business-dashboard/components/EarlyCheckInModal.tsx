@@ -1,6 +1,8 @@
 'use client';
 
 import React from 'react';
+
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -9,7 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
 
 type EarlyCheckInModalProps = {
   isOpen: boolean;
@@ -19,17 +20,6 @@ type EarlyCheckInModalProps = {
   onConfirm: () => void;
   onCancel: () => void;
 };
-
-export function getEarlyCheckIn(scheduled: Date, now: number, timezone: string) {
-  const instant = scheduled.getTime();
-  if (!Number.isFinite(instant) || now >= instant) return null;
-  return {
-    scheduledCheckInDate: scheduled,
-    checkInTime: new Intl.DateTimeFormat('en-GB', {
-      timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    }).format(scheduled),
-  };
-}
 
 export function EarlyCheckInModal({
   isOpen,
@@ -60,15 +50,18 @@ export function EarlyCheckInModal({
   const formattedTime = formatTime(checkInTime);
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => {
-      if (!open) {
-        onCancel();
-      }
-    }}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open) {
+          onCancel();
+        }
+      }}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400">
               <span className="text-lg">⚠️</span>
             </div>
             <div className="flex-1">
@@ -79,9 +72,14 @@ export function EarlyCheckInModal({
 
         <DialogDescription className="space-y-2">
           <p className="text-sm text-muted-foreground">
-            This reservation is scheduled for{' '}
-            <span className="font-medium text-foreground">{formattedDate}</span> at{' '}
-            <span className="font-medium text-foreground">{formattedTime}</span>.
+            This reservation is scheduled for
+            {' '}
+            <span className="font-medium text-foreground">{formattedDate}</span>
+            {' '}
+            at
+            {' '}
+            <span className="font-medium text-foreground">{formattedTime}</span>
+            .
           </p>
           <p className="text-sm text-muted-foreground">
             Do you want to check the guest in early?
@@ -109,4 +107,3 @@ export function EarlyCheckInModal({
     </Dialog>
   );
 }
-

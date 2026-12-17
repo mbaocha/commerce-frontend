@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer';
+
 import { connection } from '@/libs/DB';
 import { commandSchema, inspectPublication, writePublication } from '@/services/organizationEntityPublication';
 
@@ -23,7 +25,8 @@ async function main() {
 
 main().then(result => console.log(JSON.stringify(result))).catch((failure: unknown) => {
   const reason = failure instanceof Error && !('query' in failure)
-    ? failure.message : 'Commerce rejected the database operation';
+    ? failure.message
+    : 'Commerce rejected the database operation';
   console.error(reason);
   process.exitCode = 1;
 }).finally(() => connection.end());

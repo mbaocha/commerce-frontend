@@ -1,5 +1,5 @@
 // tests/e2e/full_onboarding_flow.spec.ts
-import { test, expect } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 const BASE_URL = process.env.E2E_BASE_URL ?? 'http://localhost:3000';
 const STORAGE_STATE_PATH
@@ -30,7 +30,9 @@ async function navigateToBillingStep(page: import('@playwright/test').Page) {
   await page.getByText(/loading your setup/i).first().waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {});
 
   const businessName = page.getByLabel(/business name/i).or(page.getByPlaceholder(/business name/i));
+
   await expect(businessName).toBeVisible({ timeout: 10_000 });
+
   if (await businessName.isVisible().catch(() => false)) {
     await businessName.fill('Test Business');
   }
@@ -89,17 +91,20 @@ async function verifyAndSelectProfessionalPlan(page: import('@playwright/test').
     .first();
 
   await expect(professionalCard).toBeVisible();
+
   await professionalCard.scrollIntoViewIfNeeded().catch(() => {});
   await professionalCard.click();
+
   await expect(professionalCard).toContainText(/£?\s*49\.00\s*\/month/i, { timeout: 5_000 });
   await expect(professionalCard).toContainText(/selected/i, { timeout: 5_000 });
 
   const proceedButton = page.getByRole('button', { name: /proceed to checkout/i });
   await proceedButton.scrollIntoViewIfNeeded().catch(() => {});
+
   await expect(proceedButton).toBeEnabled();
+
   await proceedButton.click();
 }
-
 
 test.describe('Full Billing → Onboarding → Success → Dashboard (FAQs) flow', () => {
   test('happy path including Next/Back and Stripe mocks', async ({ page }) => {
@@ -238,15 +243,12 @@ test.describe('Full Billing → Onboarding → Success → Dashboard (FAQs) flow
     // Step: Business
     // Fill some fields
     const businessName = page.getByLabel(/business name/i).or(page.getByPlaceholder(/business name/i));
-    if (await businessName.isVisible().catch(() => false)) {
-      await businessName.fill('Acme Hotels');
-    }
+
+    await expect(businessName).toBeVisible();
+
+    await businessName.fill('Acme Hotels');
     const timezone = page.getByLabel(/timezone/i).or(page.getByRole('combobox', { name: /timezone/i }));
-    if (await timezone.isVisible().catch(() => false)) {
-      await timezone.selectOption({ label: 'Europe/London' }).catch(async () => {
-        await timezone.fill('Europe/London');
-      });
-    }
+    await timezoneIfAvailable(timezone);
 
     // Next
     const nextBtn = page.locator('button:has-text("Next"), button:has-text("Continue")').first();
@@ -259,39 +261,42 @@ test.describe('Full Billing → Onboarding → Success → Dashboard (FAQs) flow
 
     // Enter a service name if present
     const serviceName = page.getByLabel(/service name/i).or(page.getByPlaceholder(/service name/i));
-    if (await serviceName.isVisible().catch(() => false)) {
-      await serviceName.fill('Standard Room Cleaning');
-    }
+
+    await expect(serviceName).toBeVisible();
+
+    await serviceName.fill('Standard Room Cleaning');
 
     // Test Back navigation and data persistence
     const backBtn = page.getByRole('button', { name: /^back$/i });
     await backBtn.click();
+
     await expect(page.getByText(/business/i)).toBeVisible();
-    if (await businessName.isVisible().catch(() => false)) {
-      await expect(businessName).toHaveValue(/acme hotels/i);
-    }
+
+    await expect(businessName).toBeVisible();
+    await expect(businessName).toHaveValue(/acme hotels/i);
 
     // Go forward again to Services
     await nextBtn.click();
+
     await expect(page.getByText(/services/i)).toBeVisible();
-    if (await serviceName.isVisible().catch(() => false)) {
-      await expect(serviceName).toHaveValue(/standard room cleaning/i);
-    }
+
+    await expect(serviceName).toBeVisible();
+    await expect(serviceName).toHaveValue(/standard room cleaning/i);
 
     // Next to Availability
     await nextBtn.click();
+
     await expect(page.getByText(/availability/i)).toBeVisible();
 
     // Optionally interact with availability fields
     const minStay = page.getByLabel(/minimum stay/i).or(page.getByPlaceholder(/minimum stay/i));
-    if (await minStay.isVisible().catch(() => false)) {
-      await minStay.fill('2');
-    }
+    await minStayIfAvailable(minStay);
 
     // Next to Billing (Step 4 inside onboarding)
     await nextBtn.click();
 
     const billingHeading = page.getByText(/step 4:\s*choose your plan/i).first();
+
     await expect(billingHeading).toBeVisible();
 
     // Confirm plans are visible and pick professional before proceeding
@@ -305,6 +310,7 @@ test.describe('Full Billing → Onboarding → Success → Dashboard (FAQs) flow
 
     // Wait until success step is visible
     await page.waitForURL(/onboarding.*(success|step=success)/i, { timeout: 20_000 }).catch(() => {});
+
     await expect(page.getByText(/onboarding complete|success/i)).toBeVisible({ timeout: 10_000 });
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -312,13 +318,13 @@ test.describe('Full Billing → Onboarding → Success → Dashboard (FAQs) flow
     //    Your app waits "a few seconds", so we tolerate that here.
     // ─────────────────────────────────────────────────────────────────────────────
     // Wait up to 15s for the redirect to FAQs settings path
-    await page.waitForURL(/(dashboard|settings).*(faq|faqs)/i, { timeout: 15_000 });
+    await page.waitForURL(/(dashboard|settings).*faq/i, { timeout: 15_000 });
 
     // Assert FAQs UI appears
     // We try a few common selectors/texts to reduce flakiness:
-    const faqsHeading =
-      page.getByRole('heading', { name: /faq|faqs|frequently asked questions/i }).first();
-    const faqKeyword = page.getByText(/faq|faqs|frequently asked questions/i).first();
+    const faqsHeading
+      = page.getByRole('heading', { name: /faq|frequently asked questions/i }).first();
+    const faqKeyword = page.getByText(/faq|frequently asked questions/i).first();
 
     // One of them should be visible
     await expect(faqsHeading.or(faqKeyword)).toBeVisible();
@@ -346,7 +352,7 @@ test.describe('Full Billing → Onboarding → Success → Dashboard (FAQs) flow
 
     // Expect a user-friendly error on the page
     await expect(
-      page.getByText(/unable to start checkout session|payment error|try again/i)
+      page.getByText(/unable to start checkout session|payment error|try again/i),
     ).toBeVisible({ timeout: 10_000 });
   });
 
@@ -394,9 +400,7 @@ test.describe('Full Billing → Onboarding → Success → Dashboard (FAQs) flow
     // Trigger the connect step within onboarding UI
     // (If there's an explicit "Connect Stripe" button, click it; otherwise your app may auto-call)
     const connectBtn = page.getByRole('button', { name: /connect stripe|connect payouts/i }).first();
-    if (await connectBtn.isVisible().catch(() => false)) {
-      await connectBtn.click();
-    }
+    await connectBtnIfAvailable(connectBtn);
 
     // If your app navigates to our fake connect page, bounce back:
     await page.route('**/__mock/stripe/connect', async (route) => {
@@ -409,8 +413,28 @@ test.describe('Full Billing → Onboarding → Success → Dashboard (FAQs) flow
 
     // Expect an onboarding error message instead of success
     await expect(
-      page.getByText(/stripe connect.*failed|payout.*not connected|try again/i)
+      page.getByText(/stripe connect.*failed|payout.*not connected|try again/i),
     ).toBeVisible({ timeout: 10_000 });
     await expect(page).toHaveURL(/onboarding/i);
   });
 });
+
+async function timezoneIfAvailable(timezone: import('@playwright/test').Locator) {
+  if (await timezone.isVisible().catch(() => false)) {
+    await timezone.selectOption({ label: 'Europe/London' }).catch(async () => {
+      await timezone.fill('Europe/London');
+    });
+  }
+}
+
+async function minStayIfAvailable(minStay: import('@playwright/test').Locator) {
+  if (await minStay.isVisible().catch(() => false)) {
+    await minStay.fill('2');
+  }
+}
+
+async function connectBtnIfAvailable(connectBtn: import('@playwright/test').Locator) {
+  if (await connectBtn.isVisible().catch(() => false)) {
+    await connectBtn.click();
+  }
+}

@@ -62,6 +62,7 @@ describe('resolveServiceRecipient', () => {
       bookedFor: { registration_number: 'AB12 CDE' },
       contactName: 'Parent',
     });
+
     expect(resolved.name).toBe('Parent');
     expect(resolved.source).toBe('contact');
   });

@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkInBooking, checkOutBooking, createManualBooking, exportReportsData, getBookingPayments, getBookingRefundTotals, getDashboardData, getLatestPayments, getPaymentCounts, getPaymentsWithFilters, getPaymentStatistics, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
-import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
+import { checkInBooking, checkOutBooking, createManualBooking, exportReportsData, getBookingPayments, getBookingRefundTotals, getDashboardData, getLatestPayments, getPaymentCounts, getPaymentStatistics, getPaymentsWithFilters, getReportsData, recordCheckInPayment, recordCheckOutPayment, reversePayment, revertNoShow, updateBooking } from '@/app/actions/dashboard';
 import { getRefundQueue, searchBookingsAction } from '@/app/actions/payments-dashboard';
+import { POST as paymentWebhook } from '@/app/api/internal/payments/webhook/route';
 import { db } from '@/libs/DB';
 import {
   auditLogsSchema,
@@ -111,9 +111,15 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       { balanceDue: '7.00', startsAt: new Date('2026-12-07T08:00:00Z'), endsAt: new Date('2026-12-07T09:00:00Z') },
     ];
     await db.insert(bookingsSchema).values(cohort.map(row => ({
-      organizationId, customerId, catalogItemId, bookingType: 'service' as const,
-      status: 'pending', totalAmount: '70.00',
-      startsAt: new Date('2026-12-06T07:00:00Z'), endsAt: new Date('2026-12-06T08:00:00Z'),
+      organizationId,
+      customerId,
+      catalogItemId,
+      bookingType: 'service' as const,
+      status: 'pending',
+      totalAmount: '70.00',
+      paidAmount: (70 - Number(row.balanceDue)).toFixed(2),
+      startsAt: new Date('2026-12-06T07:00:00Z'),
+      endsAt: new Date('2026-12-06T08:00:00Z'),
       ...row,
     })));
     const readBookings = () => db.select().from(bookingsSchema)
@@ -122,11 +128,13 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date('2026-12-07T07:59:59Z'));
+
       expect((await getDashboardData()).data?.stats).toMatchObject({
         outstandingBalancesAmount: 127,
         outstandingBalancesCount: 5,
         storedBalancesByCurrency: [
-          { currency: 'GBP', amountMinor: '4500' }, { currency: 'USD', amountMinor: '3500' },
+          { currency: 'GBP', amountMinor: '4500' },
+          { currency: 'USD', amountMinor: '3500' },
         ],
         storedBalancesUnknownCount: 3,
       });
@@ -180,12 +188,14 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       expect.objectContaining({ type: 'Refund', amount: 4, currency: 'GBP', status: 'processed' }),
     ];
     const report = await getReportsData('today');
+
     expect(report.data?.transactions).toHaveLength(expected.length);
     expect(report.data?.transactions).toEqual(expect.arrayContaining(expected));
     expect(report.data?.pagination.totalCount).toBe(expected.length);
     expect(report.data?.analytics.totalCount).toBe(5);
 
     const exported = await exportReportsData('today');
+
     expect(exported.data).toHaveLength(expected.length);
     expect(exported.data).toEqual(expect.arrayContaining(expected));
   });
@@ -197,9 +207,18 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       .where(eq(organizationsSchema.id, organizationId));
     const cancelledAt = new Date('2026-12-05T12:00:00Z');
     const processedAt = new Date('2026-12-07T07:59:59Z');
-    const rooms = await db.insert(bookingsSchema).values(Array.from({ length: 4 }, () => ({
-      organizationId, customerId, catalogItemId, bookingType: 'room' as const, status: 'cancelled',
-      startsAt: booking.startsAt, endsAt: booking.endsAt, totalAmount: '85.00', paidAmount: '85.00', balanceDue: '0.00',
+    const rooms = await db.insert(bookingsSchema).values(Array.from({ length: 4 }, (_, index) => ({
+      roomId: index + 1,
+      organizationId,
+      customerId,
+      catalogItemId,
+      bookingType: 'room' as const,
+      status: 'cancelled',
+      startsAt: booking.startsAt,
+      endsAt: booking.endsAt,
+      totalAmount: '85.00',
+      paidAmount: '85.00',
+      balanceDue: '0.00',
     }))).returning();
     const states = [
       { refundStatus: 'not_applicable', refundAmount: '0.00' },
@@ -208,7 +227,11 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       { refundStatus: 'pending', refundAmount: '14.00', refundCurrency: 'USD' },
     ] as const;
     await db.insert(cancellationsSchema).values(rooms.map((room, index) => ({
-      organizationId, bookingType: 'room', bookingId: room.id, cancellationType: 'cancelled', cancelledAt,
+      organizationId,
+      bookingType: 'room',
+      bookingId: room.id,
+      cancellationType: 'cancelled',
+      cancelledAt,
       ...states[index]!,
     })));
     const period = ['custom', '2026-12-06', '2026-12-06'] as const;
@@ -217,18 +240,29 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       (await exportReportsData(...period)).data,
     ]) {
       expect(data).toEqual([expect.objectContaining({
-        date: '2026-12-06', type: 'Refund', amount: 23, currency: 'GBP', status: 'processed', method: 'Unknown',
+        date: '2026-12-06',
+        type: 'Refund',
+        amount: 23,
+        currency: 'GBP',
+        status: 'processed',
+        method: 'Unknown',
       })]);
     }
+
     expect((await exportReportsData('custom', '2026-12-05', '2026-12-05')).data).toEqual([]);
+
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date('2026-12-07T07:59:59Z'));
+
       expect((await getPaymentStatistics()).data).toMatchObject({
         historicalRoomRefunds: { processedToday: 1, pending: 1 },
-        todayRefunds: 0, pendingRefunds: 0,
+        todayRefunds: 0,
+        pendingRefunds: 0,
       });
+
       vi.setSystemTime(new Date('2026-12-07T08:00:00Z'));
+
       expect((await getPaymentStatistics()).data?.historicalRoomRefunds).toEqual({ processedToday: 0, pending: 1 });
     } finally {
       vi.useRealTimers();
@@ -240,8 +274,11 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
       .where(eq(organizationsSchema.id, booking.organizationId));
     const payment = {
-      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
-      currency: 'GBP', status: 'succeeded',
+      organizationId: booking.organizationId,
+      bookingType: 'service',
+      bookingId: booking.id,
+      currency: 'GBP',
+      status: 'succeeded',
     };
     await db.insert(paymentsSchema).values([
       { ...payment, amount: '1.00', paymentDate: new Date('2026-03-08T07:59:59.999Z') },
@@ -250,9 +287,14 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       { ...payment, amount: '4.00', paymentDate: new Date('2026-03-09T07:00:00.000Z') },
     ]);
     await db.insert(cancellationsSchema).values({
-      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
-      cancellationType: 'cancelled', refundStatus: 'processed', refundCurrency: 'GBP',
-      refundAmount: '5.00', refundAmountMinor: 500,
+      organizationId: booking.organizationId,
+      bookingType: 'service',
+      bookingId: booking.id,
+      cancellationType: 'cancelled',
+      refundStatus: 'processed',
+      refundCurrency: 'GBP',
+      refundAmount: '5.00',
+      refundAmountMinor: 500,
       cancelledAt: new Date('2026-03-08T07:00:00.000Z'),
       processedAt: new Date('2026-03-09T06:30:00.000Z'),
     });
@@ -265,6 +307,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       expect.objectContaining({ type: 'Payment', amount: 3, date: '2026-03-08' }),
       expect.objectContaining({ type: 'Refund', amount: 5, date: '2026-03-08' }),
     ];
+
     expect(report.data?.pagination.totalCount).toBe(3);
     expect(report.data?.transactions).toHaveLength(3);
     expect(report.data?.transactions).toEqual(expect.arrayContaining(expected));
@@ -272,6 +315,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     expect(exported.data).toEqual(expect.arrayContaining(expected));
 
     const invalid = ['custom', '2026-02-30', '2026-03-08'] as const;
+
     await expect(getReportsData(...invalid)).resolves.toMatchObject({ success: false });
     await expect(exportReportsData(...invalid)).resolves.toMatchObject({ success: false });
   });
@@ -284,8 +328,11 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
       .where(eq(organizationsSchema.id, booking.organizationId));
     const payment = {
-      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
-      currency: 'GBP', status: 'succeeded',
+      organizationId: booking.organizationId,
+      bookingType: 'service',
+      bookingId: booking.id,
+      currency: 'GBP',
+      status: 'succeeded',
     };
     await db.insert(paymentsSchema).values([
       { ...payment, amount: '1.00', paymentDate: new Date('2026-02-07T07:59:59.999Z') },
@@ -303,12 +350,18 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     try {
       vi.setSystemTime(new Date('2026-03-09T01:00:00.000Z'));
       const expected = {
-        today: [6, 5], last7days: [6, 5, 4, 3], last30days: [6, 5, 4, 3, 2], all: [7, 6, 5, 4, 3, 2, 1],
+        today: [6, 5],
+        last7days: [6, 5, 4, 3],
+        last30days: [6, 5, 4, 3, 2],
+        all: [7, 6, 5, 4, 3, 2, 1],
       };
       const counts = await getPaymentCounts();
+
       expect(counts.success).toBe(true);
+
       for (const period of ['today', 'last7days', 'last30days', 'all'] as const) {
         const result = await getPaymentsWithFilters(20, 0, period);
+
         expect(result.success).toBe(true);
         expect(result.data?.map(row => row.amount)).toEqual(expected[period]);
         expect(result.total).toBe(expected[period].length);
@@ -327,9 +380,15 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     await db.update(organizationsSchema).set({ timezone: 'America/Los_Angeles' })
       .where(eq(organizationsSchema.id, booking.organizationId));
     const p = {
-      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
-      amount: '10.00', amountMinor: 1000, currency: 'GBP', status: 'succeeded',
-      paymentMethod: 'cash', paymentDate: new Date('2026-03-08T08:00:00.000Z'),
+      organizationId: booking.organizationId,
+      bookingType: 'service',
+      bookingId: booking.id,
+      amount: '10.00',
+      amountMinor: 1000,
+      currency: 'GBP',
+      status: 'succeeded',
+      paymentMethod: 'cash',
+      paymentDate: new Date('2026-03-08T08:00:00.000Z'),
     };
     await db.insert(paymentsSchema).values([
       p,
@@ -360,8 +419,11 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     try {
       vi.setSystemTime(new Date('2026-03-09T01:00:00.000Z'));
       const result = await getPaymentStatistics();
+
       expect(result.success).toBe(true);
+
       const reports = await getReportsData('today');
+
       expect(reports.data?.analytics).toMatchObject({
         unresolvedCount: 4,
         collections: [
@@ -369,14 +431,18 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
           { currency: 'GBP', amountMinor: '1550', count: 2, methods: [{ method: 'cash', amountMinor: '1550' }] },
         ],
       });
+
       const online = await getReportsData('today', undefined, undefined, 1, 25, { paymentMethod: 'online' });
+
       expect(online.data?.analytics).toEqual({
         unresolvedCount: 1,
         totalCount: 2,
         netReceipts: null,
         collections: [{ currency: 'EUR', amountMinor: '2000', count: 1, methods: [{ method: 'online', amountMinor: '2000' }] }],
       });
+
       const eur = { currency: 'EUR', amountMinor: '2000', previousMinor: '0', count: 1 };
+
       expect(result.data?.collections).toEqual({
         today: { currencies: [eur, { currency: 'GBP', amountMinor: '1550', previousMinor: '500', count: 2 }], unresolvedCount: 4 },
         last7days: { currencies: [eur, { currency: 'GBP', amountMinor: '3050', previousMinor: '1000', count: 4 }], unresolvedCount: 4 },
@@ -391,22 +457,41 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const { booking } = await reviewedBooking();
     const { organizationId } = booking;
     const [secondService] = await db.insert(catalogItemsSchema).values({
-      organizationId, type: 'service', name: 'CFC Second Service',
+      organizationId,
+      type: 'service',
+      name: 'CFC Second Service',
     }).returning();
     const [secondBooking] = await db.insert(bookingsSchema).values({
-      organizationId, catalogItemId: secondService!.id, customerId: booking.customerId,
-      bookingType: 'service', status: 'cancelled', startsAt: new Date(Date.now() + 3 * 86400000),
+      organizationId,
+      catalogItemId: secondService!.id,
+      customerId: booking.customerId,
+      bookingType: 'service',
+      status: 'cancelled',
+      startsAt: new Date(Date.now() + 3 * 86400000),
       endsAt: new Date(Date.now() + 3 * 86400000 + 3600000),
     }).returning();
     await db.insert(cancellationsSchema).values({
-      organizationId, bookingType: 'service', bookingId: secondBooking!.id, cancellationType: 'cancelled',
-      cancelledAt: new Date(), refundStatus: 'not_applicable',
+      organizationId,
+      bookingType: 'service',
+      bookingId: secondBooking!.id,
+      cancellationType: 'cancelled',
+      cancelledAt: new Date(),
+      refundStatus: 'not_applicable',
     });
     await db.update(bookingsSchema).set({ status: 'cancelled' }).where(eq(bookingsSchema.id, booking.id));
+
     expect((await getDashboardData()).data?.stats).toMatchObject({ todayAppointmentsCount: 0, cancelledCount: 1 });
+
     const payment = {
-      organizationId, bookingType: 'service', bookingId: booking.id, paymentDate: new Date(),
-      amount: '10.00', amountMinor: 1000, currency: 'GBP', status: 'succeeded', paymentMethod: 'cash',
+      organizationId,
+      bookingType: 'service',
+      bookingId: booking.id,
+      paymentDate: new Date(),
+      amount: '10.00',
+      amountMinor: 1000,
+      currency: 'GBP',
+      status: 'succeeded',
+      paymentMethod: 'cash',
     };
     await db.insert(paymentsSchema).values([
       payment,
@@ -419,6 +504,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       { ...payment, amount: '-10.00', amountMinor: -1000, paymentMethod: 'reversal' },
     ]);
     const { data } = await getPaymentStatistics();
+
     expect(data?.collections.today).toEqual({
       currencies: [
         { currency: 'GBP', amountMinor: '4000', previousMinor: '0', count: 4 },
@@ -434,7 +520,9 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       ] },
       { currency: 'USD', methods: [{ method: 'Unknown method', amountMinor: '1000' }] },
     ]);
+
     const [firstService] = await db.select().from(catalogItemsSchema).where(eq(catalogItemsSchema.id, booking.catalogItemId));
+
     expect(data?.collectionServicesToday).toEqual([
       { currency: 'GBP', services: [
         { id: firstService!.id, name: firstService!.name, amountMinor: '3000' },
@@ -450,14 +538,27 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const current = new Date('2026-12-03T12:00:00Z');
     const prior = new Date('2026-12-02T12:00:00Z');
     const payment = {
-      organizationId, bookingId: booking.id, bookingType: 'service', amount: '25.00', amountMinor: 2500,
-      currency: 'GBP', paymentMethod: 'cash', status: 'succeeded', paymentDate: prior,
+      organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      amount: '25.00',
+      amountMinor: 2500,
+      currency: 'GBP',
+      paymentMethod: 'cash',
+      status: 'succeeded',
+      paymentDate: prior,
     };
     const [original, duplicateOriginal, unqualifiedOriginal] = await db.insert(paymentsSchema).values([
-      payment, payment, { ...payment, paymentMethod: 'stripe' },
+      payment,
+      payment,
+      { ...payment, paymentMethod: 'stripe' },
     ]).returning();
     const reversal = {
-      ...payment, amount: '-25.00', amountMinor: -2500, paymentMethod: 'reversal', paymentDate: current,
+      ...payment,
+      amount: '-25.00',
+      amountMinor: -2500,
+      paymentMethod: 'reversal',
+      paymentDate: current,
     };
     const reference = (id: number) => ({ source: 'payment_reversal', reversed_payment_id: id });
     await db.insert(paymentsSchema).values([
@@ -469,13 +570,25 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       { ...payment, status: 'failed', paymentDate: current },
     ]);
     const extra = await db.insert(bookingsSchema).values(Array.from({ length: 3 }, () => ({
-      organizationId, customerId: booking.customerId, catalogItemId: booking.catalogItemId, bookingType: 'service' as const,
-      status: 'cancelled', startsAt: booking.startsAt, endsAt: booking.endsAt,
+      organizationId,
+      customerId: booking.customerId,
+      catalogItemId: booking.catalogItemId,
+      bookingType: 'service' as const,
+      status: 'cancelled',
+      startsAt: booking.startsAt,
+      endsAt: booking.endsAt,
     }))).returning();
     const refund = {
-      organizationId, bookingId: booking.id, bookingType: 'service', cancellationType: 'cancelled',
-      cancelledAt: current, processedAt: current, refundStatus: 'processed',
-      refundAmount: '80.00', refundAmountMinor: 8000, refundCurrency: 'GBP',
+      organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      cancellationType: 'cancelled',
+      cancelledAt: current,
+      processedAt: current,
+      refundStatus: 'processed',
+      refundAmount: '80.00',
+      refundAmountMinor: 8000,
+      refundCurrency: 'GBP',
     };
     await db.insert(cancellationsSchema).values([
       refund,
@@ -485,6 +598,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     ]);
     const range = ['custom', '2026-12-03', '2026-12-03'] as const;
     const report = await getReportsData(...range);
+
     expect(report.data?.analytics.netReceipts).toEqual({
       currencies: [{ currency: 'GBP', amountMinor: '5500' }, { currency: 'USD', amountMinor: '-8000' }],
       unresolvedCount: 3,
@@ -502,12 +616,20 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     auth.mockResolvedValue(actorScope);
     const now = new Date();
     await db.update(bookingsSchema).set({
-      status: 'pending', startsAt: now, endsAt: new Date(now.getTime() + 3600000),
-      paidAmount: '26.00', balanceDue: '34.00',
+      status: 'pending',
+      startsAt: now,
+      endsAt: new Date(now.getTime() + 3600000),
+      paidAmount: '26.00',
+      balanceDue: '34.00',
     }).where(eq(bookingsSchema.id, booking.id));
     const row = {
-      organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
-      amount: '26.00', amountMinor: 2600, paymentMethod: 'cash', paymentDate: now,
+      organizationId: booking.organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      amount: '26.00',
+      amountMinor: 2600,
+      paymentMethod: 'cash',
+      paymentDate: now,
     };
     await db.insert(paymentsSchema).values([
       { ...row, status: 'succeeded', currency: 'EUR' },
@@ -518,32 +640,44 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       { ...row, status: 'succeeded', currency: 'USD', raw: { reconciliation_required: true } },
     ]);
     const summary = {
-      organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
-      cancellationType: 'cancelled', cancelledAt: now, processedAt: now, refundStatus: 'processed',
-      refundAmount: '2.02', refundAmountMinor: 202,
+      organizationId: booking.organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      cancellationType: 'cancelled',
+      cancelledAt: now,
+      processedAt: now,
+      refundStatus: 'processed',
+      refundAmount: '2.02',
+      refundAmountMinor: 202,
     };
     await db.insert(cancellationsSchema).values([
       { ...summary, refundCurrency: null },
       { ...summary, refundCurrency: 'USD', bookingId: foreign.id, organizationId: foreign.organizationId },
     ]);
     const load = async () => (await getDashboardData()).data?.upcomingAppointments.find(row => row.id === booking.id);
+
     expect(await load()).toMatchObject({ storedCurrency: 'EUR', paidAmount: '26.00', balanceDue: '34.00' });
     expect((await searchBookingsAction({ q: booking.bookingCode! })).data).toEqual([
       expect.objectContaining({ paid: 26, currency: 'EUR' }),
     ]);
     expect((await searchBookingsAction({ q: foreign.bookingCode! })).data).toEqual([]);
     expect((await getRefundQueue()).data?.processed).toEqual([expect.objectContaining({
-      paidTotal: 26, paidCurrency: 'EUR', refundCurrency: null, refundAmountMinor: '202',
+      paidTotal: 26,
+      paidCurrency: 'EUR',
+      refundCurrency: null,
+      refundAmountMinor: '202',
     })]);
 
     await db.update(bookingsSchema).set({
       meta: { checkout_issuance: { version: 1, currency: 'USD' } },
     }).where(eq(bookingsSchema.id, booking.id));
+
     expect(await load()).toMatchObject({ storedCurrency: null });
     expect((await getRefundQueue()).data?.processed).toEqual([expect.objectContaining({ paidTotal: 26, paidCurrency: null })]);
 
     await db.update(bookingsSchema).set({ meta: {} }).where(eq(bookingsSchema.id, booking.id));
     await db.insert(paymentsSchema).values({ ...row, status: 'succeeded', currency: 'NGN' });
+
     expect(await load()).toMatchObject({ storedCurrency: null });
     expect((await getRefundQueue()).data?.processed).toEqual([expect.objectContaining({ paidTotal: 26, paidCurrency: null })]);
     expect((await searchBookingsAction({ q: booking.bookingCode! })).data).toEqual([
@@ -555,29 +689,54 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const { booking, expectedRevision } = await reviewedBooking();
     await db.update(bookingsSchema).set({ paidAmount: '30.00', balanceDue: '30.00' }).where(eq(bookingsSchema.id, booking.id));
     const row = {
-      organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
-      amount: '30.00', amountMinor: 3000, paymentMethod: 'cash', paymentDate: new Date(), currency: 'EUR',
+      organizationId: booking.organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      amount: '30.00',
+      amountMinor: 3000,
+      paymentMethod: 'cash',
+      paymentDate: new Date(),
+      currency: 'EUR',
     };
     await db.insert(paymentsSchema).values([
       { ...row, status: 'succeeded' },
       { ...row, status: 'failed', currency: 'USD' },
     ]);
+
     expect((await getBookingPayments(booking.id)).serviceMoney).toEqual({ revision: expectedRevision, currency: 'EUR' });
     expect((await getBookingRefundTotals(booking.id)).data).toMatchObject({ refundCount: 0, verified: [], unresolvedCount: 0 });
 
     await db.insert(cancellationsSchema).values({
-      organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
-      cancellationType: 'cancelled', refundStatus: 'processed', cancelledAt: new Date(), processedAt: new Date(),
-      refundAmount: '10.00', refundAmountMinor: 1000, refundCurrency: 'EUR',
+      organizationId: booking.organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      cancellationType: 'cancelled',
+      refundStatus: 'processed',
+      cancelledAt: new Date(),
+      processedAt: new Date(),
+      refundAmount: '10.00',
+      refundAmountMinor: 1000,
+      refundCurrency: 'EUR',
     });
+
     expect((await getBookingRefundTotals(booking.id)).data).toMatchObject({
-      totalRefunded: 10, refundCount: 1, verified: [{ currency: 'EUR', amountMinor: '1000' }], unresolvedCount: 0,
+      totalRefunded: 10,
+      refundCount: 1,
+      verified: [{ currency: 'EUR', amountMinor: '1000' }],
+      unresolvedCount: 0,
     });
+
     await db.update(cancellationsSchema).set({ processedAt: null }).where(eq(cancellationsSchema.bookingId, booking.id));
+
     expect((await getBookingRefundTotals(booking.id)).data).toMatchObject({
-      totalRefunded: 10, refundCount: 1, verified: [], unresolvedCount: 1,
+      totalRefunded: 10,
+      refundCount: 1,
+      verified: [],
+      unresolvedCount: 1,
     });
+
     await db.insert(paymentsSchema).values({ ...row, status: 'succeeded', currency: null });
+
     expect((await getBookingPayments(booking.id)).serviceMoney).toEqual({ revision: expectedRevision, currency: null });
   });
 
@@ -594,17 +753,28 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const submitted = new Date('2026-11-01T22:00:00Z');
     const prior = new Date(localStart.getTime() - 1);
     const appointments = await db.insert(bookingsSchema).values(Array.from({ length: 8 }, () => ({
-      organizationId, customerId, catalogItemId, bookingType: 'service' as const,
-      status: 'cancelled', startsAt: booking.startsAt, endsAt: booking.endsAt,
+      organizationId,
+      customerId,
+      catalogItemId,
+      bookingType: 'service' as const,
+      status: 'cancelled',
+      startsAt: booking.startsAt,
+      endsAt: booking.endsAt,
     }))).returning();
     const baseRefund = {
-      organizationId, bookingType: 'service', cancellationType: 'cancelled', cancelledAt: submitted,
-      refundStatus: 'processed', refundAmount: '15.25', refundAmountMinor: 1525, refundCurrency: 'EUR', processedAt: localStart,
+      organizationId,
+      bookingType: 'service',
+      cancellationType: 'cancelled',
+      cancelledAt: submitted,
+      refundStatus: 'processed',
+      refundAmount: '15.25',
+      refundAmountMinor: 1525,
+      refundCurrency: 'EUR',
+      processedAt: localStart,
     };
     const [eur, ngn, undated] = await db.insert(cancellationsSchema).values([
       { ...baseRefund, bookingId: appointments[0]!.id },
-      { ...baseRefund, bookingId: appointments[1]!.id, refundAmount: '25.00', refundAmountMinor: 2500,
-        refundCurrency: 'NGN', processedAt: new Date(localEnd.getTime() - 1) },
+      { ...baseRefund, bookingId: appointments[1]!.id, refundAmount: '25.00', refundAmountMinor: 2500, refundCurrency: 'NGN', processedAt: new Date(localEnd.getTime() - 1) },
       { ...baseRefund, bookingId: appointments[2]!.id, refundCurrency: 'GBP', processedAt: null },
       { ...baseRefund, bookingId: appointments[3]!.id, refundCurrency: null },
       { ...baseRefund, bookingId: appointments[4]!.id, processedAt: localEnd },
@@ -618,15 +788,19 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     try {
       vi.setSystemTime(new Date('2026-11-01T18:00:00Z'));
       const summary = (await getPaymentStatistics()).data?.serviceRefundSummary;
+
       expect(summary).toEqual({
         processedToday: { count: 3, unresolvedCount: 1, currencies: [
-          { currency: 'EUR', amountMinor: '1525' }, { currency: 'NGN', amountMinor: '2500' },
+          { currency: 'EUR', amountMinor: '1525' },
+          { currency: 'NGN', amountMinor: '2500' },
         ] },
         pending: { count: 2, unresolvedCount: 1, currencies: [{ currency: 'EUR', amountMinor: '1525' }] },
         failedRecordedTodayCount: 1,
         processedDateUnavailableCount: 1,
       });
+
       const report = await getReportsData('today');
+
       expect(report.data?.analytics.netReceipts).toEqual({
         currencies: [{ currency: 'EUR', amountMinor: '-1525' }, { currency: 'NGN', amountMinor: '-2500' }],
         unresolvedCount: 2,
@@ -643,16 +817,31 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const { booking } = await reviewedBooking();
     await db.update(catalogItemsSchema).set({ name: 'Ledger A' }).where(eq(catalogItemsSchema.id, booking.catalogItemId));
     const [item] = await db.insert(catalogItemsSchema).values({
-      organizationId: booking.organizationId, name: 'Ledger B', type: 'service', config: {},
+      organizationId: booking.organizationId,
+      name: 'Ledger B',
+      type: 'service',
+      config: {},
     }).returning();
     const [other] = await db.insert(bookingsSchema).values({
-      organizationId: booking.organizationId, customerId: booking.customerId, catalogItemId: item!.id,
-      bookingType: 'service', status: 'pending', bookingCode: randomUUID(), startsAt: booking.startsAt, endsAt: booking.endsAt,
+      organizationId: booking.organizationId,
+      customerId: booking.customerId,
+      catalogItemId: item!.id,
+      bookingType: 'service',
+      status: 'pending',
+      bookingCode: randomUUID(),
+      startsAt: booking.startsAt,
+      endsAt: booking.endsAt,
     }).returning();
     const tie = new Date('2026-12-07T09:00:00.000Z');
     const values = {
-      organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
-      paymentMethod: 'cash', status: 'succeeded', currency: 'GBP', amount: '1.20', paymentDate: tie,
+      organizationId: booking.organizationId,
+      bookingId: booking.id,
+      bookingType: 'service',
+      paymentMethod: 'cash',
+      status: 'succeeded',
+      currency: 'GBP',
+      amount: '1.20',
+      paymentDate: tie,
     };
     const [first, second, latest] = await db.insert(paymentsSchema).values([
       values,
@@ -660,24 +849,38 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       { ...values, bookingId: other!.id, amount: '3.40', paymentDate: new Date('2026-12-07T10:00:00.000Z') },
     ]).returning();
     const [refund] = await db.insert(cancellationsSchema).values({
-      id: first!.id, organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
-      cancellationType: 'cancelled', refundStatus: 'processed', refundCurrency: 'GBP',
-      refundAmount: '4.50', refundAmountMinor: 450, cancelledAt: tie, processedAt: tie, processorRef: 'stripe_manual',
+      id: first!.id,
+      organizationId: booking.organizationId,
+      bookingType: 'service',
+      bookingId: booking.id,
+      cancellationType: 'cancelled',
+      refundStatus: 'processed',
+      refundCurrency: 'GBP',
+      refundAmount: '4.50',
+      refundAmountMinor: 450,
+      cancelledAt: tie,
+      processedAt: tie,
+      processorRef: 'stripe_manual',
     }).returning();
     const range = ['custom', '2026-12-07', '2026-12-07'] as const;
     const verified = [
-      ['Payment', latest!.id, 3.4], ['Payment', second!.id, 2.3],
-      ['Payment', first!.id, 1.2], ['Refund', refund!.id, 4.5],
+      ['Payment', latest!.id, 3.4],
+      ['Payment', second!.id, 2.3],
+      ['Payment', first!.id, 1.2],
+      ['Refund', refund!.id, 4.5],
     ];
     const rowKey = (rows: Array<{ type: string; id: number; amount: number }> | undefined) =>
       rows?.map(row => [row.type, row.id, row.amount]);
     for (const page of [1, 2]) {
       const result = await getReportsData(...range, page, 2);
+
       expect(result.data?.pagination).toEqual({ page, pageSize: 2, totalCount: 4, totalPages: 2 });
       expect(rowKey(result.data?.transactions)).toEqual(verified.slice((page - 1) * 2, page * 2));
       expect(result.data?.analytics.totalCount).toBe(3);
     }
+
     expect(rowKey((await exportReportsData(...range)).data)).toEqual(verified);
+
     const selections = [
       { filter: { status: 'payments' as const, serviceType: 'Ledger A' }, expected: [verified[1], verified[2]] },
       { filter: { paymentMethod: 'online', serviceType: 'Ledger A' }, expected: [verified[1], verified[3]] },
@@ -718,15 +921,18 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       expect.objectContaining({ amount: -5, currency: null }),
     ];
     const latest = await getLatestPayments();
+
     expect(latest.data).toHaveLength(3);
     expect(latest.data).toEqual(expect.arrayContaining(expected));
 
     const filtered = await getPaymentsWithFilters(20, 0, 'all');
+
     expect(filtered.total).toBe(3);
     expect(filtered.data).toHaveLength(3);
     expect(filtered.data).toEqual(expect.arrayContaining(expected));
 
     const history = await getBookingPayments(booking.id);
+
     expect(history.data).toHaveLength(3);
     expect(history.data).toEqual(expect.arrayContaining([
       expect.objectContaining({ amount: 9.25, persistedCurrency: 'GBP' }),
@@ -751,6 +957,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
         .resolves.toMatchObject({ success: true });
     } else if (change === 'reschedule') {
       await db.update(bookingsSchema).set({ status: 'confirmed' }).where(eq(bookingsSchema.id, booking.id));
+
       await expect(rescheduleAppointmentByCode({
         organizationId: booking.organizationId,
         customerId: booking.customerId,
@@ -765,6 +972,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     }
 
     const winning = await records(booking);
+
     expect(toProviderRevision(winning.booking!.updatedAt)).not.toBe(expectedRevision);
     await expect(updateBooking(booking.id, { ...relatedEdits, expectedRevision }))
       .resolves.toMatchObject({ success: false, stale: true });
@@ -776,6 +984,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const { booking: otherBooking } = await reviewedBooking();
     const targetBefore = await records(booking);
     const activeBefore = await records(otherBooking);
+
     await expect(updateBooking(booking.id, { ...relatedEdits, expectedRevision }))
       .resolves.toMatchObject({ success: false, error: 'Booking not found' });
     expect(await records(booking)).toEqual(targetBefore);
@@ -805,6 +1014,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const supersededRevision = new Date(booking.updatedAt.getTime() + 1);
     await db.update(bookingsSchema).set({ updatedAt: supersededRevision }).where(eq(bookingsSchema.id, booking.id));
     const stillNoShow = await records(booking);
+
     await expect(revertNoShow(booking.id, expectedRevision))
       .resolves.toMatchObject({ success: false, stale: true });
     expect(await records(booking)).toEqual(stillNoShow);
@@ -857,9 +1067,12 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     `);
     try {
       await db.execute(sql`INSERT INTO fixture_no_show_history_reference VALUES (${history.id})`);
+
       await expect(revertNoShow(booking.id, expectedRevision))
         .resolves.toMatchObject({ success: false, error: 'Failed to revert no-show' });
+
       const error = log.mock.calls[0]?.[1];
+
       expect(error?.cause ?? error).toMatchObject({ code: '23503', constraint: 'fixture_no_show_history_fk' });
       expect(await records(booking)).toEqual(before);
       expect(await noShowHistory(booking.id)).toEqual([history]);
@@ -871,12 +1084,15 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
   it('requires the reviewed revision and commits a valid no-show revert with its history delete', async () => {
     const { booking, expectedRevision, history } = await reviewedNoShow();
     const before = await records(booking);
+
     await expect(revertNoShow(booking.id)).resolves.toMatchObject({ success: false, stale: true });
     expect(await records(booking)).toEqual(before);
     expect(await noShowHistory(booking.id)).toEqual([history]);
 
     await expect(revertNoShow(booking.id, expectedRevision)).resolves.toMatchObject({ success: true });
+
     const after = await records(booking);
+
     expect(after.booking!.updatedAt.getTime()).toBeGreaterThan(booking.updatedAt.getTime());
     expect(after).toEqual({
       ...before,
@@ -890,9 +1106,17 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const eventId = `evt_${randomUUID()}`;
     const intentId = `pi_${randomUUID()}`;
     constructEvent.mockReturnValue({
-      id: eventId, type: 'payment_intent.succeeded', created: Math.floor(Date.now() / 1000),
+      id: eventId,
+      livemode: false,
+      type: 'payment_intent.succeeded',
+      created: Math.floor(Date.now() / 1000),
       data: { object: {
-        id: intentId, status: 'succeeded', currency: 'usd', amount_received: 1500,
+        id: intentId,
+        livemode: false,
+        amount: 1500,
+        status: 'succeeded',
+        currency: 'usd',
+        amount_received: 1500,
         metadata: { booking_type: 'service', booking_id: String(booking.id) },
       } },
     });
@@ -911,12 +1135,16 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
               WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))
                 AND query ILIKE 'SELECT id FROM bookings%FOR UPDATE'
             `);
+
             expect(rows).toHaveLength(1);
+
             return rows[0]!.pid;
           }, { timeout: 1000 });
 
           signed = paymentWebhook(new Request('http://localhost/api/internal/payments/webhook', {
-            method: 'POST', headers: { 'stripe-signature': 'sig_fixture' }, body: '{}',
+            method: 'POST',
+            headers: { 'stripe-signature': 'sig_fixture' },
+            body: '{}',
           }));
           await vi.waitFor(async () => {
             await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
@@ -927,6 +1155,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
                   AND query ILIKE '%from "bookings"%for update%'
               ) AS waiting
             `);
+
             expect(rows[0]?.waiting).toBe(true);
           }, { timeout: 1000 });
         });
@@ -935,13 +1164,20 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       }
 
       expect(await manual).toMatchObject({ success: true, data: { paidAmount: 10, balanceDue: 50 } });
+
       const response = await signed!;
+
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ data: { received: true, duplicate: false } });
+
       const after = await records(booking);
+
       expect(after.booking).toMatchObject({
-        paidAmount: '25.00', balanceDue: '35.00', status: 'confirmed',
-        startsAt: booking.startsAt, endsAt: booking.endsAt,
+        paidAmount: '25.00',
+        balanceDue: '35.00',
+        status: 'confirmed',
+        startsAt: booking.startsAt,
+        endsAt: booking.endsAt,
       });
       expect(after.payments).toEqual([
         expect.objectContaining({ amount: '10.00', createdBy: actor, raw: { source: 'manual_booking' } }),
@@ -962,7 +1198,9 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       await db.transaction(async (tx) => {
         // Keep the booking pending so the manual payment is still eligible after commit.
         await tx.update(bookingsSchema).set({
-          paidAmount: '15.00', balanceDue: '45.00', updatedAt: creditedAt,
+          paidAmount: '15.00',
+          balanceDue: '45.00',
+          updatedAt: creditedAt,
         }).where(eq(bookingsSchema.id, booking.id));
         await tx.insert(paymentsSchema).values({
           organizationId: booking.organizationId,
@@ -986,6 +1224,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
                 AND query ILIKE 'SELECT id FROM bookings%FOR UPDATE'
             ) AS waiting
           `);
+
           expect(rows[0]?.waiting).toBe(true);
         }, { timeout: 1000 });
       });
@@ -994,10 +1233,15 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     }
 
     expect(await manual).toMatchObject({ success: true, data: { paidAmount: 25, balanceDue: 35 } });
+
     const after = await records(booking);
+
     expect(after.booking).toMatchObject({
-      paidAmount: '25.00', balanceDue: '35.00', status: 'pending',
-      startsAt: booking.startsAt, endsAt: booking.endsAt,
+      paidAmount: '25.00',
+      balanceDue: '35.00',
+      status: 'pending',
+      startsAt: booking.startsAt,
+      endsAt: booking.endsAt,
     });
     expect(after.booking!.updatedAt.getTime()).toBeGreaterThan(creditedAt.getTime());
     expect(after.payments).toEqual([
@@ -1011,17 +1255,23 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     await db.update(bookingsSchema).set({ meta: checkoutEvidence }).where(eq(bookingsSchema.id, booking.id));
     await db.update(bookingsSchema).set({ status: 'checked_in' }).where(eq(bookingsSchema.id, booking.id));
     const before = await records(booking);
+
     await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: false });
     await expect(checkOutBooking(booking.id, { damageFees: 0, balanceCollected: 10 })).resolves.toMatchObject({ success: false });
     expect(await records(booking)).toEqual(before);
 
     await db.update(bookingsSchema).set({
-      status: 'checked_in', paidAmount: '5.00', balanceDue: '55.00',
+      status: 'checked_in',
+      paidAmount: '5.00',
+      balanceDue: '55.00',
       meta: { ...checkoutEvidence, last_payment_event: { status: 'succeeded', intent_id: 'pi_verified', currency: 'GBP', checkout_session_id: 'cs_fixture', stripe_account: 'acct_fixture' } },
     }).where(eq(bookingsSchema.id, booking.id));
+
     await expect(recordCheckOutPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });
     expect((await records(booking)).payments).toEqual([expect.objectContaining({ amount: '10.00', currency: 'GBP' })]);
+
     const settled = await records(booking);
+
     await expect(checkOutBooking(booking.id, { damageFees: 0, balanceCollected: 80 })).resolves.toMatchObject({ success: false });
     expect(await records(booking)).toEqual(settled);
     await expect(checkOutBooking(booking.id, { damageFees: 0, balanceCollected: 10 })).resolves.toMatchObject({ success: true });
@@ -1031,15 +1281,21 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
   it('rejects a stale or unreviewed drawer payment and validates explicit manual amounts', async () => {
     const { booking, expectedRevision } = await reviewedBooking();
     await db.update(bookingsSchema).set({ status: 'checked_in' }).where(eq(bookingsSchema.id, booking.id));
+
     await expect(recordCheckOutPayment(booking.id, 10, 'cash', null, 'booking_edit_payment', expectedRevision))
       .resolves.toMatchObject({ success: true, data: { paidAmount: 10, balanceDue: 50 } });
 
     const winning = await records(booking);
+
     expect(winning.booking!.updatedAt.getTime()).toBeGreaterThan(booking.updatedAt.getTime());
     expect(winning.booking).toMatchObject({ startsAt: booking.startsAt, endsAt: booking.endsAt });
     expect(winning.payments).toEqual([expect.objectContaining({
-      amount: '10.00', amountMinor: 1000, paymentMethod: 'cash',
-      createdBy: actor, updatedBy: actor, raw: { source: 'booking_edit_payment' },
+      amount: '10.00',
+      amountMinor: 1000,
+      paymentMethod: 'cash',
+      createdBy: actor,
+      updatedBy: actor,
+      raw: { source: 'booking_edit_payment' },
     })]);
     await expect(recordCheckOutPayment(booking.id, 10, 'cash', null, 'booking_edit_payment', expectedRevision))
       .resolves.toMatchObject({ success: false, stale: true });
@@ -1054,9 +1310,12 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const { booking } = await reviewedBooking();
     await db.update(bookingsSchema).set({ status: 'cancelled' }).where(eq(bookingsSchema.id, booking.id));
     const before = await records(booking);
+
     await expect(recordCheckInPayment(booking.id, 10, 'cash', null, 'manual_booking'))
       .resolves.toMatchObject({ success: false, error: 'Payment can only be recorded for upcoming or checked-in bookings' });
+
     await tenant();
+
     await expect(recordCheckInPayment(booking.id, 10, 'cash', null, 'manual_booking'))
       .resolves.toMatchObject({ success: false, error: 'Booking not found' });
     await expect(recordCheckOutPayment(booking.id, 10, 'cash'))
@@ -1069,27 +1328,41 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     await db.update(bookingsSchema).set({ status: 'checked_in' }).where(eq(bookingsSchema.id, booking.id));
     const before = await records(booking);
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     // PostgreSQL rejects the overlong payment_method after the booking credit.
     await expect(recordPayment(booking.id, 10, 'x'.repeat(51)))
       .resolves.toMatchObject({ success: false, error: 'Failed to record payment' });
+
     const error = log.mock.calls[0]?.[1];
+
     expect(error?.cause ?? error).toMatchObject({ code: '22001' });
     expect(await records(booking)).toEqual(before);
   });
 
-  it.each(['GBP', 'USD', 'NGN', 'EUR'])('uses approved %s for consecutive offline credits across dashboard paths', async currency => {
+  it.each(['GBP', 'USD', 'NGN', 'EUR'])('uses approved %s for consecutive offline credits across dashboard paths', async (currency) => {
     const { booking } = await reviewedBooking();
     await db.update(catalogItemsSchema).set({ config: { currency: 'CAD' } }).where(eq(catalogItemsSchema.id, booking.catalogItemId));
     await db.update(bookingsSchema).set({ meta: { approved_service_currency: currency } }).where(eq(bookingsSchema.id, booking.id));
+
     await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });
+
     await db.insert(paymentsSchema).values({
-      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
-      amount: '5.00', amountMinor: 500, currency: 'CAD', status: 'succeeded', paymentDate: new Date(),
+      organizationId: booking.organizationId,
+      bookingType: 'service',
+      bookingId: booking.id,
+      amount: '5.00',
+      amountMinor: 500,
+      currency: 'CAD',
+      status: 'succeeded',
+      paymentDate: new Date(),
       raw: { reconciliation_required: true },
     });
     await db.update(bookingsSchema).set({ status: 'checked_in' }).where(eq(bookingsSchema.id, booking.id));
+
     await expect(checkOutBooking(booking.id, { damageFees: 0, balanceCollected: 20 })).resolves.toMatchObject({ success: true });
+
     const after = await records(booking);
+
     expect(after.booking).toMatchObject({ paidAmount: '30.00', balanceDue: '30.00' });
     expect(after.payments).toEqual([
       expect.objectContaining({ amount: '10.00', currency }),
@@ -1102,8 +1375,11 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const { booking } = await reviewedBooking();
     await db.update(catalogItemsSchema).set({ config: { currency: 'CAD' } }).where(eq(catalogItemsSchema.id, booking.catalogItemId));
     await db.update(bookingsSchema).set({ meta: { approved_service_currency: 'EUR' } }).where(eq(bookingsSchema.id, booking.id));
+
     await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });
+
     const before = await records(booking);
+
     expect(before.payments[0]).toMatchObject({ amount: '10.00', currency: 'EUR' });
     await expect(reversePayment(booking.id, before.payments[0]!.id, toProviderRevision(before.booking!.updatedAt)))
       .resolves.toMatchObject({ success: true, data: { paidAmount: 0, balanceDue: 60 } });
@@ -1119,14 +1395,25 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const { booking } = await reviewedBooking();
     await db.update(catalogItemsSchema).set({ config: { currency: 'CAD' } }).where(eq(catalogItemsSchema.id, booking.catalogItemId));
     await db.update(bookingsSchema).set({
-      paidAmount: '5.00', balanceDue: '55.00', meta: { approved_service_currency: 'EUR' },
+      paidAmount: '5.00',
+      balanceDue: '55.00',
+      meta: { approved_service_currency: 'EUR' },
     }).where(eq(bookingsSchema.id, booking.id));
     await db.insert(paymentsSchema).values({
-      organizationId: booking.organizationId, bookingType: 'service', bookingId: booking.id,
-      amount: '5.00', amountMinor: 500, currency: 'gbp', status: 'succeeded', paymentDate: new Date(),
+      organizationId: booking.organizationId,
+      bookingType: 'service',
+      bookingId: booking.id,
+      amount: '5.00',
+      amountMinor: 500,
+      currency: 'gbp',
+      status: 'succeeded',
+      paymentDate: new Date(),
     });
+
     await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });
+
     await db.update(bookingsSchema).set({ status: 'checked_in' }).where(eq(bookingsSchema.id, booking.id));
+
     await expect(checkOutBooking(booking.id, { balanceCollected: 10 })).resolves.toMatchObject({ success: true });
     expect((await records(booking)).payments).toEqual([
       expect.objectContaining({ amount: '5.00', currency: 'gbp' }),
@@ -1148,16 +1435,26 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
   ] as const)('rejects %s before either service payment write', async (_label, currencies, metadata) => {
     const { booking } = await reviewedBooking();
     await db.update(bookingsSchema).set({
-      status: 'checked_in', paidAmount: '5.00', balanceDue: '55.00', meta: { approved_service_currency: 'EUR', ...metadata },
+      status: 'checked_in',
+      paidAmount: '5.00',
+      balanceDue: '55.00',
+      meta: { approved_service_currency: 'EUR', ...metadata },
     }).where(eq(bookingsSchema.id, booking.id));
     if (currencies.length) {
       await db.insert(paymentsSchema).values(currencies.map(currency => ({
-        organizationId: booking.organizationId, bookingType: 'service' as const, bookingId: booking.id,
-        amount: '5.00', amountMinor: 500, currency, status: 'succeeded', paymentDate: new Date(),
+        organizationId: booking.organizationId,
+        bookingType: 'service' as const,
+        bookingId: booking.id,
+        amount: '5.00',
+        amountMinor: 500,
+        currency,
+        status: 'succeeded',
+        paymentDate: new Date(),
       })));
     }
     const before = await records(booking);
     const denial = { success: false, error: expect.stringContaining('currency could not be verified') };
+
     await expect(recordCheckOutPayment(booking.id, 10, 'cash')).resolves.toMatchObject(denial);
     await expect(checkOutBooking(booking.id, { balanceCollected: 10 })).resolves.toMatchObject(denial);
     expect(await records(booking)).toEqual(before);
@@ -1169,10 +1466,17 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const { payload } = await tenant();
     await db.update(catalogItemsSchema).set({ config: { durationMinutes: 30, completionOperation: 'information' } })
       .where(eq(catalogItemsSchema.id, payload.itemId));
+
     expect(await createManualBooking({
-      bookingType: 'service', customerId: payload.customerId, customerName: 'Existing synthetic customer',
-      serviceName: 'Exact create fixture service', status: 'upcoming',
-      appointmentDate: payload.startTime.toISOString().slice(0, 10), time: '10:00', totalPrice: 60, amountPaid: 0,
+      bookingType: 'service',
+      customerId: payload.customerId,
+      customerName: 'Existing synthetic customer',
+      serviceName: 'Exact create fixture service',
+      status: 'upcoming',
+      appointmentDate: payload.startTime.toISOString().slice(0, 10),
+      time: '10:00',
+      totalPrice: 60,
+      amountPaid: 0,
     })).toMatchObject({ success: false, error: 'This service does not support appointments.' });
     expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, payload.organizationId)))
       .toEqual([]);
@@ -1187,23 +1491,41 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       .where(eq(catalogItemsSchema.id, booking.catalogItemId));
     const [assigned] = await db.select().from(staffSchema).where(eq(staffSchema.id, booking.staffId!));
     const payload = {
-      bookingType: 'service' as const, customerId: booking.customerId, customerName: 'Existing synthetic customer',
-      serviceName: 'Manual service fixture', staffName: assigned!.name, status: 'upcoming' as const,
-      appointmentDate: '2026-12-12', time: '10:00', totalPrice: 60, amountPaid: 0,
+      bookingType: 'service' as const,
+      customerId: booking.customerId,
+      customerName: 'Existing synthetic customer',
+      serviceName: 'Manual service fixture',
+      staffName: assigned!.name,
+      status: 'upcoming' as const,
+      appointmentDate: '2026-12-12',
+      time: '10:00',
+      totalPrice: 60,
+      amountPaid: 0,
     };
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date('2026-12-09T22:00:00.000Z'));
       const result = await createManualBooking(payload);
+
       expect(result).toMatchObject({ success: true });
-      if (!('data' in result) || !result.data) throw new Error('Expected the new manual booking');
+
+      if (!('data' in result) || !result.data) {
+        throw new Error('Expected the new manual booking');
+      }
       const [saved] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, result.data.bookingId));
+
       expect(saved).toMatchObject({
-        ...scope, catalogItemId: booking.catalogItemId, staffId: booking.staffId, status: 'pending',
-        startsAt: new Date('2026-12-12T18:00:00.000Z'), endsAt: new Date('2026-12-12T18:45:00.000Z'),
-        paidAmount: '0.00', balanceDue: '60.00',
+        ...scope,
+        catalogItemId: booking.catalogItemId,
+        staffId: booking.staffId,
+        status: 'pending',
+        startsAt: new Date('2026-12-12T18:00:00.000Z'),
+        endsAt: new Date('2026-12-12T18:45:00.000Z'),
+        paidAmount: '0.00',
+        balanceDue: '60.00',
       });
       expect((await records(saved!)).payments).toEqual([]);
+
       const before = await db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, scope.organizationId));
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       for (const invalid of [
@@ -1217,12 +1539,14 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       ]) {
         await expect(createManualBooking({ ...payload, ...invalid })).resolves.toMatchObject({ success: false });
       }
+
       expect(log).toHaveBeenCalledTimes(1);
       expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, scope.organizationId))).toEqual(before);
 
       const { booking: other } = await reviewedBooking();
       const originalTarget = await records(saved!);
       const otherBefore = await records(other);
+
       await expect(createManualBooking(payload)).resolves.toMatchObject({ success: false, error: 'Customer not found' });
       expect(await records(saved!)).toEqual(originalTarget);
       expect(await records(other)).toEqual(otherBefore);
@@ -1233,7 +1557,9 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
 
   async function bookingWithPayment() {
     const { booking } = await reviewedBooking();
+
     await expect(recordCheckInPayment(booking.id, 10, 'cash')).resolves.toMatchObject({ success: true });
+
     const before = await records(booking);
     return {
       booking,
@@ -1253,9 +1579,15 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       .where(eq(catalogItemsSchema.id, booking.catalogItemId));
     const [assigned] = await db.select().from(staffSchema).where(eq(staffSchema.id, booking.staffId!));
     const payload = {
-      bookingType: 'service' as const, customerName: 'Atomic manual test', serviceName: 'Atomic service',
-      staffName: assigned!.name, status: 'upcoming' as const, appointmentDate: '2026-12-12', time: '10:00',
-      totalPrice: 60, amountPaid: 0,
+      bookingType: 'service' as const,
+      customerName: 'Atomic manual test',
+      serviceName: 'Atomic service',
+      staffName: assigned!.name,
+      status: 'upcoming' as const,
+      appointmentDate: '2026-12-12',
+      time: '10:00',
+      totalPrice: 60,
+      amountPaid: 0,
     };
     const state = async () => ({
       customers: await db.select().from(customersSchema).where(eq(customersSchema.organizationId, organizationId)),
@@ -1272,31 +1604,45 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       await db.update(catalogItemsSchema).set({ config: { durationMinutes: 0.000001 } })
         .where(eq(catalogItemsSchema.id, booking.catalogItemId));
       const invalidDurationState = await state();
+
       expect(await createManualBooking({ ...payload, customerEmail: 'atomic-duration@example.test' }))
         .toMatchObject({ success: false, error: 'Selected service has an invalid configured duration.' });
       expect(await state()).toEqual(invalidDurationState);
+
       await db.update(catalogItemsSchema).set({ config: { durationMinutes: 45 } })
         .where(eq(catalogItemsSchema.id, booking.catalogItemId));
+
       expect(await createManualBooking({ ...payload, customerEmail: 'atomic-first@example.test' }))
         .toMatchObject({ success: true });
+
       const before = await state();
+
       expect(await createManualBooking({
-        ...payload, customerEmail: 'atomic-rejected@example.test', serviceName: 'Rejected atomic service', time: '10:30',
+        ...payload,
+        customerEmail: 'atomic-rejected@example.test',
+        serviceName: 'Rejected atomic service',
+        time: '10:30',
       })).toMatchObject({ success: false });
       expect(await state()).toEqual(before);
 
       const outcomes = await Promise.all(['one', 'two'].map(suffix => createManualBooking({
-        ...payload, customerEmail: `atomic-${suffix}@example.test`, serviceName: `Concurrent atomic service ${suffix}`,
+        ...payload,
+        customerEmail: `atomic-${suffix}@example.test`,
+        serviceName: `Concurrent atomic service ${suffix}`,
         time: '12:00',
       })));
+
       expect(outcomes.filter(result => result.success)).toHaveLength(1);
+
       const after = await state();
+
       expect(after.customers).toHaveLength(before.customers.length + 1);
       expect(after.catalog).toHaveLength(before.catalog.length + 1);
       expect(after.bookings).toHaveLength(before.bookings.length + 1);
       expect(after.counter[0]?.next).toBe(before.counter[0]!.next! + 1);
       expect(after.payments).toEqual(before.payments);
       expect(log).toHaveBeenCalledTimes(2);
+
       for (const [, error] of log.mock.calls) {
         expect([error?.code, error?.cause?.code]).toContain('23P01');
       }
@@ -1311,10 +1657,16 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     await db.delete(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, booking.organizationId));
     const { organizationId } = booking;
     const payload = {
-      bookingType: 'service' as const, customerName: 'Publication contention customer',
-      customerEmail: 'atomic-publication@example.test', serviceName: 'Publication contention service',
-      staffName: 'New staff under publication contention', status: 'upcoming' as const,
-      appointmentDate: '2026-12-12', time: '10:00', totalPrice: 60, amountPaid: 0,
+      bookingType: 'service' as const,
+      customerName: 'Publication contention customer',
+      customerEmail: 'atomic-publication@example.test',
+      serviceName: 'Publication contention service',
+      staffName: 'New staff under publication contention',
+      status: 'upcoming' as const,
+      appointmentDate: '2026-12-12',
+      time: '10:00',
+      totalPrice: 60,
+      amountPaid: 0,
     };
     vi.useFakeTimers({ toFake: ['Date'] });
     let manual: ReturnType<typeof createManualBooking> | undefined;
@@ -1323,6 +1675,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       await db.transaction(async (publication) => {
         await publication.execute(sql`LOCK TABLE public.catalog_items IN SHARE MODE`);
         manual = createManualBooking(payload);
+
         await expect.poll(async () => {
           const waiting = await publication.execute(sql`
             SELECT 1 FROM pg_locks
@@ -1330,10 +1683,14 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
           `);
           return waiting.rows.length;
         }, { timeout: 4000 }).toBeGreaterThan(0);
+
         await publication.execute(sql`LOCK TABLE public.staff, public.staff_services IN SHARE MODE NOWAIT`);
       });
+
       expect(await manual).toMatchObject({ success: true });
+
       const created = await db.select().from(staffSchema).where(eq(staffSchema.organizationId, organizationId));
+
       expect(created.filter(staff => staff.name === payload.staffName)).toHaveLength(1);
     } finally {
       await manual;
@@ -1360,9 +1717,15 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     await db.update(catalogItemsSchema).set({ name: 'Scheduled manual service', config: { durationMinutes: 45 } })
       .where(eq(catalogItemsSchema.id, booking.catalogItemId));
     const payload = {
-      bookingType: 'service' as const, serviceName: 'Scheduled manual service', staffName: assigned!.name,
-      customerName: 'Scheduled manual customer', status: 'upcoming' as const,
-      appointmentDate: '2026-12-12', time: '10:00', totalPrice: 60, amountPaid: 0,
+      bookingType: 'service' as const,
+      serviceName: 'Scheduled manual service',
+      staffName: assigned!.name,
+      customerName: 'Scheduled manual customer',
+      status: 'upcoming' as const,
+      appointmentDate: '2026-12-12',
+      time: '10:00',
+      totalPrice: 60,
+      amountPaid: 0,
     };
     const footprint = async () => ({
       customers: await db.select({ id: customersSchema.id }).from(customersSchema).where(eq(customersSchema.organizationId, organizationId)),
@@ -1378,28 +1741,41 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       const before = await footprint();
       for (const changes of [{ appointmentDate: '2026-12-13' }, { time: '10:30' }]) {
         expect(await createManualBooking({
-          ...payload, ...changes, customerEmail: 'outside-manual-hours@example.test',
+          ...payload,
+          ...changes,
+          customerEmail: 'outside-manual-hours@example.test',
         })).toMatchObject({ success: false, error: 'Requested interval is outside the available staff schedule.' });
         expect(await footprint()).toEqual(before);
       }
       await db.update(staffSchema).set({ isAvailable: false }).where(eq(staffSchema.id, booking.staffId!));
+
       expect(await createManualBooking({
-        ...payload, customerEmail: 'unavailable-manual@example.test',
+        ...payload,
+        customerEmail: 'unavailable-manual@example.test',
       })).toMatchObject({ success: false, error: 'Assigned staff is not available.' });
       expect(await footprint()).toEqual(before);
+
       await db.update(staffSchema).set({ isAvailable: true }).where(eq(staffSchema.id, booking.staffId!));
+
       expect(await createManualBooking({ ...payload, customerEmail: 'open-manual@example.test' })).toMatchObject({ success: true });
 
       await db.delete(availabilitySettingsSchema).where(eq(availabilitySettingsSchema.organizationId, organizationId));
       await db.update(staffSchema).set({ isAvailable: false }).where(eq(staffSchema.id, booking.staffId!));
       const beforeNoSettings = await footprint();
+
       expect(await createManualBooking({
-        ...payload, time: '11:00', customerEmail: 'unavailable-unconfigured@example.test',
+        ...payload,
+        time: '11:00',
+        customerEmail: 'unavailable-unconfigured@example.test',
       })).toMatchObject({ success: false, error: 'Assigned staff is not available.' });
       expect(await footprint()).toEqual(beforeNoSettings);
+
       await db.update(staffSchema).set({ isAvailable: true }).where(eq(staffSchema.id, booking.staffId!));
+
       expect(await createManualBooking({
-        ...payload, time: '11:00', customerEmail: 'available-unconfigured@example.test',
+        ...payload,
+        time: '11:00',
+        customerEmail: 'available-unconfigured@example.test',
       })).toMatchObject({ success: true });
     } finally {
       vi.useRealTimers();
@@ -1423,7 +1799,8 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const before = await records(booking);
 
     await expect(reversePayment(booking.id, evidence!.id, revision)).resolves.toMatchObject({
-      success: false, error: 'Cannot reverse a payment that requires reconciliation',
+      success: false,
+      error: 'Cannot reverse a payment that requires reconciliation',
     });
     expect(await records(booking)).toEqual(before);
 
@@ -1436,12 +1813,14 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     });
 
     await expect(reversePayment(booking.id, payment.id, revision)).resolves.toMatchObject({
-      success: true, data: { paidAmount: 0, balanceDue: 60 },
+      success: true,
+      data: { paidAmount: 0, balanceDue: 60 },
     });
     expect((await records(booking)).payments).toEqual([
       ...before.payments,
       expect.objectContaining({ amount: '-10.00', raw: {
-        source: 'payment_reversal', reversed_payment_id: payment.id,
+        source: 'payment_reversal',
+        reversed_payment_id: payment.id,
       } }),
     ]);
   });
@@ -1452,11 +1831,13 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       reversePayment(booking.id, payment.id, revision),
       reversePayment(booking.id, payment.id, revision),
     ]);
+
     expect(confirmations).toEqual(expect.arrayContaining([
       expect.objectContaining({
         success: true,
         data: expect.objectContaining({
-          paidAmount: 0, balanceDue: 60,
+          paidAmount: 0,
+          balanceDue: 60,
           payments: expect.arrayContaining([
             expect.objectContaining({ id: payment.id, amount: 10 }),
             expect.objectContaining({ amount: -10, reversedPaymentId: payment.id }),
@@ -1467,18 +1848,28 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     ]));
 
     const after = await records(booking);
+
     expect(after.booking).toMatchObject({
-      paidAmount: '0.00', balanceDue: '60.00',
-      startsAt: booking.startsAt, endsAt: booking.endsAt,
+      paidAmount: '0.00',
+      balanceDue: '60.00',
+      startsAt: booking.startsAt,
+      endsAt: booking.endsAt,
     });
+
     const nextRevision = toProviderRevision(after.booking!.updatedAt);
+
     expect(nextRevision > revision).toBe(true);
     expect(after.payments).toEqual([
       payment,
       expect.objectContaining({
-        organizationId: booking.organizationId, bookingId: booking.id, bookingType: 'service',
-        amount: '-10.00', amountMinor: -1000, currency: payment.currency,
-        paymentMethod: 'reversal', createdBy: actor,
+        organizationId: booking.organizationId,
+        bookingId: booking.id,
+        bookingType: 'service',
+        amount: '-10.00',
+        amountMinor: -1000,
+        currency: payment.currency,
+        paymentMethod: 'reversal',
+        createdBy: actor,
         raw: { source: 'payment_reversal', reversed_payment_id: payment.id },
       }),
     ]);
@@ -1487,7 +1878,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     expect(await records(booking)).toEqual(after);
   });
 
-  it.each(['USD', 'NGN', 'EUR', null])('persists original %s currency evidence on the linked reversal', async currency => {
+  it.each(['USD', 'NGN', 'EUR', null])('persists original %s currency evidence on the linked reversal', async (currency) => {
     const { booking, payment, revision } = await bookingWithPayment();
     await db.update(paymentsSchema).set({ currency }).where(eq(paymentsSchema.id, payment.id));
 
@@ -1511,7 +1902,9 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     try {
       await db.transaction(async (tx) => {
         await tx.update(bookingsSchema).set({
-          paidAmount: '25.00', balanceDue: '35.00', updatedAt: creditedAt,
+          paidAmount: '25.00',
+          balanceDue: '35.00',
+          updatedAt: creditedAt,
         }).where(eq(bookingsSchema.id, booking.id));
         await tx.insert(paymentsSchema).values({
           organizationId: booking.organizationId,
@@ -1535,6 +1928,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
                 AND query ILIKE 'SELECT id FROM bookings%FOR UPDATE'
             ) AS waiting
           `);
+
           expect(rows[0]?.waiting).toBe(true);
         }, { timeout: 1000 });
       });
@@ -1543,36 +1937,50 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     }
 
     await expect(reversal).resolves.toMatchObject({ success: false, stale: true });
+
     const credited = await records(booking);
+
     expect(credited.booking).toMatchObject({
-      paidAmount: '25.00', balanceDue: '35.00', updatedAt: creditedAt,
-      startsAt: booking.startsAt, endsAt: booking.endsAt,
+      paidAmount: '25.00',
+      balanceDue: '35.00',
+      updatedAt: creditedAt,
+      startsAt: booking.startsAt,
+      endsAt: booking.endsAt,
     });
     expect(credited.payments).toEqual([
-      payment, expect.objectContaining({ amount: '15.00', reference: 'competing-credit' }),
+      payment,
+      expect.objectContaining({ amount: '15.00', reference: 'competing-credit' }),
     ]);
 
     await expect(reversePayment(booking.id, payment.id, toProviderRevision(creditedAt)))
       .resolves.toMatchObject({ success: true, data: { paidAmount: 15, balanceDue: 45 } });
+
     const after = await records(booking);
+
     expect(after.booking).toMatchObject({
-      paidAmount: '15.00', balanceDue: '45.00',
-      startsAt: booking.startsAt, endsAt: booking.endsAt,
+      paidAmount: '15.00',
+      balanceDue: '45.00',
+      startsAt: booking.startsAt,
+      endsAt: booking.endsAt,
     });
     expect(after.payments).toEqual([
       ...credited.payments,
       expect.objectContaining({ amount: '-10.00', raw: {
-        source: 'payment_reversal', reversed_payment_id: payment.id,
+        source: 'payment_reversal',
+        reversed_payment_id: payment.id,
       } }),
     ]);
   });
 
   it('rejects an unreviewed reversal, payments outside the service booking scope and a wrong active tenant', async () => {
     const { booking, before, payment, revision } = await bookingWithPayment();
+
     await expect(reversePayment(booking.id, payment.id))
       .resolves.toMatchObject({ success: false, stale: true });
+
     const { booking: otherBooking, payment: otherPayment } = await bookingWithPayment();
     const otherBefore = await records(otherBooking);
+
     await expect(reversePayment(booking.id, payment.id, revision))
       .resolves.toMatchObject({ success: false, error: 'Booking not found' });
     expect(await records(booking)).toEqual(before);
@@ -1585,7 +1993,9 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       { organizationId, bookingId: booking.id, bookingType: 'service' },
     ];
     const invalidPayments = await db.insert(paymentsSchema).values(mismatches.map(scope => ({
-      ...scope, amount: '5.00', paymentDate,
+      ...scope,
+      amount: '5.00',
+      paymentDate,
     }))).returning({ id: paymentsSchema.id });
     const targetBefore = await records(otherBooking);
     const foreignBefore = await records(booking);
@@ -1593,6 +2003,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       await expect(reversePayment(otherBooking.id, invalid.id, toProviderRevision(otherBefore.booking!.updatedAt)))
         .resolves.toMatchObject({ success: false, error: 'Payment not found' });
     }
+
     expect(await records(otherBooking)).toEqual(targetBefore);
     expect(await records(booking)).toEqual(foreignBefore);
   });
@@ -1607,7 +2018,9 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     try {
       await expect(reversePayment(booking.id, payment.id, revision))
         .resolves.toMatchObject({ success: false, error: 'Failed to reverse payment' });
+
       const error = log.mock.calls[0]?.[1];
+
       expect(error?.cause ?? error).toMatchObject({ code: '23514', constraint: 'fixture_reversal_balance' });
       expect(await records(booking)).toEqual(before);
     } finally {
@@ -1626,7 +2039,9 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     try {
       await expect(updateBooking(booking.id, { ...relatedEdits, expectedRevision }))
         .resolves.toMatchObject({ success: false, error: 'Failed to update booking' });
+
       const error = log.mock.calls[0]?.[1];
+
       expect(error?.cause ?? error).toMatchObject({ code: '23514', constraint: 'fixture_edit_balance' });
       expect(await records(booking)).toEqual(before);
     } finally {
@@ -1640,6 +2055,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
       const { booking, expectedRevision } = await reviewedBooking();
       await db.update(bookingsSchema).set({ status: 'confirmed' }).where(eq(bookingsSchema.id, booking.id));
       const before = await records(booking);
+
       await expect(updateBooking(booking.id, { time: '10:00', expectedRevision, ...catalogChanges }))
         .resolves.toMatchObject({ success: false, error: 'Save service or price edits separately from a schedule change.' });
       expect(await records(booking)).toEqual(before);
@@ -1658,6 +2074,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const audit = () => db.select().from(auditLogsSchema).where(eq(auditLogsSchema.entityId, booking.id));
     const move = { time: '10:00', expectedRevision, customerName: 'Revised Contact' };
     const override = { ...move, rescheduleOverrideReason: 'Operator agreed a replacement' };
+
     await expect(updateBooking(booking.id, move)).resolves.toMatchObject({ success: false, error: 'Rescheduling is not allowed for this organization.' });
     await expect(updateBooking(booking.id, override)).resolves.toMatchObject({ success: false, error: 'You cannot override rescheduling policy.' });
     expect(await records(booking)).toEqual(before);
@@ -1665,8 +2082,11 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
 
     await db.update(organizationMembersSchema).set({ role: 'admin' })
       .where(eq(organizationMembersSchema.organizationId, booking.organizationId));
+
     await expect(updateBooking(booking.id, override)).resolves.toMatchObject({ success: true });
+
     const after = await records(booking);
+
     expect(after.booking).toMatchObject({
       id: booking.id,
       catalogItemId: booking.catalogItemId,
@@ -1689,9 +2109,12 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     const { booking, expectedRevision } = await reviewedBooking();
     await db.update(bookingsSchema).set({ meta: checkoutEvidence }).where(eq(bookingsSchema.id, booking.id));
     const before = await records(booking);
+
     await expect(updateBooking(booking.id, { expectedRevision, time: '09:00', adminNotes: 'Updated note' }))
       .resolves.toMatchObject({ success: true });
+
     const after = await records(booking);
+
     expect(after.booking!.updatedAt.getTime()).toBeGreaterThan(booking.updatedAt.getTime());
     expect(after).toEqual({
       ...before,
@@ -1702,6 +2125,7 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
   it('commits related records, the balance and payment evidence for a valid edit', async () => {
     const { booking, expectedRevision } = await reviewedBooking();
     await db.update(bookingsSchema).set({ meta: checkoutEvidence }).where(eq(bookingsSchema.id, booking.id));
+
     await expect(updateBooking(booking.id, {
       ...relatedEdits,
       expectedRevision,
@@ -1709,18 +2133,28 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     })).resolves.toMatchObject({ success: true, data: { totalAmount: 60, paidAmount: 20, balanceDue: 40 } });
 
     const after = await records(booking);
+
     expect(after.customers).toEqual([expect.objectContaining({ id: booking.customerId, name: 'Edited Contact' })]);
+
     const catalogItem = after.catalog.find(item => item.name === relatedEdits.serviceName);
+
     expect(catalogItem).toBeDefined();
     expect(after.booking).toMatchObject({
-      customerId: booking.customerId, catalogItemId: catalogItem!.id,
-      totalAmount: '60.00', paidAmount: '20.00', balanceDue: '40.00',
+      customerId: booking.customerId,
+      catalogItemId: catalogItem!.id,
+      totalAmount: '60.00',
+      paidAmount: '20.00',
+      balanceDue: '40.00',
       notes: relatedEdits.adminNotes,
       meta: { ...checkoutEvidence, addons: [{ id: 12, name: 'Extra', price: 5, quantity: 1 }] },
     });
     expect(after.payments).toEqual([expect.objectContaining({
-      bookingId: booking.id, amount: '20.00', amountMinor: 2000, status: 'succeeded',
-      paymentMethod: 'cash', raw: { source: 'booking_edit' },
+      bookingId: booking.id,
+      amount: '20.00',
+      amountMinor: 2000,
+      status: 'succeeded',
+      paymentMethod: 'cash',
+      raw: { source: 'booking_edit' },
     })]);
   });
 });

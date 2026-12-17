@@ -65,4 +65,3 @@ export type CustomerBookingsQueryInput = z.infer<typeof customerBookingsQuerySch
 export function validateCustomerBookingsQuery(data: unknown) {
   return customerBookingsQuerySchema.safeParse(data);
 }
-

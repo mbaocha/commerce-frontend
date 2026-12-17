@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+
 import { getBookingRefundTotals } from '@/app/actions/dashboard';
 
-interface PaymentSummaryDisplayProps {
+type PaymentSummaryDisplayProps = {
   bookingId: number;
   paidAmount: number;
   totalAmount: number;
@@ -16,12 +17,12 @@ interface PaymentSummaryDisplayProps {
     totalRefunded: number;
     currency: string;
   } | null;
-}
+};
 
 /**
  * Payment Summary Display Component
  * Shows payment information with refund totals inline
- * 
+ *
  * Rules:
  * - No refund yet: "Payment • Paid $X / $Y • Balance $Z"
  * - Partially refunded: "Payment • Paid $X • Refunded $Y • Balance $Z"
@@ -37,7 +38,7 @@ export function PaymentSummaryDisplay({
   initialRefundTotals,
 }: PaymentSummaryDisplayProps) {
   const [refundTotals, setRefundTotals] = useState<{ totalRefunded: number; currency: string } | null>(
-    initialRefundTotals || null
+    initialRefundTotals || null,
   );
   const [isLoading, setIsLoading] = useState(false);
 
@@ -53,7 +54,7 @@ export function PaymentSummaryDisplay({
     if (paidAmount > 0 && (status === 'cancelled' || status === 'no-show')) {
       setIsLoading(true);
       getBookingRefundTotals(bookingId)
-        .then(result => {
+        .then((result) => {
           if (result.success && result.data) {
             setRefundTotals({
               totalRefunded: result.data.totalRefunded,
@@ -61,7 +62,7 @@ export function PaymentSummaryDisplay({
             });
           }
         })
-        .catch(error => {
+        .catch((error) => {
           console.error('[PaymentSummaryDisplay] Error fetching refund totals:', error);
         })
         .finally(() => {
@@ -74,7 +75,6 @@ export function PaymentSummaryDisplay({
 
   // Calculate net paid amount
   const totalRefunded = refundTotals?.totalRefunded || 0;
-  const netPaid = paidAmount - totalRefunded;
 
   // Determine display format based on refund state
   // Only show loading if we're actually fetching (not if initialRefundTotals was provided)
@@ -90,7 +90,16 @@ export function PaymentSummaryDisplay({
   if (paidAmount > 0 && totalRefunded >= paidAmount) {
     return (
       <p className="mt-3 text-xs text-emerald-600 dark:text-emerald-400">
-        Payment • <span className="inline-flex items-center gap-1"><Check className="h-3 w-3" />Fully Refunded</span> ({formatCurrency(paidAmount)})
+        Payment •
+        {' '}
+        <span className="inline-flex items-center gap-1">
+          <Check className="size-3" />
+          Fully Refunded
+        </span>
+        {' '}
+        (
+        {formatCurrency(paidAmount)}
+        )
       </p>
     );
   }
@@ -99,7 +108,17 @@ export function PaymentSummaryDisplay({
   if (totalRefunded > 0 && totalRefunded < paidAmount) {
     return (
       <p className="mt-3 text-xs text-gray-600 dark:text-gray-300">
-        Payment • Paid {formatCurrency(paidAmount)} • Refunded {formatCurrency(totalRefunded)} • Balance {formatCurrency(balanceDue + totalRefunded)}
+        Payment • Paid
+        {' '}
+        {formatCurrency(paidAmount)}
+        {' '}
+        • Refunded
+        {' '}
+        {formatCurrency(totalRefunded)}
+        {' '}
+        • Balance
+        {' '}
+        {formatCurrency(balanceDue + totalRefunded)}
       </p>
     );
   }
@@ -107,9 +126,14 @@ export function PaymentSummaryDisplay({
   // No refund yet
   return (
     <p className="mt-3 text-xs text-gray-600 dark:text-gray-300">
-      Payment • Paid {formatCurrency(paidAmount)} / {formatCurrency(totalAmount)}
+      Payment • Paid
+      {' '}
+      {formatCurrency(paidAmount)}
+      {' '}
+      /
+      {' '}
+      {formatCurrency(totalAmount)}
       {balanceDue > 0 ? ` • Balance ${formatCurrency(balanceDue)}` : ''}
     </p>
   );
 }
-

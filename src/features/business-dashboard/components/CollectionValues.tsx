@@ -1,11 +1,6 @@
 import type { CollectionSummary } from '@/app/actions/dashboard';
 
-export function formatCollectionMinor(value: string, currency: string) {
-  const amount = BigInt(value);
-  const whole = (amount / 100n).toLocaleString('en-US');
-  const fractional = (amount % 100n).toString().padStart(2, '0');
-  return `${whole}.${fractional} ${currency}`;
-}
+import { formatCollectionMinor } from './formatCollectionMinor';
 
 export default function CollectionValues({
   summary,
@@ -14,8 +9,12 @@ export default function CollectionValues({
   summary: CollectionSummary | undefined;
   comparison: string;
 }) {
-  if (!summary) return '—';
-  if (summary.currencies.length === 0 && summary.unresolvedCount === 0) return 'No collections';
+  if (!summary) {
+    return '—';
+  }
+  if (summary.currencies.length === 0 && summary.unresolvedCount === 0) {
+    return 'No collections';
+  }
 
   return (
     <>
@@ -35,7 +34,9 @@ export default function CollectionValues({
       })}
       {summary.unresolvedCount > 0 && (
         <span className="block text-sm font-normal text-muted-foreground">
-          Unresolved collections: {summary.unresolvedCount}
+          Unresolved collections:
+          {' '}
+          {summary.unresolvedCount}
         </span>
       )}
     </>

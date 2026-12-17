@@ -15,8 +15,8 @@ import {
   serviceChunkScope,
   serviceLabelConflict,
 } from '@/services/serviceCategories';
-import { embedBatch } from '@/utils/embeddings';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
+import { embedBatch } from '@/utils/embeddings';
 import { getOrganization } from '@/utils/organization';
 import { categoryKey, categoryLabel } from '@/utils/serviceCategory';
 
@@ -93,7 +93,8 @@ export async function saveServices(services: any[]) {
           return {
             id,
             operation: previous && Object.hasOwn(previous.config, 'completionOperation')
-              ? { completionOperation: previous.config.completionOperation } : {},
+              ? { completionOperation: previous.config.completionOperation }
+              : {},
             category,
             name,
             priceStr,
@@ -116,7 +117,9 @@ export async function saveServices(services: any[]) {
         ...servicesToSave,
         ...retained.map(service => ({ name: service.name, category: service.config.category })),
       ]);
-      if (conflict) return { success: false as const, error: conflict };
+      if (conflict) {
+        return { success: false as const, error: conflict };
+      }
 
       const servicesToInsert: (typeof catalogItemsSchema.$inferInsert)[] = [];
       for (const service of servicesToSave) {
@@ -230,8 +233,12 @@ async function indexServiceChunks(organizationId: number) {
       }
       const details = config.details.trim();
       const parts = [`Service: ${name}`];
-      if (config.category) parts.push(`Category: ${config.category}`);
-      if (config.price) parts.push(`Price: ${config.price}`);
+      if (config.category) {
+        parts.push(`Category: ${config.category}`);
+      }
+      if (config.price) {
+        parts.push(`Price: ${config.price}`);
+      }
       return [{ id, details, embedText: `[${parts.join(' | ')}]\n${details}` }];
     });
   }

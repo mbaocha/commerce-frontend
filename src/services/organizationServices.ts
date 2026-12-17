@@ -26,7 +26,7 @@ export async function getOrganizationServices(
     includeRetired?: boolean;
     includeAppointmentTerms?: boolean;
   },
-  executor: Pick<typeof db, "select"> = db,
+  executor: Pick<typeof db, 'select'> = db,
 ) {
   const [organization] = await executor
     .select({ businessCategoryId: organizationsSchema.businessCategoryId, country: organizationsSchema.country })

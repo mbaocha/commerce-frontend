@@ -190,7 +190,6 @@ export async function createBooking(
   );
 }
 
-
 const EXACT_CREATE_OPERATION = 'booking.create_exact';
 type ServiceBookingPayload = Extract<BookingPayload, { type: 'service' }>;
 
@@ -206,7 +205,9 @@ function fingerprintExactServiceBooking(payload: ServiceBookingPayload, end: Dat
     addons: payload.addons,
     ...(payload.financialFingerprint ? { financialFingerprint: payload.financialFingerprint } : {}),
   }, (_, value) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return value;
+    }
     return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
   });
   return createHash('sha256').update(canonical).digest('hex');
@@ -218,7 +219,9 @@ async function createServiceBooking(
 ): Promise<CreateBookingResult> {
   const expectedEnd = payload.expectedEndTime;
   if (!expectedEnd) {
-    if (payload.financialFingerprint) throw new BookingError('INVALID_TIME_WINDOW');
+    if (payload.financialFingerprint) {
+      throw new BookingError('INVALID_TIME_WINDOW');
+    }
     return placeServiceBooking(payload);
   }
 
@@ -233,7 +236,9 @@ async function createServiceBooking(
   const requestFingerprint = fingerprintExactServiceBooking(payload, expectedEnd);
   const outcome = await db.transaction(async (tx) => {
     const scopeError = await exactServiceScopeError(tx, payload);
-    if (scopeError) throw new BookingError(scopeError);
+    if (scopeError) {
+      throw new BookingError(scopeError);
+    }
     const claim = await claimIdempotencyKey(tx, {
       organizationId: payload.organizationId,
       operation: EXACT_CREATE_OPERATION,
@@ -274,7 +279,9 @@ async function createServiceBooking(
     } catch (error) {
       // Drizzle rethrows the original work error after rolling back. Errors
       // opening/releasing/rolling back the savepoint cannot prove failure.
-      if (!workFailure || error !== workFailure.error) throw error;
+      if (!workFailure || error !== workFailure.error) {
+        throw error;
+      }
       await failIdempotencyKey(tx, claim.record.id, {
         terminal: true,
         code: error instanceof BookingError ? error.code : 'INTERNAL_ERROR',
@@ -282,7 +289,9 @@ async function createServiceBooking(
       return { status: 'failed' as const, failure: workFailure };
     }
   });
-  if (outcome.status === 'failed') throw outcome.failure.error;
+  if (outcome.status === 'failed') {
+    throw outcome.failure.error;
+  }
   if (!('replay' in outcome)) {
     observe('booking', 'committed', payload.organizationId, outcome.result.booking.id);
   }
@@ -304,7 +313,9 @@ async function exactServiceScopeError(
     .where(and(eq(customersSchema.organizationId, organizationId), eq(customersSchema.id, customerId)))
     .limit(1)
     .for('share');
-  if (!customer) return 'BOOKING_CUSTOMER_NOT_FOUND';
+  if (!customer) {
+    return 'BOOKING_CUSTOMER_NOT_FOUND';
+  }
 
   await lockCatalogueOwner(reader, organizationId);
   const [service] = await reader.select({ id: catalogItemsSchema.id })
@@ -316,7 +327,9 @@ async function exactServiceScopeError(
     ))
     .limit(1)
     .for('share');
-  if (!service) return 'BOOKING_CONFLICT';
+  if (!service) {
+    return 'BOOKING_CONFLICT';
+  }
 
   if (staffId) {
     const [staff] = await reader.select({ id: staffSchema.id })
@@ -324,7 +337,9 @@ async function exactServiceScopeError(
       .where(and(eq(staffSchema.organizationId, organizationId), eq(staffSchema.id, staffId)))
       .limit(1)
       .for('share');
-    if (!staff) return 'NO_STAFF_AVAILABLE';
+    if (!staff) {
+      return 'NO_STAFF_AVAILABLE';
+    }
   }
 
   if (addons.length) {
@@ -337,7 +352,9 @@ async function exactServiceScopeError(
         inArray(catalogItemsSchema.id, addons.map(addon => addon.id)),
       ))
       .for('share');
-    if (allowed.length !== addons.length) return 'ADDON_INVALID';
+    if (allowed.length !== addons.length) {
+      return 'ADDON_INVALID';
+    }
   }
   return null;
 }
@@ -350,7 +367,9 @@ function exactCreateFailureCode(code: unknown): BookingErrorCode {
 
 /** Seal an unclaimed exact-create key without dispatching booking work. */
 export async function resolveExactServiceCreate(payload: ServiceBookingPayload, key: string) {
-  if (!payload.expectedEndTime) return null;
+  if (!payload.expectedEndTime) {
+    return null;
+  }
   const requestFingerprint = fingerprintExactServiceBooking(payload, payload.expectedEndTime);
   function logUnknown(errorCode: 'IDEMPOTENCY_CONFLICT' | 'IDEMPOTENCY_IN_PROGRESS' | '55P03') {
     observe('recovery', 'unknown');
@@ -365,7 +384,9 @@ export async function resolveExactServiceCreate(payload: ServiceBookingPayload, 
   try {
     const resolved = await db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL lock_timeout = '750ms'`);
-      if (await exactServiceScopeError(tx, payload)) return 'out_of_scope' as const;
+      if (await exactServiceScopeError(tx, payload)) {
+        return 'out_of_scope' as const;
+      }
       const claim = await claimIdempotencyKey(tx, {
         organizationId: payload.organizationId,
         operation: EXACT_CREATE_OPERATION,
@@ -378,7 +399,9 @@ export async function resolveExactServiceCreate(payload: ServiceBookingPayload, 
       }
       return claim.kind;
     });
-    if (resolved === 'out_of_scope') return null;
+    if (resolved === 'out_of_scope') {
+      return null;
+    }
     if (resolved === 'conflict' || resolved === 'in_progress') {
       logUnknown(resolved === 'conflict' ? 'IDEMPOTENCY_CONFLICT' : 'IDEMPOTENCY_IN_PROGRESS');
       return null;
@@ -397,7 +420,9 @@ export async function resolveExactServiceCreate(payload: ServiceBookingPayload, 
 
 /** Read the authoritative receipt using the same validation and fingerprint as creation. */
 export async function lookupExactServiceCreate(payload: ServiceBookingPayload, key: string) {
-  if (!payload.expectedEndTime) return null;
+  if (!payload.expectedEndTime) {
+    return null;
+  }
   const receipt = await readIdempotencyReceipt(payload.organizationId, EXACT_CREATE_OPERATION, key);
   if (!receipt || receipt.requestFingerprint !== fingerprintExactServiceBooking(payload, payload.expectedEndTime)) {
     return null;
@@ -405,11 +430,15 @@ export async function lookupExactServiceCreate(payload: ServiceBookingPayload, k
   if (receipt.status === 'failed' && receipt.response?.terminal === true) {
     return { status: 'failed' as const, code: exactCreateFailureCode(receipt.response.code) };
   }
-  if (receipt.status !== 'completed') return null;
+  if (receipt.status !== 'completed') {
+    return null;
+  }
   const original = (receipt.response as CreateBookingResult | null)?.booking;
   if (!original || !Number.isSafeInteger(original.id) || original.id <= 0 || !original.booking_code
-      || Date.parse(original.starts_at) !== payload.startTime.getTime()
-      || Date.parse(original.ends_at) !== payload.expectedEndTime.getTime()) return null;
+    || Date.parse(original.starts_at) !== payload.startTime.getTime()
+    || Date.parse(original.ends_at) !== payload.expectedEndTime.getTime()) {
+    return null;
+  }
   const current = await fetchBookingWithRelations(payload.organizationId, original.booking_code, db);
   if (!current || current.id !== original.id || current.customerId !== payload.customerId || current.bookingType !== 'service') {
     return null;
@@ -441,9 +470,11 @@ export async function lookupExactServiceCreate(payload: ServiceBookingPayload, k
         lifecycle_status: lifecycleStatus,
         payment: {
           ...booking.payment,
-          status: !paymentRequired ? 'not_required' as const
+          status: !paymentRequired
+            ? 'not_required' as const
             : Number(current.paidAmount) > 0 && Number(current.paidAmount) >= reservationFee
-              ? 'paid' as const : 'pending' as const,
+              ? 'paid' as const
+              : 'pending' as const,
           amount_due: 0,
         },
         next_action: { type: 'none' as const, expires_at: null },
@@ -453,7 +484,9 @@ export async function lookupExactServiceCreate(payload: ServiceBookingPayload, k
 }
 
 async function calculateServiceFinancials(
-  reader: DBClient | BookingTx, payload: ServiceBookingPayload, serviceConfig: Record<string, unknown>,
+  reader: DBClient | BookingTx,
+  payload: ServiceBookingPayload,
+  serviceConfig: Record<string, unknown>,
 ) {
   const addonsRecords = payload.addons.length
     ? await reader
@@ -504,8 +537,7 @@ async function exactFinancialTerms(
   payload: ServiceBookingPayload,
   config: Record<string, unknown>,
   { totalAmount, reservationFee, paymentRequiredBeforeConfirmation }:
-    Pick<Awaited<ReturnType<typeof calculateServiceFinancials>>,
-      'totalAmount' | 'reservationFee' | 'paymentRequiredBeforeConfirmation'>,
+  Pick<Awaited<ReturnType<typeof calculateServiceFinancials>>, 'totalAmount' | 'reservationFee' | 'paymentRequiredBeforeConfirmation'>,
 ) {
   const [organization] = await tx.select({ country: organizationsSchema.country })
     .from(organizationsSchema)
@@ -516,7 +548,8 @@ async function exactFinancialTerms(
     || !Number.isFinite(totalAmount) || totalAmount < 0 || !Number.isFinite(reservationFee)
     || (paymentRequiredBeforeConfirmation && !isServiceCheckoutCurrency(currency))) {
     throw new BookingError(payload.financialFingerprint
-      ? 'BOOKING_FINANCIAL_TERMS_CHANGED' : 'BOOKING_FINANCIAL_TERMS_UNAVAILABLE');
+      ? 'BOOKING_FINANCIAL_TERMS_CHANGED'
+      : 'BOOKING_FINANCIAL_TERMS_UNAVAILABLE');
   }
   const terms = {
     total_amount: totalAmount,
@@ -526,7 +559,8 @@ async function exactFinancialTerms(
     payment_required: paymentRequiredBeforeConfirmation,
   };
   const draft = fingerprintExactServiceBooking({
-    ...payload, financialFingerprint: undefined,
+    ...payload,
+    financialFingerprint: undefined,
     addons: payload.addons.map(({ id, quantity }) => ({ id, quantity: quantity ?? 1 }))
       .sort((left, right) => left.id - right.id),
   }, payload.expectedEndTime!);
@@ -536,13 +570,19 @@ async function exactFinancialTerms(
 
 /** Read terms for the same normalized draft and tenant scope as exact create. */
 export async function quoteExactServiceBooking(payload: ServiceBookingPayload) {
-  if (!payload.expectedEndTime || payload.financialFingerprint) throw new BookingError('VALIDATION_ERROR');
+  if (!payload.expectedEndTime || payload.financialFingerprint) {
+    throw new BookingError('VALIDATION_ERROR');
+  }
   return db.transaction(async (tx) => {
     const scopeError = await exactServiceScopeError(tx, payload);
-    if (scopeError) throw new BookingError(scopeError);
+    if (scopeError) {
+      throw new BookingError(scopeError);
+    }
     const [item] = await tx.select().from(catalogItemsSchema)
       .where(eq(catalogItemsSchema.id, payload.itemId));
-    if (!item?.isActive || !supportsAppointments(item.config)) throw new BookingError('BOOKING_CONFLICT');
+    if (!item?.isActive || !supportsAppointments(item.config)) {
+      throw new BookingError('BOOKING_CONFLICT');
+    }
     const config = item.config;
     if (payload.expectedEndTime!.getTime() - payload.startTime.getTime() !== (readServiceDuration(config) ?? 0) * 60000) {
       throw new BookingError('BOOKING_CONFLICT');
@@ -627,8 +667,8 @@ async function placeServiceBooking(
   }
   const conflictWindowEnd = expectedEnd ?? windowEnd ?? new Date(windowStart.getTime() + durationMs);
 
-  const { addonsMeta, totalAmount, reservationFee, paymentRequiredBeforeConfirmation } =
-    await calculateServiceFinancials(reader, payload, serviceConfig);
+  const { addonsMeta, totalAmount, reservationFee, paymentRequiredBeforeConfirmation }
+    = await calculateServiceFinancials(reader, payload, serviceConfig);
   const initialStatus = paymentRequiredBeforeConfirmation ? 'pending' : 'confirmed';
 
   const availabilitySettings = transaction
@@ -657,7 +697,9 @@ async function placeServiceBooking(
           eq(catalogItemsSchema.type, 'service'),
           eq(catalogItemsSchema.isActive, true),
         )).for('share');
-      if (!current || !supportsAppointments(current.config)) throw new BookingError('BOOKING_CONFLICT');
+      if (!current || !supportsAppointments(current.config)) {
+        throw new BookingError('BOOKING_CONFLICT');
+      }
     }
     await acquireServiceStaffSchedulingLocks(trx, payload.organizationId, staffIds);
 
@@ -716,12 +758,19 @@ async function placeServiceBooking(
       latest,
       businessHours: availabilitySettings?.config?.business_hours,
       staffMembers,
-      validate: exactCandidates ? undefined : async (staffId, startsAt, endsAt) => (
-        await validateServiceStaffInterval(trx, {
-          organizationId: payload.organizationId,
-          staffId, startsAt, endsAt, timezone, now, forExactCreate: true,
-        })
-      ).ok,
+      validate: exactCandidates
+        ? undefined
+        : async (staffId, startsAt, endsAt) => (
+          await validateServiceStaffInterval(trx, {
+            organizationId: payload.organizationId,
+            staffId,
+            startsAt,
+            endsAt,
+            timezone,
+            now,
+            forExactCreate: true,
+          })
+        ).ok,
     });
 
     if (!slot) {
@@ -737,8 +786,10 @@ async function placeServiceBooking(
     // in the same mode as code allocation to avoid concurrent lock upgrades.
     const quotedTerms = payload.financialFingerprint
       ? await exactFinancialTerms(trx, payload, serviceConfig, {
-          totalAmount, reservationFee, paymentRequiredBeforeConfirmation,
-        })
+        totalAmount,
+        reservationFee,
+        paymentRequiredBeforeConfirmation,
+      })
       : null;
     if (quotedTerms && quotedTerms.fingerprint !== payload.financialFingerprint) {
       throw new BookingError('BOOKING_FINANCIAL_TERMS_CHANGED');
@@ -870,7 +921,9 @@ async function exactServiceCandidates(
   const eligibleIds = new Set(eligible.map(staff => staff.id));
   const candidates: number[] = [];
   for (const staffId of lockedStaffIds) {
-    if (!eligibleIds.has(staffId)) continue;
+    if (!eligibleIds.has(staffId)) {
+      continue;
+    }
     const validation = await validateServiceStaffInterval(trx, {
       organizationId: payload.organizationId,
       staffId,
@@ -880,7 +933,9 @@ async function exactServiceCandidates(
       forExactCreate: true,
       now,
     });
-    if (validation.ok) candidates.push(staffId);
+    if (validation.ok) {
+      candidates.push(staffId);
+    }
   }
   return candidates;
 }
@@ -914,42 +969,62 @@ async function findEarliestSlotForAnyStaff({
 }): Promise<{ staffId: number; start: Date; end: Date } | null> {
   const first = exactStart ? windowStart.getTime() : Math.max(windowStart.getTime(), earliest);
   const last = exactStart ? first : Math.min(latest, windowEnd!.getTime() - durationMs);
-  if (first > last) return null;
+  if (first > last) {
+    return null;
+  }
   for (const staffId of staffIds) {
     const conflicts = conflictMap.get(staffId) ?? [];
     const firstDate = scheduleDate(new Date(first), timezone);
     const lastDate = scheduleDate(new Date(last), timezone);
     for (let date = firstDate; date <= lastDate; date = nextScheduleDate(date)) {
       const candidates = new Set<number>();
-      if (date === firstDate) candidates.add(first);
+      if (date === firstDate) {
+        candidates.add(first);
+      }
       if (!exactStart) {
         for (const conflict of conflicts) {
           const end = conflict.end.getTime();
-          if (end >= first && end <= last && scheduleDate(conflict.end, timezone) === date) candidates.add(end);
+          if (end >= first && end <= last && scheduleDate(conflict.end, timezone) === date) {
+            candidates.add(end);
+          }
         }
         const staff = staffMembers.find(member => member.id === staffId);
         const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
         const hours = businessHours?.find(entry => entry.dayOfWeek === weekday && entry.isOpen);
         for (const time of [hours?.startTime, staff?.workStartTime, staff?.breakEndTime]) {
-          if (!time) continue;
+          if (!time) {
+            continue;
+          }
           const minute = scheduleMinutes(time);
           const close = scheduleMinutes(hours?.endTime);
-          if (minute === null || close === null) continue;
+          if (minute === null || close === null) {
+            continue;
+          }
           // If a schedule boundary is in the gap, begin at the next valid clock.
           for (let next = minute; next < close; next += 1) {
             const clock = new Date(Math.round(next * 60000)).toISOString().slice(11, 19);
             const instants = scheduleInstants(date, clock, timezone);
-            for (const instant of instants) candidates.add(instant.getTime());
-            if (instants.length) break;
+            for (const instant of instants) {
+              candidates.add(instant.getTime());
+            }
+            if (instants.length) {
+              break;
+            }
           }
         }
       }
       for (const instant of [...candidates].sort((a, b) => a - b)) {
-        if (instant < first || instant > last) continue;
+        if (instant < first || instant > last) {
+          continue;
+        }
         const start = new Date(instant);
         const end = new Date(instant + durationMs);
-        if (conflicts.some(conflict => start < conflict.end && conflict.start < end)) continue;
-        if (!validate || await validate(staffId, start, end)) return { staffId, start, end };
+        if (conflicts.some(conflict => start < conflict.end && conflict.start < end)) {
+          continue;
+        }
+        if (!validate || await validate(staffId, start, end)) {
+          return { staffId, start, end };
+        }
       }
     }
   }

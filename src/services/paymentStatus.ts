@@ -6,11 +6,11 @@ import { paymentsSchema } from '@/models/Schema';
 import { fetchBookingWithRelations } from './bookings';
 import {
   extractCatalogCurrency,
-  resolveServicePaymentCurrency,
+  extractServiceReservationFee,
   isServicePendingHoldExpired,
   parseServiceHoldExpiresAt,
-  extractServiceReservationFee,
   readStoredConfirmationReservationFee,
+  resolveServicePaymentCurrency,
 } from './serviceBookingLifecycle';
 
 export type PaymentStatusResult = {
@@ -75,7 +75,8 @@ export async function getPaymentStatus(
         eq(paymentsSchema.organizationId, organizationId),
         eq(paymentsSchema.bookingId, booking.id),
         inArray(paymentsSchema.bookingType, booking.bookingType === 'service'
-          ? ['service'] : ['room', 'reservation']),
+          ? ['service']
+          : ['room', 'reservation']),
       ),
     )
     .orderBy(paymentsSchema.paymentDate);
@@ -88,25 +89,34 @@ export async function getPaymentStatus(
   const credited = payments.filter(payment => payment.status === 'succeeded' && Number(payment.amount) > 0
     && String(payment.raw?.reconciliation_required) !== 'true'
     && String(payment.raw?.service_refund_unattributed) !== 'true');
-  const currency = service ? resolveServicePaymentCurrency(
-    booking.meta, credited.map(payment => payment.currency), booking.paidAmount,
-    booking.itemConfig, booking.organizationCountry ?? null,
-  ) : extractCatalogCurrency(booking.itemConfig ?? {}) ?? payments[0]?.currency ?? null;
+  const currency = service
+    ? resolveServicePaymentCurrency(
+      booking.meta,
+      credited.map(payment => payment.currency),
+      booking.paidAmount,
+      booking.itemConfig,
+      booking.organizationCountry ?? null,
+    )
+    : extractCatalogCurrency(booking.itemConfig ?? {}) ?? payments[0]?.currency ?? null;
   const storedFee = readStoredConfirmationReservationFee(booking.meta);
   const storedRequirement = booking.meta.payment_required_before_confirmation;
-  const reservationFee = storedRequirement === false ? 0 : storedFee
-    ?? (service && booking.status === 'pending' ? extractServiceReservationFee(booking.itemConfig ?? {}) : 0);
+  const reservationFee = storedRequirement === false
+    ? 0
+    : storedFee
+      ?? (service && booking.status === 'pending' ? extractServiceReservationFee(booking.itemConfig ?? {}) : 0);
   const requiresAdvance = typeof storedRequirement === 'boolean' ? storedRequirement : reservationFee > 0;
   const pendingAdvance = service && booking.status === 'pending' && requiresAdvance;
   const holdElapsed = pendingAdvance && isServicePendingHoldExpired(
-    booking.status, parseServiceHoldExpiresAt(booking.meta), booking.createdAt,
+    booking.status,
+    parseServiceHoldExpiresAt(booking.meta),
+    booking.createdAt,
   );
 
   const confirmedLifecycle = ['confirmed', 'upcoming', 'completed'].includes(booking.status);
   const storedAdvanceSatisfied = storedFee !== null && storedFee > 0 && storedRequirement !== false
     && Number.isFinite(paidAmount) && paidAmount >= storedFee;
-  const storedNoAdvance = storedFee === 0 && storedRequirement !== true
-    || storedRequirement === false && (storedFee === null || storedFee === 0);
+  const storedNoAdvance = (storedFee === 0 && storedRequirement !== true)
+    || (storedRequirement === false && (storedFee === null || storedFee === 0));
 
   // Determine payment status
   let paymentStatus: 'paid-in-full' | 'partial-payment' | 'no-payment';
@@ -154,4 +164,3 @@ export async function getPaymentStatus(
     },
   };
 }
-

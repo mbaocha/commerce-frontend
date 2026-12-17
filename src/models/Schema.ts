@@ -651,7 +651,6 @@ export const idempotencyRecordsSchema = pgTable('idempotency_records', {
   ),
 }));
 
-
 export const serviceRefundOperationsSchema = pgTable('service_refund_operations', {
   id: serial('id').primaryKey(),
   receiptId: integer('receipt_id').notNull().unique().references(() => idempotencyRecordsSchema.id, { onDelete: 'cascade' }),

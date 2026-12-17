@@ -13,4 +13,3 @@ export function formatUserName(
   }
   return 'Unknown';
 }
-

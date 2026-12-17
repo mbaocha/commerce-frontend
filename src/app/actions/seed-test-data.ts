@@ -11,7 +11,6 @@ import {
   paymentsSchema,
   staffSchema,
 } from '@/models/Schema';
-
 import { getOrganization } from '@/utils/organization';
 
 export async function seedTestAppointmentData() {

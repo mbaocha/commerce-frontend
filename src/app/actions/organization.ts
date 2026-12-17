@@ -6,8 +6,8 @@ import { eq } from 'drizzle-orm';
 import { defaultConfig } from '@/config/defaults';
 import { findBusinessCategoryIdByDisplayName } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
-import { holidaysSchema, organizationEntityPublicationsSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import { stripeKey } from '@/libs/stripeMode.mjs';
+import { holidaysSchema, organizationEntityPublicationsSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import { establishStripeConnectAccount, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 import { getOrganization } from '@/utils/organization';
 import { validateOrganizationTimezone } from '@/utils/whatsapp-formatting';
@@ -26,8 +26,6 @@ async function initializeDefaultData(organizationId: number) {
         notes: holiday.notes,
       })),
     );
-
-    console.log(`Initialized default data for organization ${organizationId}`);
   } catch (error) {
     console.error('Error initializing default data:', error);
     // Don't throw error here as organization creation should still succeed
@@ -131,7 +129,9 @@ export async function saveOrganization(formData: FormData, settingsOrganizationI
       } else {
         const [owned] = await db.select({ id: organizationsSchema.id }).from(organizationsSchema)
           .where(eq(organizationsSchema.userId, userId)).limit(1);
-        if (owned || orgRole !== 'org:admin') throw new Error('Unauthorized organization');
+        if (owned || orgRole !== 'org:admin') {
+          throw new Error('Unauthorized organization');
+        }
         existingOrg = [];
       }
     } else {
@@ -286,14 +286,20 @@ export async function ensureStripeConnectAccount() {
   try {
     const { getOrganization } = await import('@/utils/organization');
     const org = await getOrganization();
-    if (!org) return { success: false };
+    if (!org) {
+      return { success: false };
+    }
 
     if (org.stripeConnectAccountId) {
-      if (await uniqueStripeConnectTenantId(org.stripeConnectAccountId) !== org.id) return { success: false };
+      if (await uniqueStripeConnectTenantId(org.stripeConnectAccountId) !== org.id) {
+        return { success: false };
+      }
       return { success: true, accountId: org.stripeConnectAccountId };
     }
 
-    if (org.userId !== (await auth()).userId) return { success: false };
+    if (org.userId !== (await auth()).userId) {
+      return { success: false };
+    }
 
     const completedSteps = new Set(['success', 'onboard']);
     if (!completedSteps.has(org.currentOnboardingStep as string)) {
@@ -337,8 +343,6 @@ export async function saveStripeConnectAccount(accountId: string, status: string
       })
       .where(eq(organizationsSchema.id, org.id));
 
-    console.log(`[saveStripeConnectAccount] Saved account ID: ${accountId} with status: ${status} for org ${org.id}`);
-
     return { success: true };
   } catch (error) {
     console.error('Error saving Stripe Connect account:', error);
@@ -352,9 +356,13 @@ export async function saveOnboardingStep(step: string) {
   try {
     const { getOrganization } = await import('@/utils/organization');
     const org = await getOrganization();
-    if (!org) throw new Error('Organization not found');
+    if (!org) {
+      throw new Error('Organization not found');
+    }
 
-    if (org.userId !== (await auth()).userId) throw new Error('Unauthorized organization');
+    if (org.userId !== (await auth()).userId) {
+      throw new Error('Unauthorized organization');
+    }
 
     const update: any = { currentOnboardingStep: step, updatedAt: new Date() };
     if (step === 'success') {

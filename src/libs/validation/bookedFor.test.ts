@@ -12,8 +12,8 @@ import {
   resolveBookedForColumnUpdate,
   resolveBookedForCreate,
   resolveBookingSubjectInput,
-  validateBookingSubjectWrite,
   validateBookedForWrite,
+  validateBookingSubjectWrite,
   validateLegacyBookedForWrite,
 } from '@/libs/validation/bookedFor';
 import { validateBookingPayload } from '@/libs/validation/booking';
@@ -45,6 +45,7 @@ describe('booking_subject flat write validation', () => {
       name: 'Maya Mbaocha',
       date_of_birth: '2019-05-10',
     });
+
     expect(result).toEqual({
       ok: true,
       value: { name: 'Maya Mbaocha', date_of_birth: '2019-05-10' },
@@ -56,7 +57,9 @@ describe('booking_subject flat write validation', () => {
       registration_number: 'AB12 CDE',
       vehicle_type: 'SUV',
     });
+
     expect(result.ok).toBe(true);
+
     if (result.ok) {
       expect(result.value).toEqual({
         registration_number: 'AB12 CDE',
@@ -89,12 +92,14 @@ describe('booking_subject flat write validation', () => {
     expect(validateBookingSubjectWrite({ count: Number.POSITIVE_INFINITY }).ok).toBe(false);
 
     const tooLong = 'x'.repeat(BOOKING_SUBJECT_MAX_STRING_LENGTH + 1);
+
     expect(validateBookingSubjectWrite({ name: 'Maya', note: tooLong }).ok).toBe(false);
 
     const many: Record<string, number> = {};
     for (let i = 0; i < BOOKING_SUBJECT_MAX_KEYS + 1; i += 1) {
       many[`k_${i}`] = i;
     }
+
     expect(validateBookingSubjectWrite(many).ok).toBe(false);
 
     expect(
@@ -112,6 +117,7 @@ describe('legacy booked_for write compatibility', () => {
       name: 'Maya',
       fields: { date_of_birth: '2019-05-10' },
     });
+
     expect(result).toEqual({
       ok: true,
       value: { name: 'Maya', date_of_birth: '2019-05-10' },
@@ -154,6 +160,7 @@ describe('dual-key conflict handling', () => {
       bookingSubject: { name: 'Maya', date_of_birth: '2019-05-10' },
       bookedFor: { name: 'Other' },
     });
+
     expect(result.ok).toBe(false);
   });
 
@@ -165,6 +172,7 @@ describe('dual-key conflict handling', () => {
         fields: { date_of_birth: '2019-05-10' },
       },
     });
+
     expect(result).toEqual({
       ok: true,
       value: { name: 'Maya', date_of_birth: '2019-05-10' },
@@ -265,6 +273,7 @@ describe('read normalization', () => {
 
   it('does not require migration for old nested rows', () => {
     const nested = { name: 'Legacy', fields: { note: 'ok' } };
+
     expect(parseStoredBookingSubject(nested)).toEqual({ name: 'Legacy', note: 'ok' });
   });
 });
@@ -294,6 +303,7 @@ describe('projections', () => {
       name: 'Maya Mbaocha',
       fields: { date_of_birth: '2019-05-10', bad: { x: 1 } },
     });
+
     expect(admin).toEqual({
       name: 'Maya Mbaocha',
       date_of_birth: '2019-05-10',
@@ -311,6 +321,7 @@ describe('resolveServiceRecipient remains person-only', () => {
       },
       contactName: 'Jane Parent',
     });
+
     expect(resolved.name).toBe('Maya Mbaocha');
     expect(resolved.source).toBe('booked_for');
     expect(resolved.bookingSubject?.date_of_birth).toBe('2019-05-10');
@@ -322,6 +333,7 @@ describe('resolveServiceRecipient remains person-only', () => {
       bookedFor: { registration_number: 'AB12 CDE' },
       contactName: 'Jane Parent',
     });
+
     expect(resolved.name).toBe('Jane Parent');
     expect(resolved.source).toBe('contact');
     expect(resolved.bookedFor).toBeNull();
@@ -374,13 +386,16 @@ describe('dashboard name edit preserves other subject properties', () => {
       nextName: '',
       initialName: 'Maya',
     });
+
     expect(update).toEqual({ registration_number: 'AB12 CDE' });
     expect(resolveBookedForColumnUpdate(update)).toEqual({ ok: true, value: update });
   });
 
   it('clears a name-only subject when the name is removed', () => {
     expect(buildDashboardBookedForNameUpdate({
-      existing: { name: 'Maya' }, nextName: '', initialName: 'Maya',
+      existing: { name: 'Maya' },
+      nextName: '',
+      initialName: 'Maya',
     })).toBeNull();
   });
 
@@ -404,7 +419,9 @@ describe('validateBookingPayload — booking_subject / booked_for', () => {
         date_of_birth: '2019-05-10',
       },
     });
+
     expect(result.success).toBe(true);
+
     if (result.success) {
       expect(result.data.bookedFor).toEqual({
         name: 'Maya Mbaocha',
@@ -421,7 +438,9 @@ describe('validateBookingPayload — booking_subject / booked_for', () => {
         fields: { date_of_birth: '2019-05-10' },
       },
     });
+
     expect(result.success).toBe(true);
+
     if (result.success) {
       expect(result.data.bookedFor).toEqual({
         name: 'Maya Mbaocha',
@@ -435,7 +454,9 @@ describe('validateBookingPayload — booking_subject / booked_for', () => {
       ...baseServicePayload,
       booking_subject: { registration_number: 'AB12 CDE' },
     });
+
     expect(result.success).toBe(true);
+
     if (result.success) {
       expect(result.data.bookedFor).toEqual({ registration_number: 'AB12 CDE' });
     }
@@ -464,12 +485,15 @@ describe('confirmation safety helpers', () => {
       date_of_birth: '2019-05-10',
       registration_number: 'AB12 CDE',
     });
+
     expect(projectPublicBookedFor(subject)).toEqual({ name: 'Maya' });
+
     const recipient = resolveServiceRecipient({
       bookingType: 'service',
       bookedFor: subject,
       contactName: 'Parent',
     });
+
     expect(recipient.name).toBe('Maya');
     expect(Object.keys(projectPublicBookedFor(subject) ?? {})).toEqual(['name']);
   });

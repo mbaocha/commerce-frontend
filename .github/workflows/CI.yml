@@ -14,6 +14,11 @@ env:
   STRIPE_MODE: test
   NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: pk_test_offline
   STRIPE_SECRET_KEY: sk_test_offline
+  STRIPE_WEBHOOK_SECRET: whsec_billing
+  STRIPE_CONNECT_WEBHOOK_SECRET: whsec_connect
+  STRIPE_PAYMENT_WEBHOOK_SECRET: whsec_payment
+  STRIPE_CONNECTED_PAYMENT_WEBHOOK_SECRET: whsec_connected_payment
+  NEXT_PUBLIC_STRIPE_PRICES: none
 
 jobs:
   build:

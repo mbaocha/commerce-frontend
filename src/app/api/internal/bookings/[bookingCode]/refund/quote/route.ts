@@ -35,10 +35,10 @@ export async function GET(request: Request, context: RouteContext) {
     }
 
     // If bookingCode is numeric, it's actually a bookingId
-    const numericId = parseInt(bookingCode, 10);
+    const numericId = Number.parseInt(bookingCode, 10);
     let bookingId: number | undefined;
 
-    if (!isNaN(numericId) && String(numericId) === bookingCode) {
+    if (!Number.isNaN(numericId) && String(numericId) === bookingCode) {
       bookingId = numericId;
     } else {
       // TODO: Look up booking by code if needed
@@ -69,4 +69,3 @@ export async function GET(request: Request, context: RouteContext) {
     return errorResponse(err);
   }
 }
-

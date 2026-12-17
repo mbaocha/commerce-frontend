@@ -3,5 +3,3 @@ declare module 'framer-motion' {
   export const AnimatePresence: any;
   export const motion: any;
 }
-
-

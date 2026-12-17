@@ -5,9 +5,8 @@ import {
   bookingsSchema,
   staffSchema,
 } from '@/models/Schema';
-import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
-
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
+import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 import { toProviderRevision } from './appointments';
 import { getAvailabilitySettings } from './availabilitySettings';
@@ -101,8 +100,8 @@ export async function rescheduleBooking(
     // Get availability settings for min reschedule notice
     const settings = await getAvailabilitySettings(organizationId, tx);
     const reschedulePolicy = settings?.config?.rescheduling_policy;
-    const minRescheduleNoticeMinutes =
-      reschedulePolicy?.rescheduleBeforeHours
+    const minRescheduleNoticeMinutes
+      = reschedulePolicy?.rescheduleBeforeHours
         ? reschedulePolicy.rescheduleBeforeHours * 60
         : DEFAULT_MIN_RESCHEDULE_NOTICE_MINUTES;
 
@@ -184,16 +183,24 @@ export async function rescheduleBooking(
     if (serviceIntervalChanged && staffId) {
       const timezone = await getOrganizationTimezone(organizationId, tx);
       await acquireServiceStaffSchedulingLocks(tx, organizationId, [staffId, ...(booking.staffId ? [booking.staffId] : [])]);
-      if (endsAt.getTime() - startsAt.getTime() !== booking.endsAt.getTime() - booking.startsAt.getTime()) return conflict;
-      if (!RESCHEDULABLE_STATUSES.some(status => status === normalizedStatus) || booking.startsAt <= new Date()) {
+      if (endsAt.getTime() - startsAt.getTime() !== booking.endsAt.getTime() - booking.startsAt.getTime()) {
+        return conflict;
+      }
+      if (!RESCHEDULABLE_STATUSES.includes(normalizedStatus as typeof RESCHEDULABLE_STATUSES[number]) || booking.startsAt <= new Date()) {
         return { success: false, error: { type: 'booking_not_modifiable', message: 'Only future confirmed or upcoming appointments can be moved.' } } as const;
       }
       const validation = await validateServiceStaffInterval(tx, {
-        organizationId, staffId, startsAt, endsAt, timezone,
+        organizationId,
+        staffId,
+        startsAt,
+        endsAt,
+        timezone,
         excludeBookingId: booking.id,
         reschedule: { serviceId: booking.catalogItemId, originalStartsAt: booking.startsAt },
       });
-      if (!validation.ok) return conflict;
+      if (!validation.ok) {
+        return conflict;
+      }
     }
 
     const [updatedBooking] = await tx.update(bookingsSchema).set(updateData).where(and(
@@ -203,11 +210,15 @@ export async function rescheduleBooking(
       isService ? undefined : eq(bookingsSchema.updatedAt, booking.updatedAt),
     )).returning();
 
-    if (!updatedBooking) return conflict;
+    if (!updatedBooking) {
+      return conflict;
+    }
     return { success: true, updatedBooking, changes, previousStartsAt, previousEndsAt, previousStaffId } as const;
   });
 
-  if (!result.success) return result;
+  if (!result.success) {
+    return result;
+  }
   const { updatedBooking, changes, previousStartsAt, previousEndsAt, previousStaffId } = result;
 
   // Get staff names
@@ -250,4 +261,3 @@ export async function rescheduleBooking(
     },
   };
 }
-

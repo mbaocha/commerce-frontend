@@ -95,10 +95,12 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
   };
 
   const save = async () => {
-    setError(null); setSuccess(null);
+    setError(null);
+    setSuccess(null);
     const err = validate();
     if (err) {
-      setError(err); return;
+      setError(err);
+      return;
     }
     setIsSaving(true);
     try {
@@ -160,9 +162,10 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
   }, [onRegisterSubmit]);
 
   // Load data on mount if initial is not provided
+  const hasInitial = Boolean(initial && Object.keys(initial).length);
   useEffect(() => {
     // Skip loading if initial data is already provided
-    if (initial && Object.keys(initial).length > 0) {
+    if (hasInitial) {
       return;
     }
 
@@ -219,7 +222,7 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
     return () => {
       cancelled = true;
     };
-  }, []); // Only run on mount
+  }, [hasInitial]); // Only run on mount
 
   // Sync when parent-provided initial changes (e.g., async DB load)
   useEffect(() => {
@@ -251,7 +254,8 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
 
   const saveBlkRow = () => {
     if (!blkForm.date_from) {
-      setError('Blackout date “from” is required'); return;
+      setError('Blackout date “from” is required');
+      return;
     }
     const next = [...data.blackout_dates];
     const normalized = { date_from: blkForm.date_from, date_to: blkForm.date_to || null, notes: blkForm.notes?.trim() || '' };
@@ -261,7 +265,9 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
       next.push(normalized);
     }
     setData(prev => ({ ...prev, blackout_dates: next }));
-    setShowBlkModal(false); setBlkIndex(null); setBlkForm({ date_from: '', date_to: '', notes: '' });
+    setShowBlkModal(false);
+    setBlkIndex(null);
+    setBlkForm({ date_from: '', date_to: '', notes: '' });
   };
 
   const deleteBlkAt = (i: number) => {
@@ -269,7 +275,7 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
     setData(prev => ({ ...prev, blackout_dates: next }));
   };
 
-  const Summary = () => {
+  const renderSummary = () => {
     const cp = data.cancellation_policy;
     const rp = data.rescheduling_policy;
     const bookingWindow = `${data.booking_limits.earliest_booking_hours} hrs – ${data.booking_limits.latest_booking_days} days`;
@@ -319,12 +325,16 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
         <h4 className="mb-3 text-sm font-medium text-card-foreground">🕓 Check-in / Check-out</h4>
         <div className="grid gap-4 md:grid-cols-2">
           <div>
-            <label className="mb-1 block text-sm font-medium">Check-in Time</label>
-            <input type="time" value={data.check_in_time} onChange={e => setData(p => ({ ...p, check_in_time: e.target.value }))} className="w-full rounded-md border border-input bg-background px-3 py-2" />
+            <label className="mb-1 block text-sm font-medium">
+              Check-in Time
+              <input type="time" value={data.check_in_time} onChange={e => setData(p => ({ ...p, check_in_time: e.target.value }))} className="w-full rounded-md border border-input bg-background px-3 py-2" />
+            </label>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium">Check-out Time</label>
-            <input type="time" value={data.check_out_time} onChange={e => setData(p => ({ ...p, check_out_time: e.target.value }))} className="w-full rounded-md border border-input bg-background px-3 py-2" />
+            <label className="mb-1 block text-sm font-medium">
+              Check-out Time
+              <input type="time" value={data.check_out_time} onChange={e => setData(p => ({ ...p, check_out_time: e.target.value }))} className="w-full rounded-md border border-input bg-background px-3 py-2" />
+            </label>
           </div>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">Applies to all room types. Used to determine stay duration and cancellation timeframes.</p>
@@ -335,14 +345,14 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
         <h4 className="mb-3 text-sm font-medium text-card-foreground">📆 Booking Limits</h4>
         <div className="grid gap-4 md:grid-cols-2">
           <div>
-            <label className="mb-1 block text-sm font-medium">Earliest Booking Allowed</label>
+            <span className="mb-1 block text-sm font-medium">Earliest Booking Allowed</span>
             <div className="flex items-center gap-2">
               <input type="number" min={1} value={data.booking_limits.earliest_booking_hours} onChange={e => setData(p => ({ ...p, booking_limits: { ...p.booking_limits, earliest_booking_hours: Number.parseInt(e.target.value || '0', 10) || 0 } }))} className="w-32 rounded-md border border-input bg-background px-3 py-2" />
               <span className="text-sm text-muted-foreground">hours before check-in</span>
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium">Latest Booking Allowed</label>
+            <span className="mb-1 block text-sm font-medium">Latest Booking Allowed</span>
             <div className="flex items-center gap-2">
               <input type="number" min={1} value={data.booking_limits.latest_booking_days} onChange={e => setData(p => ({ ...p, booking_limits: { ...p.booking_limits, latest_booking_days: Number.parseInt(e.target.value || '0', 10) || 0 } }))} className="w-32 rounded-md border border-input bg-background px-3 py-2" />
               <span className="text-sm text-muted-foreground">days in advance</span>
@@ -372,14 +382,14 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
                   )
                 : data.blackout_dates.length > 0
                   ? data.blackout_dates.map((b, i) => (
-                    <tr key={i}>
+                    <tr key={JSON.stringify(b)}>
                       <td className="px-3 py-2 text-card-foreground">{b.date_from}</td>
                       <td className="px-3 py-2 text-card-foreground">{b.date_to || ''}</td>
                       <td className="px-3 py-2 text-card-foreground">{b.notes || ''}</td>
                       <td className="px-3 py-2">
                         <div className="flex gap-2">
-                          <button onClick={() => openBlkModal(i)} className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800">Edit</button>
-                          <button onClick={() => deleteBlkAt(i)} className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800">Delete</button>
+                          <button type="button" onClick={() => openBlkModal(i)} className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800">Edit</button>
+                          <button type="button" onClick={() => deleteBlkAt(i)} className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800">Delete</button>
                         </div>
                       </td>
                     </tr>
@@ -391,7 +401,7 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
           </table>
         </div>
         <div className="mt-3">
-          <button onClick={() => openBlkModal()} className="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90">+ Add Date/Range</button>
+          <button type="button" onClick={() => openBlkModal()} className="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90">+ Add Date/Range</button>
         </div>
 
         {showBlkModal && (
@@ -400,21 +410,27 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
               <h3 className="mb-4 text-lg font-semibold">{blkIndex != null ? 'Edit Blackout' : 'Add Blackout'}</h3>
               <div className="space-y-4">
                 <div>
-                  <label className="mb-1 block text-sm font-medium">Date From</label>
-                  <input type="date" value={blkForm.date_from} onChange={e => setBlkForm(prev => ({ ...prev, date_from: e.target.value }))} className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                  <label className="mb-1 block text-sm font-medium">
+                    Date From
+                    <input type="date" value={blkForm.date_from} onChange={e => setBlkForm(prev => ({ ...prev, date_from: e.target.value }))} className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                  </label>
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm font-medium">Date To (optional)</label>
-                  <input type="date" value={blkForm.date_to || ''} onChange={e => setBlkForm(prev => ({ ...prev, date_to: e.target.value || '' }))} className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                  <label className="mb-1 block text-sm font-medium">
+                    Date To (optional)
+                    <input type="date" value={blkForm.date_to || ''} onChange={e => setBlkForm(prev => ({ ...prev, date_to: e.target.value || '' }))} className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                  </label>
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm font-medium">Notes (optional)</label>
-                  <textarea value={blkForm.notes || ''} onChange={e => setBlkForm(prev => ({ ...prev, notes: e.target.value }))} className="w-full rounded-md border border-input bg-background px-3 py-2" rows={3} />
+                  <label className="mb-1 block text-sm font-medium">
+                    Notes (optional)
+                    <textarea value={blkForm.notes || ''} onChange={e => setBlkForm(prev => ({ ...prev, notes: e.target.value }))} className="w-full rounded-md border border-input bg-background px-3 py-2" rows={3} />
+                  </label>
                 </div>
               </div>
               <div className="mt-6 flex gap-3">
-                <button onClick={saveBlkRow} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90">{blkIndex != null ? 'Update' : 'Add'}</button>
-                <button onClick={() => setShowBlkModal(false)} className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80">Cancel</button>
+                <button type="button" onClick={saveBlkRow} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90">{blkIndex != null ? 'Update' : 'Add'}</button>
+                <button type="button" onClick={() => setShowBlkModal(false)} className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80">Cancel</button>
               </div>
             </div>
           </div>
@@ -428,7 +444,7 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
         <h4 className="mb-3 text-sm font-medium text-card-foreground">💸 Cancellation Rules</h4>
         <div className="grid gap-4 md:grid-cols-3">
           <div>
-            <label className="mb-1 block text-sm font-medium">Policy Type</label>
+            <span className="mb-1 block text-sm font-medium">Policy Type</span>
             <div className="flex flex-col gap-2 text-sm">
               <label className="inline-flex items-center gap-2">
                 <input type="radio" name="refundType" checked={data.cancellation_policy.refund_type === 'free'} onChange={() => setData(p => ({ ...p, cancellation_policy: { ...p.cancellation_policy, refund_type: 'free' } }))} />
@@ -447,7 +463,7 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
 
           {(data.cancellation_policy.refund_type === 'free' || data.cancellation_policy.refund_type === 'partial') && (
             <div>
-              <label className="mb-1 block text-sm font-medium">Cancel Before</label>
+              <span className="mb-1 block text-sm font-medium">Cancel Before</span>
               <div className="flex items-center gap-2">
                 <input type="number" min={1} value={data.cancellation_policy.cancel_before_hours ?? 1} onChange={e => setData(p => ({ ...p, cancellation_policy: { ...p.cancellation_policy, cancel_before_hours: Number.parseInt(e.target.value || '0', 10) || 0 } }))} className="w-32 rounded-md border border-input bg-background px-3 py-2" />
                 <span className="text-sm text-muted-foreground">hours before check-in</span>
@@ -457,7 +473,7 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
 
           {data.cancellation_policy.refund_type === 'partial' && (
             <div>
-              <label className="mb-1 block text-sm font-medium">Refund Amount</label>
+              <span className="mb-1 block text-sm font-medium">Refund Amount</span>
               <div className="flex items-center gap-2">
                 <input type="number" min={0} max={100} value={data.cancellation_policy.refund_percent ?? 0} onChange={e => setData(p => ({ ...p, cancellation_policy: { ...p.cancellation_policy, refund_percent: Number.parseInt(e.target.value || '0', 10) || 0 } }))} className="w-24 rounded-md border border-input bg-background px-3 py-2" />
                 <span className="text-sm text-muted-foreground">% of reservation fee</span>
@@ -473,7 +489,7 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
         <h4 className="mb-3 text-sm font-medium text-card-foreground">🔁 Rescheduling Policy</h4>
         <div className="grid gap-4 md:grid-cols-2">
           <div>
-            <label className="mb-1 block text-sm font-medium">Rescheduling Policy</label>
+            <span className="mb-1 block text-sm font-medium">Rescheduling Policy</span>
             <div className="flex flex-col gap-2 text-sm">
               <label className="inline-flex items-center gap-2">
                 <input type="radio" name="resType" checked={data.rescheduling_policy.type === 'always'} onChange={() => setData(p => ({ ...p, rescheduling_policy: { type: 'always' } }))} />
@@ -488,7 +504,7 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
 
           {data.rescheduling_policy.type === 'allowed_until' && (
             <div>
-              <label className="mb-1 block text-sm font-medium">Reschedule Limit (hours)</label>
+              <span className="mb-1 block text-sm font-medium">Reschedule Limit (hours)</span>
               <div className="flex items-center gap-2">
                 <input type="number" min={1} value={data.rescheduling_policy.reschedule_before_hours ?? 24} onChange={e => setData(p => ({ ...p, rescheduling_policy: { ...p.rescheduling_policy, reschedule_before_hours: Number.parseInt(e.target.value || '0', 10) || 0 } }))} className="w-32 rounded-md border border-input bg-background px-3 py-2" />
                 <span className="text-sm text-muted-foreground">hours before check-in</span>
@@ -502,12 +518,12 @@ export default function HotelAvailabilityForm(props: HotelAvailabilityFormProps)
       {/* 6. Policy Summary */}
       <section className="mb-6 border-t pt-4">
         <h4 className="mb-3 text-sm font-medium text-card-foreground">📋 Policy Summary</h4>
-        <Summary />
+        {renderSummary()}
       </section>
 
       {mode === 'settings' && (
         <div className="mt-6 flex items-center gap-3">
-          <button onClick={save} disabled={isSaving || isLoading} className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50">
+          <button type="button" onClick={save} disabled={isSaving || isLoading} className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-50">
             {isSaving ? 'Saving…' : 'Save Changes'}
           </button>
         </div>

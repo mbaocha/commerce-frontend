@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 
-type DocStatus = 'processing' | 'indexed' | 'failed';
+type DocStatus = 'pending' | 'processing' | 'indexed' | 'failed';
 
 type KnowledgeDoc = {
   id: number;
@@ -10,12 +10,18 @@ type KnowledgeDoc = {
   fileSizeBytes: number;
   status: DocStatus;
   chunkCount: number | null;
+  serviceIds: number[] | null;
+  comparison: boolean;
   error: string | null;
 };
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
@@ -28,6 +34,9 @@ function FileIcon() {
 }
 
 function StatusBadge({ status }: { status: DocStatus }) {
+  if (status === 'pending') {
+    return <span className="text-xs font-medium">Pending classification</span>;
+  }
   if (status === 'indexed') {
     return <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Indexed</span>;
   }
@@ -43,6 +52,14 @@ export default function KnowledgeDocuments() {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<number[]>([]);
+  const [services, setServices] = useState<{ id: number; name: string }[]>([]);
+  const [scope, setScope] = useState('pending');
+  const [selected, setSelected] = useState<number[]>([]);
+  const [comparison, setComparison] = useState(false);
+  const invalid = scope === 'services' && !selected.length;
+  const classification = scope === 'services'
+    ? { type: 'services', service_ids: selected, comparison: comparison && selected.length > 1 }
+    : { type: 'tenant' };
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -50,8 +67,11 @@ export default function KnowledgeDocuments() {
       try {
         const { loadDocuments } = await import('@/app/actions/knowledge');
         const docResult = await loadDocuments();
-        if (!docResult.success) throw new Error(docResult.error);
+        if (!docResult.success) {
+          throw new Error(docResult.error);
+        }
         if (docResult.success && docResult.data) {
+          setServices(docResult.services ?? []);
           setDocuments(
             docResult.data.map(d => ({
               id: d.id,
@@ -59,12 +79,13 @@ export default function KnowledgeDocuments() {
               fileSizeBytes: d.fileSizeBytes,
               status: d.status as DocStatus,
               chunkCount: d.chunkCount ?? null,
+              serviceIds: d.serviceIds,
+              comparison: d.comparison,
               error: d.error ?? null,
             })),
           );
         }
-      } catch (e) {
-        console.error('[KnowledgeDocuments] Failed to load', e);
+      } catch {
         setUploadError('Could not load knowledge documents.');
       } finally {
         setIsLoadingData(false);
@@ -75,8 +96,12 @@ export default function KnowledgeDocuments() {
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    if (files.length === 0) return;
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    if (files.length === 0) {
+      return;
+    }
 
     setUploadError(null);
     setUploading(true);
@@ -84,6 +109,9 @@ export default function KnowledgeDocuments() {
     for (const file of files) {
       const formData = new FormData();
       formData.append('file', file);
+      if (scope !== 'pending') {
+        formData.append('scope', JSON.stringify(classification));
+      }
 
       try {
         const res = await fetch('/api/knowledge/upload', {
@@ -101,6 +129,8 @@ export default function KnowledgeDocuments() {
               fileSizeBytes: d.fileSizeBytes,
               status: d.status as DocStatus,
               chunkCount: d.chunkCount ?? null,
+              serviceIds: d.serviceIds,
+              comparison: d.comparison,
               error: d.error ?? null,
             },
           ]);
@@ -115,6 +145,30 @@ export default function KnowledgeDocuments() {
     setUploading(false);
   };
 
+  async function classify(doc: KnowledgeDoc) {
+    if (invalid || scope === 'pending' || uploading) {
+      return;
+    }
+    setUploading(true);
+    setUploadError(null);
+    const body = new FormData();
+    body.set('operation', 'classify');
+    body.set('document_id', String(doc.id));
+    body.set('scope', JSON.stringify(classification));
+    try {
+      const result = await fetch('/api/knowledge/upload', { method: 'POST', body });
+      const json = await result.json();
+      if (!result.ok || !json.success || json.data?.document?.id !== doc.id) {
+        throw new Error('Classification rejected');
+      }
+      setDocuments(previous => previous.map(item => item.id === doc.id ? json.data.document : item));
+    } catch {
+      setUploadError('Could not update the document scope. Reload and check your services.');
+    } finally {
+      setUploading(false);
+    }
+  }
+
   const removeDocument = async (doc: KnowledgeDoc) => {
     setDeletingIds(ids => [...ids, doc.id]);
     setUploadError(null);
@@ -126,7 +180,9 @@ export default function KnowledgeDocuments() {
         return;
       }
       setDocuments(prev => prev.filter(d => d.id !== doc.id));
-      if (result.warning) setUploadError(result.warning);
+      if (result.warning) {
+        setUploadError(result.warning);
+      }
     } catch {
       setUploadError('Could not remove document. Reload to check its current status.');
     } finally {
@@ -152,7 +208,41 @@ export default function KnowledgeDocuments() {
         </p>
       </div>
 
-      {/* Documents */}
+      <fieldset disabled={uploading} className="space-y-3 text-sm">
+        <legend className="font-semibold">Scope for uploads and classification</legend>
+        <label className="flex items-center gap-3">
+          Document scope
+          <select className="rounded-md border p-2" value={scope} onChange={event => setScope(event.target.value)}>
+            <option value="pending">Classify later</option>
+            <option value="tenant">Whole business</option>
+            {services.length > 0 && <option value="services">Selected services</option>}
+          </select>
+        </label>
+        {scope === 'services' && (
+          <>
+            {services.map(service => (
+              <label key={service.id} className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={selected.includes(service.id)}
+                  onChange={(event) => {
+                    const ids = event.target.checked ? [...selected, service.id] : selected.filter(id => id !== service.id);
+                    setSelected(ids);
+                    setComparison(false);
+                  }}
+                />
+                {service.name}
+              </label>
+            ))}
+            {selected.length > 1 && (
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={comparison} onChange={event => setComparison(event.target.checked)} />
+                This document compares the selected services
+              </label>
+            )}
+          </>
+        )}
+      </fieldset>
       <div className="rounded-xl border border-border bg-card p-5">
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
@@ -164,7 +254,7 @@ export default function KnowledgeDocuments() {
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
+            disabled={uploading || invalid}
             className="shrink-0 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
           >
             {uploading ? 'Uploading…' : '+ Upload'}
@@ -199,10 +289,35 @@ export default function KnowledgeDocuments() {
                       <FileIcon />
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium text-foreground">{doc.name}</p>
+                        {doc.status === 'indexed' && (
+                          <p className="text-xs text-muted-foreground">
+                            {doc.serviceIds?.length
+                              ? doc.serviceIds.map(id => services.find(service => service.id === id)?.name ?? 'Unavailable service').join(', ')
+                              : 'Whole business'}
+                            {doc.comparison && ' (comparison)'}
+                          </p>
+                        )}
+                        {(doc.status === 'indexed' || (doc.status === 'pending' && !!doc.chunkCount)) && (
+                          <button
+                            type="button"
+                            disabled={scope === 'pending' || invalid || uploading || deletingIds.includes(doc.id)}
+                            className="text-sm underline disabled:opacity-50"
+                            onClick={() => void classify(doc)}
+                          >
+                            Apply scope to
+                            {' '}
+                            {doc.name}
+                          </button>
+                        )}
                         <div className="mt-0.5 flex items-center gap-2">
                           <p className="text-xs text-muted-foreground">{formatBytes(doc.fileSizeBytes)}</p>
                           {doc.status === 'indexed' && doc.chunkCount !== null && (
-                            <p className="text-xs text-muted-foreground">· {doc.chunkCount} chunks</p>
+                            <p className="text-xs text-muted-foreground">
+                              ·
+                              {doc.chunkCount}
+                              {' '}
+                              chunks
+                            </p>
                           )}
                           <StatusBadge status={doc.status} />
                         </div>

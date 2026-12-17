@@ -1,6 +1,6 @@
 import { countryToCurrency as countryToCurrencyConfig, type Currency, getCurrencyFromCountry as getCurrencyFromCountryConfig, getCurrencySymbol as getCurrencySymbolConfig } from '@/config/countries';
-import { priceEntries } from '@/libs/stripeMode.mjs';
 import type { PlanId } from '@/config/plans';
+import { priceEntries } from '@/libs/stripeMode.mjs';
 
 import { STRIPE_PRICE_AMOUNTS, STRIPE_PRICE_IDS } from './stripe-prices';
 

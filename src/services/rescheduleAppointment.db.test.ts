@@ -18,8 +18,8 @@ import {
 } from '@/models/Schema';
 import { getCanonicalAppointment, toProviderRevision } from '@/services/appointments';
 import { createBooking } from '@/services/bookings';
-import * as idempotency from '@/services/idempotency';
 import { searchBookings } from '@/services/bookingSearch';
+import * as idempotency from '@/services/idempotency';
 import { lookupRescheduleOutcome, rescheduleAppointmentByCode } from '@/services/rescheduleAppointment';
 import { RESCHEDULE_CORE_SAFE } from '@/services/rescheduleBooking.phase-c.md';
 import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
@@ -209,6 +209,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     });
 
     expect(result.ok).toBe(true);
+
     if (!result.ok) {
       return;
     }
@@ -229,6 +230,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       .from(bookingsSchema)
       .where(eq(bookingsSchema.id, booking.id))
       .limit(1);
+
     expect(row!.staffId).toBe(fixture.staffId);
     expect(row!.catalogItemId).toBe(fixture.serviceId);
     expect(row!.endsAt.getTime() - row!.startsAt.getTime()).toBe(60 * 60 * 1000);
@@ -238,6 +240,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       customerId: fixture.customerId,
       bookingCode: booking.bookingCode!,
     });
+
     expect(fetched?.starts_at).toBe(target.startsAt.toISOString());
     expect(fetched?.staff_id).toBe(fixture.staffId);
 
@@ -251,6 +254,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       offset: 0,
     });
     const found = search.appointments.find(a => a.appointment_id === booking.id);
+
     expect(found?.starts_at).toBe(target.startsAt.toISOString());
 
     const cancellationCount = await db
@@ -262,6 +266,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
           eq(cancellationsSchema.bookingId, booking.id),
         ),
       );
+
     expect(cancellationCount).toHaveLength(0);
 
     const bookingCount = await db.execute(sql`
@@ -269,12 +274,15 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       WHERE organization_id = ${fixture.organizationId}
         AND booking_code = ${booking.bookingCode}
     `);
+
     expect(Number((bookingCount.rows?.[0] as { c: number })?.c ?? 0)).toBe(1);
   });
 
   it('rolls back the in-place move and receipt if recording the outcome fails', async () => {
     const booking = await insertAppointment({
-      ...fixture, ...futureSlot(49), bookingCode: `RS-${randomUUID().slice(0, 6)}`,
+      ...fixture,
+      ...futureSlot(49),
+      bookingCode: `RS-${randomUUID().slice(0, 6)}`,
     });
     const target = futureSlot(73);
     const request = {
@@ -302,6 +310,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       fault.mockRestore();
     }
     const stored = () => db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
+
     expect(await stored()).toEqual([booking]);
     expect(await db.select().from(paymentsSchema).where(eq(paymentsSchema.bookingId, booking.id))).toEqual([payment]);
     expect(await db.select().from(idempotencyRecordsSchema).where(and(
@@ -311,10 +320,16 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
 
     await expect(rescheduleAppointmentByCode(request)).resolves.toMatchObject({ ok: true });
     expect(await stored()).toMatchObject([{
-      id: booking.id, bookingCode: booking.bookingCode, catalogItemId: booking.catalogItemId,
-      staffId: booking.staffId, totalAmount: booking.totalAmount, startsAt: target.startsAt, endsAt: target.endsAt,
+      id: booking.id,
+      bookingCode: booking.bookingCode,
+      catalogItemId: booking.catalogItemId,
+      staffId: booking.staffId,
+      totalAmount: booking.totalAmount,
+      startsAt: target.startsAt,
+      endsAt: target.endsAt,
     }]);
     expect(await db.select().from(paymentsSchema).where(eq(paymentsSchema.bookingId, booking.id))).toEqual([payment]);
+
     await db.delete(paymentsSchema).where(eq(paymentsSchema.bookingId, booking.id));
     await db.delete(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
   });
@@ -323,17 +338,26 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     const tenant = await seedFixture();
     try {
       const [alternate] = await db.insert(staffSchema).values({
-        organizationId: tenant.organizationId, name: 'Alternate', role: 'mechanic', isAvailable: true,
+        organizationId: tenant.organizationId,
+        name: 'Alternate',
+        role: 'mechanic',
+        isAvailable: true,
       }).returning();
       await db.insert(staffServicesSchema).values({ staffId: alternate!.id, serviceId: tenant.serviceId });
       const booking = await insertAppointment({ ...tenant, ...futureSlot(48), bookingCode: 'FLEX-MOVE' });
       const target = futureSlot(72);
       await insertAppointment({ ...tenant, ...target, bookingCode: 'FLEX-BLOCKER' });
       const request = {
-        organizationId: tenant.organizationId, customerId: tenant.customerId, bookingCode: booking.bookingCode!,
-        expectedRevision: toProviderRevision(booking.updatedAt), newStartsAt: target.startsAt,
-        newEndsAt: target.endsAt, staffAssignment: 'flexible' as const, idempotencyKey: randomUUID(),
+        organizationId: tenant.organizationId,
+        customerId: tenant.customerId,
+        bookingCode: booking.bookingCode!,
+        expectedRevision: toProviderRevision(booking.updatedAt),
+        newStartsAt: target.startsAt,
+        newEndsAt: target.endsAt,
+        staffAssignment: 'flexible' as const,
+        idempotencyKey: randomUUID(),
       };
+
       await expect(rescheduleAppointmentByCode({ ...request, preferredStaffId: tenant.staffId }))
         .resolves.toMatchObject({ ok: false, code: 'replacement_unavailable' });
       expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id))).toEqual([booking]);
@@ -341,14 +365,19 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
 
       const move = { ...request, idempotencyKey: randomUUID() };
       const result = await rescheduleAppointmentByCode(move);
-      if (!result.ok) throw new Error(result.message);
+      if (!result.ok) {
+        throw new Error(result.message);
+      }
+
       expect(result.data.appointment.staff_id).toBe(alternate!.id);
       expect(result.data.previous.staff_id).toBe(tenant.staffId);
       await expect(lookupRescheduleOutcome(move)).resolves.toMatchObject({
-        status: 'completed', receipt: { appointment: { staff_id: alternate!.id } },
+        status: 'completed',
+        receipt: { appointment: { staff_id: alternate!.id } },
       });
       await expect(lookupRescheduleOutcome({ ...move, preferredStaffId: alternate!.id }))
         .resolves.toEqual({ status: 'conflict' });
+
       const receiptScope = and(
         eq(idempotencyRecordsSchema.organizationId, tenant.organizationId),
         eq(idempotencyRecordsSchema.idempotencyKey, move.idempotencyKey),
@@ -356,20 +385,28 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       await db.update(idempotencyRecordsSchema).set({
         response: { ...result.data, appointment: { ...result.data.appointment, staff_id: tenant.staffId } },
       }).where(receiptScope);
+
       await expect(rescheduleAppointmentByCode(move)).resolves.toMatchObject({ ok: false, code: 'idempotency_conflict' });
       await expect(lookupRescheduleOutcome(move)).resolves.toEqual({ status: 'conflict' });
+
       await db.update(idempotencyRecordsSchema).set({ response: result.data }).where(receiptScope);
       const later = futureSlot(96);
+
       await expect(rescheduleAppointmentByCode({
-        ...move, expectedRevision: result.data.provider_revision, idempotencyKey: randomUUID(),
+        ...move,
+        expectedRevision: result.data.provider_revision,
+        idempotencyKey: randomUUID(),
         preferredStaffId: tenant.staffId,
-        newStartsAt: later.startsAt, newEndsAt: later.endsAt,
+        newStartsAt: later.startsAt,
+        newEndsAt: later.endsAt,
       })).resolves.toMatchObject({ ok: true, data: { appointment: { staff_id: tenant.staffId } } });
       await expect(rescheduleAppointmentByCode(move)).resolves.toMatchObject({
-        ok: true, data: { replayed: true, appointment: { staff_id: alternate!.id } },
+        ok: true,
+        data: { replayed: true, appointment: { staff_id: alternate!.id } },
       });
       await expect(lookupRescheduleOutcome(move)).resolves.toMatchObject({
-        status: 'completed', receipt: { appointment: { starts_at: target.startsAt.toISOString() } },
+        status: 'completed',
+        receipt: { appointment: { starts_at: target.startsAt.toISOString() } },
         current_appointment: { starts_at: later.startsAt.toISOString(), staff_id: tenant.staffId },
       });
     } finally {
@@ -396,12 +433,15 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     });
 
     expect(result.ok).toBe(false);
+
     if (result.ok) {
       return;
     }
+
     expect(result.code).toBe('not_found');
 
     const [row] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
+
     expect(row!.startsAt.toISOString()).toBe(slot.startsAt.toISOString());
   });
 
@@ -423,10 +463,12 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     });
 
     expect(result.ok).toBe(false);
+
     if (!result.ok) {
       expect(result.code).toBe('stale_revision');
     }
     const [row] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
+
     expect(row).toMatchObject(slot);
   });
 
@@ -449,6 +491,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     });
 
     expect(result.ok).toBe(false);
+
     if (!result.ok) {
       expect(result.code).toBe('not_reschedulable_status');
     }
@@ -473,6 +516,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     });
 
     expect(result.ok).toBe(false);
+
     if (!result.ok) {
       expect(result.code).toBe('not_reschedulable_status');
     }
@@ -496,6 +540,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       expectedRevision: toProviderRevision(bookingA.updatedAt),
       idempotencyKey: `self-${randomUUID()}`,
     });
+
     expect(selfResult.ok).toBe(true);
 
     const bStart = new Date(selfMoveStart.getTime() + 3 * 60 * 60 * 1000);
@@ -517,10 +562,14 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       expectedRevision: toProviderRevision(freshA!.updatedAt),
       idempotencyKey: `ov-${randomUUID()}`,
     });
+
     expect(overlapResult.ok).toBe(false);
+
     if (!overlapResult.ok) {
       expect(overlapResult).toMatchObject({
-        status: 409, code: 'replacement_unavailable', message: 'Requested time slot is not available.',
+        status: 409,
+        code: 'replacement_unavailable',
+        message: 'Requested time slot is not available.',
       });
     }
   });
@@ -544,6 +593,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       idempotencyKey: key,
       reason: 'first',
     });
+
     expect(first.ok).toBe(true);
 
     const replay = await rescheduleAppointmentByCode({
@@ -555,7 +605,9 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       idempotencyKey: key,
       reason: 'first',
     });
+
     expect(replay.ok).toBe(true);
+
     if (replay.ok) {
       expect(replay.data.replayed).toBe(true);
       expect(replay.data.appointment.starts_at).toBe(target.startsAt.toISOString());
@@ -570,7 +622,9 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       idempotencyKey: key,
       reason: 'different',
     });
+
     expect(conflict.ok).toBe(false);
+
     if (!conflict.ok) {
       expect(conflict.code).toBe('idempotency_conflict');
     }
@@ -597,6 +651,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       expectedRevision: toProviderRevision(booking.updatedAt),
       idempotencyKey: key,
     });
+
     expect(committed.ok).toBe(true);
 
     const lookup = {
@@ -608,10 +663,12 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       idempotencyKey: key,
       newEndsAt: target.endsAt,
     };
+
     expect(await lookupRescheduleOutcome(lookup)).toMatchObject({
       status: 'completed',
       receipt: {
-        operation_id: key, replayed: true,
+        operation_id: key,
+        replayed: true,
         appointment: { staff_id: fixture.staffId, starts_at: target.startsAt.toISOString() },
       },
     });
@@ -625,45 +682,62 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       .toEqual({ status: 'uncommitted' });
 
     const retried = await rescheduleAppointmentByCode(lookup);
+
     expect(retried.ok).toBe(true);
+
     if (retried.ok) {
       expect(retried.data.replayed).toBe(true);
     }
 
-    if (!committed.ok) throw new Error('Expected a committed reschedule');
+    if (!committed.ok) {
+      throw new Error('Expected a committed reschedule');
+    }
     const records = idempotencyRecordsSchema;
-    const receiptScope = and(eq(records.organizationId, fixture.organizationId),
-      eq(records.operation, 'booking.reschedule'), eq(records.idempotencyKey, key));
+    const receiptScope = and(eq(records.organizationId, fixture.organizationId), eq(records.operation, 'booking.reschedule'), eq(records.idempotencyKey, key));
     const stored = () => db.select().from(records).where(receiptScope);
     const [original] = await stored();
     const revision = new Date(Date.parse(committed.data.provider_revision) + 1000);
     const bookingScope = eq(bookingsSchema.id, booking.id);
     await db.update(bookingsSchema).set({
-      status: 'cancelled', updatedAt: revision, paidAmount: '5.00', balanceDue: '35.00',
+      status: 'cancelled',
+      updatedAt: revision,
+      paidAmount: '5.00',
+      balanceDue: '35.00',
     }).where(bookingScope);
     const related = { organizationId: fixture.organizationId, bookingType: 'service', bookingId: booking.id };
-    const historyScope = and(eq(cancellationsSchema.organizationId, related.organizationId),
-      eq(cancellationsSchema.bookingId, related.bookingId), eq(cancellationsSchema.bookingType, related.bookingType));
-    const paymentScope = and(eq(paymentsSchema.organizationId, related.organizationId),
-      eq(paymentsSchema.bookingId, related.bookingId), eq(paymentsSchema.bookingType, related.bookingType));
+    const historyScope = and(eq(cancellationsSchema.organizationId, related.organizationId), eq(cancellationsSchema.bookingId, related.bookingId), eq(cancellationsSchema.bookingType, related.bookingType));
+    const paymentScope = and(eq(paymentsSchema.organizationId, related.organizationId), eq(paymentsSchema.bookingId, related.bookingId), eq(paymentsSchema.bookingType, related.bookingType));
     const [cancellation] = await db.insert(cancellationsSchema).values({
-      ...related, cancellationType: 'cancelled', cancelledAt: revision,
+      ...related,
+      cancellationType: 'cancelled',
+      cancelledAt: revision,
     }).returning();
     const [payment] = await db.insert(paymentsSchema).values({
-      ...related, amount: '5.00', amountMinor: 500, currency: 'GBP', paymentDate: revision,
+      ...related,
+      amount: '5.00',
+      amountMinor: 500,
+      currency: 'GBP',
+      paymentDate: revision,
     }).returning();
 
     const recovered = await lookupRescheduleOutcome(lookup);
+
     expect(recovered).toEqual({
       status: 'completed',
       receipt: { ...committed.data, replayed: true },
       current_appointment: expect.objectContaining({
-        appointment_id: booking.id, status: 'cancelled',
-        starts_at: target.startsAt.toISOString(), ends_at: target.endsAt.toISOString(),
+        appointment_id: booking.id,
+        status: 'cancelled',
+        starts_at: target.startsAt.toISOString(),
+        ends_at: target.endsAt.toISOString(),
         provider_revision: revision.toISOString(),
       }),
     });
-    if (recovered.status !== 'completed') throw new Error('Expected a completed reschedule outcome');
+
+    if (recovered.status !== 'completed') {
+      throw new Error('Expected a completed reschedule outcome');
+    }
+
     expect(await getCanonicalAppointment(lookup)).toMatchObject(recovered.current_appointment);
     expect(await db.select().from(cancellationsSchema).where(historyScope)).toEqual([cancellation]);
     expect(await db.select().from(paymentsSchema).where(paymentScope)).toEqual([payment]);
@@ -673,13 +747,14 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       await db.update(records).set({
         response: { ...committed.data, [snapshot]: { ...committed.data[snapshot], appointment_id: booking.id + 1 } },
       }).where(receiptScope);
+
       expect(await lookupRescheduleOutcome(lookup)).toEqual({ status: 'conflict' });
     }
     await db.update(records).set({ response: original!.response }).where(receiptScope);
     await db.update(bookingsSchema).set({ customerId: fixture.customerId2 })
       .where(eq(bookingsSchema.id, booking.id));
-    expect(await lookupRescheduleOutcome(lookup)).toEqual({ status: 'conflict' });
 
+    expect(await lookupRescheduleOutcome(lookup)).toEqual({ status: 'conflict' });
   });
 
   it.each([
@@ -782,7 +857,9 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
       expectedRevision: toProviderRevision(booking.updatedAt),
       idempotencyKey: `bh-${randomUUID()}`,
     });
+
     expect(result.ok).toBe(false);
+
     if (!result.ok) {
       expect(result.code).toBe('replacement_unavailable');
     }
@@ -843,8 +920,10 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
 
     const successes = [r1, r2].filter(r => r.ok);
     const failures = [r1, r2].filter(r => !r.ok);
+
     expect(successes).toHaveLength(1);
     expect(failures).toHaveLength(1);
+
     if (!failures[0]!.ok) {
       expect(['replacement_unavailable', 'lock_timeout']).toContain(failures[0]!.code);
     }
@@ -859,6 +938,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
           eq(bookingsSchema.startsAt, empty.startsAt),
         ),
       );
+
     expect(occupants).toHaveLength(1);
   });
 
@@ -866,10 +946,14 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     const tenant = await seedFixture();
     try {
       const [sourceB, shared] = await db.insert(staffSchema).values(['Second source', 'Shared replacement'].map(name => ({
-        organizationId: tenant.organizationId, name, role: 'mechanic', isAvailable: true,
+        organizationId: tenant.organizationId,
+        name,
+        role: 'mechanic',
+        isAvailable: true,
       }))).returning();
       await db.insert(staffServicesSchema).values([sourceB!, shared!].map(member => ({
-        staffId: member.id, serviceId: tenant.serviceId,
+        staffId: member.id,
+        serviceId: tenant.serviceId,
       })));
       const target = futureSlot(72);
       const original = futureSlot(48);
@@ -878,14 +962,22 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
         return insertAppointment({ ...tenant, staffId, ...original, bookingCode: `FLEX-RACE-${index}` });
       }));
       const results = await Promise.all(bookings.map(booking => rescheduleAppointmentByCode({
-        ...tenant, bookingCode: booking.bookingCode!, expectedRevision: toProviderRevision(booking.updatedAt),
-        staffAssignment: 'flexible', newStartsAt: target.startsAt, newEndsAt: target.endsAt, idempotencyKey: randomUUID(),
+        ...tenant,
+        bookingCode: booking.bookingCode!,
+        expectedRevision: toProviderRevision(booking.updatedAt),
+        staffAssignment: 'flexible',
+        newStartsAt: target.startsAt,
+        newEndsAt: target.endsAt,
+        idempotencyKey: randomUUID(),
       })));
+
       expect(results.filter(result => result.ok)).toEqual([expect.objectContaining({
         data: expect.objectContaining({ appointment: expect.objectContaining({ staff_id: shared!.id }) }),
       })]);
+
       const losingIndex = results.findIndex(result => !result.ok);
       const losingBooking = bookings[losingIndex]!;
+
       expect(results[losingIndex]).toMatchObject({ ok: false, code: 'replacement_unavailable' });
       expect(await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, losingBooking.id))).toEqual([losingBooking]);
     } finally {
@@ -932,6 +1024,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
 
     const createWon = created.ok;
     const rescheduleWon = rescheduled.ok;
+
     expect(Number(createWon) + Number(rescheduleWon)).toBe(1);
 
     const occupants = await db.execute(sql`
@@ -943,6 +1036,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
         AND starts_at < ${empty.endsAt}
         AND ends_at > ${empty.startsAt}
     `);
+
     expect(Number((occupants.rows?.[0] as { c: number })?.c ?? 0)).toBe(1);
   });
 
@@ -981,9 +1075,13 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
     ]);
 
     const successes = [r1, r2].filter(r => r.ok);
+
     expect(successes).toHaveLength(1);
+
     const failures = [r1, r2].filter(r => !r.ok);
+
     expect(failures).toHaveLength(1);
+
     if (!failures[0]!.ok) {
       expect(['stale_revision', 'concurrent_modification', 'lock_timeout', 'idempotency_in_progress']).toContain(
         failures[0]!.code,
@@ -992,6 +1090,7 @@ describe.skipIf(!dbConfigured)('rescheduleAppointmentByCode (live DB)', () => {
 
     const [row] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
     const startIso = row!.startsAt.toISOString();
+
     expect([t1.toISOString(), t2.toISOString()]).toContain(startIso);
   });
 

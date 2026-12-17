@@ -1,11 +1,14 @@
-// @ts-nocheck
-const path = require('node:path');
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env.local') });
+import { randomUUID as uuidv4 } from 'node:crypto';
+import path from 'node:path';
 
-const request = require('supertest');
-const { v4: uuidv4 } = require('uuid');
-const { addMinutes, subMinutes, addDays } = require('date-fns');
-const { Client } = require('pg');
+import { jest } from '@jest/globals';
+import { addDays, addMinutes, subMinutes } from 'date-fns';
+import dotenv from 'dotenv';
+import { Client } from 'pg';
+import Stripe from 'stripe';
+import request from 'supertest';
+
+dotenv.config({ path: path.resolve(__dirname, '../../.env.local') });
 
 process.on('unhandledRejection', (error) => {
   console.error('Unhandled promise rejection in test suite:', error);
@@ -22,22 +25,30 @@ const TEST_CHANNEL = 'integration-tests';
 
 jest.setTimeout(120_000);
 
-/**
- * @typedef {object} ReservationAvailability
- * @property {string} inventoryId
- * @property {string} roomTypeId
- * @property {number} minNights
- * @property {number} maxOccupancy
- * @property {number} price
- */
-
-/**
- * @typedef {object} BookingResponse
- * @property {string} bookingCode
- * @property {string} status
- * @property {number} total
- * @property {string} holdExpiresAt
- */
+type Identifier = number | string;
+type Extra = { id: Identifier | null; quantity: number };
+type Room = {
+  id?: Identifier;
+  roomTypeId?: Identifier;
+  room_type_id?: Identifier;
+  inventoryId?: Identifier;
+  inventory_id?: Identifier;
+  max_occupancy?: number;
+  maxGuests?: number;
+  config?: { maxGuests?: number };
+};
+type Webhook = {
+  eventId: string;
+  type: string;
+  bookingId: Identifier;
+  bookingCode: string;
+  bookingType: string;
+  paymentIntentId: string;
+  chargeId: string;
+  amountMinor: number;
+  currency: string;
+  status?: string;
+};
 
 /**
  * Utility: create a PG client for manipulating fixtures when necessary.
@@ -57,7 +68,7 @@ const FALLBACK_ROOM_NAME = 'Delux';
 const SERVICE_NAME = 'Integration Spa Treatment';
 const EXTRA_NAME = 'Integration Breakfast';
 
-const getCatalogItemId = async (name, type, canonicalKey) => {
+const getCatalogItemId = async (name: string, type: string, canonicalKey: string) => {
   const client = getPgClient();
   await client.connect();
   try {
@@ -71,9 +82,6 @@ const getCatalogItemId = async (name, type, canonicalKey) => {
   }
 };
 
-/**
- * @param {object} overrides
- */
 const createCustomer = async (overrides = {}) => {
   const baseEmail = `${uuidv4()}@example.test`;
   const payload = {
@@ -94,7 +102,7 @@ const createCustomer = async (overrides = {}) => {
     let responseText = '';
     try {
       responseText = response.text || '';
-    } catch (e) {
+    } catch {
       // Ignore if text is not available
     }
 
@@ -131,13 +139,7 @@ const createCustomer = async (overrides = {}) => {
   return { payload, response, customerId, customerRecord };
 };
 
-/**
- * @param {string} startDate
- * @param {string} endDate
- * @returns {Promise<ReservationAvailability[]>}
- */
-const loadReservationAvailability = async (startDate, endDate) => {
-  console.log('Fetching reservation availability', { startDate, endDate });
+const loadReservationAvailability = async (startDate: string, endDate: string) => {
   const response = await request(BASE_URL)
     .get('/api/internal/availability/reservation')
     .query({
@@ -171,22 +173,11 @@ const loadReservationAvailability = async (startDate, endDate) => {
 
   if (rooms.length === 0) {
     console.warn('No reservation inventory returned', JSON.stringify(body, null, 2));
-  } else {
-    console.log('Sample reservation inventory entry', JSON.stringify(rooms[0], null, 2));
   }
 
   return rooms;
 };
 
-/**
- * @param {{
- *  customerId: string;
- *  inventoryId: string;
- *  startDate: string;
- *  endDate: string;
- *  services?: Array<{ serviceId: string, quantity: number }>;
- * }} params
- */
 const createBooking = async ({
   customerId,
   itemId,
@@ -194,14 +185,7 @@ const createBooking = async ({
   checkOut,
   guests = 1,
   extras = [],
-}) => {
-  console.log('Creating booking payload', {
-    customerId,
-    itemId,
-    checkIn,
-    checkOut,
-    extras,
-  });
+}: { customerId: Identifier; itemId: Identifier; checkIn: string; checkOut: string; guests?: number; extras?: Extra[] }) => {
   const payload = {
     organization_id: ORG_ID,
     customer_id: Number(customerId),
@@ -246,12 +230,7 @@ const createBooking = async ({
   return { payload, response, booking };
 };
 
-/**
- * @param {string} bookingCode
- * @returns {Promise<BookingResponse>}
- */
-const fetchBooking = async (bookingCode) => {
-  console.log('Fetching booking', bookingCode);
+const fetchBooking = async (bookingCode: string) => {
   const response = await request(BASE_URL)
     .get(`/api/internal/bookings/${bookingCode}`)
     .query({ organization_id: ORG_ID });
@@ -270,13 +249,7 @@ const fetchBooking = async (bookingCode) => {
   return response.body?.data?.booking ?? response.body.booking ?? response.body;
 };
 
-/**
- * @param {string} bookingCode
- * @param {number} amount
- * @param {string} currency
- */
-const createPaymentIntent = async (bookingId, amount, currency = 'usd') => {
-  console.log('Creating payment intent', { bookingId, amount, currency });
+const createPaymentIntent = async (bookingId: Identifier, amount: number, currency = 'usd') => {
   const payload = {
     booking_id: Number(bookingId),
     payment: {
@@ -294,15 +267,6 @@ const createPaymentIntent = async (bookingId, amount, currency = 'usd') => {
   return { payload, response };
 };
 
-/**
- * @param {{
- *  eventId: string;
- *  type: string;
- *  bookingCode: string;
- *  amount: number;
- *  status?: string;
- * }} params
- */
 const buildStripeWebhookPayload = ({
   eventId,
   type,
@@ -314,8 +278,9 @@ const buildStripeWebhookPayload = ({
   amountMinor,
   currency,
   status,
-}) => ({
-  id: eventId, livemode: false,
+}: Webhook) => ({
+  id: eventId,
+  livemode: false,
   type,
   data: {
     object: {
@@ -340,7 +305,7 @@ const buildStripeWebhookPayload = ({
   },
 });
 
-const postStripeWebhook = async (payload, signature) =>
+const postStripeWebhook = async (payload: object, signature: string) =>
   request(BASE_URL)
     .post('/api/internal/payments/webhook')
     .set('Stripe-Signature', signature)
@@ -357,8 +322,7 @@ const fireStripeWebhook = async ({
   amountMinor,
   currency,
   status = 'succeeded',
-}) => {
-  console.log('Firing webhook', { eventId, type, bookingId, bookingCode, bookingType });
+}: Webhook) => {
   const secret = process.env.STRIPE_PAYMENT_WEBHOOK_SECRET;
   if (!secret) {
     throw new Error('STRIPE_PAYMENT_WEBHOOK_SECRET must be set for webhook tests');
@@ -377,8 +341,7 @@ const fireStripeWebhook = async ({
     status,
   });
 
-  const stripeLib = require('stripe');
-  const header = stripeLib.webhooks.generateTestHeaderString({
+  const header = Stripe.webhooks.generateTestHeaderString({
     payload: JSON.stringify(payload),
     secret,
   });
@@ -388,7 +351,7 @@ const fireStripeWebhook = async ({
   return { payload, response, signature: header };
 };
 
-const fireInvalidStripeWebhook = async (params, signature = 't=1,v1=deadbeef') => {
+const fireInvalidStripeWebhook = async (params: Webhook, signature = 't=1,v1=deadbeef') => {
   const payload = buildStripeWebhookPayload({
     ...params,
     status: params.status ?? 'requires_payment_method',
@@ -397,11 +360,7 @@ const fireInvalidStripeWebhook = async (params, signature = 't=1,v1=deadbeef') =
   return { payload, response, signature };
 };
 
-/**
- * @param {string} bookingCode
- */
-const expireBookingHold = async (bookingId) => {
-  console.log('Expiring booking hold', bookingId);
+const expireBookingHold = async (bookingId: Identifier) => {
   const client = getPgClient();
   await client.connect();
   const expiredTime = subMinutes(new Date(), 1).toISOString();
@@ -422,12 +381,7 @@ const expireBookingHold = async (bookingId) => {
   if (result.rowCount === 0) {
     throw new Error(`No booking found with id: ${bookingId}`);
   }
-  console.log('Updated hold_expires_at:', {
-    bookingId: result.rows[0].id,
-    bookingCode: result.rows[0].booking_code || result.rows[0].meta_booking_code,
-    holdExpiresAt: result.rows[0].hold_expires_at,
-    createdAt: result.rows[0].created_at,
-  });
+
   await client.end();
 };
 
@@ -446,7 +400,13 @@ const buildStayRange = (nights = 2, offsetMinutes = 60 * 26) => {
   };
 };
 
-const resolveInventoryId = room =>
+let primaryRoomTypeId: Identifier | null = null;
+let fallbackRoomTypeId: Identifier | null = null;
+let serviceCatalogId: Identifier | null = null;
+
+let staffId: Identifier | null = null;
+
+const resolveInventoryId = (room: Room) =>
   room?.inventoryId
   ?? room?.id
   ?? room?.roomTypeId
@@ -454,7 +414,7 @@ const resolveInventoryId = room =>
   ?? room?.inventory_id
   ?? null;
 
-const selectRoomFromAvailability = (rooms) => {
+const selectRoomFromAvailability = (rooms: Room[]) => {
   const preferred = rooms.find(room => resolveInventoryId(room) === primaryRoomTypeId);
   const fallback = rooms.find(room => resolveInventoryId(room) === fallbackRoomTypeId);
   const chosen = preferred ?? fallback ?? rooms[0];
@@ -473,12 +433,6 @@ const selectRoomFromAvailability = (rooms) => {
   const guestCount = Math.max(1, Math.min(2, maxGuests || 1));
   return { itemId, guestCount };
 };
-
-let primaryRoomTypeId = null;
-let fallbackRoomTypeId = null;
-let serviceCatalogId = null;
-let extraCatalogId = null;
-let staffId = null;
 
 const ensureOrganization = async () => {
   const client = getPgClient();
@@ -505,9 +459,6 @@ const ensureOrganization = async () => {
         console.warn(`   2. Manually create organization with ID ${ORG_ID} in database`);
         throw new Error(`Organization ID mismatch: expected ${ORG_ID}, got ${createdId}. Please update ORG_ID or create org ${ORG_ID} manually.`);
       }
-      console.log(`✓ Created test organization with ID ${ORG_ID}`);
-    } else {
-      console.log(`✓ Organization ${ORG_ID} (${existing.rows[0].business_name}) already exists`);
     }
   } finally {
     await client.end();
@@ -557,11 +508,10 @@ const ensureAvailabilitySettings = async () => {
          VALUES (gen_random_uuid(), $1, $2::jsonb)`,
         [ORG_ID, JSON.stringify(settings)],
       );
-      console.log(`✓ Created permissive availability settings for organization ${ORG_ID}`);
     } else {
       // Update existing settings to be more permissive for testing
       await client.query(
-        `UPDATE availability_settings 
+        `UPDATE availability_settings
          SET config = jsonb_set(
            jsonb_set(config, '{booking_rules,earliestBookingHours}', '1'),
            '{booking_rules,latestBookingHours}', '720'
@@ -569,7 +519,6 @@ const ensureAvailabilitySettings = async () => {
          WHERE organization_id = $1`,
         [ORG_ID],
       );
-      console.log(`✓ Updated availability settings for organization ${ORG_ID} to be more permissive`);
     }
   } finally {
     await client.end();
@@ -580,7 +529,7 @@ const ensureCatalogData = async () => {
   const client = getPgClient();
   await client.connect();
   try {
-    const ensureItem = async (type, canonicalKey, name, config) => {
+    const ensureItem = async (type: string, canonicalKey: string, name: string, config: object) => {
       const existing = await client.query(
         `SELECT id FROM catalog_items WHERE organization_id = $1 AND type = $2 AND canonical_key = $3 AND name = $4 LIMIT 1`,
         [ORG_ID, type, canonicalKey, name],
@@ -647,10 +596,8 @@ const ensureStaffData = async () => {
         [ORG_ID, 'Integration Test Staff', 'therapist', '09:00', '17:00'],
       );
       staffIdResult = result.rows[0].id;
-      console.log(`✓ Created staff member with ID ${staffIdResult}`);
     } else {
       staffIdResult = existing.rows[0].id;
-      console.log(`✓ Staff member already exists with ID ${staffIdResult}`);
     }
 
     // Get service catalog ID
@@ -677,9 +624,6 @@ const ensureStaffData = async () => {
          VALUES ($1, $2)`,
         [staffIdResult, serviceId],
       );
-      console.log(`✓ Linked staff ${staffIdResult} to service ${serviceId}`);
-    } else {
-      console.log(`✓ Staff-service link already exists`);
     }
 
     return staffIdResult;
@@ -698,8 +642,7 @@ const clearRoomReservations = async () => {
   }
 };
 
-const loadServiceAvailability = async (serviceId, date) => {
-  console.log('Fetching service availability', { serviceId, date });
+const loadServiceAvailability = async (serviceId: Identifier | null, date: string) => {
   const response = await request(BASE_URL)
     .get('/api/internal/availability/services')
     .query({
@@ -724,8 +667,6 @@ const loadServiceAvailability = async (serviceId, date) => {
 
   if (slots.length === 0) {
     console.warn('No service slots returned', JSON.stringify(body, null, 2));
-  } else {
-    console.log('Sample service slot', JSON.stringify(slots[0], null, 2));
   }
 
   return slots;
@@ -737,15 +678,7 @@ const createServiceBooking = async ({
   startTime,
   endTime,
   addons = [],
-}) => {
-  console.log('Creating service booking payload', {
-    customerId,
-    itemId,
-    startTime,
-    endTime,
-    addons,
-  });
-
+}: { customerId: Identifier; itemId: Identifier | null; startTime: string; endTime: string; addons?: Extra[] }) => {
   const payload = {
     organization_id: ORG_ID,
     customer_id: Number(customerId),
@@ -791,14 +724,12 @@ const createServiceBooking = async ({
   return { payload, response, booking };
 };
 
-const runScenario = async (label, fn) => {
+const runScenario = async (label: string, fn: () => Promise<void>) => {
   try {
-    console.log(`Starting scenario: ${label}`);
     await fn();
-    console.log(`Completed scenario: ${label}`);
   } catch (error) {
     console.error(`Scenario ${label} failed`, error);
-    if (error && error.errors) {
+    if (error instanceof AggregateError) {
       console.error('AggregateError details:', error.errors);
     }
     throw error;
@@ -807,7 +738,6 @@ const runScenario = async (label, fn) => {
 
 describe('Internal API integration workflows', () => {
   beforeAll(async () => {
-    console.log('Setting up test data...');
     await ensureOrganization();
     await ensureAvailabilitySettings();
     await ensureCatalogData();
@@ -824,7 +754,6 @@ describe('Internal API integration workflows', () => {
       if (orgCheck.rowCount === 0) {
         throw new Error(`Organization ${ORG_ID} does not exist. Please create it manually or update ORG_ID constant.`);
       }
-      console.log(`✓ Verified organization ${ORG_ID} exists: ${orgCheck.rows[0].business_name}`);
     } finally {
       await client.end();
     }
@@ -832,7 +761,7 @@ describe('Internal API integration workflows', () => {
     primaryRoomTypeId = await getCatalogItemId(ROOM_TYPE_NAME, 'reservation', 'room');
     fallbackRoomTypeId = await getCatalogItemId(FALLBACK_ROOM_NAME, 'reservation', 'room');
     serviceCatalogId = await getCatalogItemId(SERVICE_NAME, 'service', 'service');
-    extraCatalogId = await getCatalogItemId(EXTRA_NAME, 'reservation', 'extra');
+    await getCatalogItemId(EXTRA_NAME, 'reservation', 'extra');
     if (!primaryRoomTypeId && !fallbackRoomTypeId) {
       throw new Error('Required room types were not seeded correctly');
     }
@@ -848,7 +777,6 @@ describe('Internal API integration workflows', () => {
     if (!staffId) {
       throw new Error('Staff member was not seeded correctly');
     }
-    console.log('✓ Test data setup complete');
   });
 
   beforeEach(async () => {
@@ -988,7 +916,7 @@ describe('Internal API integration workflows', () => {
       await client.connect();
       try {
         await client.query(
-          `UPDATE availability_settings 
+          `UPDATE availability_settings
            SET config = jsonb_set(config, '{booking_rules,earliestBookingHours}', '24')
            WHERE organization_id = $1`,
           [ORG_ID],
@@ -1053,12 +981,11 @@ describe('Internal API integration workflows', () => {
         checkIn: checkInIso,
         checkOut: checkOutIso,
         guests: selection.guestCount,
-        extras: selection.extras ?? [],
+        extras: [],
       });
 
       expect(bookingResponse.status).toBe(201);
 
-      const bookingCode = booking.booking_code;
       const bookingId = booking.id;
       const totalAmount = Number(booking.total_amount);
 
@@ -1403,7 +1330,7 @@ describe('Internal API integration workflows', () => {
       await client.connect();
       try {
         await client.query(
-          `UPDATE availability_settings 
+          `UPDATE availability_settings
            SET config = jsonb_set(config, '{booking_rules,earliestBookingHours}', '24')
            WHERE organization_id = $1`,
           [ORG_ID],

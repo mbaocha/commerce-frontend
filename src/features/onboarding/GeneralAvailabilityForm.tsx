@@ -231,9 +231,10 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const hasInitial = Boolean(initial && Object.keys(initial).length);
   useEffect(() => {
     // Skip loading if initial data is already provided
-    if (initial && Object.keys(initial).length > 0) {
+    if (hasInitial) {
       return;
     }
 
@@ -314,7 +315,7 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [hasInitial]);
 
   // Sync when parent-provided initial changes
   useEffect(() => {
@@ -336,6 +337,128 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
   }, [initial]);
 
   return { data, setData, isLoading, error };
+};
+
+const DayChip = ({ h, i, setBusinessHourRow }: { h: BusinessHourRow; i: number; setBusinessHourRow: (index: number, patch: Partial<BusinessHourRow>) => void }) => {
+  const [open, setOpen] = useState(h.isOpen);
+  const [startTime, setStartTime] = useState(h.startTime);
+  const [endTime, setEndTime] = useState(h.endTime);
+  const [popoverOpen, setPopoverOpen] = useState(false);
+
+  // Sync state when parent data changes
+  useEffect(() => {
+    setOpen(h.isOpen);
+    setStartTime(h.startTime);
+    setEndTime(h.endTime);
+  }, [h.isOpen, h.startTime, h.endTime]);
+
+  const handleSave = () => {
+    setBusinessHourRow(i, { isOpen: open, startTime, endTime });
+    setPopoverOpen(false);
+  };
+
+  const handleCancel = () => {
+    setOpen(h.isOpen);
+    setStartTime(h.startTime);
+    setEndTime(h.endTime);
+    setPopoverOpen(false);
+  };
+
+  return (
+    <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className={`
+                            inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium
+                            transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2
+                            ${h.isOpen
+      ? 'bg-green-100 text-green-800 hover:bg-green-200'
+      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+    }
+                          `}
+          aria-label={`Edit ${dayName(h.dayOfWeek)} hours`}
+        >
+          <span className="font-semibold">{dayAbbrev(h.dayOfWeek)}</span>
+          <span className="text-xs">
+            {h.isOpen ? `${h.startTime}–${h.endTime}` : 'Closed'}
+          </span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="w-80" align="start">
+        <div className="space-y-4">
+          <div>
+            <h4 className="mb-3 text-sm font-semibold">{dayName(h.dayOfWeek)}</h4>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <label htmlFor={`open-${i}`} className="text-sm font-medium">
+              Open
+            </label>
+            <Switch
+              id={`open-${i}`}
+              checked={open}
+              onCheckedChange={setOpen}
+              aria-label={`${dayName(h.dayOfWeek)} open/closed`}
+            />
+          </div>
+
+          {open && (
+            <div className="space-y-3 pt-2">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor={`start-${i}`} className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                    Start Time
+                  </label>
+                  <Input
+                    id={`start-${i}`}
+                    type="time"
+                    value={startTime}
+                    onChange={e => setStartTime(e.target.value)}
+                    className="w-full"
+                    aria-label={`${dayName(h.dayOfWeek)} start time`}
+                  />
+                </div>
+                <div>
+                  <label htmlFor={`end-${i}`} className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                    End Time
+                  </label>
+                  <Input
+                    id={`end-${i}`}
+                    type="time"
+                    value={endTime}
+                    onChange={e => setEndTime(e.target.value)}
+                    className="w-full"
+                    aria-label={`${dayName(h.dayOfWeek)} end time`}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleCancel}
+              aria-label="Cancel"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleSave}
+              aria-label="Save"
+            >
+              Save
+            </Button>
+          </div>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
 };
 
 export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormProps) {
@@ -666,7 +789,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
   };
 
   // Summary component
-  const Summary = () => {
+  const renderSummary = () => {
     const openDays = data.businessHours.filter(h => h.isOpen).map(h => dayName(h.dayOfWeek));
     const bookingWindow = `${data.bookingRules.earliestBookingValue} ${data.bookingRules.earliestBookingUnit} – ${data.bookingRules.latestBookingValue} ${data.bookingRules.latestBookingUnit}`;
     const cancelSummary = data.cancellationRules.policy === 'none'
@@ -735,161 +858,41 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
           <p className="mb-2 text-xs text-red-600" role="alert">{fieldErrors.businessHours}</p>
         )}
 
-        {isLoading ? (
-          <div className="flex flex-wrap gap-2">
-            {Array.from({ length: 7 }).map((_, i) => (
-              <div key={i} className="h-9 w-24 animate-pulse rounded-md bg-muted" />
-            ))}
-          </div>
-        ) : (
-          <>
-            <div className="mb-3">
-              <button
-                type="button"
-                onClick={() => {
-                  const defaultStart = '09:00';
-                  const defaultEnd = '17:00';
-                  data.businessHours.forEach((h, i) => {
-                    if (h.isOpen) {
-                      setBusinessHourRow(i, { startTime: defaultStart, endTime: defaultEnd });
-                    }
-                  });
-                }}
-                className="text-xs text-muted-foreground underline transition-colors hover:text-foreground"
-              >
-                Apply default hours (09:00–17:00) to all open days
-              </button>
-            </div>
+        {isLoading
+          ? (
+              <div className="flex flex-wrap gap-2">
+                {Array.from({ length: 7 }, (_, i) => dayName(i)).map(day => (
+                  <div key={day} className="h-9 w-24 animate-pulse rounded-md bg-muted" />
+                ))}
+              </div>
+            )
+          : (
+              <>
+                <div className="mb-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defaultStart = '09:00';
+                      const defaultEnd = '17:00';
+                      data.businessHours.forEach((h, i) => {
+                        if (h.isOpen) {
+                          setBusinessHourRow(i, { startTime: defaultStart, endTime: defaultEnd });
+                        }
+                      });
+                    }}
+                    className="text-xs text-muted-foreground underline transition-colors hover:text-foreground"
+                  >
+                    Apply default hours (09:00–17:00) to all open days
+                  </button>
+                </div>
 
-            <div className="flex flex-wrap gap-2">
-              {data.businessHours.map((h, i) => {
-                const DayChip = () => {
-                  const [open, setOpen] = useState(h.isOpen);
-                  const [startTime, setStartTime] = useState(h.startTime);
-                  const [endTime, setEndTime] = useState(h.endTime);
-                  const [popoverOpen, setPopoverOpen] = useState(false);
-
-                  // Sync state when parent data changes
-                  useEffect(() => {
-                    setOpen(h.isOpen);
-                    setStartTime(h.startTime);
-                    setEndTime(h.endTime);
-                  }, [h.isOpen, h.startTime, h.endTime]);
-
-                  const handleSave = () => {
-                    setBusinessHourRow(i, { isOpen: open, startTime, endTime });
-                    setPopoverOpen(false);
-                  };
-
-                  const handleCancel = () => {
-                    setOpen(h.isOpen);
-                    setStartTime(h.startTime);
-                    setEndTime(h.endTime);
-                    setPopoverOpen(false);
-                  };
-
-                  return (
-                    <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-                      <PopoverTrigger asChild>
-                        <button
-                          type="button"
-                          className={`
-                            inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium
-                            transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2
-                            ${h.isOpen
-                      ? 'bg-green-100 text-green-800 hover:bg-green-200'
-                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-                    }
-                          `}
-                          aria-label={`Edit ${dayName(h.dayOfWeek)} hours`}
-                        >
-                          <span className="font-semibold">{dayAbbrev(h.dayOfWeek)}</span>
-                          <span className="text-xs">
-                            {h.isOpen ? `${h.startTime}–${h.endTime}` : 'Closed'}
-                          </span>
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent className="w-80" align="start">
-                        <div className="space-y-4">
-                          <div>
-                            <h4 className="mb-3 text-sm font-semibold">{dayName(h.dayOfWeek)}</h4>
-                          </div>
-
-                          <div className="flex items-center justify-between">
-                            <label htmlFor={`open-${i}`} className="text-sm font-medium">
-                              Open
-                            </label>
-                            <Switch
-                              id={`open-${i}`}
-                              checked={open}
-                              onCheckedChange={setOpen}
-                              aria-label={`${dayName(h.dayOfWeek)} open/closed`}
-                            />
-                          </div>
-
-                          {open && (
-                            <div className="space-y-3 pt-2">
-                              <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                  <label htmlFor={`start-${i}`} className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                                    Start Time
-                                  </label>
-                                  <Input
-                                    id={`start-${i}`}
-                                    type="time"
-                                    value={startTime}
-                                    onChange={e => setStartTime(e.target.value)}
-                                    className="w-full"
-                                    aria-label={`${dayName(h.dayOfWeek)} start time`}
-                                  />
-                                </div>
-                                <div>
-                                  <label htmlFor={`end-${i}`} className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                                    End Time
-                                  </label>
-                                  <Input
-                                    id={`end-${i}`}
-                                    type="time"
-                                    value={endTime}
-                                    onChange={e => setEndTime(e.target.value)}
-                                    className="w-full"
-                                    aria-label={`${dayName(h.dayOfWeek)} end time`}
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          )}
-
-                          <div className="flex justify-end gap-2 border-t pt-2">
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={handleCancel}
-                              aria-label="Cancel"
-                            >
-                              Cancel
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={handleSave}
-                              aria-label="Save"
-                            >
-                              Save
-                            </Button>
-                          </div>
-                        </div>
-                      </PopoverContent>
-                    </Popover>
-                  );
-                };
-
-                return <DayChip key={h.dayOfWeek} />;
-              })}
-            </div>
-          </>
-        )}
+                <div className="flex flex-wrap gap-2">
+                  {data.businessHours.map((h, i) => {
+                    return <DayChip key={h.dayOfWeek} h={h} i={i} setBusinessHourRow={setBusinessHourRow} />;
+                  })}
+                </div>
+              </>
+            )}
 
         <p className="mt-2 text-xs text-muted-foreground">Set your weekly operating schedule. Customers can only book during open hours.</p>
       </section>
@@ -899,7 +902,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
         <h4 className="mb-3 text-sm font-medium text-card-foreground">📆 Booking Limits</h4>
         <div className="grid gap-4 md:grid-cols-2">
           <div>
-            <label className="mb-1 block text-sm font-medium">Earliest Booking Allowed</label>
+            <span className="mb-1 block text-sm font-medium">Earliest Booking Allowed</span>
             {fieldErrors.earliestBooking && (
               <p className="mb-1 text-xs text-red-600" role="alert">{fieldErrors.earliestBooking}</p>
             )}
@@ -926,7 +929,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium">Latest Booking Allowed</label>
+            <span className="mb-1 block text-sm font-medium">Latest Booking Allowed</span>
             {fieldErrors.latestBooking && (
               <p className="mb-1 text-xs text-red-600" role="alert">{fieldErrors.latestBooking}</p>
             )}
@@ -970,56 +973,62 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {isLoading ? (
-                <TableSkeleton colSpan={3} />
-              ) : (() => {
-                // Get next 5 upcoming holidays
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-                const upcomingHolidays = data.holidays
-                  .filter((h) => {
-                    const holidayDate = new Date(h.date);
-                    holidayDate.setHours(0, 0, 0, 0);
-                    return holidayDate >= today;
-                  })
-                  .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-                  .slice(0, 5);
+              {isLoading
+                ? (
+                    <TableSkeleton colSpan={3} />
+                  )
+                : (() => {
+                    // Get next 5 upcoming holidays
+                    const today = new Date();
+                    today.setHours(0, 0, 0, 0);
+                    const upcomingHolidays = data.holidays
+                      .filter((h) => {
+                        const holidayDate = new Date(h.date);
+                        holidayDate.setHours(0, 0, 0, 0);
+                        return holidayDate >= today;
+                      })
+                      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+                      .slice(0, 5);
 
-                return upcomingHolidays.length > 0 ? (
-                  upcomingHolidays.map((r, i) => {
-                    // Find original index for edit/delete operations
-                    // Use a unique key based on date and notes to avoid issues with duplicates
-                    const uniqueKey = `${r.date}-${r.notes || ''}`;
-                    const originalIndex = data.holidays.findIndex(h => `${h.date}-${h.notes || ''}` === uniqueKey);
-                    return (
-                      <tr key={`${uniqueKey}-${i}`}>
-                        <td className="px-3 py-2 text-card-foreground">{r.date}</td>
-                        <td className="px-3 py-2 text-card-foreground">{r.notes}</td>
-                        <td className="px-3 py-2">
-                          <div className="flex gap-2">
-                            <button
-                              onClick={() => editHoliday(originalIndex)}
-                              className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1"
-                              aria-label={`Edit holiday on ${r.date}`}
-                            >
-                              Edit
-                            </button>
-                            <button
-                              onClick={() => deleteHoliday(originalIndex)}
-                              className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1"
-                              aria-label={`Delete holiday on ${r.date}`}
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                ) : (
-                  <tr><td colSpan={3} className="px-3 py-4 text-center text-muted-foreground">No upcoming holidays</td></tr>
-                );
-              })()}
+                    return upcomingHolidays.length > 0
+                      ? (
+                          upcomingHolidays.map((r) => {
+                            // Find original index for edit/delete operations
+                            // Use a unique key based on date and notes to avoid issues with duplicates
+                            const uniqueKey = `${r.date}-${r.notes || ''}`;
+                            const originalIndex = data.holidays.findIndex(h => `${h.date}-${h.notes || ''}` === uniqueKey);
+                            return (
+                              <tr key={uniqueKey}>
+                                <td className="px-3 py-2 text-card-foreground">{r.date}</td>
+                                <td className="px-3 py-2 text-card-foreground">{r.notes}</td>
+                                <td className="px-3 py-2">
+                                  <div className="flex gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => editHoliday(originalIndex)}
+                                      className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1"
+                                      aria-label={`Edit holiday on ${r.date}`}
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => deleteHoliday(originalIndex)}
+                                      className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1"
+                                      aria-label={`Delete holiday on ${r.date}`}
+                                    >
+                                      Delete
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )
+                      : (
+                          <tr><td colSpan={3} className="px-3 py-4 text-center text-muted-foreground">No upcoming holidays</td></tr>
+                        );
+                  })()}
             </tbody>
           </table>
           {data.holidays.length > 5 && (
@@ -1034,6 +1043,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
         </div>
         <div className="mt-3">
           <button
+            type="button"
             onClick={openHolidayModal}
             className="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
             aria-label="Add new holiday"
@@ -1070,7 +1080,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                         // Load service names for display (simplified - in real scenario would need full service list)
                         const serviceNames = m.serviceIds.length > 0 ? `${m.serviceIds.length} service(s)` : 'No services';
                         return (
-                          <tr key={`${m.name}-${i}`}>
+                          <tr key={m.name}>
                             <td className="px-3 py-2 text-card-foreground">{m.name}</td>
                             <td className="px-3 py-2 text-card-foreground">{serviceNames}</td>
                             <td className="px-3 py-2 text-card-foreground">{m.workStart && m.workEnd ? `${m.workStart}–${m.workEnd}` : '—'}</td>
@@ -1083,6 +1093,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                             <td className="px-3 py-2">
                               <div className="flex gap-2">
                                 <button
+                                  type="button"
                                   onClick={() => editStaff(i)}
                                   className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1"
                                   aria-label={`Edit staff member ${m.name}`}
@@ -1090,6 +1101,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                                   Edit
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => deleteStaff(i)}
                                   className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1"
                                   aria-label={`Delete staff member ${m.name}`}
@@ -1110,6 +1122,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
         </div>
         <div className="mt-3">
           <button
+            type="button"
             onClick={openStaffModal}
             className="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
             aria-label="Add new staff member"
@@ -1125,7 +1138,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
         <h4 className="mb-3 text-sm font-medium text-card-foreground">💸 Cancellation Rules</h4>
         <div className="grid gap-4 md:grid-cols-3">
           <div>
-            <label className="mb-1 block text-sm font-medium">Policy Type</label>
+            <span className="mb-1 block text-sm font-medium">Policy Type</span>
             <div className="flex flex-col gap-2 text-sm">
               <label className="inline-flex items-center gap-2">
                 <input
@@ -1165,7 +1178,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
 
           {(data.cancellationRules.policy === 'free' || data.cancellationRules.policy === 'partial') && (
             <div>
-              <label className="mb-1 block text-sm font-medium">Cancel Before</label>
+              <span className="mb-1 block text-sm font-medium">Cancel Before</span>
               {fieldErrors.cancellationTimeLimit && (
                 <p className="mb-1 text-xs text-red-600" role="alert">{fieldErrors.cancellationTimeLimit}</p>
               )}
@@ -1187,7 +1200,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
 
           {data.cancellationRules.policy === 'partial' && (
             <div>
-              <label className="mb-1 block text-sm font-medium">Refund Amount</label>
+              <span className="mb-1 block text-sm font-medium">Refund Amount</span>
               {fieldErrors.refundPercentage && (
                 <p className="mb-1 text-xs text-red-600" role="alert">{fieldErrors.refundPercentage}</p>
               )}
@@ -1215,7 +1228,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
         <h4 className="mb-3 text-sm font-medium text-card-foreground">🔁 Rescheduling Policy</h4>
         <div className="grid gap-4 md:grid-cols-2">
           <div>
-            <label className="mb-1 block text-sm font-medium">Rescheduling Policy</label>
+            <span className="mb-1 block text-sm font-medium">Rescheduling Policy</span>
             <div className="flex flex-col gap-2 text-sm">
               <label className="inline-flex items-center gap-2">
                 <input
@@ -1255,7 +1268,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
 
           {data.cancellationRules.reschedulingPolicy === 'timeLimit' && (
             <div>
-              <label className="mb-1 block text-sm font-medium">Reschedule Limit (hours)</label>
+              <span className="mb-1 block text-sm font-medium">Reschedule Limit (hours)</span>
               {fieldErrors.reschedulingTimeLimit && (
                 <p className="mb-1 text-xs text-red-600" role="alert">{fieldErrors.reschedulingTimeLimit}</p>
               )}
@@ -1282,7 +1295,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
       <section className="mb-6 border-t pt-4">
         <h4 className="mb-3 text-sm font-medium text-card-foreground">💳 Service Payment Hold</h4>
         <div>
-          <label className="mb-1 block text-sm font-medium">Unpaid booking hold duration</label>
+          <span className="mb-1 block text-sm font-medium">Unpaid booking hold duration</span>
           {fieldErrors.serviceBookingHoldMinutes && (
             <p className="mb-1 text-xs text-red-600" role="alert">{fieldErrors.serviceBookingHoldMinutes}</p>
           )}
@@ -1325,12 +1338,13 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
       {/* 7. Summary */}
       <section className="mb-6 border-t pt-4">
         <h4 className="mb-3 text-sm font-medium text-card-foreground">📋 Summary</h4>
-        <Summary />
+        {renderSummary()}
       </section>
 
       {mode === 'settings' && (
         <div className="mt-6 flex items-center gap-3">
           <button
+            type="button"
             onClick={save}
             disabled={isSaving || isLoading}
             className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 focus:outline-none focus:ring-2 focus:ring-secondary focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
@@ -1346,35 +1360,41 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
 
       {/* Holiday Modal */}
       {showHolidayModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setShowHolidayModal(false)}>
-          <div className="mx-4 w-full max-w-md rounded-lg border border-border bg-background p-6" onClick={e => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+          <button type="button" className="absolute inset-0" aria-label="Close dialog" onClick={() => setShowHolidayModal(false)} />
+          <div className="relative mx-4 w-full max-w-md rounded-lg border border-border bg-background p-6">
             <h3 className="mb-4 text-lg font-semibold">{editingHolidayIndex !== null ? 'Edit Holiday' : 'Add Holiday'}</h3>
             <div className="space-y-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">Date</label>
-                <input
-                  type="date"
-                  value={holidayForm.date}
-                  onChange={e => setHolidayForm(prev => ({ ...prev, date: e.target.value }))}
-                  className="w-full rounded-md border border-input bg-background px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
-                  aria-label="Holiday date"
-                  required
-                />
+                <label className="mb-1 block text-sm font-medium">
+                  Date
+                  <input
+                    type="date"
+                    value={holidayForm.date}
+                    onChange={e => setHolidayForm(prev => ({ ...prev, date: e.target.value }))}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
+                    aria-label="Holiday date"
+                    required
+                  />
+                </label>
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium">Notes (optional)</label>
-                <textarea
-                  value={holidayForm.notes}
-                  onChange={e => setHolidayForm(prev => ({ ...prev, notes: e.target.value }))}
-                  className="w-full rounded-md border border-input bg-background px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
-                  placeholder="Enter holiday description"
-                  rows={3}
-                  aria-label="Holiday notes"
-                />
+                <label className="mb-1 block text-sm font-medium">
+                  Notes (optional)
+                  <textarea
+                    value={holidayForm.notes}
+                    onChange={e => setHolidayForm(prev => ({ ...prev, notes: e.target.value }))}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
+                    placeholder="Enter holiday description"
+                    rows={3}
+                    aria-label="Holiday notes"
+                  />
+                </label>
               </div>
             </div>
             <div className="mt-6 flex gap-3">
               <button
+                type="button"
                 onClick={saveHolidayRow}
                 className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
                 aria-label={editingHolidayIndex !== null ? 'Update holiday' : 'Add holiday'}
@@ -1382,6 +1402,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                 {editingHolidayIndex !== null ? 'Update' : 'Add'}
               </button>
               <button
+                type="button"
                 onClick={() => setShowHolidayModal(false)}
                 className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 focus:outline-none focus:ring-2 focus:ring-secondary focus:ring-offset-2"
                 aria-label="Cancel"
@@ -1395,141 +1416,146 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
 
       {/* Staff Modal */}
       {showStaffModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setShowStaffModal(false)}>
-          <div className="mx-4 max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border border-border bg-background p-6" onClick={e => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+          <button type="button" className="absolute inset-0" aria-label="Close dialog" onClick={() => setShowStaffModal(false)} />
+          <div className="relative mx-4 max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border border-border bg-background p-6">
             <h3 className="mb-4 text-lg font-semibold">{editingStaffIndex !== null ? 'Edit Staff Member' : 'Add Staff Member'}</h3>
             <div className="space-y-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">Name</label>
-                <input
-                  type="text"
-                  value={staffForm.name}
-                  onChange={e => setStaffField('name', e.target.value)}
-                  className="w-full rounded-md border border-input bg-background px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
-                  placeholder="Enter staff name"
-                  aria-label="Staff name"
-                  required
-                />
+                <label className="mb-1 block text-sm font-medium">
+                  Name
+                  <input
+                    type="text"
+                    value={staffForm.name}
+                    onChange={e => setStaffField('name', e.target.value)}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
+                    placeholder="Enter staff name"
+                    aria-label="Staff name"
+                    required
+                  />
+                </label>
               </div>
               <div>
-                <label className="mb-2 block text-sm font-medium">Services this staff member can perform</label>
-                {availableServices.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No services available. Add services first.</p>
-                ) : (() => {
-                  // Group services by business category
-                  const groupedServices = new Map<string, Array<{ id: number; name: string; category?: string | null }>>();
-                  availableServices.forEach((service) => {
-                    const key = service.category || 'Uncategorized';
-                    if (!groupedServices.has(key)) {
-                      groupedServices.set(key, []);
-                    }
-                    groupedServices.get(key)!.push(service);
-                  });
+                <span className="mb-2 block text-sm font-medium">Services this staff member can perform</span>
+                {availableServices.length === 0
+                  ? (
+                      <p className="text-sm text-muted-foreground">No services available. Add services first.</p>
+                    )
+                  : (() => {
+                      // Group services by business category
+                      const groupedServices = new Map<string, Array<{ id: number; name: string; category?: string | null }>>();
+                      availableServices.forEach((service) => {
+                        const key = service.category || 'Uncategorized';
+                        if (!groupedServices.has(key)) {
+                          groupedServices.set(key, []);
+                        }
+                        groupedServices.get(key)!.push(service);
+                      });
 
-                  // Handle individual service checkbox toggle
-                  const handleServiceToggle = (serviceId: number, checked: boolean) => {
-                    const currentIds = staffForm.serviceIds || [];
-                    if (checked) {
-                      setStaffField('serviceIds', [...currentIds, serviceId]);
-                    } else {
-                      setStaffField('serviceIds', currentIds.filter(id => id !== serviceId));
-                    }
-                  };
+                      // Handle individual service checkbox toggle
+                      const handleServiceToggle = (serviceId: number, checked: boolean) => {
+                        const currentIds = staffForm.serviceIds || [];
+                        if (checked) {
+                          setStaffField('serviceIds', [...currentIds, serviceId]);
+                        } else {
+                          setStaffField('serviceIds', currentIds.filter(id => id !== serviceId));
+                        }
+                      };
 
-                  // Handle group-level toggle
-                  const handleGroupToggle = (category: string, checked: boolean) => {
-                    const servicesInGroup = groupedServices.get(category) || [];
-                    const groupIds = servicesInGroup.map(s => s.id);
-                    const currentIds = staffForm.serviceIds || [];
+                      // Handle group-level toggle
+                      const handleGroupToggle = (category: string, checked: boolean) => {
+                        const servicesInGroup = groupedServices.get(category) || [];
+                        const groupIds = servicesInGroup.map(s => s.id);
+                        const currentIds = staffForm.serviceIds || [];
 
-                    if (checked) {
-                      // Add all services in group that aren't already selected
-                      const newIds = [...new Set([...currentIds, ...groupIds])];
-                      setStaffField('serviceIds', newIds);
-                    } else {
-                      // Remove all services in group
-                      setStaffField('serviceIds', currentIds.filter(id => !groupIds.includes(id)));
-                    }
-                  };
+                        if (checked) {
+                          // Add all services in group that aren't already selected
+                          const newIds = [...new Set([...currentIds, ...groupIds])];
+                          setStaffField('serviceIds', newIds);
+                        } else {
+                          // Remove all services in group
+                          setStaffField('serviceIds', currentIds.filter(id => !groupIds.includes(id)));
+                        }
+                      };
 
-                  // Check if all services in a group are selected
-                  const isGroupFullySelected = (category: string): boolean => {
-                    const servicesInGroup = groupedServices.get(category) || [];
-                    if (servicesInGroup.length === 0) {
-                      return false;
-                    }
-                    const currentIds = staffForm.serviceIds || [];
-                    return servicesInGroup.every(s => currentIds.includes(s.id));
-                  };
+                      // Check if all services in a group are selected
+                      const isGroupFullySelected = (category: string): boolean => {
+                        const servicesInGroup = groupedServices.get(category) || [];
+                        if (servicesInGroup.length === 0) {
+                          return false;
+                        }
+                        const currentIds = staffForm.serviceIds || [];
+                        return servicesInGroup.every(s => currentIds.includes(s.id));
+                      };
 
-                  // Check if any services in a group are selected (for indeterminate state)
-                  const isGroupPartiallySelected = (category: string): boolean => {
-                    const servicesInGroup = groupedServices.get(category) || [];
-                    if (servicesInGroup.length === 0) {
-                      return false;
-                    }
-                    const currentIds = staffForm.serviceIds || [];
-                    const selectedCount = servicesInGroup.filter(s => currentIds.includes(s.id)).length;
-                    return selectedCount > 0 && selectedCount < servicesInGroup.length;
-                  };
+                      // Check if any services in a group are selected (for indeterminate state)
+                      const isGroupPartiallySelected = (category: string): boolean => {
+                        const servicesInGroup = groupedServices.get(category) || [];
+                        if (servicesInGroup.length === 0) {
+                          return false;
+                        }
+                        const currentIds = staffForm.serviceIds || [];
+                        const selectedCount = servicesInGroup.filter(s => currentIds.includes(s.id)).length;
+                        return selectedCount > 0 && selectedCount < servicesInGroup.length;
+                      };
 
-                  return (
-                    <div className="max-h-96 space-y-4 overflow-y-auto rounded-md border border-input bg-background p-4">
-                      {Array.from(groupedServices.entries()).map(([category, services]) => {
-                        const isFullySelected = isGroupFullySelected(category);
-                        const isPartiallySelected = isGroupPartiallySelected(category);
+                      return (
+                        <div className="max-h-96 space-y-4 overflow-y-auto rounded-md border border-input bg-background p-4">
+                          {Array.from(groupedServices.entries()).map(([category, services]) => {
+                            const isFullySelected = isGroupFullySelected(category);
+                            const isPartiallySelected = isGroupPartiallySelected(category);
 
-                        return (
-                          <div key={category} className="space-y-2">
-                            {/* Group header with toggle */}
-                            <div className="flex items-center gap-2 border-b border-border pb-1">
-                              <input
-                                type="checkbox"
-                                checked={isFullySelected}
-                                ref={(input) => {
-                                  if (input) {
-                                    input.indeterminate = isPartiallySelected;
-                                  }
-                                }}
-                                onChange={(e) => {
-                                  handleGroupToggle(category, e.target.checked);
-                                }}
-                                className="size-4 rounded border-input focus:ring-2 focus:ring-primary focus:ring-offset-1"
-                                aria-label={`Select all ${category} services`}
-                              />
-                              <label className="text-sm font-semibold text-foreground">
-                                {category}
-                              </label>
-                            </div>
-                            {/* Individual service checkboxes */}
-                            <div className="ml-6 space-y-1.5">
-                              {services.map(service => (
-                                <label
-                                  key={service.id}
-                                  className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
-                                >
+                            return (
+                              <div key={category} className="space-y-2">
+                                {/* Group header with toggle */}
+                                <div className="flex items-center gap-2 border-b border-border pb-1">
                                   <input
                                     type="checkbox"
-                                    checked={staffForm.serviceIds?.includes(service.id) || false}
+                                    checked={isFullySelected}
+                                    ref={(input) => {
+                                      if (input) {
+                                        input.indeterminate = isPartiallySelected;
+                                      }
+                                    }}
                                     onChange={(e) => {
-                                      handleServiceToggle(service.id, e.target.checked);
+                                      handleGroupToggle(category, e.target.checked);
                                     }}
                                     className="size-4 rounded border-input focus:ring-2 focus:ring-primary focus:ring-offset-1"
-                                    aria-label={`Select ${service.name}`}
+                                    aria-label={`Select all ${category} services`}
                                   />
-                                  <span>{service.name}</span>
-                                </label>
-                              ))}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })()}
+                                  <label className="text-sm font-semibold text-foreground">
+                                    {category}
+                                  </label>
+                                </div>
+                                {/* Individual service checkboxes */}
+                                <div className="ml-6 space-y-1.5">
+                                  {services.map(service => (
+                                    <label
+                                      key={service.id}
+                                      className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={staffForm.serviceIds?.includes(service.id) || false}
+                                        onChange={(e) => {
+                                          handleServiceToggle(service.id, e.target.checked);
+                                        }}
+                                        className="size-4 rounded border-input focus:ring-2 focus:ring-primary focus:ring-offset-1"
+                                        aria-label={`Select ${service.name}`}
+                                      />
+                                      <span>{service.name}</span>
+                                    </label>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium">Working Hours</label>
+                <span className="mb-1 block text-sm font-medium">Working Hours</span>
                 <div className="flex items-center gap-2">
                   <input
                     type="time"
@@ -1549,7 +1575,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium">Break Hours (optional)</label>
+                <span className="mb-1 block text-sm font-medium">Break Hours (optional)</span>
                 <div className="flex items-center gap-2">
                   <input
                     type="time"

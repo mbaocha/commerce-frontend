@@ -1,16 +1,18 @@
 'use client';
-import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
-import { formatCollectionMinor } from './CollectionValues';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import React from 'react';
 
+import { operatorDialog } from '@/components/ui/operatorDialog';
 import { getI18nPath } from '@/utils/Helpers';
+
 import type {
   Appointment,
   RefundItem,
   SettingsTab,
 } from '../business-dashboard.types';
+import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
+import { formatCollectionMinor } from './formatCollectionMinor';
 import SettingsPanel from './SettingsPanel';
 
 const getReasonToneClasses = (reason: string | undefined | null, issue?: string | null) => {
@@ -91,7 +93,9 @@ export function BusinessDashboardTabs(props: {
   const filteredRefunds = refunds[refundFilter] ?? [];
   const drawerItem = refundDrawer.item;
   const refundAmountLabel = (item: RefundItem) => {
-    if (!item.refundAmountMinor) return 'Amount unavailable';
+    if (!item.refundAmountMinor) {
+      return 'Amount unavailable';
+    }
     return item.refundCurrency
       ? formatCollectionMinor(item.refundAmountMinor, item.refundCurrency)
       : formatPersistedPaymentAmount(Number(item.refundAmountMinor) / 100, null);
@@ -109,16 +113,18 @@ export function BusinessDashboardTabs(props: {
     return date.toLocaleString();
   };
 
-  const handleMarkProcessedClick = (item: RefundItem) => {
+  const handleMarkProcessedClick = async (item: RefundItem) => {
     if (item.bookingType === 'service' || item.refundStatus !== 'pending') {
       return;
     }
-    const confirmUpdate = window.confirm('Mark this refund as processed? This updates your records only.');
-    if (!confirmUpdate) {
+    const fields = await operatorDialog('Mark this refund as processed? This updates your records only.', 'Mark processed', [
+      { label: 'Processor reference (optional)', value: item.processorRef ?? '' },
+      { label: 'Add note (optional)' },
+    ]);
+    if (!fields) {
       return;
     }
-    const processorRefInput = window.prompt('Processor reference (optional)', item.processorRef || '') || undefined;
-    const noteInput = window.prompt('Add note (optional)') || undefined;
+    const [processorRefInput, noteInput] = fields;
     onMarkRefundProcessed(item.cancellationId, processorRefInput || undefined, noteInput || undefined);
   };
 
@@ -137,8 +143,6 @@ export function BusinessDashboardTabs(props: {
       console.error('Failed to copy refund details:', error);
     }
   };
-
-
 
   type DashboardAppointmentRow = Appointment & { statusLabel: 'Completed' | 'Upcoming' | 'No-show' };
 
@@ -256,7 +260,6 @@ export function BusinessDashboardTabs(props: {
                 </div>
               </div>
             )}
-
 
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div className={sectionCardClasses}>
@@ -381,6 +384,7 @@ export function BusinessDashboardTabs(props: {
                                   )}
                                   {appointment.status === 'no-show' && appointment.noShowRevision !== null && (
                                     <button
+                                      type="button"
                                       onClick={() => onRevertNoShow(appointment.id, appointment.noShowRevision ?? undefined)}
                                       className="text-xs font-medium text-emerald-600 transition-colors duration-200 hover:text-emerald-500"
                                     >
@@ -420,6 +424,7 @@ export function BusinessDashboardTabs(props: {
             const isActive = activePaymentsTab === tab.key;
             return (
               <button
+                type="button"
                 key={tab.key}
                 onClick={() => setActivePaymentsTab(tab.key as 'overview' | 'refunds')}
                 className={`rounded-md px-3 py-1 text-sm transition-colors ${
@@ -458,6 +463,7 @@ export function BusinessDashboardTabs(props: {
                     const isActive = refundFilter === status;
                     return (
                       <button
+                        type="button"
                         key={status}
                         onClick={() => setRefundFilter(status)}
                         className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
@@ -537,6 +543,7 @@ export function BusinessDashboardTabs(props: {
                                   <td className="px-4 py-3">
                                     <div className="flex flex-wrap items-center gap-2">
                                       <button
+                                        type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           onOpenRefundDrawer(item);
@@ -547,6 +554,7 @@ export function BusinessDashboardTabs(props: {
                                       </button>
                                       {item.bookingType !== 'service' && (
                                         <button
+                                          type="button"
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             handleMarkProcessedClick(item);
@@ -562,6 +570,7 @@ export function BusinessDashboardTabs(props: {
                                         </button>
                                       )}
                                       <button
+                                        type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           onCopyRefundMemo(item);
@@ -572,6 +581,7 @@ export function BusinessDashboardTabs(props: {
                                         Copy refund memo
                                       </button>
                                       <button
+                                        type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           if (stripeUrl) {
@@ -627,6 +637,7 @@ export function BusinessDashboardTabs(props: {
                 <p className="text-sm text-muted-foreground">{drawerItem.customer}</p>
               </div>
               <button
+                type="button"
                 onClick={onCloseRefundDrawer}
                 className="rounded-md border border-border px-2 py-1 text-sm text-foreground hover:bg-muted"
               >
@@ -698,12 +709,14 @@ export function BusinessDashboardTabs(props: {
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-6 py-4">
               <div className="flex flex-wrap gap-2">
                 <button
+                  type="button"
                   onClick={() => handleCopyRefundDetails(drawerItem)}
                   className="rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-muted"
                 >
                   Copy details
                 </button>
                 <button
+                  type="button"
                   onClick={() => onCopyRefundMemo(drawerItem)}
                   disabled={!canCopyRefundMemo(drawerItem)}
                   className="rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-muted"
@@ -714,6 +727,7 @@ export function BusinessDashboardTabs(props: {
               <div className="flex flex-wrap gap-2">
                 {drawerItem.bookingType !== 'service' && drawerItem.refundStatus === 'pending' && (
                   <button
+                    type="button"
                     onClick={() => handleMarkProcessedClick(drawerItem)}
                     className="rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground hover:bg-primary/90"
                   >
@@ -721,6 +735,7 @@ export function BusinessDashboardTabs(props: {
                   </button>
                 )}
                 <button
+                  type="button"
                   onClick={onCloseRefundDrawer}
                   className="rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-muted"
                 >

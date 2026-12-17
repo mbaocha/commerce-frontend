@@ -10,7 +10,9 @@ import { createBooking } from '@/services/bookings';
 
 export async function POST(request: Request) {
   const authError = assertInternalServiceAuth(request);
-  if (authError) return authError;
+  if (authError) {
+    return authError;
+  }
 
   let idempotencyKey: string | undefined;
 

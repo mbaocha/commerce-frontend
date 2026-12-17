@@ -4,8 +4,10 @@ import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { knowledgeChunksSchema, knowledgeDocumentsSchema } from '@/models/Schema';
-import { deleteFile } from '@/utils/storage';
+import { getOrganizationServices } from '@/services/organizationServices';
+import { getBusinessTypeForOrg } from '@/utils/businessType';
 import { getOrganization } from '@/utils/organization';
+import { deleteFile } from '@/utils/storage';
 
 export async function loadDocuments() {
   try {
@@ -20,7 +22,10 @@ export async function loadDocuments() {
       .where(eq(knowledgeDocumentsSchema.orgId, organization.id))
       .orderBy(knowledgeDocumentsSchema.createdAt);
 
-    return { success: true, data: docs };
+    const services = getBusinessTypeForOrg(organization) === 'services'
+      ? (await getOrganizationServices(organization.id)).services.map(({ id, name }) => ({ id, name }))
+      : [];
+    return { success: true, data: docs, services };
   } catch (err) {
     console.error('[loadDocuments]', err);
     return { success: false, error: 'Failed to load documents', data: [] };
@@ -41,7 +46,9 @@ export async function deleteDocument(docId: number) {
     const doc = await db.transaction(async (tx) => {
       const [current] = await tx.select({ fileUrl: knowledgeDocumentsSchema.fileUrl })
         .from(knowledgeDocumentsSchema).where(scope).for('update');
-      if (!current) return null;
+      if (!current) {
+        return null;
+      }
 
       await tx.delete(knowledgeChunksSchema).where(and(
         eq(knowledgeChunksSchema.orgId, organization.id),
@@ -51,7 +58,9 @@ export async function deleteDocument(docId: number) {
       await tx.delete(knowledgeDocumentsSchema).where(scope);
       return current;
     });
-    if (!doc) return { success: false, error: 'Document not found' };
+    if (!doc) {
+      return { success: false, error: 'Document not found' };
+    }
 
     try {
       await deleteFile(organization.id, doc.fileUrl);

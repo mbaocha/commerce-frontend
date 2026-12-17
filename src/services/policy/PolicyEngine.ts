@@ -1,6 +1,6 @@
 /**
  * Policy Engine
- * 
+ *
  * Modular policy system that resolves cancellation and refund rules
  * based on business type and context. Policies plug in cleanly without
  * changing core cancellation/refund logic.
@@ -40,7 +40,7 @@ class PolicyEngine {
 
     const category = businessCategory.toLowerCase();
     const plugin = this.plugins.get(category);
-    
+
     if (plugin) {
       return plugin;
     }
@@ -71,7 +71,7 @@ class PolicyEngine {
       businessCategory: 'default',
       evaluateCancellationPolicy: (context: PolicyContext): CancellationPolicyResult => {
         const hoursUntilStart = (context.scheduledStart.getTime() - context.cancelledAt.getTime()) / (1000 * 60 * 60);
-        
+
         // Default: Free cancellation if more than 24 hours before start
         if (hoursUntilStart >= 24) {
           return {
@@ -80,7 +80,7 @@ class PolicyEngine {
             refundPercentage: 100,
           };
         }
-        
+
         // Partial refund if 12-24 hours before
         if (hoursUntilStart >= 12) {
           return {
@@ -89,7 +89,7 @@ class PolicyEngine {
             refundPercentage: 50,
           };
         }
-        
+
         // No refund if less than 12 hours
         return {
           canCancel: true,
@@ -100,7 +100,7 @@ class PolicyEngine {
       },
       evaluateRefundPolicy: (context: RefundContext): RefundPolicyResult => {
         const totalPaid = context.payments.reduce((sum, p) => sum + p.amount, 0);
-        
+
         return {
           canRefund: true,
           refundableAmount: Math.min(context.requestedRefundAmount, totalPaid),
@@ -156,4 +156,3 @@ class PolicyEngine {
 
 // Singleton instance
 export const policyEngine = new PolicyEngine();
-

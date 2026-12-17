@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+
 import pg from 'pg';
 
 const release = new URL('../migrations/release/', import.meta.url);
@@ -23,9 +24,9 @@ function loadRelease() {
       || tags.has(entry.tag)) {
       throw new Error('Migration tags and timestamps must be unique and ordered');
     }
-    const sql = read(entry.tag + '.sql');
+    const sql = read(`${entry.tag}.sql`);
     if (!sql.trim()) {
-      throw new Error('Release SQL must be nonempty: ' + entry.tag);
+      throw new Error(`Release SQL must be nonempty: ${entry.tag}`);
     }
     tags.add(entry.tag);
     migrations.push({ ...entry, sql, hash: sha256(sql) });
@@ -35,8 +36,8 @@ function loadRelease() {
 
 function connectionSettings() {
   const { PGHOST: host, PGPORT: port, PGDATABASE: database, PGUSER: user } = process.env;
-  if (!host || !/^\d+$/.test(port ?? '') || !/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(database ?? '')
-    || !/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(user ?? '')) {
+  if (!host || !/^\d+$/.test(port ?? '') || !/^[a-z_][\w-]*$/i.test(database ?? '')
+    || !/^[a-z_][\w-]*$/i.test(user ?? '')) {
     throw new Error('Set PGHOST, PGPORT, PGDATABASE and PGUSER explicitly');
   }
   return { host, port: Number(port), database, user };
@@ -45,14 +46,29 @@ function connectionSettings() {
 async function schemaFingerprint(client, settings, schema = 'public') {
   const { rows: [{ snapshot }] } = await client.query('SELECT pg_export_snapshot() AS snapshot');
   const dump = execFileSync('pg_dump', [
-    '--host', settings.host, '--port', String(settings.port), '--username', settings.user,
-    '--dbname', settings.database, '--schema-only', '--schema=' + schema, '--no-owner', '--no-privileges',
-    '--no-password', '--snapshot', snapshot, '--lock-wait-timeout=5s',
+    '--host',
+    settings.host,
+    '--port',
+    String(settings.port),
+    '--username',
+    settings.user,
+    '--dbname',
+    settings.database,
+    '--schema-only',
+    `--schema=${schema}`,
+    '--no-owner',
+    '--no-privileges',
+    '--no-password',
+    '--snapshot',
+    snapshot,
+    '--lock-wait-timeout=5s',
   ], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   const normalized = dump.split('\n').filter(line =>
-    !/^-- Dumped (from database|by pg_dump) version/.test(line)
+    !/^-- Dumped (?:from database|by pg_dump) version/.test(line)
     && !/^\\(?:un)?restrict\s/.test(line)).join('\n');
-  if (schema !== 'public') return sha256(normalized);
+  if (schema !== 'public') {
+    return sha256(normalized);
+  }
   const { rows: extensions } = await client.query(`
     SELECT extname, extversion FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
     WHERE n.nspname = 'public' ORDER BY extname`);
@@ -68,7 +84,9 @@ async function verifyRoleSetup(client) {
       AND NOT EXISTS (
         SELECT 1 FROM pg_auth_members WHERE member IN (SELECT oid FROM pg_roles WHERE rolname IN ($1, $2))
       ) AS valid`, [role, publicationOwner]);
-  if (!check.valid) throw new Error('Commerce roles do not meet the release privilege contract');
+  if (!check.valid) {
+    throw new Error('Commerce roles do not meet the release privilege contract');
+  }
 }
 
 async function verifyPublicationPermissions(client) {
@@ -109,7 +127,9 @@ async function verifyPublicationPermissions(client) {
       AS valid
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE c.oid = 'public.organization_entity_publications'::regclass`, [role, publicationOwner]);
-  if (!check?.valid) throw new Error('Publication ownership or effective grants differ from the release contract');
+  if (!check?.valid) {
+    throw new Error('Publication ownership or effective grants differ from the release contract');
+  }
 }
 
 async function verifyRuntimePermissions(client) {
@@ -159,8 +179,8 @@ async function verifyRuntimePermissions(client) {
        ) OR has_sequence_privilege($1, c.oid, p.privilege || ' WITH GRANT OPTION'))
     ORDER BY 1, 2`, [role]);
   if (rows.length) {
-    throw new Error('Commerce runtime grants differ from the release contract: '
-      + rows.map(({ object, privilege }) => object + ' ' + privilege).join(', '));
+    throw new Error(`Commerce runtime grants differ from the release contract: ${
+      rows.map(({ object, privilege }) => `${object} ${privilege}`).join(', ')}`);
   }
 }
 
@@ -168,17 +188,21 @@ async function ledgerRows(client, migrations) {
   const { rows: [{ present }] } = await client.query('SELECT to_regclass($1) IS NOT NULL AS present', [ledger]);
   if (!present) {
     const { rows: [{ reserved }] } = await client.query(
-      "SELECT to_regnamespace('commerce_migrations') IS NOT NULL AS reserved",
+      'SELECT to_regnamespace(\'commerce_migrations\') IS NOT NULL AS reserved',
     );
-    if (reserved) throw new Error('Unrecognized Commerce ledger schema');
+    if (reserved) {
+      throw new Error('Unrecognized Commerce ledger schema');
+    }
     return null;
   }
   const { rows: [permissions] } = await client.query(`
     SELECT NOT has_schema_privilege($1, 'commerce_migrations', 'CREATE')
        AND NOT has_table_privilege($1, $2, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
        AND NOT has_any_column_privilege($1, $2, 'INSERT, UPDATE') AS valid`, [role, ledger]);
-  if (!permissions.valid) throw new Error('Runtime role can modify the Commerce migration ledger');
-  const { rows } = await client.query('SELECT hash, created_at FROM ' + ledger + ' ORDER BY created_at, id');
+  if (!permissions.valid) {
+    throw new Error('Runtime role can modify the Commerce migration ledger');
+  }
+  const { rows } = await client.query(`SELECT hash, created_at FROM ${ledger} ORDER BY created_at, id`);
   if (rows.length === 0 || rows.length > migrations.length || rows.some((row, index) =>
     row.hash !== migrations[index].hash || row.created_at !== String(migrations[index].when))) {
     throw new Error('Commerce migration ledger is not an exact release prefix');
@@ -196,7 +220,7 @@ async function createLedger(client) {
 }
 
 async function record(client, entry) {
-  await client.query('INSERT INTO ' + ledger + ' (hash, created_at) VALUES ($1, $2)', [entry.hash, entry.when]);
+  await client.query(`INSERT INTO ${ledger} (hash, created_at) VALUES ($1, $2)`, [entry.hash, entry.when]);
 }
 
 // The operational database applied most of 0001 separately. Its logical
@@ -208,7 +232,8 @@ const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f
 // 0002 changes privileges only. Reapply those grants when adopting an untracked schema.
 function matchesRelease(fingerprint, applied) {
   const { beforeTypedPublications, beforeKnowledgeScope, release } = JSON.parse(read('schema-fingerprints.json'));
-  return (applied === 2 || applied === 3) ? fingerprint === beforeTypedPublications
+  return (applied === 2 || applied === 3)
+    ? fingerprint === beforeTypedPublications
     : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 && fingerprint === release;
 }
 
@@ -275,16 +300,16 @@ async function main() {
   await client.connect();
   try {
     if (mode !== 'fingerprint') {
-      await client.query("SET lock_timeout = '5s'");
-      await client.query("SELECT pg_advisory_lock(hashtext('commerce_release_migration'), 1)");
+      await client.query('SET lock_timeout = \'5s\'');
+      await client.query('SELECT pg_advisory_lock(hashtext(\'commerce_release_migration\'), 1)');
     }
     await client.query(mode === 'fingerprint' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN ISOLATION LEVEL REPEATABLE READ');
-    await client.query("SET LOCAL search_path = pg_catalog, public; SET LOCAL lock_timeout = '5s'");
+    await client.query('SET LOCAL search_path = pg_catalog, public; SET LOCAL lock_timeout = \'5s\'');
     if (mode === 'adopt-operational') {
       // Fence writes before the repeatable-read snapshot, while allowing pg_dump to read.
       await client.query(`LOCK TABLE public.organizations, ${ledger} IN SHARE ROW EXCLUSIVE MODE`);
     }
-    const { rows: [target] } = await client.query("SELECT current_database() AS db, current_setting('server_version_num')::int AS version");
+    const { rows: [target] } = await client.query('SELECT current_database() AS db, current_setting(\'server_version_num\')::int AS version');
     if (target.db !== settings.database || Math.floor(target.version / 10000) !== 16
       || !/^pg_dump \(PostgreSQL\) 16\./.test(execFileSync('pg_dump', ['--version'], { encoding: 'utf8' }))) {
       throw new Error('The verified target and pg_dump must both use PostgreSQL 16');
@@ -304,7 +329,9 @@ async function main() {
       const fingerprints = JSON.parse(read('schema-fingerprints.json'));
       const fingerprint = await schemaFingerprint(client, settings);
       if (mode === 'migrate') {
-        if (fingerprint !== fingerprints.empty) throw new Error('Nonempty Commerce schema requires explicit adoption');
+        if (fingerprint !== fingerprints.empty) {
+          throw new Error('Nonempty Commerce schema requires explicit adoption');
+        }
       } else if (fingerprint === fingerprints.release) {
         applied = 5;
       } else if (fingerprint === fingerprints.beforeKnowledgeScope) {
@@ -317,7 +344,9 @@ async function main() {
         throw new Error('Schema drift or unsupported adoption starting point');
       }
       await createLedger(client);
-      for (const entry of migrations.slice(0, applied)) await record(client, entry);
+      for (const entry of migrations.slice(0, applied)) {
+        await record(client, entry);
+      }
     } else if (mode === 'adopt') {
       if (!matchesRelease(await schemaFingerprint(client, settings), applied)) {
         throw new Error('Existing Commerce ledger or schema requires separate review; use migrate for reviewed forward entries');
@@ -326,7 +355,7 @@ async function main() {
     for (const entry of migrations.slice(applied)) {
       // PostgreSQL rejects transaction control in dynamic PL/pgSQL SQL,
       // including commands hidden after another statement or inside a DO block.
-      await client.query("SELECT set_config('commerce_migrations.release_sql', $1, true)", [entry.sql]);
+      await client.query('SELECT set_config(\'commerce_migrations.release_sql\', $1, true)', [entry.sql]);
       await client.query(`DO $commerce_release$
         BEGIN
           EXECUTE current_setting('commerce_migrations.release_sql');
@@ -338,7 +367,7 @@ async function main() {
     await verifyRuntimePermissions(client);
     await ledgerRows(client, migrations);
     await client.query('COMMIT');
-    console.log(target.db + ': Commerce release ledger matches ' + migrations.length + ' migration(s)');
+    console.log(`${target.db}: Commerce release ledger matches ${migrations.length} migration(s)`);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -347,7 +376,7 @@ async function main() {
   }
 }
 
-main().catch(error => {
+main().catch((error) => {
   console.error(error.message);
   process.exitCode = 1;
 });

@@ -34,9 +34,20 @@ describe('dashboard booking subject updates', () => {
     vi.mocked(getOrganization).mockResolvedValue(organization as Awaited<ReturnType<typeof getOrganization>>);
     vi.mocked(db.transaction).mockImplementation(async run => run(db as never));
     const booking = {
-      id: 1, bookingType: 'service', customerId: 10, get status() { return status; },
-      totalAmount: '30.00', paidAmount: '0.00', balanceDue: '30.00', bookingSubject: subject,
-      startsAt, endsAt, updatedAt, staffId: 2,
+      id: 1,
+      bookingType: 'service',
+      customerId: 10,
+      get status() {
+        return status;
+      },
+      totalAmount: '30.00',
+      paidAmount: '0.00',
+      balanceDue: '30.00',
+      bookingSubject: subject,
+      startsAt,
+      endsAt,
+      updatedAt,
+      staffId: 2,
     };
     vi.mocked(db.select).mockReturnValue({
       from: vi.fn().mockReturnThis(),
@@ -65,16 +76,20 @@ describe('dashboard booking subject updates', () => {
 
   it('leaves the subject untouched on an ordinary edit', async () => {
     await expect(updateBooking(1, { expectedRevision, adminNotes: 'Updated note' })).resolves.toMatchObject({ success: true });
+
     const [updates] = set.mock.calls[0]!;
     for (const key of ['bookingSubject', 'meta', 'totalAmount', 'paidAmount', 'balanceDue']) {
       expect(updates).not.toHaveProperty(key);
     }
+
     expect(updates.updatedAt.getTime()).toBeGreaterThan(updatedAt.getTime());
   });
 
   it.each([undefined, 'stale'])('rejects revision %j before related writes', async (revision) => {
     await expect(updateBooking(1, {
-      expectedRevision: revision, bookedFor: subject, customerName: 'Changed',
+      expectedRevision: revision,
+      bookedFor: subject,
+      customerName: 'Changed',
     })).resolves.toMatchObject({ success: false, stale: true });
     expect(db.execute).toHaveBeenCalledTimes(1);
     expect(db.update).not.toHaveBeenCalled();
@@ -90,6 +105,7 @@ describe('dashboard booking subject updates', () => {
     const refreshedOrganization = { ...organization, timezone: 'Europe/London' };
     vi.mocked(getOrganization).mockResolvedValue(refreshedOrganization as Awaited<ReturnType<typeof getOrganization>>);
     const refreshedClock = formatInTimeZone(startsAt, refreshedOrganization.timezone, 'HH:mm');
+
     expect(originalClock).toBe('01:30');
     expect(refreshedClock).toBe('06:30');
 
@@ -97,6 +113,7 @@ describe('dashboard booking subject updates', () => {
       .resolves.toMatchObject({ success: true });
 
     const [updates] = set.mock.calls[0]!;
+
     expect(updates).toMatchObject({ notes: 'Updated note' });
     expect(updates).not.toHaveProperty('startsAt');
     expect(updates).not.toHaveProperty('endsAt');
@@ -104,10 +121,11 @@ describe('dashboard booking subject updates', () => {
 
   it('binds an edited service clock in the organization timezone', async () => {
     status = 'confirmed';
+
     await expect(updateBooking(1, { expectedRevision, time: '10:00' })).resolves.toMatchObject({ success: true });
     expect(set).toHaveBeenCalledWith(expect.objectContaining({
-      startsAt: new Date('2026-11-01T15:00:00Z'), endsAt: new Date('2026-11-01T15:30:00Z'),
+      startsAt: new Date('2026-11-01T15:00:00Z'),
+      endsAt: new Date('2026-11-01T15:30:00Z'),
     }));
   });
-
 });

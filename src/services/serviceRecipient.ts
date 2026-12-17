@@ -51,17 +51,35 @@ export function parseBookedFor(raw: unknown): BookingSubjectSnapshot | null {
 }
 
 const INTERNAL_SUBJECT_FIELDS = new Set([
-  "id", "booking_id", "booking_code", "organization_id", "customer_id",
-  "service_id", "staff_id", "resource_id", "payment_id", "catalog_item_id",
-  "technician_id", "tenant_id", "org_id", "clerk_org_id", "confirmation_id",
-  "idempotency_key", "idempotency_id", "session_id", "request_id", "revision",
+  'id',
+  'booking_id',
+  'booking_code',
+  'organization_id',
+  'customer_id',
+  'service_id',
+  'staff_id',
+  'resource_id',
+  'payment_id',
+  'catalog_item_id',
+  'technician_id',
+  'tenant_id',
+  'org_id',
+  'clerk_org_id',
+  'confirmation_id',
+  'idempotency_key',
+  'idempotency_id',
+  'session_id',
+  'request_id',
+  'revision',
 ]);
 
 /** Business-visible fields from the persisted, sanitized service booking subject. */
 export function bookingSubjectDisplayFields(raw: unknown) {
   const snapshot = parseStoredBookingSubject(raw);
   return Object.entries(snapshot ?? {}).flatMap(([key, value]) => {
-    if (key === 'name' || INTERNAL_SUBJECT_FIELDS.has(key) || (typeof value === 'string' && !value.trim())) return [];
+    if (key === 'name' || INTERNAL_SUBJECT_FIELDS.has(key) || (typeof value === 'string' && !value.trim())) {
+      return [];
+    }
     // Owner-authored fields retain their generated key on rename.
     const phrase = (key.match(/^requirement_([a-z0-9_]+)_[0-9a-f]{8}$/)?.[1] ?? key).replaceAll('_', ' ');
     return [{

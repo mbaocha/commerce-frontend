@@ -3,10 +3,10 @@
 import { useAuth } from '@clerk/nextjs';
 import React, { useEffect, useMemo, useState } from 'react';
 
-import KnowledgeDocuments from '@/features/onboarding/KnowledgeDocuments';
 import GeneralAvailabilityForm from '@/features/onboarding/GeneralAvailabilityForm';
 import GuestRequirementsForm from '@/features/onboarding/GuestRequirementsForm';
 import HotelAvailabilityForm from '@/features/onboarding/HotelAvailabilityForm';
+import KnowledgeDocuments from '@/features/onboarding/KnowledgeDocuments';
 import PaymentMethodsForm from '@/features/onboarding/PaymentMethodsForm';
 import PaymentOptionsForm from '@/features/onboarding/PaymentOptionsForm';
 import PayoutsForm from '@/features/onboarding/PayoutsForm';
@@ -16,9 +16,8 @@ import RoomTypeForm from '@/features/onboarding/RoomTypeForm';
 import ServicesForm from '@/features/onboarding/ServicesForm';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
 
-import BookingRequirementsEditor from './BookingRequirementsEditor';
-
 import type { SettingsTab } from '../business-dashboard.types';
+import BookingRequirementsEditor from './BookingRequirementsEditor';
 
 type SettingsPanelProps = {
   className?: string;
@@ -60,7 +59,6 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
         if (isMounted && hotelSettingsResult.success) {
           setAvailabilitySettings(hotelSettingsResult.hasHotelSettings ? { config: { hotel_settings: {} } } : null);
         }
-
       } catch (error) {
         console.error('[SettingsPanel] Error loading data:', error);
       } finally {
@@ -102,7 +100,8 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
   return (
     <div className={redesigned
       ? `${className ?? ''} bi-settings`
-      : className ?? DEFAULT_CONTAINER_CLASSES}>
+      : className ?? DEFAULT_CONTAINER_CLASSES}
+    >
       {redesigned && (
         <button type="button" className="bi-settings-back" aria-expanded={showSettings} onClick={() => setShowSettings(value => !value)}>
           ‹ Settings
@@ -110,7 +109,8 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
       )}
       <div className={redesigned
         ? `bi-settings-nav ${showSettings ? 'bi-settings-nav-open' : ''}`
-        : 'w-full shrink-0 rounded-lg lg:w-64 border border-border bg-card p-4'}>
+        : 'w-full shrink-0 rounded-lg border border-border bg-card p-4 lg:w-64'}
+      >
         <h3 className="mb-4 text-lg font-semibold text-foreground">Settings</h3>
         <nav className="space-y-2">
           {([
@@ -183,7 +183,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
                 {activeTab === 'billing-subscription' && <PaymentMethodsForm mode="settings" />}
                 {activeTab === 'payment-options' && <PaymentOptionsForm />}
                 {activeTab === 'stripe-connect' && <PayoutsForm key={JSON.stringify([userId, orgId])} />}
-                {activeTab === 'faqs' && <KnowledgeDocuments />}
+                {activeTab === 'faqs' && <KnowledgeDocuments key={JSON.stringify([userId, orgId])} />}
               </>
             )}
       </div>

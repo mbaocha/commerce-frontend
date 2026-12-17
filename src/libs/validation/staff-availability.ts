@@ -5,7 +5,7 @@ const baseOrganizationId = z.coerce.number({
   required_error: 'organization_id is required',
 }).int('organization_id must be an integer').positive('organization_id must be positive');
 
-const timeFormat = z.string().regex(/^([0-1][0-9]|2[0-3]):[0-5][0-9]$/, {
+const timeFormat = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, {
   message: 'Time must be in HH:MM format (24-hour)',
 });
 
@@ -17,7 +17,9 @@ export const staffAvailabilityQuerySchema = z
         required_error: 'date is required',
       })
       .refine((value) => {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+          return false;
+        }
         const date = new Date(`${value}T00:00:00Z`);
         return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
       }, {
@@ -45,4 +47,3 @@ export type StaffAvailabilityQueryInput = z.infer<typeof staffAvailabilityQueryS
 export function validateStaffAvailabilityQuery(data: unknown) {
   return staffAvailabilityQuerySchema.safeParse(data);
 }
-

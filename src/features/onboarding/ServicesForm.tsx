@@ -2,6 +2,7 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 
+import { operatorDialog } from '@/components/ui/operatorDialog';
 import { formatPrice, getCurrencyFromCountry, getCurrencySymbol } from '@/utils/currency';
 import { categoryKey } from '@/utils/serviceCategory';
 
@@ -144,7 +145,6 @@ export default function ServicesForm(props: ServicesFormProps) {
               }
             }
           }
-
         }
       } catch (error) {
         console.error('Error loading organization:', error);
@@ -184,7 +184,6 @@ export default function ServicesForm(props: ServicesFormProps) {
           }));
           setServices(mappedServices);
           onChange?.(mappedServices.map(service => servicePayload(service)));
-
         }
       } catch {
         if (!cancelled) {
@@ -286,7 +285,9 @@ export default function ServicesForm(props: ServicesFormProps) {
     try {
       const { loadServices } = await import('@/app/actions/services');
       const result = await loadServices();
-      if (!result.success || !Array.isArray(result.data)) throw new Error('Refresh failed');
+      if (!result.success || !Array.isArray(result.data)) {
+        throw new Error('Refresh failed');
+      }
       const mapped = result.data.map(row => ({
         id: row.id,
         name: row.name ?? '',
@@ -297,14 +298,20 @@ export default function ServicesForm(props: ServicesFormProps) {
         category: row.category ?? null,
       }));
       const index = serviceId == null ? -1 : mapped.findIndex(row => row.id === serviceId);
-      if (serviceId != null && index === -1) throw new Error('Saved service unavailable');
+      if (serviceId != null && index === -1) {
+        throw new Error('Saved service unavailable');
+      }
       setServices(mapped);
       onChange?.(mapped.map(service => servicePayload(service)));
-      if (index >= 0) setEditingIndex(index);
+      if (index >= 0) {
+        setEditingIndex(index);
+      }
       setRefreshServiceId(null);
       return true;
     } catch {
-      if (serviceId != null) setError('The service was saved. Refresh the service list before making further catalogue changes.');
+      if (serviceId != null) {
+        setError('The service was saved. Refresh the service list before making further catalogue changes.');
+      }
       return false;
     }
   };
@@ -333,9 +340,13 @@ export default function ServicesForm(props: ServicesFormProps) {
         setServices([...services, saved]);
       }
 
-      if (newServiceId) setRefreshServiceId(newServiceId);
+      if (newServiceId) {
+        setRefreshServiceId(newServiceId);
+      }
       const refreshed = await refreshSavedService(newServiceId);
-      if (!refreshed && newServiceId) return;
+      if (!refreshed && newServiceId) {
+        return;
+      }
 
       setSuccess(editingIndex !== null ? 'Service updated' : 'Service added');
       // Reset form and close modal
@@ -366,7 +377,6 @@ export default function ServicesForm(props: ServicesFormProps) {
         if (!(res as any)?.success) {
           throw new Error((res as any)?.error || 'Failed to save services');
         }
-
 
         // Reload services from database to get fresh data
         const servicesRes = await mod.loadServices();
@@ -404,7 +414,9 @@ export default function ServicesForm(props: ServicesFormProps) {
       } else {
         const mod = await import('@/app/actions/services');
         const result = await mod.saveServices(services.map(s => servicePayload(s)));
-        if (!result.success) throw new Error(result.error);
+        if (!result.success) {
+          throw new Error(result.error);
+        }
       }
       setSuccess('Services saved successfully');
     } catch (error: any) {
@@ -439,8 +451,13 @@ export default function ServicesForm(props: ServicesFormProps) {
               {categories.map(category => <option key={category} value={`category:${categoryKey(category)}`}>{category}</option>)}
             </select>
           </div>
-          <details>
-            <summary className="cursor-pointer text-sm font-medium" onClick={() => void refreshCategories()}>Manage categories</summary>
+          <details onToggle={(event) => {
+            if (event.currentTarget.open) {
+              void refreshCategories();
+            }
+          }}
+          >
+            <summary className="cursor-pointer text-sm font-medium">Manage categories</summary>
             <button type="button" onClick={() => setCategoryEditor({ location: 'settings' })} className="my-2 rounded border px-3 py-1 text-sm">Add category</button>
             <ul className="space-y-1">
               {categories.map(category => (
@@ -450,8 +467,8 @@ export default function ServicesForm(props: ServicesFormProps) {
                   <button
                     type="button"
                     aria-label={`Delete ${category}`}
-                    onClick={() => {
-                      if (window.confirm(`Delete “${category}”? Its services will become Uncategorized.`)) {
+                    onClick={async () => {
+                      if (await operatorDialog(`Delete “${category}”? Its services will become Uncategorized.`, 'Delete')) {
                         void changeCategory('delete', category).catch(failure => setError(failure.message));
                       }
                     }}
@@ -625,7 +642,10 @@ export default function ServicesForm(props: ServicesFormProps) {
 
             {error && <p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}
             {refreshServiceId !== null && (
-              <button type="button" disabled={isLoading} className="rounded-md border border-border px-3 py-2 text-sm"
+              <button
+                type="button"
+                disabled={isLoading}
+                className="rounded-md border border-border px-3 py-2 text-sm"
                 onClick={async () => {
                   setIsLoading(true);
                   try {
@@ -633,7 +653,8 @@ export default function ServicesForm(props: ServicesFormProps) {
                   } finally {
                     setIsLoading(false);
                   }
-                }}>
+                }}
+              >
                 Refresh service list
               </button>
             )}

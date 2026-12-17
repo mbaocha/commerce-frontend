@@ -56,16 +56,19 @@ export async function GET(request: Request, context: RouteContext) {
   }
 }
 
-
 export async function POST(request: Request, context: RouteContext) {
   const authError = assertInternalServiceAuth(request);
-  if (authError) return authError;
+  if (authError) {
+    return authError;
+  }
   const { bookingCode } = await context.params;
   const query = new URL(request.url).searchParams;
   const organizationId = Number(query.get('organization_id'));
   const customerId = Number(query.get('customer_id'));
   if (!bookingCode || !Number.isSafeInteger(organizationId) || organizationId <= 0
-    || !Number.isSafeInteger(customerId) || customerId <= 0) return fail('Invalid booking scope.', 422);
+    || !Number.isSafeInteger(customerId) || customerId <= 0) {
+    return fail('Invalid booking scope.', 422);
+  }
   const result = await recoverPaymentUrl(organizationId, bookingCode, customerId);
   return result ? ok(result, 200) : fail('Booking not found.', 404);
 }

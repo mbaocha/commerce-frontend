@@ -34,6 +34,7 @@ describe('reschedule availability fingerprints', () => {
       startsAt: '2026-09-02T11:00:00.000Z',
       endsAt: '2026-09-02T12:00:00.000Z',
     });
+
     expect(a).toBe(b);
     expect(a).not.toBe(c);
   });
@@ -50,6 +51,7 @@ describe('reschedule availability fingerprints', () => {
       expectedRevision: base.providerRevision,
       slotFingerprints: slots,
     });
+
     expect(a).toBe(b);
   });
 });

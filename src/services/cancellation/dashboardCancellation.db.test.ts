@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { POST } from '@/app/api/internal/bookings/id/[bookingId]/cancel/route';
 import { GET } from '@/app/api/internal/bookings/id/[bookingId]/cancel/quote/route';
+import { POST } from '@/app/api/internal/bookings/id/[bookingId]/cancel/route';
 import { db } from '@/libs/DB';
 import { bookingsSchema, cancellationsSchema, catalogItemsSchema, idempotencyRecordsSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import { createBooking } from '@/services/bookings';
@@ -76,8 +76,11 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
       balanceDue: '60.00',
     }).returning();
     const quote = await GET(new Request(url), context(booking!.id));
+
     expect(quote.status).toBe(200);
+
     const { data } = await quote.json();
+
     expect(data).toMatchObject({ can_cancel: true, provider_revision: booking!.updatedAt.toISOString() });
 
     return {
@@ -118,6 +121,7 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
     const otherTenant = await tenant();
     auth.mockResolvedValue({ userId: actor, orgId: otherTenant.clerkOrgId });
     const wrongTenant = await cancel(booking.id, key, body);
+
     expect(wrongTenant.status).toBe(404);
     expect(await storedBooking(booking.id)).toEqual(booking);
     expect(await history(booking.id)).toEqual([]);
@@ -126,10 +130,12 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
 
     auth.mockResolvedValue({ userId: actor, orgId: fixture.clerkOrgId });
     const unreviewed = await cancel(booking.id, key, { cancellation_type: 'cancelled' });
+
     expect(unreviewed.status).toBe(422);
     expect(await unreviewed.json()).toMatchObject({ data: { code: 'review_required' } });
     expect(await storedBooking(booking.id)).toEqual(booking);
     expect(await history(booking.id)).toEqual([]);
+
     const nextRevision = new Date(booking.updatedAt.getTime() + 1);
     vi.setSystemTime(booking.updatedAt);
     try {
@@ -141,11 +147,13 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
       vi.useRealTimers();
     }
     const moved = await storedBooking(booking.id);
+
     expect(moved).toMatchObject({
       startsAt: reschedule.newStartsAt,
       status: 'confirmed',
       updatedAt: nextRevision,
     });
+
     let pending: Promise<Response> | undefined;
     try {
       await db.transaction(async (tx) => {
@@ -161,6 +169,7 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
                 AND query ILIKE 'SELECT id FROM bookings%FOR UPDATE'
             ) AS waiting
           `);
+
           expect(rows[0]?.waiting).toBe(true);
         }, { timeout: 1000 });
       });
@@ -168,6 +177,7 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
       await pending;
     }
     const stale = await pending!;
+
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ data: { code: 'stale_revision' } });
     expect(await storedBooking(booking.id)).toEqual(moved);
@@ -200,6 +210,7 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
                 )
               )
           `);
+
           expect(rows[0]?.waiting).toBe(count);
         }, { timeout: 1000 });
 
@@ -213,13 +224,18 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
       await Promise.allSettled([originalRequest, concurrentRetry]);
     }
     const first = await originalRequest!;
+
     expect(first.status).toBe(200);
+
     const concurrentOmission = await concurrentRetry!;
+
     expect(concurrentOmission.status).toBe(409);
     expect(await concurrentOmission.json()).toMatchObject({ data: { code: 'idempotency_conflict' } });
+
     const original = await first.json();
     const cancelled = await storedBooking(booking.id);
     const records = await history(booking.id);
+
     expect(records).toHaveLength(1);
     expect(cancelled).toMatchObject({ status: 'cancelled', startsAt: booking.startsAt, endsAt: booking.endsAt });
     expect(original).toMatchObject({
@@ -228,23 +244,34 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
     });
 
     expect(await rescheduleAppointmentByCode(reschedule)).toMatchObject({
-      ok: false, status: 409, code: 'stale_revision',
+      ok: false,
+      status: 409,
+      code: 'stale_revision',
     });
+
     const retry = await cancel(booking.id, key, { ...body, cancellation_type: 'cancelled', notes: null });
+
     expect(retry.status).toBe(200);
     expect(await retry.json()).toEqual(original);
 
     const changed = await cancel(booking.id, key, { ...body, reason: 'different reason' });
+
     expect(changed.status).toBe(409);
     expect(await changed.json()).toMatchObject({ data: { code: 'idempotency_conflict' } });
+
     const omittedRevision = await cancel(booking.id, key, omittedBody);
+
     expect(omittedRevision.status).toBe(409);
     expect(await omittedRevision.json()).toMatchObject({ data: { code: 'idempotency_conflict' } });
+
     const changedBooking = await cancel(booking.id + 1, key, body);
+
     expect(changedBooking.status).toBe(409);
     expect(await changedBooking.json()).toMatchObject({ data: { code: 'idempotency_conflict' } });
+
     auth.mockResolvedValue({ userId: 'other-operator', orgId: fixture.clerkOrgId });
     const otherActor = await cancel(booking.id, key, body);
+
     expect(otherActor.status).toBe(409);
     expect(await otherActor.json()).toMatchObject({ data: { code: 'idempotency_conflict' } });
     expect(await storedBooking(booking.id)).toEqual(cancelled);
@@ -253,9 +280,12 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
     expect(notify).toHaveBeenCalledTimes(1);
 
     const replacement = await createBooking({ ...fixture.payload, staffId: booking.staffId }, fixture.options);
+
     expect(replacement.booking.id).not.toBe(booking.id);
     expect(await storedBooking(replacement.booking.id)).toMatchObject({
-      staffId: booking.staffId, startsAt: booking.startsAt, endsAt: booking.endsAt,
+      staffId: booking.staffId,
+      startsAt: booking.startsAt,
+      endsAt: booking.endsAt,
     });
   });
 
@@ -281,8 +311,11 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
     }).returning();
     const bookingContext = context(booking!.id);
     const quote = await GET(new Request(url), bookingContext);
+
     expect(quote.status).toBe(200);
+
     const { data } = await quote.json();
+
     expect(data).toMatchObject({ can_cancel: true, automatic_refund: false });
     expect(data).not.toHaveProperty('provider_revision');
 
@@ -290,6 +323,7 @@ describe.skipIf(!isolated)('dashboard cancellation in isolated PostgreSQL', () =
       method: 'POST',
       body: JSON.stringify({ cancellation_type: 'cancelled' }),
     }), bookingContext);
+
     expect(response.status).toBe(200);
     expect(await storedBooking(booking!.id)).toMatchObject({ status: 'cancelled' });
     expect(await history(booking!.id)).toHaveLength(1);

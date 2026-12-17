@@ -139,7 +139,7 @@ const serviceBookingSchema = z
       });
     }
   })
-  .transform(data => {
+  .transform((data) => {
     const resolved = resolveBookingSubjectInput({
       bookingSubject: data.booking_subject,
       bookedFor: data.booked_for,

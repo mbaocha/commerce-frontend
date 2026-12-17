@@ -4,10 +4,10 @@ import { auth } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 
+import { getDefaultPaymentMethods, type PaymentMethodConfig } from '@/config/defaults';
 import { db } from '@/libs/DB';
 import { paymentOptionsSettingsSchema } from '@/models/Schema';
 import { getOrganization } from '@/utils/organization';
-import { getDefaultPaymentMethods, type PaymentMethodConfig } from '@/config/defaults';
 
 export type PaymentOptionsConfig = {
   paymentMethods: PaymentMethodConfig[];
@@ -102,4 +102,3 @@ export async function savePaymentOptionsSettings(config: PaymentOptionsConfig) {
     return { success: false, error: 'Failed to save payment options settings' };
   }
 }
-

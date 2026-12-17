@@ -21,8 +21,8 @@ export async function GET(request: Request, context: RouteContext) {
     }
 
     const params = await context.params;
-    const cancellationId = parseInt(params.cancellationId, 10);
-    
+    const cancellationId = Number.parseInt(params.cancellationId, 10);
+
     if (!Number.isInteger(cancellationId) || cancellationId <= 0) {
       return fail('Invalid cancellation ID', 400);
     }
@@ -59,4 +59,3 @@ export async function GET(request: Request, context: RouteContext) {
     return errorResponse(err);
   }
 }
-

@@ -223,7 +223,7 @@ input[type='date']:focus {
 
 .bi-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.5fr) minmax(110px, .72fr) var(--bi-actions-width, 130px);
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.5fr) minmax(110px, 0.72fr) var(--bi-actions-width, 130px);
   align-items: center;
   gap: 20px;
 }

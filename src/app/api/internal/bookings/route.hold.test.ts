@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { POST } from '@/app/api/internal/bookings/route';
 import { BookingError } from '@/libs/errors/bookingErrors';
 import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
-import { POST } from '@/app/api/internal/bookings/route';
 import { createBooking } from '@/services/bookings';
 
 vi.mock('@/services/bookings', () => ({
@@ -26,10 +26,15 @@ describe('POST /api/internal/bookings — unsupported legacy creates', () => {
       method: 'POST',
       headers: { 'x-internal-service-key': 'gate-a-secret' },
       body: JSON.stringify({
-        booking_type: bookingType, organization_id: 1, customer_id: 10, item_id: 5,
+        booking_type: bookingType,
+        organization_id: 1,
+        customer_id: 10,
+        item_id: 5,
         start_time: '2026-08-31T15:00:00Z',
-        check_in: '2026-09-01T15:00:00Z', check_out: '2026-09-03T11:00:00Z',
-        guests: 2, extras: [],
+        check_in: '2026-09-01T15:00:00Z',
+        check_out: '2026-09-03T11:00:00Z',
+        guests: 2,
+        extras: [],
       }),
     }));
 
@@ -47,8 +52,12 @@ describe('POST /api/internal/bookings — exact booking authorization', () => {
         ...(key === undefined ? {} : { 'Idempotency-Key': key }),
       },
       body: JSON.stringify({
-        booking_type: 'service', organization_id: 1, customer_id: 10, item_id: 5,
-        start_time: '2026-08-31T15:00:00Z', expected_end_time: '2026-08-31T15:30:00Z',
+        booking_type: 'service',
+        organization_id: 1,
+        customer_id: 10,
+        item_id: 5,
+        start_time: '2026-08-31T15:00:00Z',
+        expected_end_time: '2026-08-31T15:30:00Z',
       }),
     });
   }
@@ -57,6 +66,7 @@ describe('POST /api/internal/bookings — exact booking authorization', () => {
     vi.clearAllMocks();
     setInternalAuthSecretForTests('gate-a-secret');
   });
+
   afterEach(() => {
     resetInternalAuthForTests();
     vi.restoreAllMocks();
@@ -70,6 +80,7 @@ describe('POST /api/internal/bookings — exact booking authorization', () => {
   it.each([undefined, ' ', 'x'.repeat(256)])('rejects a missing or invalid key', async (key) => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const result = await POST(exactRequest('gate-a-secret', key));
+
     expect(result.status).toBe(422);
     expect(await result.json()).toMatchObject({ error: { code: 'INVALID_IDEMPOTENCY_KEY' } });
     expect(createBooking).not.toHaveBeenCalled();
@@ -81,6 +92,7 @@ describe('POST /api/internal/bookings — exact booking authorization', () => {
     const error = vi.spyOn(console, 'error');
     vi.mocked(createBooking).mockResolvedValueOnce({ booking: { id: 11 } } as Awaited<ReturnType<typeof createBooking>>);
     const result = await POST(exactRequest('gate-a-secret', 'operation'));
+
     expect(result.status).toBe(201);
     expect(info).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
@@ -102,7 +114,10 @@ describe('POST /api/internal/bookings — exact booking authorization', () => {
       expect(result.status).toBe(409);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith('booking.create.failed', {
-        operation: 'booking.create', errorCode, httpStatus: 409, idempotencyKeyHash: '9bf5a24e4aa7',
+        operation: 'booking.create',
+        errorCode,
+        httpStatus: 409,
+        idempotencyKeyHash: '9bf5a24e4aa7',
       });
     },
   );
@@ -120,7 +135,10 @@ describe('POST /api/internal/bookings — exact booking authorization', () => {
     expect(await result.json()).toMatchObject({ error: { code: errorCode } });
     expect(error).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith('booking.create.failed', {
-      operation: 'booking.create', errorCode, httpStatus: 500, idempotencyKeyHash: '9bf5a24e4aa7',
+      operation: 'booking.create',
+      errorCode,
+      httpStatus: 500,
+      idempotencyKeyHash: '9bf5a24e4aa7',
     });
   });
 });

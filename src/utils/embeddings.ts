@@ -15,7 +15,9 @@ async function voyageEmbed(inputs: string[]): Promise<number[][]> {
     endpoint = url.href;
     apiKey = process.env.BOOKING_VOYAGE_CAPABILITY;
   }
-  if (!apiKey) throw new Error(localMeter === undefined ? 'VOYAGE_API_KEY is not set' : 'Local Voyage capability is not set');
+  if (!apiKey) {
+    throw new Error(localMeter === undefined ? 'VOYAGE_API_KEY is not set' : 'Local Voyage capability is not set');
+  }
 
   const response = await fetch(endpoint, {
     ...(localMeter === undefined ? {} : { redirect: 'error' }),
@@ -47,7 +49,9 @@ export async function embed(text: string): Promise<number[]> {
 
 // Batch — used for document chunks: one API call regardless of chunk count
 export async function embedBatch(texts: string[]): Promise<number[][]> {
-  if (texts.length === 0) return [];
+  if (texts.length === 0) {
+    return [];
+  }
 
   const results: number[][] = [];
   for (let i = 0; i < texts.length; i += MAX_BATCH_SIZE) {

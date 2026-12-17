@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+
 import { parse } from 'dotenv';
 import type { Browser } from 'playwright-core';
 
@@ -18,7 +19,9 @@ async function saveSandboxAuthState() {
   const workspace = path.dirname(await fs.promises.realpath(process.cwd()));
   const isWorkspacePath = (candidate: string) => candidate === workspace || candidate.startsWith(workspace + path.sep);
   const outputDirectory = path.dirname(STORAGE_STATE_PATH);
-  if (isWorkspacePath(outputDirectory)) throw new Error('Save sandbox sessions outside the workspace.');
+  if (isWorkspacePath(outputDirectory)) {
+    throw new Error('Save sandbox sessions outside the workspace.');
+  }
   await fs.promises.mkdir(outputDirectory, { recursive: true, mode: 0o700 });
   const resolvedOutputDirectory = await fs.promises.realpath(outputDirectory);
   if (isWorkspacePath(resolvedOutputDirectory)
@@ -41,7 +44,9 @@ async function saveSandboxAuthState() {
     const page = await context.newPage();
     await page.goto(new URL('/sign-in', base).toString(), { waitUntil: 'domcontentloaded', timeout: 90_000 });
     const requireLocalPage = () => {
-      if (new URL(page.url()).origin !== base.origin) throw new Error('Unexpected sign-in origin.');
+      if (new URL(page.url()).origin !== base.origin) {
+        throw new Error('Unexpected sign-in origin.');
+      }
     };
     requireLocalPage();
     const identifier = page.locator('input[name="identifier"]');
@@ -60,7 +65,7 @@ async function saveSandboxAuthState() {
     requireLocalPage();
     await password.fill(settings.PWD);
     await page.getByRole('button', { name: /^continue$/i }).click();
-    await page.waitForFunction(origin => {
+    await page.waitForFunction((origin) => {
       const clerk = (window as Window & { Clerk?: { session?: { status?: string } } }).Clerk;
       return window.location.origin === origin && clerk?.session?.status === 'active';
     }, base.origin, { timeout: 45_000 });

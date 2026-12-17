@@ -67,4 +67,3 @@ export async function loadGuestRequirements() {
     return { success: false, error: 'Failed to load guest requirements' };
   }
 }
-

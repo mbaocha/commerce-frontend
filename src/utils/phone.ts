@@ -7,9 +7,11 @@
  * Sanitizes a phone number by removing all spaces and punctuation
  */
 export function sanitizePhoneNumber(phone: string): string {
-  if (!phone) return '';
+  if (!phone) {
+    return '';
+  }
   // Remove all spaces, dashes, parentheses, and other punctuation
-  return phone.replace(/[\s\-\(\)\.\+]/g, '');
+  return phone.replace(/[\s\-().+]/g, '');
 }
 
 /**
@@ -24,7 +26,7 @@ export function normalizeToE164(phoneCode: string, localNumber: string): string 
   }
 
   const sanitized = sanitizePhoneNumber(localNumber);
-  
+
   // Must have at least 8 digits
   if (sanitized.length < 8) {
     return null;
@@ -43,15 +45,17 @@ export function normalizeToE164(phoneCode: string, localNumber: string): string 
  * @returns Object with phoneCode and localNumber, or null if invalid
  */
 export function parseE164(e164Phone: string | null | undefined): { phoneCode: string; localNumber: string } | null {
-  if (!e164Phone) return null;
-  
+  if (!e164Phone) {
+    return null;
+  }
+
   // Remove leading +
   const withoutPlus = e164Phone.startsWith('+') ? e164Phone.slice(1) : e164Phone;
-  
+
   // Try to match against known country codes (longest first to avoid mismatches)
   // This is a simplified parser - for production, use a proper library if needed
   const countryCodes = ['234', '233', '254', '27', '91', '44', '1', '971', '49', '33', '86'];
-  
+
   for (const code of countryCodes.sort((a, b) => b.length - a.length)) {
     if (withoutPlus.startsWith(code)) {
       return {
@@ -60,7 +64,7 @@ export function parseE164(e164Phone: string | null | undefined): { phoneCode: st
       };
     }
   }
-  
+
   // Fallback: assume first 1-3 digits are country code (not ideal but better than nothing)
   if (withoutPlus.length >= 8) {
     // Try 3-digit code first
@@ -82,7 +86,7 @@ export function parseE164(e164Phone: string | null | undefined): { phoneCode: st
       return { phoneCode: code1, localNumber: rest1 };
     }
   }
-  
+
   return null;
 }
 
@@ -93,8 +97,7 @@ export function validatePhoneNumber(phoneCode: string, localNumber: string): boo
   if (!phoneCode || !localNumber) {
     return false;
   }
-  
+
   const sanitized = sanitizePhoneNumber(localNumber);
   return sanitized.length >= 8;
 }
-

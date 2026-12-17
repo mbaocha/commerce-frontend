@@ -5,9 +5,6 @@ import { Pool } from 'pg';
 import { signals } from '@/libs/operations';
 import * as schema from '@/models/Schema';
 
-let connection: Pool;
-let db: ReturnType<typeof drizzle>;
-
 // Postgres configuration
 const pgConfig = {
   host: process.env.DB_HOST || 'localhost',
@@ -20,38 +17,40 @@ const pgConfig = {
     : false,
 };
 
-// Create Postgres connection
-if (process.env.NEXT_PHASE !== PHASE_PRODUCTION_BUILD) {
+function connect(): { connection: Pool; db: ReturnType<typeof drizzle> } {
+  if (process.env.NEXT_PHASE !== PHASE_PRODUCTION_BUILD) {
   // Development mode - use connection pooling
-  const global = globalThis as unknown as {
-    connection: Pool;
-    db: ReturnType<typeof drizzle>;
-  };
+    const global = globalThis as unknown as {
+      connection: Pool;
+      db: ReturnType<typeof drizzle>;
+    };
 
-  if (!global.connection) {
-    global.connection = new Pool({
+    if (!global.connection) {
+      global.connection = new Pool({
+        ...pgConfig,
+        max: 10,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 30000, // Increased to 30s
+      });
+
+      global.db = drizzle(global.connection, { schema });
+    }
+
+    return { connection: global.connection, db: global.db };
+  } else {
+  // Production mode
+    const connection = new Pool({
       ...pgConfig,
       max: 10,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 30000, // Increased to 30s
     });
 
-    global.db = drizzle(global.connection, { schema });
+    return { connection, db: drizzle(connection, { schema }) };
   }
-
-  connection = global.connection;
-  db = global.db;
-} else {
-  // Production mode
-  connection = new Pool({
-    ...pgConfig,
-    max: 10,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 30000, // Increased to 30s
-  });
-
-  db = drizzle(connection, { schema });
 }
+
+const { connection, db } = connect();
 
 // Migrations should be run manually via CLI: npm run db:migrate
 // Do NOT run migrations automatically on DB initialization
@@ -65,4 +64,4 @@ if (process.env.DC_OTLP_ENDPOINT) {
   });
 }
 
-export { db, connection };
+export { connection, db };

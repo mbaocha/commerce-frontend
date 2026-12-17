@@ -391,7 +391,7 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
                   .map(roomId => rooms.find(room => room.id === roomId)?.name || `Room #${roomId}`)
                   .join(', ') || 'Specific rooms';
               return (
-                <tr key={`${extra.name}-${index}`}>
+                <tr key={extra.id ?? extra.name}>
                   <td className="px-3 py-2 text-card-foreground">
                     <div className="font-medium text-card-foreground">{extra.name || 'Extra name'}</div>
                     {extra.description && (
@@ -410,8 +410,8 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
                   <td className="px-3 py-2 text-card-foreground">{extra.is_active ? 'Active' : 'Inactive'}</td>
                   <td className="px-3 py-2">
                     <div className="flex gap-2">
-                      <button onClick={() => handleEdit(index)} className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800">Edit</button>
-                      <button onClick={() => handleDelete(index)} className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800">Delete</button>
+                      <button type="button" onClick={() => handleEdit(index)} className="rounded px-2 py-1 text-sm text-blue-600 hover:bg-blue-50 hover:text-blue-800">Edit</button>
+                      <button type="button" onClick={() => handleDelete(index)} className="rounded px-2 py-1 text-sm text-red-600 hover:bg-red-50 hover:text-red-800">Delete</button>
                     </div>
                   </td>
                 </tr>
@@ -430,6 +430,7 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
 
       <div className="mt-6">
         <button
+          type="button"
           onClick={handleOpenForm}
           className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
         >
@@ -438,37 +439,41 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
           <div className="mx-4 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-border bg-background p-6">
             <h3 className="mb-4 text-lg font-semibold">{editingIndex !== null ? 'Edit Extra' : 'Add Extra'}</h3>
 
             <div className="space-y-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">Name</label>
-                <input
-                  type="text"
-                  value={form.name}
-                  onChange={e => setForm(prev => ({ ...prev, name: e.target.value }))}
-                  className="w-full rounded-md border border-input bg-background px-3 py-2"
-                  placeholder="e.g. Continental breakfast"
-                />
+                <label className="mb-1 block text-sm font-medium">
+                  Name
+                  <input
+                    type="text"
+                    value={form.name}
+                    onChange={e => setForm(prev => ({ ...prev, name: e.target.value }))}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2"
+                    placeholder="e.g. Continental breakfast"
+                  />
+                </label>
                 {formErrors.name && <p className="mt-1 text-xs text-red-600">{formErrors.name}</p>}
               </div>
 
               <div>
-                <label className="mb-1 block text-sm font-medium">Description</label>
-                <textarea
-                  value={form.description ?? ''}
-                  onChange={e => setForm(prev => ({ ...prev, description: e.target.value }))}
-                  className="w-full rounded-md border border-input bg-background px-3 py-2"
-                  placeholder="Add any notes customers should know"
-                  rows={3}
-                />
+                <label className="mb-1 block text-sm font-medium">
+                  Description
+                  <textarea
+                    value={form.description ?? ''}
+                    onChange={e => setForm(prev => ({ ...prev, description: e.target.value }))}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2"
+                    placeholder="Add any notes customers should know"
+                    rows={3}
+                  />
+                </label>
               </div>
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-sm font-medium">Price</label>
+                  <span className="mb-1 block text-sm font-medium">Price</span>
                   <div className="flex items-center gap-2">
                     <span className="text-sm text-muted-foreground">{currencySymbol}</span>
                     <input
@@ -485,26 +490,28 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-sm font-medium">Charge Type</label>
-                  <select
-                    value={form.charge_type}
-                    onChange={e => setForm(prev => ({ ...prev, charge_type: e.target.value as ChargeType }))}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2"
-                  >
-                    <option value="per_night">Per night</option>
-                    <option value="per_person">Per person</option>
-                    <option value="one_time">One-time fee</option>
-                  </select>
+                  <label className="mb-1 block text-sm font-medium">
+                    Charge Type
+                    <select
+                      value={form.charge_type}
+                      onChange={e => setForm(prev => ({ ...prev, charge_type: e.target.value as ChargeType }))}
+                      className="w-full rounded-md border border-input bg-background px-3 py-2"
+                    >
+                      <option value="per_night">Per night</option>
+                      <option value="per_person">Per person</option>
+                      <option value="one_time">One-time fee</option>
+                    </select>
+                  </label>
                   {formErrors.charge_type && <p className="mt-1 text-xs text-red-600">{formErrors.charge_type}</p>}
                 </div>
               </div>
 
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <label className="text-sm font-medium">Applies to all room types</label>
+                  <span className="text-sm font-medium">Applies to all room types</span>
                   <p className="text-xs text-muted-foreground">Toggle off to limit this extra to specific rooms.</p>
                 </div>
-                <label className="inline-flex cursor-pointer items-center">
+                <span className="inline-flex cursor-pointer items-center">
                   <input
                     type="checkbox"
                     className="sr-only"
@@ -514,11 +521,11 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
                   <span className={`flex h-6 w-11 items-center rounded-full p-1 transition-colors ${form.applies_to_all ? 'bg-primary' : 'bg-muted'}`}>
                     <span className={`size-4 rounded-full bg-background shadow transition-transform${form.applies_to_all ? 'translate-x-5' : ''}`} />
                   </span>
-                </label>
+                </span>
               </div>
 
               <div className={`${form.applies_to_all ? 'opacity-50' : ''}`}>
-                <label className="mb-2 block text-sm font-medium">Applies to room types</label>
+                <span className="mb-2 block text-sm font-medium">Applies to room types</span>
                 {roomsWithIds.length === 0
                   ? (
                       <p className="text-sm text-muted-foreground">Save at least one room type to target specific rooms.</p>
@@ -556,10 +563,10 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
 
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <label className="text-sm font-medium">Active</label>
+                  <span className="text-sm font-medium">Active</span>
                   <p className="text-xs text-muted-foreground">Inactive extras stay hidden from booking flows.</p>
                 </div>
-                <label className="inline-flex cursor-pointer items-center">
+                <span className="inline-flex cursor-pointer items-center">
                   <input
                     type="checkbox"
                     className="sr-only"
@@ -569,12 +576,13 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
                   <span className={`flex h-6 w-11 items-center rounded-full p-1 transition-colors ${form.is_active ? 'bg-primary' : 'bg-muted'}`}>
                     <span className={`size-4 rounded-full bg-background shadow transition-transform${form.is_active ? 'translate-x-5' : ''}`} />
                   </span>
-                </label>
+                </span>
               </div>
             </div>
 
             <div className="mt-6 flex items-center justify-end gap-3">
               <button
+                type="button"
                 onClick={() => {
                   resetForm();
                   setShowForm(false);
@@ -584,6 +592,7 @@ export default function RoomExtrasForm(props: RoomExtrasFormProps) {
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleSave}
                 disabled={isLoading}
                 className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"

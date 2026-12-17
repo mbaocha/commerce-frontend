@@ -21,7 +21,7 @@ export async function getOrganizationStaff(
     role?: string;
     isAvailable?: boolean;
   },
-  executor: Pick<typeof db, "select"> = db,
+  executor: Pick<typeof db, 'select'> = db,
 ): Promise<OrganizationStaffResult[]> {
   const conditions = [eq(staffSchema.organizationId, organizationId)];
 

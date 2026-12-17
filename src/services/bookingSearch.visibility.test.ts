@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
 import { bookingSearchSchema } from '@/libs/validation/booking-search';
+
 import { searchBookings } from './bookingSearch';
 
 vi.mock('@/libs/DB', async () => {
@@ -58,30 +59,43 @@ beforeAll(async () => {
 
 it('projects hold deadlines and keeps mixed and missing currencies unknown', async () => {
   const result = await searchBookings(bookingSearchSchema.parse({
-    organization_id: 1, customer_id: 7, include_inquiry_facts: 'true', appointment_ids: '6,7,9',
+    organization_id: 1,
+    customer_id: 7,
+    include_inquiry_facts: 'true',
+    appointment_ids: '6,7,9',
   }));
   const rows = new Map(result.appointments.map(row => [row.appointment_id, row]));
+
   expect(rows.get(6)).toMatchObject({ currency: null, hold_expires_at: '2000-01-01T00:00:00.000Z' });
   expect(rows.get(7)).toMatchObject({ currency: null, paid_amount: '0', hold_expires_at: '2099-01-01T00:00:00.000Z' });
   expect(rows.get(9)).toMatchObject({ hold_expires_at: null, item: { id: 1, canonical_key: null } });
 });
 
-afterAll(async () => { await connection.end(); });
+afterAll(async () => {
+  await connection.end();
+});
 
 it('filters routine visibility before counting and pagination without changing stored statuses', async () => {
   const input = bookingSearchSchema.parse({
-    organization_id: 1, customer_id: 7, routine_appointments: 'true', sort_order: 'asc', limit: 4,
+    organization_id: 1,
+    customer_id: 7,
+    routine_appointments: 'true',
+    sort_order: 'asc',
+    limit: 4,
   });
   const past = await searchBookings(input);
+
   expect(past.total).toBe(8);
   expect(past.has_more).toBe(true);
   expect(past.appointments.map(row => row.appointment_id)).toEqual([14, 2, 3, 4]);
 
   const upcoming = await searchBookings({ ...input, offset: 4 });
+
   expect(upcoming.has_more).toBe(false);
   expect(upcoming.appointments.map(row => row.appointment_id)).toEqual([7, 8, 9, 15]);
 
   const history = await searchBookings({ ...input, routine_appointments: undefined, limit: 20 });
+
   expect(history.total).toBe(14);
   expect(history.appointments.find(row => row.appointment_id === 6)?.status).toBe('pending');
 });

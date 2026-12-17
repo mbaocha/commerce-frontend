@@ -6,7 +6,7 @@ import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs
 import { upsertCustomer } from '@/services/customers';
 
 vi.mock('@/libs/DB', () => ({ db: { insert: vi.fn() } }));
-vi.mock('@/services/customers', async (original) => ({
+vi.mock('@/services/customers', async original => ({
   ...await original<typeof import('@/services/customers')>(),
   upsertCustomer: vi.fn(),
 }));
@@ -34,18 +34,21 @@ describe('internal create-only customer admission', () => {
     setInternalAuthSecretForTests('test-key');
     vi.mocked(db.insert).mockReturnValue({ values } as never);
   });
+
   afterEach(() => resetInternalAuthForTests());
 
   it('requires the existing service authority for either mode', async () => {
     for (const payload of [valid, { create_only: valid }]) {
       expect((await post(payload, 'wrong')).status).toBe(401);
     }
+
     expect(db.insert).not.toHaveBeenCalled();
     expect(upsertCustomer).not.toHaveBeenCalled();
   });
 
   it('retains ordinary registration', async () => {
     vi.mocked(upsertCustomer).mockResolvedValueOnce({ customer: { id: 7 } } as never);
+
     expect((await post(valid)).status).toBe(201);
     expect(upsertCustomer).toHaveBeenCalledWith({ organizationId: 10, name: base.name, phone });
     expect(db.insert).not.toHaveBeenCalled();
@@ -53,25 +56,26 @@ describe('internal create-only customer admission', () => {
 
   it('never falls through to upsert on malformed or mixed input', async () => {
     for (const body of [
-      { ...valid, create_only: null }, { ...valid, create_only: valid },
-      ...[null, false, {}, base, { ...valid, email }, { ...valid, phone: '123' },
-        { ...base, email: 'invalid' }, { ...valid, name: 'gUEst' }, { ...valid, name: 'Unknown' },
-        { ...valid, name: ' Alex' }, { ...valid, customer_id: 2 }, { ...valid, organization_id: '10' },
-        { ...valid, organization_id: -2 }].map(create_only => ({ create_only })),
+      { ...valid, create_only: null },
+      { ...valid, create_only: valid },
+      ...[null, false, {}, base, { ...valid, email }, { ...valid, phone: '123' }, { ...base, email: 'invalid' }, { ...valid, name: 'gUEst' }, { ...valid, name: 'Unknown' }, { ...valid, name: ' Alex' }, { ...valid, customer_id: 2 }, { ...valid, organization_id: '10' }, { ...valid, organization_id: -2 }].map(create_only => ({ create_only })),
     ]) {
       expect((await post(body)).status).toBe(422);
     }
+
     expect(db.insert).not.toHaveBeenCalled();
     expect(upsertCustomer).not.toHaveBeenCalled();
   });
 
   it.each([{ phone }, { email }])('inserts canonical contact and exact name once', async (contact) => {
     const customer = {
-      organizationId: 10, name: base.name,
+      organizationId: 10,
+      name: base.name,
       ...('email' in contact ? { email: email.toLowerCase() } : contact),
     };
     returning.mockResolvedValueOnce([{ ...customer, id: 27 }]);
     const response = await post({ create_only: { ...base, ...contact } });
+
     expect(response.status).toBe(201);
     expect((await response.json()).data.customer).toEqual({ ...customer, id: 27 });
     expect(values).toHaveBeenCalledWith(customer);
@@ -83,9 +87,11 @@ describe('internal create-only customer admission', () => {
     returning.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error(phone));
     for (const status of [409, 500]) {
       const response = await post({ create_only: valid });
+
       expect(response.status).toBe(status);
       expect(await response.text()).not.toContain(phone);
     }
+
     expect(db.insert).toHaveBeenCalledTimes(2);
     expect(upsertCustomer).not.toHaveBeenCalled();
   });

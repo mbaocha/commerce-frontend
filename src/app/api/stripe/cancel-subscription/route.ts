@@ -1,15 +1,14 @@
 import { auth } from '@clerk/nextjs/server';
-import { hasConflictingStripeCustomerBinding } from '@/services/stripeTenantBinding';
-import { getOrganization } from '@/utils/organization';
 import { and, eq } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
-import { stripeKey } from '@/libs/stripeMode.mjs';
-
 import { db } from '@/libs/DB';
+import { stripeKey } from '@/libs/stripeMode.mjs';
 import { billingSubscriptionsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
+import { hasConflictingStripeCustomerBinding } from '@/services/stripeTenantBinding';
+import { getOrganization } from '@/utils/organization';
 
 const stripe = new Stripe(stripeKey(), {
   apiVersion: '2024-06-20',
@@ -42,13 +41,16 @@ export async function POST(request: NextRequest) {
     // Attempt cancel of all active subscriptions for the customer (if stored)
     const cancelledIds: string[] = [];
     try {
-      // @ts-ignore optional dynamic column
       const customerId = (org as any).stripeCustomerId as string | undefined;
       if (customerId) {
         const subs = await stripe.subscriptions.list({ customer: customerId, status: 'active', limit: 20 });
         for (const sub of subs.data) {
-          if (sub.livemode !== (process.env.STRIPE_MODE === 'live')) throw new Error('Invalid subscription mode');
-          if (sub.customer !== customerId) continue;
+          if (sub.livemode !== (process.env.STRIPE_MODE === 'live')) {
+            throw new Error('Invalid subscription mode');
+          }
+          if (sub.customer !== customerId) {
+            continue;
+          }
           const cancelled = await stripe.subscriptions.cancel(sub.id, {
             cancellation_details: {
               feedback: (reason as any) ?? undefined,
@@ -68,7 +70,7 @@ export async function POST(request: NextRequest) {
               .from(subscriptionCancellationsSchema)
               .where(historyScope)
               .limit(1);
-            
+
             if (existing.length > 0) {
               // Update existing record
               await db
@@ -91,7 +93,7 @@ export async function POST(request: NextRequest) {
           }
         }
       }
-    } catch (err) {
+    } catch {
       return NextResponse.json({ error: 'Subscription cancellation unavailable' }, { status: 502 });
     }
 

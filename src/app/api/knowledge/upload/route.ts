@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer';
+
 import { and, eq, gt, or } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
@@ -6,9 +8,9 @@ import { knowledgeChunksSchema, knowledgeDocumentsSchema } from '@/models/Schema
 import { canonicalId, knowledgeScope, validScope } from '@/services/knowledgeScope';
 import { chunkText } from '@/utils/chunking';
 import { embedBatch } from '@/utils/embeddings';
+import { getOrganization } from '@/utils/organization';
 import { deleteFile, storeFile } from '@/utils/storage';
 import { extractText } from '@/utils/text-extraction';
-import { getOrganization } from '@/utils/organization';
 
 export const runtime = 'nodejs';
 
@@ -31,7 +33,9 @@ export async function POST(request: Request) {
     const classify = formData.get('operation') === 'classify';
     const allowed = classify ? ['operation', 'document_id', 'scope'] : ['file', 'scope'];
     for (const key of formData.keys()) {
-      if (!allowed.includes(key) || formData.getAll(key).length !== 1) return fail('Invalid knowledge request', 422);
+      if (!allowed.includes(key) || formData.getAll(key).length !== 1) {
+        return fail('Invalid knowledge request', 422);
+      }
     }
 
     let classification: { serviceIds: number[] | null; comparison: boolean } = { serviceIds: null, comparison: false };
@@ -43,26 +47,33 @@ export async function POST(request: Request) {
         return fail('Invalid knowledge scope', 422);
       }
       const parsed = knowledgeScope.safeParse(raw);
-      if (!parsed.success) return fail('Invalid knowledge scope', 422);
+      if (!parsed.success) {
+        return fail('Invalid knowledge scope', 422);
+      }
       classification = parsed.data;
     }
 
     if (classify) {
       const rawId = formData.get('document_id');
       const id = canonicalId.safeParse(Number(rawId));
-      if (!id.success || String(id.data) !== rawId) return fail('Invalid document', 422);
+      if (!id.success || String(id.data) !== rawId) {
+        return fail('Invalid document', 422);
+      }
       return await db.transaction(async (tx) => {
-        if (!await validScope(organization, classification.serviceIds, tx)) return fail('Invalid knowledge scope', 422);
+        if (!await validScope(organization, classification.serviceIds, tx)) {
+          return fail('Invalid knowledge scope', 422);
+        }
         const docs = knowledgeDocumentsSchema;
         const [document] = await tx.update(docs).set({ ...classification, status: 'indexed', updatedAt: new Date() })
-          .where(and(eq(docs.orgId, organization.id), eq(docs.id, id.data),
-            or(eq(docs.status, 'indexed'), and(eq(docs.status, 'pending'), gt(docs.chunkCount, 0)))))
+          .where(and(eq(docs.orgId, organization.id), eq(docs.id, id.data), or(eq(docs.status, 'indexed'), and(eq(docs.status, 'pending'), gt(docs.chunkCount, 0)))))
           .returning();
         return document ? ok({ document }) : fail('Document unavailable', 404);
       });
     }
 
-    if (!await validScope(organization, classification.serviceIds)) return fail('Invalid knowledge scope', 422);
+    if (!await validScope(organization, classification.serviceIds)) {
+      return fail('Invalid knowledge scope', 422);
+    }
     const file = formData.get('file');
 
     if (!file || typeof file === 'string') {
@@ -122,7 +133,9 @@ export async function POST(request: Request) {
         }
         const [current] = await tx.select({ id: knowledgeDocumentsSchema.id })
           .from(knowledgeDocumentsSchema).where(scope).for('update');
-        if (!current) return null;
+        if (!current) {
+          return null;
+        }
 
         await tx.insert(knowledgeChunksSchema).values(chunks.map((chunk, index) => ({
           orgId: organization.id,

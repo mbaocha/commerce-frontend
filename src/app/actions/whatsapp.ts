@@ -31,8 +31,6 @@ export async function saveWhatsApp(phoneNumber: string, integrationType: string)
           updatedAt: new Date(),
         })
         .where(eq(whatsappIntegrationsSchema.organizationId, organization.id));
-
-      console.log('Updated WhatsApp integration successfully');
     } else {
       // Create new integration
       await db
@@ -42,8 +40,6 @@ export async function saveWhatsApp(phoneNumber: string, integrationType: string)
           phoneNumber,
           integrationType,
         });
-
-      console.log('Created WhatsApp integration successfully');
     }
 
     return {

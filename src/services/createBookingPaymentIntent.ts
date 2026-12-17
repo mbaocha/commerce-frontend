@@ -8,9 +8,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
-import { stripeKey } from '@/libs/stripeMode.mjs';
-
 import { db } from '@/libs/DB';
+import { stripeKey } from '@/libs/stripeMode.mjs';
 import {
   bookingsSchema,
   catalogItemsSchema,
@@ -26,10 +25,10 @@ import {
 import {
   defaultCurrencyForCountry,
   isServiceCheckoutCurrency,
-  resolveUnpaidServiceCurrency,
   isServicePendingHoldExpired,
   parseServiceHoldExpiresAt,
   resolveServiceConfirmationPaymentAmount,
+  resolveUnpaidServiceCurrency,
 } from '@/services/serviceBookingLifecycle';
 
 const stripeSecretKey = stripeKey();
@@ -148,9 +147,9 @@ export function isValidStoredPaymentReference(
   return (
     ((typeof paymentIntentId === 'string' && paymentIntentId.trim().length > 0)
       || (typeof record.checkout_session_id === 'string' && record.checkout_session_id.startsWith('cs_')))
-    && typeof paymentUrl === 'string'
-    && paymentUrl.trim().length > 0
-    && paymentUrl.startsWith('https://')
+      && typeof paymentUrl === 'string'
+      && paymentUrl.trim().length > 0
+      && paymentUrl.startsWith('https://')
   );
 }
 
@@ -290,12 +289,10 @@ function resolveChargeContext(
     : input.overrideCurrency?.toLowerCase() ?? booking.currency?.toLowerCase() ?? countryCurrency;
   if (freshServiceCheckout) {
     if (input.overrideCurrency && input.overrideCurrency.trim().toLowerCase() !== currency) {
-      return { error: { ok: false, status: 422, code: 'currency_mismatch',
-        message: 'The requested currency does not match this appointment.' } };
+      return { error: { ok: false, status: 422, code: 'currency_mismatch', message: 'The requested currency does not match this appointment.' } };
     }
     if (!isServiceCheckoutCurrency(currency)) {
-      return { error: { ok: false, status: 422, code: 'unsupported_currency_precision',
-        message: 'This appointment currency is not supported for online checkout.' } };
+      return { error: { ok: false, status: 422, code: 'unsupported_currency_precision', message: 'This appointment currency is not supported for online checkout.' } };
     }
   }
 
@@ -395,7 +392,9 @@ async function createStripePaymentResources(params: {
   };
   if (booking.type === 'service' && booking.meta.service_checkout === true) {
     const issuance = params.checkoutIssuance;
-    if (!issuance) throw new Error('Checkout issuance is unavailable.');
+    if (!issuance) {
+      throw new Error('Checkout issuance is unavailable.');
+    }
     // A transport error after dispatch is uncertain. Prevent the SDK's
     // forced ECONNRESET/EPIPE resend from hiding the first dispatch.
     const issuer = new Stripe(stripeSecretKey!, {
@@ -424,10 +423,14 @@ async function createStripePaymentResources(params: {
       metadata,
       payment_intent_data: { metadata },
     }, { stripeAccount: issuance.account, idempotencyKey: issuance.key });
-    if (!session.id?.startsWith('cs_')) throw new Error('Stripe Checkout returned no session.');
+    if (!session.id?.startsWith('cs_')) {
+      throw new Error('Stripe Checkout returned no session.');
+    }
     const current = params.recovering
       ? await stripe.checkout.sessions.retrieve(
-        session.id, {}, { stripeAccount: issuance.account, timeout: 3000, maxNetworkRetries: 0 },
+        session.id,
+        {},
+        { stripeAccount: issuance.account, timeout: 3000, maxNetworkRetries: 0 },
       )
       : session;
     if (current.id !== session.id || current.mode !== 'payment'
@@ -441,7 +444,9 @@ async function createStripePaymentResources(params: {
     if (current.status === 'open' && current.payment_status === 'unpaid'
       && Number.isSafeInteger(current.expires_at) && current.expires_at * 1000 > Date.now() && current.url) {
       const url = new URL(current.url);
-      if (url.protocol === 'https:' && !url.username && !url.password) paymentUrl = current.url;
+      if (url.protocol === 'https:' && !url.username && !url.password) {
+        paymentUrl = current.url;
+      }
     }
     return { sessionId: current.id, account: issuance.account, paymentUrl, expiresAt: current.expires_at };
   }
@@ -508,12 +513,16 @@ async function completeSuccess(
 }
 
 const unavailableCheckout = {
-  ok: false as const, status: 422, code: 'checkout_unavailable',
+  ok: false as const,
+  status: 422,
+  code: 'checkout_unavailable',
   message: 'Online checkout is unavailable for this appointment.',
 };
 
 const pendingCheckout = {
-  ok: false as const, status: 409, code: 'checkout_pending',
+  ok: false as const,
+  status: 409,
+  code: 'checkout_pending',
   message: 'The existing checkout outcome is still pending.',
 };
 
@@ -521,8 +530,12 @@ function checkoutReturnUrl(): string | null {
   try {
     const url = new URL(process.env.NEXT_PUBLIC_APP_URL ?? '');
     if (url.protocol !== 'https:' && !(url.protocol === 'http:'
-      && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) return null;
-    if (url.username || url.password) return null;
+      && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) {
+      return null;
+    }
+    if (url.username || url.password) {
+      return null;
+    }
     url.pathname = `${url.pathname.replace(/\/+$/, '')}/checkout-return.html`;
     url.search = '';
     url.hash = '';
@@ -540,13 +553,17 @@ function readCheckoutIssuance(value: unknown): CheckoutIssuance | null {
     || typeof candidate.fingerprint !== 'string' || typeof candidate.currency !== 'string'
     || typeof candidate.amount !== 'number' || !Number.isSafeInteger(candidate.amount) || candidate.amount <= 0
     || typeof candidate.itemName !== 'string' || typeof candidate.returnUrl !== 'string'
-    || (candidate.expiresAt !== null && !Number.isSafeInteger(candidate.expiresAt))) return null;
+    || (candidate.expiresAt !== null && !Number.isSafeInteger(candidate.expiresAt))) {
+    return null;
+  }
   return candidate as CheckoutIssuance;
 }
 
 function isDefinitiveCheckoutRejection(error: unknown) {
   if (!(error instanceof Stripe.errors.StripeInvalidRequestError)
-    || error.statusCode !== 400 || error.headers?.['idempotent-replayed'] === 'true') return false;
+    || error.statusCode !== 400 || error.headers?.['idempotent-replayed'] === 'true') {
+    return false;
+  }
   return ['parameter_missing', 'parameter_unknown', 'parameter_invalid_integer'].includes(error.code ?? '')
     && ['line_items[0][price_data][unit_amount]', 'line_items[0][quantity]']
       .includes(error.param ?? '');
@@ -628,7 +645,9 @@ export async function createBookingPaymentIntent(
 
       if (provisionalBooking.type === 'service') {
         const eligibility = validateBookingEligibility(provisionalBooking);
-        if (eligibility) return eligibility;
+        if (eligibility) {
+          return eligibility;
+        }
       }
 
       const serviceCheckout = provisionalBooking.type === 'service' && provisionalBooking.meta.service_checkout === true;
@@ -639,7 +658,9 @@ export async function createBookingPaymentIntent(
       if (serviceCheckout
         && (!provisionalBooking.startsAt || provisionalBooking.startsAt.getTime() <= Date.now()
           || !provisionalBooking.holdExpiresAt || provisionalBooking.holdExpiresAt.getTime() <= Date.now()
-          || Number(provisionalBooking.paidAmount) !== 0)) return unavailableCheckout;
+          || Number(provisionalBooking.paidAmount) !== 0)) {
+        return unavailableCheckout;
+      }
       const reference = provisionalBooking.meta.payment_reference;
       if (serviceCheckout && reference != null) {
         const stored = normalizeMeta(reference);
@@ -650,43 +671,60 @@ export async function createBookingPaymentIntent(
       }
       if (provisionalBooking.type === 'service' && Object.hasOwn(provisionalBooking.meta, 'checkout_issuance_started')) {
         if (!serviceCheckout || input.recoveryCustomerId === undefined
-          || provisionalBooking.meta.checkout_issuance_started !== true) return pendingCheckout;
+          || provisionalBooking.meta.checkout_issuance_started !== true) {
+          return pendingCheckout;
+        }
         const original = readCheckoutIssuance(provisionalBooking.meta.checkout_issuance);
         const receipt = await readIdempotencyReceipt(
-          input.organizationId, PAYMENT_INTENT_OPERATION,
-          paymentIntentScopeKey(input.organizationId, input.bookingId), tx,
+          input.organizationId,
+          PAYMENT_INTENT_OPERATION,
+          paymentIntentScopeKey(input.organizationId, input.bookingId),
+          tx,
         );
         if (!original || receipt?.status !== 'processing' || receipt.requestFingerprint !== original.fingerprint
           || original.account !== organization.stripeConnectAccountId
           || original.key !== `service-checkout-${input.organizationId}-${input.bookingId}`
           || original.fingerprint !== fingerprintPaymentIntentRequest({
-            organizationId: input.organizationId, bookingId: input.bookingId, bookingType: 'service',
-            amountInMinor: original.amount, currency: original.currency,
-          })) return pendingCheckout;
+            organizationId: input.organizationId,
+            bookingId: input.bookingId,
+            bookingType: 'service',
+            amountInMinor: original.amount,
+            currency: original.currency,
+          })) {
+          return pendingCheckout;
+        }
         const age = Date.now() - Date.parse(original.startedAt);
         if (!Number.isFinite(age) || age < 0 || age >= 23 * 60 * 60 * 1000
           || (original.expiresAt !== null && original.expiresAt < Math.ceil(Date.now() / 1000) + 30 * 60)) {
           return pendingCheckout;
         }
-        return { recordId: receipt.id, booking: provisionalBooking, fingerprint: original.fingerprint,
-          charge: { currency: original.currency, amountInMinor: original.amount, chargeAmount: original.amount / 100 },
-          checkoutIssuance: original, recovering: true };
+        return { recordId: receipt.id, booking: provisionalBooking, fingerprint: original.fingerprint, charge: { currency: original.currency, amountInMinor: original.amount, chargeAmount: original.amount / 100 }, checkoutIssuance: original, recovering: true };
       }
       const freshCheckout = serviceCheckout && reference == null;
       const original = freshCheckout ? readCheckoutIssuance(provisionalBooking.meta.checkout_issuance) : null;
       if (freshCheckout) {
-        if (!verifiedAccount || !returnUrl) return unavailableCheckout;
+        if (!verifiedAccount || !returnUrl) {
+          return unavailableCheckout;
+        }
         const currentOrganization = await loadOrganization(input.organizationId, tx);
-        if (currentOrganization?.stripeConnectAccountId !== verifiedAccount) return unavailableCheckout;
+        if (currentOrganization?.stripeConnectAccountId !== verifiedAccount) {
+          return unavailableCheckout;
+        }
         const receipt = await readIdempotencyReceipt(
-          input.organizationId, PAYMENT_INTENT_OPERATION,
-          paymentIntentScopeKey(input.organizationId, input.bookingId), tx,
+          input.organizationId,
+          PAYMENT_INTENT_OPERATION,
+          paymentIntentScopeKey(input.organizationId, input.bookingId),
+          tx,
         );
         if (receipt && (!original || receipt.status !== 'failed'
           || receipt.response?.no_session_created !== true
           || receipt.response?.checkout_issuance_id !== original.id
-          || receipt.requestFingerprint !== original.fingerprint)) return pendingCheckout;
-        if (!receipt && provisionalBooking.meta.checkout_issuance != null) return pendingCheckout;
+          || receipt.requestFingerprint !== original.fingerprint)) {
+          return pendingCheckout;
+        }
+        if (!receipt && provisionalBooking.meta.checkout_issuance != null) {
+          return pendingCheckout;
+        }
         if (original && (original.account !== verifiedAccount
           || (original.expiresAt !== null && original.expiresAt < Math.ceil(Date.now() / 1000) + 30 * 60))) {
           return unavailableCheckout;
@@ -711,7 +749,9 @@ export async function createBookingPaymentIntent(
         bookingType: provisionalBooking.type,
       });
 
-      if (original && original.fingerprint !== fingerprint) return pendingCheckout;
+      if (original && original.fingerprint !== fingerprint) {
+        return pendingCheckout;
+      }
 
       const claim = await claimIdempotencyKey(tx, {
         organizationId: input.organizationId,
@@ -772,7 +812,9 @@ export async function createBookingPaymentIntent(
 
       let checkoutIssuance: CheckoutIssuance | undefined;
       if (serviceCheckout) {
-        if (!freshCheckout || !verifiedAccount || !returnUrl || claim.kind !== 'claimed') return pendingCheckout;
+        if (!freshCheckout || !verifiedAccount || !returnUrl || claim.kind !== 'claimed') {
+          return pendingCheckout;
+        }
         const started = new Date();
         const nativeExpiry = Math.floor((booking.holdExpiresAt?.getTime() ?? 0) / 1000);
         const remaining = nativeExpiry - Math.ceil(started.getTime() / 1000);
@@ -814,7 +856,9 @@ export async function createBookingPaymentIntent(
 
   if ('verifiedReplay' in prepared) {
     const { bookingCode, customerId } = prepared.verifiedReplay;
-    if (!bookingCode || !customerId) return unavailableCheckout;
+    if (!bookingCode || !customerId) {
+      return unavailableCheckout;
+    }
     const { getPaymentUrl } = await import('./paymentUrl');
     const verified = await getPaymentUrl(input.organizationId, bookingCode, customerId);
     return verified?.payment_url
@@ -835,30 +879,39 @@ export async function createBookingPaymentIntent(
       organizationId: input.organizationId,
       charge,
       stripeConnectAccountId: organization.stripeConnectAccountId,
-      checkoutIssuance, recovering,
+      checkoutIssuance,
+      recovering,
     });
   } catch (error) {
     if (serviceCheckout) {
-      if (recovering || !isDefinitiveCheckoutRejection(error)) return pendingCheckout;
+      if (recovering || !isDefinitiveCheckoutRejection(error)) {
+        return pendingCheckout;
+      }
       try {
         return await db.transaction(async (tx) => {
           await lockBookingRowForUpdate(tx, booking.id, booking.organizationId);
           const current = await loadBookingForUpdate(tx, booking.id);
           const receipt = await readIdempotencyReceipt(
-            booking.organizationId, PAYMENT_INTENT_OPERATION,
-            paymentIntentScopeKey(booking.organizationId, booking.id), tx,
+            booking.organizationId,
+            PAYMENT_INTENT_OPERATION,
+            paymentIntentScopeKey(booking.organizationId, booking.id),
+            tx,
           );
           if (current?.organizationId !== booking.organizationId
             || current.meta.checkout_issuance_started !== true || current.meta.payment_reference != null
             || readCheckoutIssuance(current.meta.checkout_issuance)?.id !== checkoutIssuance?.id
             || !checkoutIssuance || receipt?.id !== recordId || receipt.status !== 'processing'
-            || receipt.requestFingerprint !== fingerprint) return pendingCheckout;
+            || receipt.requestFingerprint !== fingerprint) {
+            return pendingCheckout;
+          }
 
           const meta = { ...current.meta };
           delete meta.checkout_issuance_started;
           await tx.update(bookingsSchema).set({ meta }).where(eq(bookingsSchema.id, booking.id));
           await failIdempotencyKey(tx, recordId, {
-            ...unavailableCheckout, no_session_created: true, checkout_issuance_id: checkoutIssuance.id,
+            ...unavailableCheckout,
+            no_session_created: true,
+            checkout_issuance_id: checkoutIssuance.id,
           });
           return unavailableCheckout;
         });
@@ -903,14 +956,18 @@ export async function createBookingPaymentIntent(
       // needed to close the provider session safely, but must not be returned.
       if ('sessionId' in stripeResult) {
         const receipt = await readIdempotencyReceipt(
-          booking.organizationId, PAYMENT_INTENT_OPERATION,
-          paymentIntentScopeKey(booking.organizationId, booking.id), tx,
+          booking.organizationId,
+          PAYMENT_INTENT_OPERATION,
+          paymentIntentScopeKey(booking.organizationId, booking.id),
+          tx,
         );
         if (!checkoutIssuance || lockedBooking.meta.checkout_issuance_started !== true
           || lockedBooking.meta.payment_reference != null
           || readCheckoutIssuance(lockedBooking.meta.checkout_issuance)?.id !== checkoutIssuance.id
           || receipt?.id !== recordId || receipt.status !== 'processing'
-          || receipt.requestFingerprint !== fingerprint) return pendingCheckout;
+          || receipt.requestFingerprint !== fingerprint) {
+          return pendingCheckout;
+        }
         await persistPaymentReference(tx, lockedBooking.id, lockedBooking.meta, stripeResult);
       }
       const closedServiceCheckout = serviceCheckout
@@ -943,7 +1000,8 @@ export async function createBookingPaymentIntent(
           amount: charge.chargeAmount,
           currency: charge.currency.toUpperCase(),
           expires_at: new Date(Math.min(
-            stripeResult.expiresAt * 1000, lockedBooking.holdExpiresAt.getTime(),
+            stripeResult.expiresAt * 1000,
+            lockedBooking.holdExpiresAt.getTime(),
           )).toISOString(),
         } };
       }

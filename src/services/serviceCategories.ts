@@ -34,7 +34,9 @@ export function serviceLabelConflict(services: ServiceLabel[]): string | null {
 
   const qualified = new Set<string>();
   for (const group of names.values()) {
-    if (group.length < 2) continue;
+    if (group.length < 2) {
+      continue;
+    }
     for (const service of group) {
       const label = qualifyServiceName(service.name, service.category);
       const key = servicePhraseKey(label);
@@ -72,7 +74,9 @@ export async function lockServiceCatalogueTable(tx: Transaction) {
 
 // Publication locks catalogue tables before the organization. Use the same order.
 export async function lockServiceCatalogue(
-  tx: Transaction, organizationId: number, orgLock: 'update' | 'no key update' = 'update',
+  tx: Transaction,
+  organizationId: number,
+  orgLock: 'update' | 'no key update' = 'update',
 ) {
   await lockServiceCatalogueTable(tx);
   const [organization] = await tx.select().from(organizationsSchema)
@@ -110,7 +114,7 @@ export async function changeServiceCategory(
       throw new Error('A category with that name already exists');
     }
 
-    const affectedIds = services.filter(service => {
+    const affectedIds = services.filter((service) => {
       const label = categoryLabel(service.config.category);
       return label !== null && categoryKey(label) === previousKey;
     }).map(service => service.id);
@@ -121,7 +125,9 @@ export async function changeServiceCategory(
         name: service.name,
         category: affected.has(service.id) ? proposed : service.config.category,
       })));
-      if (conflict) throw new Error(conflict);
+      if (conflict) {
+        throw new Error(conflict);
+      }
     }
 
     const stored = organization.serviceCategories.filter(label => categoryKey(label) !== previousKey);

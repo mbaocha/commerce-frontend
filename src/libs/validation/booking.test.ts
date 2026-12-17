@@ -25,7 +25,9 @@ describe('validateBookingPayload — service booking_subject', () => {
       ...baseServicePayload,
       booking_subject: { name: 'Maya Mbaocha' },
     });
+
     expect(result.success).toBe(true);
+
     if (result.success && result.data.type === 'service') {
       expect(result.data.startTime).toEqual(new Date(baseServicePayload.start_time));
       expect(result.data.windowEndTime).toBeNull();
@@ -38,7 +40,9 @@ describe('validateBookingPayload — service booking_subject', () => {
       ...baseServicePayload,
       booking_subject: { name: 'Maya Mbaocha' },
     });
+
     expect(result.success).toBe(true);
+
     if (result.success) {
       expect(result.data.bookedFor).toEqual({ name: 'Maya Mbaocha' });
     }
@@ -52,7 +56,9 @@ describe('validateBookingPayload — service booking_subject', () => {
         date_of_birth: '2019-05-10',
       },
     });
+
     expect(result.success).toBe(true);
+
     if (result.success) {
       expect(result.data.bookedFor).toEqual({
         name: 'Maya Mbaocha',
@@ -69,7 +75,9 @@ describe('validateBookingPayload — service booking_subject', () => {
         fields: { date_of_birth: '2019-05-10' },
       },
     });
+
     expect(result.success).toBe(true);
+
     if (result.success) {
       expect(result.data.bookedFor).toEqual({
         name: 'Maya Mbaocha',
@@ -111,10 +119,13 @@ describe('validateBookingPayload — room subject rejection', () => {
 describe('exact service interval', () => {
   it('accepts a later aware endpoint without changing window semantics', () => {
     const parsed = validateBookingPayload({
-      ...baseServicePayload, expected_end_time: '2026-08-11T10:45:00+01:00',
+      ...baseServicePayload,
+      expected_end_time: '2026-08-11T10:45:00+01:00',
     });
+
     expect(parsed).toMatchObject({
-      success: true, data: { expectedEndTime: new Date('2026-08-11T09:45:00Z'), windowEndTime: null },
+      success: true,
+      data: { expectedEndTime: new Date('2026-08-11T09:45:00Z'), windowEndTime: null },
     });
   });
 

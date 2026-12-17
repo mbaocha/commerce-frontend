@@ -1,17 +1,17 @@
 /**
  * WhatsApp Notification Service
- * 
+ *
  * Sends WhatsApp notifications for cancellations and refunds.
  * Supports both demo mode and Twilio integration.
  */
 
 import { eq } from 'drizzle-orm';
+
 import { db } from '@/libs/DB';
 import { whatsappIntegrationsSchema } from '@/models/Schema';
-import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 import type { UniversalBooking } from '@/types/booking';
 
-export interface CancellationNotificationData {
+export type CancellationNotificationData = {
   booking: UniversalBooking;
   customerName: string;
   customerPhone?: string | null;
@@ -23,9 +23,9 @@ export interface CancellationNotificationData {
     refundAmount?: number;
     refundPercentage?: number;
   };
-}
+};
 
-export interface RefundNotificationData {
+export type RefundNotificationData = {
   booking: UniversalBooking;
   customerName: string;
   customerPhone?: string | null;
@@ -34,7 +34,7 @@ export interface RefundNotificationData {
   refundCurrency: string;
   refundMethod: string;
   refundStatus: 'pending' | 'processed' | 'failed';
-}
+};
 
 /**
  * Send cancellation notification via WhatsApp
@@ -46,19 +46,16 @@ export async function sendCancellationNotification(
   try {
     const integration = await getWhatsAppIntegration(organizationId);
     if (!integration || !integration.isActive) {
-      console.log('[WhatsAppNotificationService] WhatsApp integration not active, skipping notification');
       return;
     }
 
     if (!data.customerPhone) {
-      console.log('[WhatsAppNotificationService] No customer phone number, skipping notification');
       return;
     }
 
     const message = formatCancellationMessage(data);
-    
+
     if (integration.integrationType === 'demo') {
-      console.log('[WhatsAppNotificationService] Demo mode - would send:', message);
       // In demo mode, just log the message
       return;
     }
@@ -85,19 +82,16 @@ export async function sendRefundNotification(
   try {
     const integration = await getWhatsAppIntegration(organizationId);
     if (!integration || !integration.isActive) {
-      console.log('[WhatsAppNotificationService] WhatsApp integration not active, skipping notification');
       return;
     }
 
     if (!data.customerPhone) {
-      console.log('[WhatsAppNotificationService] No customer phone number, skipping notification');
       return;
     }
 
     const message = formatRefundMessage(data);
-    
+
     if (integration.integrationType === 'demo') {
-      console.log('[WhatsAppNotificationService] Demo mode - would send:', message);
       return;
     }
 
@@ -122,7 +116,7 @@ async function getWhatsAppIntegration(organizationId: number) {
     .from(whatsappIntegrationsSchema)
     .where(eq(whatsappIntegrationsSchema.organizationId, organizationId))
     .limit(1);
-  
+
   return integration;
 }
 
@@ -130,17 +124,16 @@ async function getWhatsAppIntegration(organizationId: number) {
  * Format cancellation message for WhatsApp
  */
 function formatCancellationMessage(data: CancellationNotificationData): string {
-  const timezone = 'UTC'; // Could be fetched from organization settings
   const startDate = new Date(data.booking.scheduledStart);
-  const dateStr = startDate.toLocaleDateString('en-US', { 
-    weekday: 'long', 
-    year: 'numeric', 
-    month: 'long', 
-    day: 'numeric' 
+  const dateStr = startDate.toLocaleDateString('en-US', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
   });
-  const timeStr = startDate.toLocaleTimeString('en-US', { 
-    hour: '2-digit', 
-    minute: '2-digit' 
+  const timeStr = startDate.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
   });
 
   const lines: string[] = [
@@ -221,18 +214,13 @@ function formatRefundMessage(data: RefundNotificationData): string {
  * TODO: Implement actual Twilio integration
  */
 async function sendTwilioMessage(
-  fromNumber: string,
-  toNumber: string,
-  message: string,
+  _fromNumber: string,
+  _toNumber: string,
+  _message: string,
 ): Promise<void> {
   // TODO: Implement Twilio API call
   // For now, just log
-  console.log('[WhatsAppNotificationService] Twilio - would send:', {
-    from: fromNumber,
-    to: toNumber,
-    message,
-  });
-  
+
   // Example implementation:
   // const twilio = require('twilio');
   // const client = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
@@ -242,4 +230,3 @@ async function sendTwilioMessage(
   //   body: message,
   // });
 }
-

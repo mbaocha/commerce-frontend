@@ -20,7 +20,9 @@ type RouteContext = {
 
 export async function GET(request: Request, context: RouteContext) {
   const authError = assertInternalServiceAuth(request);
-  if (authError) return authError;
+  if (authError) {
+    return authError;
+  }
 
   const url = new URL(request.url);
   if (!url.searchParams.get('customer_id') || !url.searchParams.get('organization_id')) {

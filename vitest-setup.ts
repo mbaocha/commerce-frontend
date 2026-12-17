@@ -19,3 +19,6 @@ process.env.STRIPE_WEBHOOK_SECRET = 'whsec_billing';
 process.env.STRIPE_CONNECT_WEBHOOK_SECRET = 'whsec_connect';
 process.env.STRIPE_PAYMENT_WEBHOOK_SECRET = 'whsec_payment';
 process.env.STRIPE_CONNECTED_PAYMENT_WEBHOOK_SECRET = 'whsec_connected_payment';
+process.env.CLERK_SECRET_KEY = 'sk_test_offline';
+process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY = 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk';
+process.env.NEXT_PUBLIC_CLERK_SIGN_IN_URL = '/sign-in';

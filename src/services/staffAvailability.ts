@@ -1,4 +1,3 @@
-import { supportsAppointments } from '@/services/serviceScheduling';
 import { formatInTimeZone } from 'date-fns-tz';
 import { and, eq, gt, gte, inArray, isNotNull, lt, lte, notInArray } from 'drizzle-orm';
 
@@ -13,12 +12,12 @@ import {
   staffSchema,
   staffServicesSchema,
 } from '@/models/Schema';
-
+import { supportsAppointments } from '@/services/serviceScheduling';
 import { formatAvailabilitySlots, getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 import { getAvailabilitySettings } from './availabilitySettings';
-import { NON_BLOCKING_SERVICE_SCHEDULE_STATUSES } from './schedulingLock';
 import { bookingHours, nextScheduleDate, scheduleDayStart, scheduleInstants, scheduleIntervalFits, scheduleMinutes } from './scheduleTime';
+import { NON_BLOCKING_SERVICE_SCHEDULE_STATUSES } from './schedulingLock';
 
 const BOOKED_SLOT_DETAIL_STATUSES = ['upcoming', 'confirmed', 'pending'];
 
@@ -257,13 +256,21 @@ export async function getStaffAvailability(
         const time = new Date(Math.round(minute * 60000)).toISOString().slice(11, 19);
         for (const start of scheduleInstants(date, time, timezone)) {
           const advance = start.getTime() - now;
-          if (advance < earliest || (latest > 0 && advance > latest)) continue;
+          if (advance < earliest || (latest > 0 && advance > latest)) {
+            continue;
+          }
           const end = new Date(start.getTime() + durationMinutes * 60000);
-          if (!scheduleIntervalFits(start, end, date, timezone, open, close, breakStart, breakEnd)) continue;
-          if (staffBookings.some(booking => start < booking.endsAt && booking.startsAt < end)) continue;
+          if (!scheduleIntervalFits(start, end, date, timezone, open, close, breakStart, breakEnd)) {
+            continue;
+          }
+          if (staffBookings.some(booking => start < booking.endsAt && booking.startsAt < end)) {
+            continue;
+          }
           const startLabel = formatInTimeZone(start, timezone, 'HH:mm');
           const endLabel = formatInTimeZone(end, timezone, 'HH:mm');
-          if ((input.timeFrom && startLabel < input.timeFrom) || (input.timeTo && endLabel > input.timeTo)) continue;
+          if ((input.timeFrom && startLabel < input.timeFrom) || (input.timeTo && endLabel > input.timeTo)) {
+            continue;
+          }
           offers.push({
             start_time: start.toISOString(),
             end_time: end.toISOString(),

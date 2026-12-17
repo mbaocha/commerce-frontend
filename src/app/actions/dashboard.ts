@@ -1,12 +1,9 @@
 'use server';
 
-/* eslint-disable no-console */
-
-import { supportsAppointments } from '@/services/serviceScheduling';
 import { auth } from '@clerk/nextjs/server';
 import { addDays, format, startOfDay, subDays } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
-import { type SQLWrapper, and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias, unionAll } from 'drizzle-orm/pg-core';
 
 import type { ReportsFilter } from '@/features/business-dashboard/business-dashboard.types';
@@ -24,28 +21,29 @@ import {
   staffSchema,
 } from '@/models/Schema';
 import { toProviderRevision } from '@/services/appointments';
-import { lockBookingRowForUpdate } from '@/services/idempotency';
 import { generateSequentialBookingCode, generateSequentialBookingCodeInTx } from '@/services/bookings';
+import { evidencedRefundAmountMinor, grossCollectionCandidate, scopedBookingCreditCurrencies } from '@/services/commerceMoneyEvidence';
+import { type CustomerRecord, searchCustomers, type SearchCustomersResult, upsertCustomer } from '@/services/customers';
+import { lockBookingRowForUpdate } from '@/services/idempotency';
+import { reportDateRange, type ReportPeriod } from '@/services/reportDateRange';
 import { bindReservationDates } from '@/services/reservationAvailability';
 import { nextScheduleDate, scheduleDate, scheduleDayStart, scheduleInstants } from '@/services/scheduleTime';
 import { acquireServiceStaffSchedulingLocks, type SchedulingTx } from '@/services/schedulingLock';
-import { type CustomerRecord, searchCustomers, type SearchCustomersResult, upsertCustomer } from '@/services/customers';
+import { checkoutBlocksManualPayment, isServiceCheckoutCurrency, linkedServiceSettlementCurrency, readApprovedServiceCurrency, readServiceDuration, resolveServicePaymentCurrency, serviceDisplayCurrency } from '@/services/serviceBookingLifecycle';
+import { lockServiceCatalogue, lockServiceCatalogueTable, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
+import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
 import {
   buildBookedForFromRecipientName,
   parseStoredBookedFor,
   resolveBookedForColumnUpdate,
   resolveBookedForCreate,
 } from '@/services/serviceRecipient';
-import { lockServiceCatalogue, lockServiceCatalogueTable, organizationServiceScope, qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
-import { servicePhraseKey } from '@/utils/serviceCategory';
-import { evidencedRefundAmountMinor, grossCollectionCandidate, scopedBookingCreditCurrencies } from '@/services/commerceMoneyEvidence';
-import { type ReportPeriod, reportDateRange } from '@/services/reportDateRange';
-import { checkoutBlocksManualPayment, isServiceCheckoutCurrency, linkedServiceSettlementCurrency, readApprovedServiceCurrency, readServiceDuration, resolveServicePaymentCurrency, serviceDisplayCurrency } from '@/services/serviceBookingLifecycle';
-import { validateServiceStaffInterval } from '@/services/serviceIntervalValidation';
+import { supportsAppointments } from '@/services/serviceScheduling';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
 import type { BookingSubjectSnapshot } from '@/types/bookedFor';
 import { toNamecase } from '@/utils/namecase';
 import { getOrganization } from '@/utils/organization';
+import { servicePhraseKey } from '@/utils/serviceCategory';
 import { resolveOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 // Re-export for use in components
@@ -116,6 +114,12 @@ type DashboardStats = {
   noShowCount: number;
   cancelledCount: number;
 };
+
+const reportPaymentBookingScope = and(
+  eq(paymentsSchema.bookingId, bookingsSchema.id),
+  eq(paymentsSchema.organizationId, bookingsSchema.organizationId),
+  eq(paymentsSchema.bookingType, bookingsSchema.bookingType),
+);
 
 type DashboardCancellation = {
   id: number;
@@ -397,7 +401,6 @@ export async function getDashboardData() {
       currency,
       amountMinor: String(storedBalanceTotals.get(currency)),
     }));
-
 
     // Deduplicate cancellations - keep only the most recent cancellation per booking
     // This prevents duplicate entries when multiple cancellation attempts occurred
@@ -903,7 +906,9 @@ async function serviceManualPaymentCurrency(
 
   const currencies = credited.map(row => row.currency);
   const settlementCurrency = linkedServiceSettlementCurrency(meta, booking.paidAmount);
-  if (settlementCurrency !== undefined) currencies.push(settlementCurrency);
+  if (settlementCurrency !== undefined) {
+    currencies.push(settlementCurrency);
+  }
   const currency = resolveServicePaymentCurrency(meta, currencies, booking.paidAmount, booking.itemConfig, organization.country);
   return currency && isServiceCheckoutCurrency(currency) ? currency : null;
 }
@@ -1551,7 +1556,10 @@ function settledCollectionAmountMinor(
 }
 
 async function getCollectionSummary(
-  organizationId: number, timezone: string, now: Date, period: CollectionPeriod,
+  organizationId: number,
+  timezone: string,
+  now: Date,
+  period: CollectionPeriod,
 ): Promise<{ summary: CollectionSummary; byMethod: CollectionMethods; byService: CollectionServices }> {
   const today = scheduleDate(now, timezone);
   const days = collectionPeriods[period];
@@ -1563,11 +1571,13 @@ async function getCollectionSummary(
   const prior = lt(paymentsSchema.paymentDate, start);
   const currency = sql<string | null>`upper(${paymentsSchema.currency})`;
   const storedMethod = sql`lower(trim(coalesce(${paymentsSchema.paymentMethod}, '')))`;
-  const method = period === 'today' ? sql<string | null>`case
+  const method = period === 'today'
+    ? sql<string | null>`case
     when ${storedMethod} = 'cash' then 'Cash'
     when ${storedMethod} in ('stripe', 'dialogcart', 'dialog', 'online') then 'Online'
     when ${storedMethod} in ('transfer', 'bank_transfer', 'pos', 'card', 'transfer/pos') then 'Transfer / POS'
-    else 'Unknown method' end` : sql<string | null>`null::text`;
+    else 'Unknown method' end`
+    : sql<string | null>`null::text`;
   const serviceId = period === 'today' ? sql<number>`coalesce(${catalogItemsSchema.id}, 0)` : sql<number>`0::integer`;
   const serviceName = period === 'today'
     ? sql<string>`coalesce(${catalogItemsSchema.name}, 'Unknown service')`
@@ -2037,12 +2047,6 @@ export async function getPaymentStatistics() {
   }
 }
 
-const reportPaymentBookingScope = and(
-  eq(paymentsSchema.bookingId, bookingsSchema.id),
-  eq(paymentsSchema.organizationId, bookingsSchema.organizationId),
-  eq(paymentsSchema.bookingType, bookingsSchema.bookingType),
-);
-
 type ReportFilters = {
   paymentMethod?: string | null;
   serviceType?: string | null;
@@ -2090,7 +2094,11 @@ function reportReversalAmountMinor() {
 }
 
 function reportLedgerSelection(
-  organizationId: number, startDate: Date, endDate: Date, filters?: ReportFilters, includeNet = false,
+  organizationId: number,
+  startDate: Date,
+  endDate: Date,
+  filters?: ReportFilters,
+  includeNet = false,
 ) {
   const paymentMethod = reportLedgerMethod(paymentsSchema.paymentMethod);
   const refundMethod = sql<string>`case when ${dashboardRefundRecords.bookingType} = 'service'
@@ -2122,10 +2130,12 @@ function reportLedgerSelection(
     status: paymentsSchema.status,
     collectionCandidate: sql<boolean>`coalesce(${grossCollectionCandidate()}, false)`.as('collection_candidate'),
     collectionMinor: settledCollectionAmountMinor().as('collection_minor'),
-    adjustmentCandidate: (includeNet ? sql<boolean>`coalesce(${paymentsSchema.status} = 'succeeded' and (
+    adjustmentCandidate: (includeNet
+      ? sql<boolean>`coalesce(${paymentsSchema.status} = 'succeeded' and (
       ${paymentsSchema.amount} < 0 or ${paymentsSchema.paymentMethod} = 'reversal'
       or ${paymentsSchema.raw}->>'source' = 'payment_reversal'
-    ), false)` : sql<boolean>`false`).as('adjustment_candidate'),
+    ), false)`
+      : sql<boolean>`false`).as('adjustment_candidate'),
     adjustmentMinor: (includeNet ? reportReversalAmountMinor() : sql`null::numeric`).as('adjustment_minor'),
     ...customer,
   })
@@ -2241,7 +2251,9 @@ export async function getReportsData(
 
     const timezone = resolveOrganizationTimezone(organization);
     const range = reportDateRange(period, timezone, new Date(), customStartDate, customEndDate);
-    if (!range) return { success: false, error: 'Choose a valid report date range.' };
+    if (!range) {
+      return { success: false, error: 'Choose a valid report date range.' };
+    }
     const includeNet = !filters?.paymentMethod && !filters?.status;
     const ledger = reportLedgerSelection(organization.id, range.startDate, range.endDate, filters, includeNet);
     const [[count], rows, analyticsRows] = await db.transaction(tx => Promise.all([
@@ -2282,10 +2294,15 @@ export async function getReportsData(
           netByCurrency.set(currency, (netByCurrency.get(currency) ?? 0n) + amount);
         }
       }
-      if (!currency || resolved === 0) continue;
+      if (!currency || resolved === 0) {
+        continue;
+      }
 
       const collection: ReportAnalytics['collections'][number] = collections.get(currency) ?? {
-        currency, amountMinor: '0', count: 0, methods: [],
+        currency,
+        amountMinor: '0',
+        count: 0,
+        methods: [],
       };
       collection.amountMinor = String(BigInt(collection.amountMinor) + BigInt(row.amountMinor));
       collection.count += resolved;
@@ -2329,11 +2346,15 @@ export async function exportReportsData(
 ) {
   try {
     const organization = await getOrganization();
-    if (!organization) return { success: true, data: [] };
+    if (!organization) {
+      return { success: true, data: [] };
+    }
 
     const timezone = resolveOrganizationTimezone(organization);
     const range = reportDateRange(period, timezone, new Date(), customStartDate, customEndDate);
-    if (!range) return { success: false, error: 'Choose a valid report date range.' };
+    if (!range) {
+      return { success: false, error: 'Choose a valid report date range.' };
+    }
     const ledger = reportLedgerSelection(organization.id, range.startDate, range.endDate, filters);
     const rows = await orderedReportLedger(ledger);
 
@@ -2819,7 +2840,9 @@ function recentPaymentScope(organizationId: number) {
 }
 
 function recentPaymentDateCondition(
-  period: 'today' | 'last7days' | 'last30days', timezone: string, now: Date,
+  period: 'today' | 'last7days' | 'last30days',
+  timezone: string,
+  now: Date,
 ) {
   const range = reportDateRange(period, timezone, now);
   return range && and(gte(paymentsSchema.paymentDate, range.startDate), lt(paymentsSchema.paymentDate, range.endDate));
@@ -2875,12 +2898,6 @@ export async function getPaymentsWithFilters(
       .offset(offset);
 
     // Debug logging
-    console.log('[getPaymentsWithFilters] Query executed:', {
-      period,
-      limit,
-      offset,
-      rowCount: rows.length,
-    });
 
     const payments = rows.map(row => ({
       id: row.paymentId,
@@ -3380,19 +3397,25 @@ export async function updateBooking(bookingId: number, payload: UpdateBookingPay
 }
 
 async function findOrCreateManualService(
-  tx: SchedulingTx, organizationId: number, name: string, price: number,
+  tx: SchedulingTx,
+  organizationId: number,
+  name: string,
+  price: number,
   orgLock?: 'no key update',
 ) {
   await lockServiceCatalogue(tx, organizationId, orgLock);
   const services = await tx.select().from(catalogItemsSchema).where(and(
-    organizationServiceScope(organizationId), eq(catalogItemsSchema.isActive, true),
+    organizationServiceScope(organizationId),
+    eq(catalogItemsSchema.isActive, true),
   ));
   const key = servicePhraseKey(name);
   const matches = services.filter(service => servicePhraseKey(service.name) === key);
   const matched = (service: typeof services[number]) => supportsAppointments(service.config)
     ? { id: service.id }
     : { error: 'This service does not support appointments.' };
-  if (matches.length === 1) return matched(matches[0]!);
+  if (matches.length === 1) {
+    return matched(matches[0]!);
+  }
   const nameCounts = new Map<string, number>();
   for (const service of services) {
     const phrase = servicePhraseKey(service.name);
@@ -3400,20 +3423,28 @@ async function findOrCreateManualService(
   }
   const qualified = services.filter(service => (
     (nameCounts.get(servicePhraseKey(service.name)) ?? 0) > 1
-      && servicePhraseKey(qualifyServiceName(service.name, service.config.category)) === key
+    && servicePhraseKey(qualifyServiceName(service.name, service.config.category)) === key
   ));
   if (matches.length > 1 || qualified.length > 1) {
     return { error: 'Multiple active services have that name. Enter the service name with its category in parentheses.' };
   }
-  if (qualified.length === 1) return matched(qualified[0]!);
+  if (qualified.length === 1) {
+    return matched(qualified[0]!);
+  }
   const conflict = serviceLabelConflict([
     ...services.map(service => ({ name: service.name, category: service.config.category })),
     { name, category: null },
   ]);
-  if (conflict) return { error: conflict };
+  if (conflict) {
+    return { error: conflict };
+  }
 
   const [created] = await tx.insert(catalogItemsSchema).values({
-    organizationId, type: 'service', name, config: { price }, isActive: true,
+    organizationId,
+    type: 'service',
+    name,
+    config: { price },
+    isActive: true,
   }).returning({ id: catalogItemsSchema.id });
   return created ?? { error: 'Failed to create catalog item' };
 }
@@ -3449,7 +3480,9 @@ async function applyBookingEdit(
     if (payload.time !== formatInTimeZone(originalStart, timezone, 'HH:mm')) {
       const options = scheduleInstants(scheduleDate(originalStart, timezone), payload.time, timezone);
       const start = options.length === 1 ? options[0] : undefined;
-      if (!start) return { success: false, error: 'Choose an unambiguous local booking time.' };
+      if (!start) {
+        return { success: false, error: 'Choose an unambiguous local booking time.' };
+      }
       updates.startsAt = start;
       updates.endsAt = new Date(start.getTime() + originalEnd.getTime() - originalStart.getTime());
     }
@@ -3462,7 +3495,9 @@ async function applyBookingEdit(
     const checkIn = payload.checkIn === scheduleDate(originalStart, timezone) ? undefined : payload.checkIn;
     const checkOut = payload.checkOut === scheduleDate(originalEnd, timezone) ? undefined : payload.checkOut;
     const dates = await bindReservationDates({
-      organization_id: organization.id, check_in: checkIn, check_out: checkOut,
+      organization_id: organization.id,
+      check_in: checkIn,
+      check_out: checkOut,
     });
     const startsAt = checkIn ? new Date(dates.check_in!) : originalStart;
     const endsAt = checkOut ? new Date(dates.check_out!) : originalEnd;
@@ -3471,8 +3506,12 @@ async function applyBookingEdit(
       || !(startsAt < endsAt)) {
       return { success: false, error: 'Choose valid local check-in and check-out times.' };
     }
-    if (startsAt.getTime() !== originalStart.getTime()) updates.startsAt = startsAt;
-    if (endsAt.getTime() !== originalEnd.getTime()) updates.endsAt = endsAt;
+    if (startsAt.getTime() !== originalStart.getTime()) {
+      updates.startsAt = startsAt;
+    }
+    if (endsAt.getTime() !== originalEnd.getTime()) {
+      updates.endsAt = endsAt;
+    }
   }
 
   const bookedFor = booking.bookingType === 'service' && payload.bookedFor !== undefined
@@ -3494,7 +3533,9 @@ async function applyBookingEdit(
         ),
       )
       .limit(1);
-    if (!staff) return { success: false, error: 'Staff member was not found.' };
+    if (!staff) {
+      return { success: false, error: 'Staff member was not found.' };
+    }
     updates.staffId = staff.id;
   }
 
@@ -3506,7 +3547,7 @@ async function applyBookingEdit(
   }
 
   if (serviceIntervalChanged) {
-    if (!RESCHEDULABLE_STATUSES.some(status => status === normalizedStatus) || booking.startsAt <= new Date()) {
+    if (!RESCHEDULABLE_STATUSES.includes(normalizedStatus as typeof RESCHEDULABLE_STATUSES[number]) || booking.startsAt <= new Date()) {
       return { success: false, error: 'Only future confirmed or upcoming appointments can be moved.' };
     }
     if (payload.serviceName || payload.roomType || payload.extras !== undefined
@@ -3514,7 +3555,9 @@ async function applyBookingEdit(
       return { success: false, error: 'Save service or price edits separately from a schedule change.' };
     }
     const finalStaffId = typeof updates.staffId === 'number' ? updates.staffId : booking.staffId;
-    if (!tx || !finalStaffId) return { success: false, error: 'Assigned staff is required.' };
+    if (!tx || !finalStaffId) {
+      return { success: false, error: 'Assigned staff is required.' };
+    }
     if (overrideReason && organization.userId !== userId) {
       const [operator] = await tx.select({ role: organizationMembersSchema.role })
         .from(organizationMembersSchema)
@@ -3524,7 +3567,9 @@ async function applyBookingEdit(
           inArray(organizationMembersSchema.role, ['owner', 'admin']),
         ))
         .limit(1);
-      if (!operator) return { success: false, error: 'You cannot override rescheduling policy.' };
+      if (!operator) {
+        return { success: false, error: 'You cannot override rescheduling policy.' };
+      }
     }
 
     const staffIds = booking.staffId ? [booking.staffId, finalStaffId] : [finalStaffId];
@@ -3542,7 +3587,9 @@ async function applyBookingEdit(
         overridePolicy: Boolean(overrideReason),
       },
     });
-    if (!validation.ok) return { success: false, error: validation.error.message };
+    if (!validation.ok) {
+      return { success: false, error: validation.error.message };
+    }
     if (overrideReason) {
       await tx.insert(auditLogsSchema).values({
         organizationId: organization.id,
@@ -3634,10 +3681,14 @@ async function applyBookingEdit(
 
   if (tx && booking.bookingType === 'service' && payload.serviceName) {
     const result = await findOrCreateManualService(
-      tx, organization.id, payload.serviceName.trim() || 'Manual service',
+      tx,
+      organization.id,
+      payload.serviceName.trim() || 'Manual service',
       payload.totalPrice || parseNumeric(booking.totalAmount),
     );
-    if ('error' in result) return { success: false, error: result.error };
+    if ('error' in result) {
+      return { success: false, error: result.error };
+    }
     updates.catalogItemId = result.id;
   } else if (booking.bookingType === 'room' && (payload.serviceName || payload.roomType)) {
     const itemName = payload.roomType?.trim() || 'Manual room';
@@ -3857,12 +3908,16 @@ export async function createManualBooking(payload: ManualBookingPayload) {
         return { success: false, error: 'Choose an appointment date and time today or later.' };
       }
       const options = payload.time ? scheduleInstants(date, payload.time, timezone) : [now];
-      if (options.length !== 1) return { success: false, error: 'Choose an unambiguous local booking date and time.' };
+      if (options.length !== 1) {
+        return { success: false, error: 'Choose an unambiguous local booking date and time.' };
+      }
       startsAt = options[0]!;
       endsAt = startsAt;
     } else if (payload.bookingType === 'room' && payload.checkIn && payload.checkOut) {
       const dates = await bindReservationDates({
-        organization_id: organization.id, check_in: payload.checkIn, check_out: payload.checkOut,
+        organization_id: organization.id,
+        check_in: payload.checkIn,
+        check_out: payload.checkOut,
       });
       startsAt = new Date(dates.check_in);
       endsAt = new Date(dates.check_out);
@@ -3879,11 +3934,15 @@ export async function createManualBooking(payload: ManualBookingPayload) {
     }
     return await db.transaction(async (tx) => {
       const result = await persistManualBooking(payload, organization, userId, now, startsAt, endsAt, tx);
-      if (!result.success) throw new ManualBookingRejected(result.error);
+      if (!result.success) {
+        throw new ManualBookingRejected(result.error);
+      }
       return result;
     });
   } catch (error) {
-    if (error instanceof ManualBookingRejected) return { success: false, error: error.message };
+    if (error instanceof ManualBookingRejected) {
+      return { success: false, error: error.message };
+    }
     console.error('Error creating manual booking:', error);
     return { success: false, error: 'Failed to create manual booking' };
   }
@@ -3917,7 +3976,9 @@ async function persistManualBooking(
     if (staff) {
       staffId = staff.id;
     } else {
-      if (tx) await lockServiceCatalogueTable(tx);
+      if (tx) {
+        await lockServiceCatalogueTable(tx);
+      }
       // Create staff if not found
       const [newStaff] = await executor
         .insert(staffSchema)
@@ -3974,9 +4035,15 @@ async function persistManualBooking(
   let catalogItemId: number;
   if (tx) {
     const result = await findOrCreateManualService(
-      tx, organization.id, payload.serviceName?.trim() || 'Manual service', payload.totalPrice, 'no key update',
+      tx,
+      organization.id,
+      payload.serviceName?.trim() || 'Manual service',
+      payload.totalPrice,
+      'no key update',
     );
-    if ('error' in result) return { success: false as const, error: result.error };
+    if ('error' in result) {
+      return { success: false as const, error: result.error };
+    }
     catalogItemId = result.id;
   } else {
     const itemName = payload.roomType?.trim() || 'Manual room';
@@ -4142,24 +4209,6 @@ async function persistManualBooking(
     const bookingsCount = conflictingBookings.length;
 
     // Debug logging
-    if (process.env.NODE_ENV === 'development') {
-      console.log('[Room Conflict Check]', {
-        roomTypeName: roomType.name,
-        inventoryCount,
-        bookingsCount,
-        newBookingDates: {
-          startsAt: startsAt.toISOString(),
-          endsAt: endsAt.toISOString(),
-        },
-        conflictingBookings: conflictingBookings.map(b => ({
-          id: b.id,
-          customerName: b.customerName,
-          startsAt: b.startsAt instanceof Date ? b.startsAt.toISOString() : new Date(b.startsAt).toISOString(),
-          endsAt: b.endsAt instanceof Date ? b.endsAt.toISOString() : new Date(b.endsAt).toISOString(),
-          status: b.status,
-        })),
-      });
-    }
 
     // Check if room type is fully booked (bookings count >= inventory)
     if (bookingsCount >= inventoryCount && conflictingBookings.length > 0) {
@@ -4330,10 +4379,14 @@ async function persistManualBooking(
       .from(catalogItemsSchema)
       .where(and(organizationServiceScope(organization.id), eq(catalogItemsSchema.id, catalogItemId)))
       .for('share');
-    if (!service) return { success: false as const, error: 'Selected service no longer exists.' };
+    if (!service) {
+      return { success: false as const, error: 'Selected service no longer exists.' };
+    }
     const duration = readServiceDuration(service.config, 60);
     endsAt = duration === null ? startsAt : new Date(startsAt.getTime() + duration * 60_000);
-    if (!(endsAt > startsAt)) return { success: false as const, error: 'Selected service has an invalid configured duration.' };
+    if (!(endsAt > startsAt)) {
+      return { success: false as const, error: 'Selected service has an invalid configured duration.' };
+    }
     if (staffId) {
       const interval = await validateServiceStaffInterval(tx, {
         organizationId: organization.id,
@@ -4343,7 +4396,9 @@ async function persistManualBooking(
         timezone: resolveOrganizationTimezone(organization),
         forManualCreate: true,
       });
-      if (!interval.ok) return { success: false as const, error: interval.error.message };
+      if (!interval.ok) {
+        return { success: false as const, error: interval.error.message };
+      }
     }
   }
   const [booking] = await insert(executor, endsAt);
@@ -4394,8 +4449,11 @@ export async function getBookingPayments(bookingId: number) {
       // Verify booking belongs to organization
       const [booking] = await tx
         .select({
-          id: bookingsSchema.id, bookingType: bookingsSchema.bookingType, paidAmount: bookingsSchema.paidAmount,
-          meta: bookingsSchema.meta, updatedAt: bookingsSchema.updatedAt,
+          id: bookingsSchema.id,
+          bookingType: bookingsSchema.bookingType,
+          paidAmount: bookingsSchema.paidAmount,
+          meta: bookingsSchema.meta,
+          updatedAt: bookingsSchema.updatedAt,
         })
         .from(bookingsSchema)
         .where(
@@ -4406,7 +4464,9 @@ export async function getBookingPayments(bookingId: number) {
         )
         .limit(1);
 
-      if (!booking) return null;
+      if (!booking) {
+        return null;
+      }
 
       // Fetch all payments for this booking, ordered by date (oldest first, chronological)
       const payments = await tx
@@ -4441,7 +4501,9 @@ export async function getBookingPayments(bookingId: number) {
       return { booking, payments };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    if (!snapshot) return { success: false, error: 'Booking not found' };
+    if (!snapshot) {
+      return { success: false, error: 'Booking not found' };
+    }
     const { booking, payments } = snapshot;
     let serviceMoney: { revision: string; currency: string | null } | undefined;
     if (booking.bookingType === 'service') {
@@ -4454,8 +4516,6 @@ export async function getBookingPayments(bookingId: number) {
 
     // Debug: Log payment details to diagnose why payments appear for wrong bookings
     if (payments.length > 0) {
-      console.log('[getBookingPayments] Payment count:', payments.length);
-
       // Check if any of these payments have the same Stripe payment intent but different bookingIds
       for (const payment of payments) {
         const stripeIntentId = payment.stripePaymentIntentId || (payment.raw as any)?.id;
@@ -4474,7 +4534,6 @@ export async function getBookingPayments(bookingId: number) {
                 eq(paymentsSchema.stripePaymentIntentId, stripeIntentId),
               ),
             );
-
 
           // Also check for multiple payments with same amount and method (could be duplicates without same intent ID)
           if (duplicatePayments.length === 1) {
@@ -4736,10 +4795,10 @@ export async function reversePayment(bookingId: number, paymentId: number, expec
     const [booking] = await readBooking(db);
     const result = booking?.bookingType === 'service'
       ? await db.transaction(async (tx) => {
-          await lockBookingRowForUpdate(tx, bookingId, organization.id);
-          const [locked] = await readBooking(tx);
-          return applyReversal(tx, locked?.bookingType === 'service' ? locked : undefined);
-        })
+        await lockBookingRowForUpdate(tx, bookingId, organization.id);
+        const [locked] = await readBooking(tx);
+        return applyReversal(tx, locked?.bookingType === 'service' ? locked : undefined);
+      })
       : await applyReversal(db, booking);
 
     if (!result.data) {
@@ -5088,7 +5147,6 @@ export async function getBookingRefundTotals(bookingId: number) {
         unresolvedCount++;
       }
     }
-
 
     return {
       success: true,

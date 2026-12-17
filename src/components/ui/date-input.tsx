@@ -1,6 +1,8 @@
 import * as React from 'react';
-import { Input, type InputProps } from './input';
+
 import { cn } from '@/utils/Helpers';
+
+import { Input, type InputProps } from './input';
 
 export type DateInputProps = Omit<InputProps, 'type'> & {
   value: string;
@@ -21,7 +23,7 @@ const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
       if ('showPicker' in target && typeof (target as any).showPicker === 'function') {
         try {
           (target as any).showPicker();
-        } catch (err) {
+        } catch {
           // Fallback: just focus the input
           target.focus();
         }
@@ -44,7 +46,7 @@ const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
         if ('showPicker' in input && typeof (input as any).showPicker === 'function') {
           try {
             (input as any).showPicker();
-          } catch (err) {
+          } catch {
             // Fallback: focus and click
             input.focus();
             input.click();
@@ -64,10 +66,10 @@ const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
           className={cn('text-sm', className)}
           onClick={handleInputClick}
           disabled={disabled}
-          style={{ 
+          style={{
             position: 'relative',
             zIndex: 10,
-            cursor: disabled ? 'not-allowed' : 'pointer'
+            cursor: disabled ? 'not-allowed' : 'pointer',
           }}
           {...props}
         />
@@ -78,11 +80,11 @@ const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
             onClick={handleIconClick}
             className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
             aria-label="Open date picker"
-            style={{ 
+            style={{
               pointerEvents: 'auto',
               zIndex: 20,
               background: 'transparent',
-              border: 'none'
+              border: 'none',
             }}
           >
             <svg
@@ -110,4 +112,3 @@ const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
 DateInput.displayName = 'DateInput';
 
 export { DateInput };
-

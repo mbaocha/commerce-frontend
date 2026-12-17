@@ -12,7 +12,7 @@ export const bookingRescheduleSchema = z
       {
         message: 'At least one field must be provided in updates',
         path: ['updates'],
-      }
+      },
     ),
   })
   .superRefine((data, ctx) => {
@@ -40,4 +40,3 @@ export type BookingRescheduleInput = z.infer<typeof bookingRescheduleSchema>;
 export function validateBookingReschedule(data: unknown) {
   return bookingRescheduleSchema.safeParse(data);
 }
-

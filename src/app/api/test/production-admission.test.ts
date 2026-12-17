@@ -1,32 +1,35 @@
-import { NextRequest, type NextFetchEvent } from 'next/server';
+import { type NextFetchEvent, NextRequest } from 'next/server';
 import { afterEach, expect, it, vi } from 'vitest';
-
-const protectedWork = vi.hoisted(() => vi.fn());
-vi.mock('@/libs/DB', () => ({ db: { select: protectedWork, insert: protectedWork } }));
-vi.mock('@clerk/nextjs/server', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@clerk/nextjs/server')>(),
-  auth: protectedWork,
-}));
 
 import { seedTestAppointmentData } from '@/app/actions/seed-test-data';
 import middleware from '@/middleware';
 
 import { GET, POST } from './route';
 
+const protectedWork = vi.hoisted(() => vi.fn());
+vi.mock('@/libs/DB', () => ({ db: { select: protectedWork, insert: protectedWork } }));
+vi.mock('@clerk/nextjs/server', async importOriginal => ({
+  ...await importOriginal<typeof import('@clerk/nextjs/server')>(),
+  auth: protectedWork,
+}));
+
 afterEach(() => vi.unstubAllEnvs());
 
 it('disables Commerce development diagnostics and the seed action in production', async () => {
   vi.stubEnv('NODE_ENV', 'production');
+
   expect((await GET()).status).toBe(404);
   expect((await POST()).status).toBe(404);
   expect(await seedTestAppointmentData()).toMatchObject({ success: false });
+
   for (const pathname of ['/test', '/fr/config-test', '/dashboard-preview', '/fr/dashboard-demo']) {
     const result = await middleware(new NextRequest(`http://localhost${pathname}`), {} as NextFetchEvent);
+
     expect(result?.status).toBe(404);
   }
+
   expect(protectedWork).not.toHaveBeenCalled();
 });
-
 
 it('passes classified service and signed methods to their handlers and denies other internal routes', async () => {
   const event = {} as NextFetchEvent;
@@ -38,6 +41,7 @@ it('passes classified service and signed methods to their handlers and denies ot
     ['HEAD', '/api/internal/availability/services'],
   ] as const) {
     const result = await middleware(new NextRequest(`http://localhost${pathname}`, { method }), event);
+
     expect(result?.headers.get('x-middleware-next')).toBe('1');
   }
   for (const [method, pathname] of [
@@ -49,6 +53,7 @@ it('passes classified service and signed methods to their handlers and denies ot
     ['PATCH', '/api/internal/bookings/fixture'],
   ] as const) {
     const result = await middleware(new NextRequest(`http://localhost${pathname}`, { method }), event);
+
     expect(result?.status).toBe(404);
   }
 });

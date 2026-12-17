@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { getDefaultPaymentMethods, type PaymentMethodConfig } from '@/config/defaults';
 
 type PaymentOptionsFormProps = {
@@ -22,7 +23,7 @@ export default function PaymentOptionsForm(props: PaymentOptionsFormProps) {
       try {
         const { getPaymentOptionsSettings } = await import('@/app/actions/payment-options');
         const result = await getPaymentOptionsSettings();
-        
+
         if (result.success && result.data?.config?.paymentMethods) {
           setPaymentMethods(result.data.config.paymentMethods);
         } else {
@@ -75,7 +76,7 @@ export default function PaymentOptionsForm(props: PaymentOptionsFormProps) {
   const handleSave = async () => {
     setIsSaving(true);
     setMessage(null);
-    
+
     try {
       const { savePaymentOptionsSettings } = await import('@/app/actions/payment-options');
       const result = await savePaymentOptionsSettings({
@@ -147,11 +148,11 @@ export default function PaymentOptionsForm(props: PaymentOptionsFormProps) {
                     id={`method-${method.id}-enabled`}
                     checked={method.enabled}
                     onChange={() => handleToggle(method.id)}
-                    className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-2 focus:ring-primary"
+                    className="size-4 rounded border-gray-300 text-primary focus:ring-2 focus:ring-primary"
                   />
                   <Label
                     htmlFor={`method-${method.id}-enabled`}
-                    className="text-sm font-medium text-foreground cursor-pointer"
+                    className="cursor-pointer text-sm font-medium text-foreground"
                   >
                     {method.fullName}
                   </Label>
@@ -211,7 +212,7 @@ export default function PaymentOptionsForm(props: PaymentOptionsFormProps) {
         ))}
       </div>
 
-      <div className="flex justify-end gap-3 pt-4 border-t border-border">
+      <div className="flex justify-end gap-3 border-t border-border pt-4">
         <Button
           type="button"
           onClick={handleSave}
@@ -224,4 +225,3 @@ export default function PaymentOptionsForm(props: PaymentOptionsFormProps) {
     </div>
   );
 }
-

@@ -2,12 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/libs/DB';
 import { bookingsSchema, catalogItemsSchema } from '@/models/Schema';
-import { createBooking } from '@/services/bookings';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
+import { createBooking } from '@/services/bookings';
 
 vi.mock('@/utils/whatsapp-formatting', () => ({ getOrganizationTimezone: vi.fn(async () => 'UTC') }));
 vi.mock('@/services/serviceIntervalValidation', () => ({ validateServiceStaffInterval: vi.fn(async () => ({ ok: true })) }));
-vi.mock('@/libs/clock', () => ({ clock: { now: () => new Date('2026-08-10T00:00:00Z') } }));
+vi.mock('@/libs/clock', async importOriginal => ({ ...await importOriginal<typeof import('@/libs/clock')>(), clock: { now: () => new Date('2026-08-10T00:00:00Z') } }));
 
 vi.mock('@/libs/DB', () => ({
   db: {
@@ -138,7 +138,9 @@ describe('createBooking — service booked_for persistence', () => {
 
     expect(insert.insert).toHaveBeenCalledWith(bookingsSchema);
     expect(insert.values).toHaveBeenCalledTimes(1);
+
     const inserted = insert.values.mock.calls[0]![0] as Record<string, unknown>;
+
     expect(inserted.bookingSubject).toEqual({
       name: 'Maya Mbaocha',
       date_of_birth: '2019-05-10',
@@ -173,6 +175,7 @@ describe('createBooking — service booked_for persistence', () => {
     );
 
     const inserted = insert.values.mock.calls[0]![0] as Record<string, unknown>;
+
     expect(inserted.bookingSubject).toBeNull();
     expect(inserted.endsAt).toEqual(new Date(start.getTime() + 45 * 60 * 1000));
   });
@@ -202,6 +205,7 @@ describe('createBooking — service booked_for persistence', () => {
 
     const expectedEnd = new Date(start.getTime() + 45 * 60 * 1000);
     const inserted = insert.values.mock.calls[0]![0] as Record<string, unknown>;
+
     expect(inserted.startsAt).toEqual(start);
     expect(inserted.endsAt).toEqual(expectedEnd);
     expect(result.booking.starts_at).toBe(start.toISOString());

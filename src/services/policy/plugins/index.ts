@@ -1,6 +1,6 @@
 /**
  * Policy Plugins Index
- * 
+ *
  * Registers all policy plugins with the PolicyEngine.
  * Add new business-specific plugins here.
  */
@@ -21,4 +21,3 @@ export {
   hotelPolicyPlugin,
   salonPolicyPlugin,
 };
-

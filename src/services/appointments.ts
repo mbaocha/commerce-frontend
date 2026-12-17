@@ -156,20 +156,28 @@ export async function getCanonicalAppointment(params: {
       eq(paymentsSchema.organizationId, row.organizationId),
       eq(paymentsSchema.bookingId, row.id),
       inArray(paymentsSchema.bookingType, paymentTypes),
-      ...(row.bookingType === 'service' ? [
-        eq(paymentsSchema.status, 'succeeded'), gt(paymentsSchema.amount, '0'),
-        sql`coalesce(${paymentsSchema.raw}->>'reconciliation_required', 'false') <> 'true'`,
-        sql`coalesce(${paymentsSchema.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
-      ] : [isNotNull(paymentsSchema.currency)]),
+      ...(row.bookingType === 'service'
+        ? [
+            eq(paymentsSchema.status, 'succeeded'),
+            gt(paymentsSchema.amount, '0'),
+            sql`coalesce(${paymentsSchema.raw}->>'reconciliation_required', 'false') <> 'true'`,
+            sql`coalesce(${paymentsSchema.raw}->>'service_refund_unattributed', 'false') <> 'true'`,
+          ]
+        : [isNotNull(paymentsSchema.currency)]),
     ))
     .limit(2);
   const meta = row.meta ?? {};
-  const currency = row.bookingType === 'service' ? resolveServicePaymentCurrency(
-    meta, paymentCurrencies.map(payment => payment.currency),
-    row.paidAmount, row.itemConfig ?? null, row.organizationCountry,
-  ) : paymentCurrencies.length === 0
-    ? extractCatalogCurrency(row.itemConfig ?? {})
-    : paymentCurrencies.length === 1 ? paymentCurrencies[0]?.currency ?? null : null;
+  const currency = row.bookingType === 'service'
+    ? resolveServicePaymentCurrency(
+      meta,
+      paymentCurrencies.map(payment => payment.currency),
+      row.paidAmount,
+      row.itemConfig ?? null,
+      row.organizationCountry,
+    )
+    : paymentCurrencies.length === 0
+      ? extractCatalogCurrency(row.itemConfig ?? {})
+      : paymentCurrencies.length === 1 ? paymentCurrencies[0]?.currency ?? null : null;
   const fee = readStoredConfirmationReservationFee(meta);
   const required = meta.payment_required_before_confirmation;
   let bookingSubject = parseStoredBookingSubject(row.bookingSubject);
@@ -185,7 +193,8 @@ export async function getCanonicalAppointment(params: {
     }
   }
   const refund = row.bookingType === 'service'
-    ? await readCustomerCancellationRefund(row) : undefined;
+    ? await readCustomerCancellationRefund(row)
+    : undefined;
   return {
     ...await toCanonicalAppointment(row),
     ...(bookingSubject ? { booking_subject: bookingSubject } : {}),
@@ -194,7 +203,8 @@ export async function getCanonicalAppointment(params: {
     balance_due: row.balanceDue,
     currency,
     payment_required_before_confirmation: typeof required === 'boolean'
-      ? required : fee === null ? undefined : fee > 0,
+      ? required
+      : fee === null ? undefined : fee > 0,
     reservation_fee: fee,
     hold_expires_at: parseServiceHoldExpiresAt(meta)?.toISOString() ?? null,
   };
@@ -224,10 +234,12 @@ export function fingerprintCancelRequest(input: {
 }
 
 export function rescheduleStaffBinding(input: RescheduleStaffConstraint) {
-  return input.staffAssignment ? {
-    staff_assignment: input.staffAssignment,
-    ...(input.preferredStaffId !== undefined ? { preferred_staff_id: input.preferredStaffId } : {}),
-  } : {};
+  return input.staffAssignment
+    ? {
+        staff_assignment: input.staffAssignment,
+        ...(input.preferredStaffId !== undefined ? { preferred_staff_id: input.preferredStaffId } : {}),
+      }
+    : {};
 }
 
 export function fingerprintRescheduleRequest(input: RescheduleStaffConstraint & {

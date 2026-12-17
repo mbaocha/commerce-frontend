@@ -11,6 +11,26 @@ export default function OnboardFlow() {
   const sessionId = searchParams.get('session_id');
 
   useEffect(() => {
+    const verifyPayment = async () => {
+      try {
+        const response = await fetch(`/api/stripe/verify-session?session_id=${sessionId}`, { method: 'GET' });
+        if (!response.ok) {
+          throw new Error('Payment verification failed');
+        }
+        const data = await response.json();
+        if (data.verified) {
+          setPaymentVerified(true);
+        } else {
+          setError('Payment verification failed');
+        }
+      } catch (error) {
+        console.error('Payment verification error:', error);
+        setError('Failed to verify payment. Please try again.');
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
     if (sessionId) {
       verifyPayment();
     } else {
@@ -18,26 +38,6 @@ export default function OnboardFlow() {
       setIsLoading(false);
     }
   }, [sessionId]);
-
-  const verifyPayment = async () => {
-    try {
-      const response = await fetch(`/api/stripe/verify-session?session_id=${sessionId}`, { method: 'GET' });
-      if (!response.ok) {
-        throw new Error('Payment verification failed');
-      }
-      const data = await response.json();
-      if (data.verified) {
-        setPaymentVerified(true);
-      } else {
-        setError('Payment verification failed');
-      }
-    } catch (error) {
-      console.error('Payment verification error:', error);
-      setError('Failed to verify payment. Please try again.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   const handleStripeConnect = async () => {
     try {
@@ -82,7 +82,7 @@ export default function OnboardFlow() {
           </div>
           <h1 className="mb-2 text-2xl font-bold text-foreground">Payment Verification Failed</h1>
           <p className="mb-6 text-muted-foreground">{error}</p>
-          <button onClick={() => (window.location.href = '/dashboard')} className="rounded-md bg-primary px-6 py-3 text-primary-foreground transition-colors hover:bg-primary/90">Return to Dashboard</button>
+          <button type="button" onClick={() => (window.location.href = '/dashboard')} className="rounded-md bg-primary px-6 py-3 text-primary-foreground transition-colors hover:bg-primary/90">Return to Dashboard</button>
         </div>
       </div>
     );
@@ -99,7 +99,7 @@ export default function OnboardFlow() {
           </div>
           <h1 className="mb-2 text-2xl font-bold text-foreground">Payment Not Verified</h1>
           <p className="mb-6 text-muted-foreground">We couldn't verify your payment. Please contact support if this issue persists.</p>
-          <button onClick={() => (window.location.href = '/dashboard')} className="rounded-md bg-primary px-6 py-3 text-primary-foreground transition-colors hover:bg-primary/90">Return to Dashboard</button>
+          <button type="button" onClick={() => (window.location.href = '/dashboard')} className="rounded-md bg-primary px-6 py-3 text-primary-foreground transition-colors hover:bg-primary/90">Return to Dashboard</button>
         </div>
       </div>
     );
@@ -126,7 +126,7 @@ export default function OnboardFlow() {
             <li>• Start accepting payments from customers</li>
           </ul>
         </div>
-        <button onClick={handleStripeConnect} disabled={isLoading} className="w-full rounded-md bg-primary px-6 py-3 text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
+        <button type="button" onClick={handleStripeConnect} disabled={isLoading} className="w-full rounded-md bg-primary px-6 py-3 text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
           {isLoading
             ? (
                 <div className="flex items-center justify-center space-x-2">

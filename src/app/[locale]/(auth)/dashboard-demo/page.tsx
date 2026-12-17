@@ -3,6 +3,41 @@
 import { useState } from 'react';
 
 // Demo page showing post-onboarding app structure
+const LineChart = ({ data, height = 240 }: { data: number[]; height?: number }) => {
+  const width = 800; // logical width for viewBox
+  const paddingX = 24;
+  const paddingY = 24;
+  const minVal = Math.min(...data);
+  const maxVal = Math.max(...data);
+  const range = Math.max(1, maxVal - minVal);
+  const stepX = (width - paddingX * 2) / (data.length - 1);
+  const points = data.map((v, i) => {
+    const x = paddingX + i * stepX;
+    const y = paddingY + (1 - (v - minVal) / range) * (height - paddingY * 2);
+    return `${x},${y}`;
+  });
+  const path = `M ${points.join(' L ')}`;
+  // Area under line
+  const area = `${path} L ${width - paddingX},${height - paddingY} L ${paddingX},${height - paddingY} Z`;
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} className="h-60 w-full">
+      <defs>
+        <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity="0.25" />
+          <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity="0.05" />
+        </linearGradient>
+      </defs>
+      {/* Axes */}
+      <line x1={paddingX} y1={height - paddingY} x2={width - paddingX} y2={height - paddingY} stroke="hsl(var(--muted-foreground))" strokeOpacity="0.25" />
+      <line x1={paddingX} y1={paddingY} x2={paddingX} y2={height - paddingY} stroke="hsl(var(--muted-foreground))" strokeOpacity="0.25" />
+      {/* Area */}
+      <path d={area} fill="url(#revGrad)" />
+      {/* Line */}
+      <path d={path} fill="none" stroke="hsl(var(--primary))" strokeWidth={2} />
+    </svg>
+  );
+};
+
 const DashboardDemoPage = () => {
   const [activeSection, setActiveSection] = useState<'dashboard' | 'payments' | 'reports' | 'settings'>('dashboard');
   const [activeSettingsTab, setActiveSettingsTab] = useState<'profile' | 'services' | 'staff' | 'business-hours' | 'holidays' | 'payment-methods' | 'faqs'>('profile');
@@ -174,6 +209,12 @@ const DashboardDemoPage = () => {
     setWalkInForm(prev => ({ ...prev, [field]: value }));
   };
 
+  const [upcomingAppointments, setUpcomingAppointments] = useState<Appointment[]>([
+    { id: 4, time: '2:00 PM', customer: 'Alex Brown', service: 'Haircut', staff: 'Sarah', totalAmount: '$45', reservationFee: '$45', balance: '$0', paymentStatus: 'paid-in-full', status: 'upcoming' },
+    { id: 5, time: '3:30 PM', customer: 'Lisa Garcia', service: 'Color Treatment', staff: 'John', totalAmount: '$150', reservationFee: '$50', balance: '$100', paymentStatus: 'partial-payment', status: 'upcoming' },
+    { id: 6, time: '4:30 PM', customer: 'David Park', service: 'Beard Trim', staff: 'Sarah', totalAmount: '$25', reservationFee: '$0', balance: '$25', paymentStatus: 'no-payment', status: 'upcoming' },
+  ]);
+
   const saveWalkIn = () => {
     const id = Date.now();
     const totalAmountNum = Math.max(0, Number.parseFloat(walkInForm.totalPrice || '0'));
@@ -222,12 +263,7 @@ const DashboardDemoPage = () => {
 
   // Handle custom date range search
   const handleCustomSearch = () => {
-    if (customDateRange.startDate && customDateRange.endDate) {
-      // In a real app, this would trigger an API call
-      // For now, we'll just show a success message or update the data
-      console.log('Searching for custom date range:', customDateRange);
-      // The data is already updated via the reportsData structure
-    }
+
   };
 
   // Filter transactions based on selected filter
@@ -296,46 +332,6 @@ const DashboardDemoPage = () => {
   };
 
   // Simple SVG line chart renderer
-  const LineChart = ({ data, height = 240 }: { data: number[]; height?: number }) => {
-    const width = 800; // logical width for viewBox
-    const paddingX = 24;
-    const paddingY = 24;
-    const minVal = Math.min(...data);
-    const maxVal = Math.max(...data);
-    const range = Math.max(1, maxVal - minVal);
-    const stepX = (width - paddingX * 2) / (data.length - 1);
-    const points = data.map((v, i) => {
-      const x = paddingX + i * stepX;
-      const y = paddingY + (1 - (v - minVal) / range) * (height - paddingY * 2);
-      return `${x},${y}`;
-    });
-    const path = `M ${points.join(' L ')}`;
-    // Area under line
-    const area = `${path} L ${width - paddingX},${height - paddingY} L ${paddingX},${height - paddingY} Z`;
-    return (
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-60 w-full">
-        <defs>
-          <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity="0.25" />
-            <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity="0.05" />
-          </linearGradient>
-        </defs>
-        {/* Axes */}
-        <line x1={paddingX} y1={height - paddingY} x2={width - paddingX} y2={height - paddingY} stroke="hsl(var(--muted-foreground))" strokeOpacity="0.25" />
-        <line x1={paddingX} y1={paddingY} x2={paddingX} y2={height - paddingY} stroke="hsl(var(--muted-foreground))" strokeOpacity="0.25" />
-        {/* Area */}
-        <path d={area} fill="url(#revGrad)" />
-        {/* Line */}
-        <path d={path} fill="none" stroke="hsl(var(--primary))" strokeWidth={2} />
-      </svg>
-    );
-  };
-
-  const [upcomingAppointments, setUpcomingAppointments] = useState<Appointment[]>([
-    { id: 4, time: '2:00 PM', customer: 'Alex Brown', service: 'Haircut', staff: 'Sarah', totalAmount: '$45', reservationFee: '$45', balance: '$0', paymentStatus: 'paid-in-full', status: 'upcoming' },
-    { id: 5, time: '3:30 PM', customer: 'Lisa Garcia', service: 'Color Treatment', staff: 'John', totalAmount: '$150', reservationFee: '$50', balance: '$100', paymentStatus: 'partial-payment', status: 'upcoming' },
-    { id: 6, time: '4:30 PM', customer: 'David Park', service: 'Beard Trim', staff: 'Sarah', totalAmount: '$25', reservationFee: '$0', balance: '$25', paymentStatus: 'no-payment', status: 'upcoming' },
-  ]);
 
   const [cancelledAppointments, setCancelledAppointments] = useState<Appointment[]>([
     { id: 7, time: '11:00 AM', customer: 'Tom Wilson', service: 'Haircut', staff: 'Sarah', totalAmount: '$45', reservationFee: '$45', balance: '$0', paymentStatus: 'paid-in-full', issue: 'No Show', reason: 'Customer didn\'t arrive', status: 'no-show' },
@@ -403,9 +399,9 @@ const DashboardDemoPage = () => {
   const totalOutstandingBalances = appointmentsWithBalance
     .reduce((sum, apt) => sum + Number.parseFloat(apt.balance.replace('$', '')), 0);
 
-  const collectBalance = (appointmentId: number) => {
+  const collectBalance = (_appointmentId: number) => {
     // In a real app, this would update the appointment to mark balance as paid
-    console.log('Collecting balance for appointment:', appointmentId);
+
   };
 
   return (
@@ -417,7 +413,7 @@ const DashboardDemoPage = () => {
             <h1 className="text-2xl font-bold text-foreground">Business Dashboard</h1>
             <div className="flex items-center space-x-4">
               <span className="text-sm text-muted-foreground">Welcome back!</span>
-              <button className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground">
+              <button type="button" className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground">
                 Logout
               </button>
             </div>
@@ -430,6 +426,7 @@ const DashboardDemoPage = () => {
         <nav className="mb-8">
           <div className="flex w-fit space-x-1 rounded-lg bg-muted p-1">
             <button
+              type="button"
               onClick={() => setActiveSection('dashboard')}
               className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${
                 activeSection === 'dashboard'
@@ -440,6 +437,7 @@ const DashboardDemoPage = () => {
               Dashboard
             </button>
             <button
+              type="button"
               onClick={() => setActiveSection('payments')}
               className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${
                 activeSection === 'payments'
@@ -450,6 +448,7 @@ const DashboardDemoPage = () => {
               Payments
             </button>
             <button
+              type="button"
               onClick={() => setActiveSection('reports')}
               className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${
                 activeSection === 'reports'
@@ -460,6 +459,7 @@ const DashboardDemoPage = () => {
               Reports
             </button>
             <button
+              type="button"
               onClick={() => setActiveSection('settings')}
               className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${
                 activeSection === 'settings'
@@ -575,55 +575,71 @@ const DashboardDemoPage = () => {
 
             {/* Walk-in Booking/Payment Modal (mock) */}
             {showWalkInModal && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
                 <div className="mx-4 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-border bg-background p-6">
                   <h3 className="mb-4 text-lg font-semibold">Add Walk‑in Booking/Payment</h3>
 
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     <div>
-                      <label className="mb-1 block text-sm font-medium">Customer</label>
-                      <input type="text" value={walkInForm.customer} onChange={e => setWalkIn('customer', e.target.value)} placeholder="Customer name" className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      <label className="mb-1 block text-sm font-medium">
+                        Customer
+                        <input type="text" value={walkInForm.customer} onChange={e => setWalkIn('customer', e.target.value)} placeholder="Customer name" className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      </label>
                     </div>
                     <div>
-                      <label className="mb-1 block text-sm font-medium">Service</label>
-                      <input type="text" value={walkInForm.service} onChange={e => setWalkIn('service', e.target.value)} placeholder="Service name" className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      <label className="mb-1 block text-sm font-medium">
+                        Service
+                        <input type="text" value={walkInForm.service} onChange={e => setWalkIn('service', e.target.value)} placeholder="Service name" className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      </label>
                     </div>
                     <div>
-                      <label className="mb-1 block text-sm font-medium">Staff</label>
-                      <input type="text" value={walkInForm.staff} onChange={e => setWalkIn('staff', e.target.value)} placeholder="Staff member" className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      <label className="mb-1 block text-sm font-medium">
+                        Staff
+                        <input type="text" value={walkInForm.staff} onChange={e => setWalkIn('staff', e.target.value)} placeholder="Staff member" className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      </label>
                     </div>
                     <div>
-                      <label className="mb-1 block text-sm font-medium">Time</label>
-                      <input type="time" value={walkInForm.time} onChange={e => setWalkIn('time', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      <label className="mb-1 block text-sm font-medium">
+                        Time
+                        <input type="time" value={walkInForm.time} onChange={e => setWalkIn('time', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      </label>
                     </div>
                     <div>
-                      <label className="mb-1 block text-sm font-medium">Total Price</label>
-                      <input type="number" min="0" value={walkInForm.totalPrice} onChange={e => setWalkIn('totalPrice', e.target.value)} placeholder="0.00" className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      <label className="mb-1 block text-sm font-medium">
+                        Total Price
+                        <input type="number" min="0" value={walkInForm.totalPrice} onChange={e => setWalkIn('totalPrice', e.target.value)} placeholder="0.00" className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      </label>
                     </div>
                     <div>
-                      <label className="mb-1 block text-sm font-medium">Reservation Fee</label>
-                      <input type="number" min="0" value={walkInForm.reservationFee} onChange={e => setWalkIn('reservationFee', e.target.value)} placeholder="0.00" className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      <label className="mb-1 block text-sm font-medium">
+                        Reservation Fee
+                        <input type="number" min="0" value={walkInForm.reservationFee} onChange={e => setWalkIn('reservationFee', e.target.value)} placeholder="0.00" className="w-full rounded-md border border-input bg-background px-3 py-2" />
+                      </label>
                     </div>
                     <div>
-                      <label className="mb-1 block text-sm font-medium">Payment Method</label>
-                      <select value={walkInForm.method} onChange={e => setWalkIn('method', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2">
-                        <option value="dialogcart">DialogCart</option>
-                        <option value="cash">Cash</option>
-                        <option value="transfer/pos">Transfer/POS</option>
-                      </select>
+                      <label className="mb-1 block text-sm font-medium">
+                        Payment Method
+                        <select value={walkInForm.method} onChange={e => setWalkIn('method', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2">
+                          <option value="dialogcart">DialogCart</option>
+                          <option value="cash">Cash</option>
+                          <option value="transfer/pos">Transfer/POS</option>
+                        </select>
+                      </label>
                     </div>
                     <div>
-                      <label className="mb-1 block text-sm font-medium">Status</label>
-                      <select value={walkInForm.status} onChange={e => setWalkIn('status', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2">
-                        <option value="completed">Completed (walk‑out)</option>
-                        <option value="upcoming">Upcoming (scheduled)</option>
-                      </select>
+                      <label className="mb-1 block text-sm font-medium">
+                        Status
+                        <select value={walkInForm.status} onChange={e => setWalkIn('status', e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2">
+                          <option value="completed">Completed (walk‑out)</option>
+                          <option value="upcoming">Upcoming (scheduled)</option>
+                        </select>
+                      </label>
                     </div>
                   </div>
 
                   <div className="mt-6 flex gap-3">
-                    <button onClick={saveWalkIn} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90">Save</button>
-                    <button onClick={() => setShowWalkInModal(false)} className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80">Cancel</button>
+                    <button type="button" onClick={saveWalkIn} className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90">Save</button>
+                    <button type="button" onClick={() => setShowWalkInModal(false)} className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80">Cancel</button>
                   </div>
                 </div>
               </div>
@@ -768,6 +784,7 @@ const DashboardDemoPage = () => {
                           <td className="px-2 py-3">
                             <div className="flex gap-2">
                               <button
+                                type="button"
                                 onClick={() => markAsNoShow(appointment.id)}
                                 className="rounded-full bg-red-100 px-3 py-1 text-xs text-red-800 transition-colors hover:bg-red-200"
                               >
@@ -775,6 +792,7 @@ const DashboardDemoPage = () => {
                               </button>
                               {appointment.balance !== '$0' && (
                                 <button
+                                  type="button"
                                   onClick={() => collectBalance(appointment.id)}
                                   className="rounded-full bg-green-100 px-3 py-1 text-xs text-green-800 transition-colors hover:bg-green-200"
                                 >
@@ -856,6 +874,7 @@ const DashboardDemoPage = () => {
                         <td className="px-2 py-3">
                           {appointment.status === 'no-show' && (
                             <button
+                              type="button"
                               onClick={() => revertNoShow(appointment.id)}
                               className="rounded-full bg-green-100 px-3 py-1 text-xs text-green-800 transition-colors hover:bg-green-200"
                             >
@@ -877,7 +896,7 @@ const DashboardDemoPage = () => {
           <div className="relative z-10 space-y-6 rounded-xl border border-border bg-card p-6 shadow-xl">
             <div className="flex items-center justify-between">
               <h2 className="text-xl font-semibold text-foreground">Payments</h2>
-              <button onClick={openWalkInModal} className="rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground hover:bg-primary/90">+ Walk‑in Booking/Payment</button>
+              <button type="button" onClick={openWalkInModal} className="rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground hover:bg-primary/90">+ Walk‑in Booking/Payment</button>
             </div>
 
             {/* Payment Stats */}
@@ -904,12 +923,12 @@ const DashboardDemoPage = () => {
               </div>
               <div className="rounded-lg border border-border bg-card p-6">
                 <h3 className="mb-2 text-sm font-medium text-muted-foreground">Refunds (Today)</h3>
-                <p className="text-3xl font-bold text-amber-600 text-foreground">$45</p>
+                <p className="text-3xl font-bold text-amber-600">$45</p>
                 <p className="mt-1 text-sm text-amber-600">1 refund processed</p>
               </div>
               <div className="rounded-lg border border-border bg-card p-6">
                 <h3 className="mb-2 text-sm font-medium text-muted-foreground">Pending Refunds</h3>
-                <p className="text-3xl font-bold text-amber-600 text-foreground">$90</p>
+                <p className="text-3xl font-bold text-amber-600">$90</p>
                 <p className="mt-1 text-sm text-muted-foreground">2 refunds in progress</p>
               </div>
             </div>
@@ -1100,9 +1119,9 @@ const DashboardDemoPage = () => {
               <div className="space-y-6">
                 {/* Time Period Selector */}
                 <div className="flex space-x-2">
-                  <button onClick={() => setRevenuePeriod('daily')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'daily' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>Daily</button>
-                  <button onClick={() => setRevenuePeriod('weekly')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'weekly' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>Weekly</button>
-                  <button onClick={() => setRevenuePeriod('monthly')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'monthly' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>Monthly</button>
+                  <button type="button" onClick={() => setRevenuePeriod('daily')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'daily' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>Daily</button>
+                  <button type="button" onClick={() => setRevenuePeriod('weekly')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'weekly' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>Weekly</button>
+                  <button type="button" onClick={() => setRevenuePeriod('monthly')} className={`rounded-md px-3 py-1 text-sm ${revenuePeriod === 'monthly' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>Monthly</button>
                 </div>
 
                 {/* Chart */}
@@ -1158,6 +1177,7 @@ const DashboardDemoPage = () => {
                   <option value="transfer-pos">Transfer/POS Only</option>
                 </select>
                 <button
+                  type="button"
                   onClick={exportToCSV}
                   className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/90"
                 >
@@ -1170,6 +1190,7 @@ const DashboardDemoPage = () => {
             <div className="space-y-4">
               <div className="flex space-x-2">
                 <button
+                  type="button"
                   onClick={() => setReportsPeriod('today')}
                   className={`rounded-md px-3 py-1 text-sm ${
                     reportsPeriod === 'today'
@@ -1180,6 +1201,7 @@ const DashboardDemoPage = () => {
                   Today
                 </button>
                 <button
+                  type="button"
                   onClick={() => setReportsPeriod('last7days')}
                   className={`rounded-md px-3 py-1 text-sm ${
                     reportsPeriod === 'last7days'
@@ -1190,6 +1212,7 @@ const DashboardDemoPage = () => {
                   Last 7 Days
                 </button>
                 <button
+                  type="button"
                   onClick={() => setReportsPeriod('last30days')}
                   className={`rounded-md px-3 py-1 text-sm ${
                     reportsPeriod === 'last30days'
@@ -1200,6 +1223,7 @@ const DashboardDemoPage = () => {
                   Last 30 Days
                 </button>
                 <button
+                  type="button"
                   onClick={() => setReportsPeriod('custom')}
                   className={`rounded-md px-3 py-1 text-sm ${
                     reportsPeriod === 'custom'
@@ -1219,27 +1243,29 @@ const DashboardDemoPage = () => {
                     <div>
                       <label className="mb-1 block text-sm font-medium text-muted-foreground">
                         Start Date
+
+                        <input
+                          type="date"
+                          value={customDateRange.startDate}
+                          onChange={e => handleCustomDateChange('startDate', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
+                          max={new Date().toISOString().split('T')[0]}
+                        />
                       </label>
-                      <input
-                        type="date"
-                        value={customDateRange.startDate}
-                        onChange={e => handleCustomDateChange('startDate', e.target.value)}
-                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
-                        max={new Date().toISOString().split('T')[0]}
-                      />
                     </div>
                     <div>
                       <label className="mb-1 block text-sm font-medium text-muted-foreground">
                         End Date
+
+                        <input
+                          type="date"
+                          value={customDateRange.endDate}
+                          onChange={e => handleCustomDateChange('endDate', e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
+                          max={new Date().toISOString().split('T')[0]}
+                          min={customDateRange.startDate}
+                        />
                       </label>
-                      <input
-                        type="date"
-                        value={customDateRange.endDate}
-                        onChange={e => handleCustomDateChange('endDate', e.target.value)}
-                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
-                        max={new Date().toISOString().split('T')[0]}
-                        min={customDateRange.startDate}
-                      />
                     </div>
                   </div>
                   <div className="mt-4 flex items-center justify-between">
@@ -1259,6 +1285,7 @@ const DashboardDemoPage = () => {
                       )}
                     </div>
                     <button
+                      type="button"
                       onClick={handleCustomSearch}
                       disabled={!customDateRange.startDate || !customDateRange.endDate}
                       className={`ml-4 rounded-md px-4 py-2 text-sm font-medium transition-colors ${
@@ -1349,7 +1376,7 @@ const DashboardDemoPage = () => {
                   </thead>
                   <tbody className="divide-y divide-border">
                     {getFilteredTransactions().map((tx, index) => (
-                      <tr key={index} className={index % 2 === 0 ? 'bg-blue-50' : 'bg-white'}>
+                      <tr key={JSON.stringify(tx)} className={index % 2 === 0 ? 'bg-blue-50' : 'bg-white'}>
                         <td className="px-2 py-3">{tx.date}</td>
                         <td className="px-2 py-3 font-medium">{tx.service}</td>
                         <td className="px-2 py-3">{tx.method}</td>
@@ -1388,6 +1415,7 @@ const DashboardDemoPage = () => {
               <h3 className="mb-4 text-lg font-semibold text-foreground">Settings</h3>
               <nav className="space-y-2">
                 <button
+                  type="button"
                   onClick={() => setActiveSettingsTab('profile')}
                   className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
                     activeSettingsTab === 'profile'
@@ -1398,6 +1426,7 @@ const DashboardDemoPage = () => {
                   Profile
                 </button>
                 <button
+                  type="button"
                   onClick={() => setActiveSettingsTab('services')}
                   className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
                     activeSettingsTab === 'services'
@@ -1408,6 +1437,7 @@ const DashboardDemoPage = () => {
                   Services
                 </button>
                 <button
+                  type="button"
                   onClick={() => setActiveSettingsTab('staff')}
                   className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
                     activeSettingsTab === 'staff'
@@ -1418,6 +1448,7 @@ const DashboardDemoPage = () => {
                   Staff
                 </button>
                 <button
+                  type="button"
                   onClick={() => setActiveSettingsTab('business-hours')}
                   className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
                     activeSettingsTab === 'business-hours'
@@ -1428,6 +1459,7 @@ const DashboardDemoPage = () => {
                   Business Hours
                 </button>
                 <button
+                  type="button"
                   onClick={() => setActiveSettingsTab('holidays')}
                   className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
                     activeSettingsTab === 'holidays'
@@ -1438,6 +1470,7 @@ const DashboardDemoPage = () => {
                   Holidays
                 </button>
                 <button
+                  type="button"
                   onClick={() => setActiveSettingsTab('payment-methods')}
                   className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
                     activeSettingsTab === 'payment-methods'
@@ -1448,6 +1481,7 @@ const DashboardDemoPage = () => {
                   Payment Methods
                 </button>
                 <button
+                  type="button"
                   onClick={() => setActiveSettingsTab('faqs')}
                   className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
                     activeSettingsTab === 'faqs'
@@ -1558,15 +1592,15 @@ const DashboardDemoPage = () => {
                 <a href="mailto:support@dialogcart.com" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
                   support@dialogcart.com
                 </a>
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
                   Help Center
-                </a>
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
+                </span>
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
                   Documentation
-                </a>
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
+                </span>
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
                   FAQ
-                </a>
+                </span>
               </div>
             </div>
 
@@ -1574,15 +1608,15 @@ const DashboardDemoPage = () => {
             <div>
               <h4 className="mb-3 font-semibold text-foreground">Legal & System</h4>
               <div className="space-y-2">
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
                   Privacy Policy
-                </a>
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
+                </span>
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
                   Terms of Service
-                </a>
-                <a href="#" className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
+                </span>
+                <span className="block text-sm text-muted-foreground transition-colors hover:text-foreground">
                   Cookie Policy
-                </a>
+                </span>
                 <div className="mt-3 text-xs text-muted-foreground">
                   <p>Version 1.2.3</p>
                   <p>

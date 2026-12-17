@@ -46,25 +46,29 @@ export function BookingSearchBar(props: BookingSearchBarProps) {
     <div className="rounded-xl border border-border bg-card p-5 shadow-sm">
       <form onSubmit={handleSubmit} className="flex flex-col gap-4 md:flex-row md:items-end">
         <div className="flex-1">
-          <label className="text-sm font-medium text-foreground">Booking / Customer search</label>
-          <input
-            value={value.q}
-            onChange={event => onChange('q', event.target.value)}
-            placeholder="Search by booking code, email, phone, or name"
-            className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground shadow-sm focus:border-primary focus:outline-none"
-          />
+          <label className="text-sm font-medium text-foreground">
+            Booking / Customer search
+            <input
+              value={value.q}
+              onChange={event => onChange('q', event.target.value)}
+              placeholder="Search by booking code, email, phone, or name"
+              className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground shadow-sm focus:border-primary focus:outline-none"
+            />
+          </label>
         </div>
         <div className="w-full md:w-48">
-          <label className="text-sm font-medium text-foreground">Type</label>
-          <select
-            value={value.type}
-            onChange={event => onChange('type', event.target.value as BookingSearchValue['type'])}
-            className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground shadow-sm focus:border-primary focus:outline-none"
-          >
-            <option value="all">All</option>
-            <option value="service">Service</option>
-            <option value="room">Room</option>
-          </select>
+          <label className="text-sm font-medium text-foreground">
+            Type
+            <select
+              value={value.type}
+              onChange={event => onChange('type', event.target.value as BookingSearchValue['type'])}
+              className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground shadow-sm focus:border-primary focus:outline-none"
+            >
+              <option value="all">All</option>
+              <option value="service">Service</option>
+              <option value="room">Room</option>
+            </select>
+          </label>
         </div>
         <div className="md:self-end">
           <button
@@ -123,24 +127,28 @@ export function BookingSearchBar(props: BookingSearchBarProps) {
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap gap-2">
                               <button
+                                type="button"
                                 onClick={() => onOpenDetails(result)}
                                 className="rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
                               >
                                 Open details
                               </button>
                               <button
+                                type="button"
                                 onClick={() => onResendPaymentLink(result.booking_code)}
                                 className="rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
                               >
                                 Resend payment link
                               </button>
                               <button
+                                type="button"
                                 onClick={() => onCollectBalance(result)}
                                 className="rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
                               >
                                 Collect balance
                               </button>
                               <button
+                                type="button"
                                 onClick={() => onGoToCancellation(result.booking_code)}
                                 className="rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
                               >
@@ -159,11 +167,10 @@ export function BookingSearchBar(props: BookingSearchBarProps) {
       {detail.open && detail.booking && (
         <div
           className="fixed inset-0 z-40 flex justify-end bg-black/50"
-          onClick={onCloseDetail}
         >
+          <button type="button" className="absolute inset-0" aria-label="Close booking details" onClick={onCloseDetail} />
           <div
-            className="flex size-full max-w-lg flex-col bg-background shadow-2xl"
-            onClick={event => event.stopPropagation()}
+            className="relative flex size-full max-w-lg flex-col bg-background shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-border px-6 py-4">
               <div>
@@ -179,6 +186,7 @@ export function BookingSearchBar(props: BookingSearchBarProps) {
                 <p className="text-sm text-muted-foreground">{detail.booking.customer}</p>
               </div>
               <button
+                type="button"
                 onClick={onCloseDetail}
                 className="rounded-md border border-border px-2 py-1 text-sm text-foreground hover:bg-muted"
               >
@@ -211,6 +219,7 @@ export function BookingSearchBar(props: BookingSearchBarProps) {
             </div>
             <div className="border-t border-border px-6 py-4">
               <button
+                type="button"
                 onClick={onCloseDetail}
                 className="w-full rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-muted"
               >

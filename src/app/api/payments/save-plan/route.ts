@@ -1,22 +1,21 @@
 import { auth } from '@clerk/nextjs/server';
-import { getOrganization } from '@/utils/organization';
 import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 
 import { db } from '@/libs/DB';
 import { billingSubscriptionsSchema } from '@/models/Schema';
+import { getOrganization } from '@/utils/organization';
 
 export async function POST(req: Request) {
   try {
-    const { userId, orgId } = await auth();
-    console.log('[save-plan] auth:', { userId, orgId });
+    const { userId } = await auth();
+
     if (!userId) {
       return NextResponse.json({ error: 'Unauthorized (no userId)' }, { status: 401 });
     }
 
     const body = await req.json().catch(() => ({}));
     const plan = body?.plan as string | undefined;
-    console.log('[save-plan] body:', body);
 
     if (!plan) {
       return NextResponse.json({ error: 'Plan is required' }, { status: 400 });
@@ -27,7 +26,6 @@ export async function POST(req: Request) {
       console.warn('[save-plan] No organization for userId');
       return NextResponse.json({ error: 'Organization not found for user' }, { status: 404 });
     }
-    console.log('[save-plan] organization:', organization);
 
     const [existing] = await db
       .select()
@@ -36,13 +34,11 @@ export async function POST(req: Request) {
       .limit(1);
 
     if (existing) {
-      console.log('[save-plan] updating existing billing_subscriptions id:', existing.id);
       await db
         .update(billingSubscriptionsSchema)
         .set({ plan, isActive: true, updatedAt: new Date() })
         .where(eq(billingSubscriptionsSchema.organizationId, organization.id));
     } else {
-      console.log('[save-plan] inserting new billing_subscriptions record');
       await db
         .insert(billingSubscriptionsSchema)
         .values({ organizationId: organization.id, plan, provider: 'stripe', isActive: true });

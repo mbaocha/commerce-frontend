@@ -29,12 +29,12 @@ export async function getOrganizationDetails(organizationId: number, includePubl
     publication?: typeof organizationEntityPublicationsSchema.$inferSelect | null;
   }[] = includePublication
     ? await reader.select({
-        organization: organizationsSchema,
-        publication: organizationEntityPublicationsSchema,
-      }).from(organizationsSchema).leftJoin(
-        organizationEntityPublicationsSchema,
-        eq(organizationEntityPublicationsSchema.organizationId, organizationsSchema.id),
-      ).where(scope)
+      organization: organizationsSchema,
+      publication: organizationEntityPublicationsSchema,
+    }).from(organizationsSchema).leftJoin(
+      organizationEntityPublicationsSchema,
+      eq(organizationEntityPublicationsSchema.organizationId, organizationsSchema.id),
+    ).where(scope)
     : await reader.select({ organization: organizationsSchema }).from(organizationsSchema).where(scope);
   const organization = row?.organization;
 

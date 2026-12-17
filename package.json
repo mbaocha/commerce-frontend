@@ -124,6 +124,7 @@
     "@types/pdf-parse": "^1.1.5",
     "@types/pg": "^8.11.10",
     "@types/react": "^18.3.11",
+    "@types/supertest": "^6.0.3",
     "@vitejs/plugin-react": "^4.3.2",
     "@vitest/coverage-v8": "^2.1.9",
     "@vitest/expect": "^2.1.9",

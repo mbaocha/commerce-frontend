@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 
+import { operatorDialog } from '@/components/ui/operatorDialog';
 import { getEnabledPlanIds, getPlanConfig, type PlanId } from '@/config/plans';
 import { formatPrice, getCurrencyFromCountry, getPlanPriceConfig } from '@/utils/currency';
 
@@ -54,6 +55,14 @@ function PlanSelector({ selectedPlan, onSelectPlan, currency = 'gbp' }: PlanSele
       {(getEnabledPlanIds() as Plan[]).map(plan => (
         <div
           key={plan}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault();
+              onSelectPlan(plan);
+            }
+          }}
           onClick={() => onSelectPlan(plan)}
           className={`relative cursor-pointer rounded-lg border-2 p-6 transition-all ${
             selectedPlan === plan
@@ -74,8 +83,8 @@ function PlanSelector({ selectedPlan, onSelectPlan, currency = 'gbp' }: PlanSele
               <span className="text-muted-foreground">/month</span>
             </div>
             <ul className="mt-4 inline-block space-y-2 text-left text-sm text-muted-foreground">
-              {(getPlanConfig(plan)?.features || []).map((feature, idx) => (
-                <li key={idx} className="flex items-center gap-2">
+              {(getPlanConfig(plan)?.features || []).map(feature => (
+                <li key={feature} className="flex items-center gap-2">
                   <svg className={`size-4 ${plan === 'basic' ? 'text-muted-foreground' : 'text-green-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                   </svg>
@@ -147,8 +156,8 @@ function CurrentPlanCard({ plan, currency = 'gbp' }: CurrentPlanCardProps) {
         </div>
       </div>
       <ul className="space-y-2 text-sm text-muted-foreground">
-        {(getPlanConfig(plan)?.features || []).map((feature, idx) => (
-          <li key={idx} className="flex items-center">
+        {(getPlanConfig(plan)?.features || []).map(feature => (
+          <li key={feature} className="flex items-center">
             <svg className="mr-2 size-4 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
@@ -184,6 +193,14 @@ function ChangePlanGrid({ currentPlan, selectedPlan, onSelectPlan, currency = 'g
       {(getEnabledPlanIds() as Plan[]).map(plan => (
         <div
           key={plan}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault();
+              onSelectPlan(plan);
+            }
+          }}
           onClick={() => onSelectPlan(plan)}
           className={`relative cursor-pointer rounded-lg border-2 p-6 transition-all ${
             selectedPlan === plan
@@ -206,8 +223,8 @@ function ChangePlanGrid({ currentPlan, selectedPlan, onSelectPlan, currency = 'g
               <span className="mb-3 inline-block rounded-full bg-blue-100 px-2 py-1 text-xs font-medium text-blue-700">Selected</span>
             )}
             <ul className="mt-4 space-y-2 text-left text-sm text-muted-foreground">
-              {(getPlanConfig(plan)?.features || []).map((feature, idx) => (
-                <li key={idx}>
+              {(getPlanConfig(plan)?.features || []).map(feature => (
+                <li key={feature}>
                   •
                   {feature}
                 </li>
@@ -245,19 +262,24 @@ function CancelSubscriptionCard({ onCancel, isCanceling }: CancelSubscriptionCar
         Cancel your subscription at any time. You'll retain access to premium features until the end of your billing period.
       </p>
       <div className="mb-4 grid gap-3">
-        <label className="text-sm text-muted-foreground">Reason</label>
-        <select id="cancel-reason" className="rounded-md border px-3 py-2 text-sm">
-          <option value="">Select a reason</option>
-          <option value="too_expensive">Too expensive</option>
-          <option value="missing_features">Missing features</option>
-          <option value="temporary_use">Temporary use</option>
-          <option value="switching_provider">Switching provider</option>
-          <option value="other">Other</option>
-        </select>
-        <label className="text-sm text-muted-foreground">Comment (optional)</label>
-        <textarea id="cancel-comment" className="min-h-[80px] rounded-md border px-3 py-2 text-sm" placeholder="Tell us more..." />
+        <label className="text-sm text-muted-foreground">
+          Reason
+          <select id="cancel-reason" className="rounded-md border px-3 py-2 text-sm">
+            <option value="">Select a reason</option>
+            <option value="too_expensive">Too expensive</option>
+            <option value="missing_features">Missing features</option>
+            <option value="temporary_use">Temporary use</option>
+            <option value="switching_provider">Switching provider</option>
+            <option value="other">Other</option>
+          </select>
+        </label>
+        <label className="text-sm text-muted-foreground">
+          Comment (optional)
+          <textarea id="cancel-comment" className="min-h-[80px] rounded-md border px-3 py-2 text-sm" placeholder="Tell us more..." />
+        </label>
       </div>
       <button
+        type="button"
         onClick={onCancel}
         disabled={isCanceling}
         className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground ring-offset-background transition-colors hover:bg-destructive/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
@@ -324,7 +346,7 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
                 setUserCountry(parsed.userCountry);
               }
               hasLoadedRef.current = true;
-              console.log('[PaymentMethodsForm] using cached data');
+
               return; // Skip API call
             } catch (e) {
               console.error('Error parsing cached payment data:', e);
@@ -388,8 +410,6 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
       throw new Error(`Price ID not configured for ${plan} plan in ${userCurrency.toUpperCase()} currency.`);
     }
 
-    console.log(`Creating checkout for ${plan} plan using ${userCurrency.toUpperCase()} price: ${config.priceId}`);
-
     const response = await fetch('/api/stripe/create-checkout-session', {
       method: 'POST',
       headers: {
@@ -436,7 +456,7 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
   };
 
   const handleCancelSubscription = async () => {
-    if (!confirm('Are you sure you want to cancel your subscription? You will lose access to premium features at the end of your billing period.')) {
+    if (!await operatorDialog('Cancel your subscription? Premium features end after this billing period.', 'Cancel subscription')) {
       return;
     }
 
@@ -509,47 +529,50 @@ export default function PaymentMethodsForm(props: PaymentMethodsFormProps) {
         </div>
       )}
 
-      {mode === 'onboarding' ? (
-        <div className="space-y-4">
-          <PlanSelector selectedPlan={selectedPlan} onSelectPlan={handleSelectPlan} currency={userCurrency} />
-        </div>
-      ) : (
-        <div className="space-y-6">
-          {/* Current Plan Display */}
-          {currentPlan && (
-            <CurrentPlanCard plan={currentPlan} currency={userCurrency} />
-          )}
+      {mode === 'onboarding'
+        ? (
+            <div className="space-y-4">
+              <PlanSelector selectedPlan={selectedPlan} onSelectPlan={handleSelectPlan} currency={userCurrency} />
+            </div>
+          )
+        : (
+            <div className="space-y-6">
+              {/* Current Plan Display */}
+              {currentPlan && (
+                <CurrentPlanCard plan={currentPlan} currency={userCurrency} />
+              )}
 
-          {/* Change Plan */}
-          <div className="rounded-lg border border-border bg-card p-6">
-            <h4 className="mb-4 text-lg font-semibold text-foreground">Change Plan</h4>
-            <p className="mb-4 text-muted-foreground">Select a different plan that better suits your needs.</p>
-            <ChangePlanGrid
-              currentPlan={currentPlan}
-              selectedPlan={selectedPlan}
-              onSelectPlan={setSelectedPlan}
-              currency={userCurrency}
-            />
-            {selectedPlan && selectedPlan !== currentPlan && (
-              <button
-                onClick={handlePlanChange}
-                disabled={isLoading}
-                className="mt-4 inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
-              >
-                {isLoading ? 'Processing...' : `Switch to ${selectedPlan.charAt(0).toUpperCase() + selectedPlan.slice(1)} Plan`}
-              </button>
-            )}
-          </div>
+              {/* Change Plan */}
+              <div className="rounded-lg border border-border bg-card p-6">
+                <h4 className="mb-4 text-lg font-semibold text-foreground">Change Plan</h4>
+                <p className="mb-4 text-muted-foreground">Select a different plan that better suits your needs.</p>
+                <ChangePlanGrid
+                  currentPlan={currentPlan}
+                  selectedPlan={selectedPlan}
+                  onSelectPlan={setSelectedPlan}
+                  currency={userCurrency}
+                />
+                {selectedPlan && selectedPlan !== currentPlan && (
+                  <button
+                    type="button"
+                    onClick={handlePlanChange}
+                    disabled={isLoading}
+                    className="mt-4 inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    {isLoading ? 'Processing...' : `Switch to ${selectedPlan.charAt(0).toUpperCase() + selectedPlan.slice(1)} Plan`}
+                  </button>
+                )}
+              </div>
 
-          {/* Cancel Subscription */}
-          {currentPlan && (
-            <CancelSubscriptionCard
-              onCancel={handleCancelSubscription}
-              isCanceling={isCanceling}
-            />
+              {/* Cancel Subscription */}
+              {currentPlan && (
+                <CancelSubscriptionCard
+                  onCancel={handleCancelSubscription}
+                  isCanceling={isCanceling}
+                />
+              )}
+            </div>
           )}
-        </div>
-      )}
     </div>
   );
 }

@@ -1,11 +1,11 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { getOrganization } from '@/utils/organization';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { billingSubscriptionsSchema } from '@/models/Schema';
+import { getOrganization } from '@/utils/organization';
 
 export async function savePayments(plan: string, bankAccount: string, sortCode: string, _provider?: string) {
   // Updated to remove provider parameter - only bank account needed

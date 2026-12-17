@@ -1,18 +1,14 @@
-import { observe } from '@/libs/operations';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
-import { stripeKey } from '@/libs/stripeMode.mjs';
-
-import { commitServiceRefundEvent } from '@/services/refund/serviceRefundWebhook';
-
-import { stripeEvent } from '@/services/stripeEvent';
 import { db } from '@/libs/DB';
 import { fail, ok } from '@/libs/http/responses';
+import { observe } from '@/libs/operations';
+import { stripeKey } from '@/libs/stripeMode.mjs';
 import {
+  bookingsSchema,
   cancellationsSchema,
   paymentsSchema,
-  bookingsSchema,
   webhookEventsSchema,
 } from '@/models/Schema';
 import {
@@ -22,6 +18,8 @@ import {
   serializeStripeObject,
   type WebhookTx,
 } from '@/services/bookingPaymentSuccess';
+import { commitServiceRefundEvent } from '@/services/refund/serviceRefundWebhook';
+import { stripeEvent } from '@/services/stripeEvent';
 
 const stripe = new Stripe(stripeKey());
 
@@ -74,7 +72,9 @@ export async function POST(request: Request) {
   if (['charge.refunded', 'refund.created', 'refund.updated', 'refund.failed', 'refund.succeeded', 'charge.refund.updated'].includes(eventType)) {
     try {
       const result = await commitServiceRefundEvent(stripe, event);
-      if (result) return ok({ received: true, duplicate: result.duplicate });
+      if (result) {
+        return ok({ received: true, duplicate: result.duplicate });
+      }
     } catch {
       observe('refund', 'failed');
       return fail('Service refund processing could not be committed.', 503);
@@ -143,23 +143,12 @@ async function handlePaymentIntentSucceeded(intent: Stripe.PaymentIntent) {
       .from(bookingsSchema)
       .where(eq(bookingsSchema.id, bookingId))
       .limit(1);
-    
+
     if (booking[0]?.status === 'pending') {
-      console.log('[Stripe Webhook] Payment already recorded but booking still pending, confirming booking:', {
-        intentId: intent.id,
-        bookingId,
-      });
       await confirmBooking(stripe, bookingId, bookingType, intent);
     }
     return;
   }
-
-  console.log('[Stripe Webhook] Processing payment_intent.succeeded:', {
-    intentId: intent.id,
-    bookingId,
-    bookingType,
-    amount: intent.amount_received || intent.amount,
-  });
 
   await confirmBooking(stripe, bookingId, bookingType, intent);
 }
@@ -169,42 +158,66 @@ async function commitServicePaymentFailure(event: Stripe.PaymentIntentPaymentFai
   const bookingId = Number(intent.metadata?.booking_id);
   return db.transaction(async (tx) => {
     const [receipt] = await tx.insert(webhookEventsSchema).values({
-      stripeEventId: event.id, type: event.type, raw: serializeStripeObject(event),
+      stripeEventId: event.id,
+      type: event.type,
+      raw: serializeStripeObject(event),
     }).onConflictDoNothing({ target: webhookEventsSchema.stripeEventId })
       .returning({ id: webhookEventsSchema.id });
-    if (!receipt) return true;
+    if (!receipt) {
+      return true;
+    }
     if (!Number.isSafeInteger(bookingId) || bookingId <= 0
       || !Number.isSafeInteger(event.created) || event.created <= 0
       || typeof event.livemode !== 'boolean' || intent.livemode !== event.livemode
-      || !intent.id?.startsWith('pi_')) return false;
+      || !intent.id?.startsWith('pi_')) {
+      return false;
+    }
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
     const [booking] = await tx.select({
-      notes: bookingsSchema.notes, meta: bookingsSchema.meta, status: bookingsSchema.status,
-      paidAmount: bookingsSchema.paidAmount, bookingType: bookingsSchema.bookingType,
+      notes: bookingsSchema.notes,
+      meta: bookingsSchema.meta,
+      status: bookingsSchema.status,
+      paidAmount: bookingsSchema.paidAmount,
+      bookingType: bookingsSchema.bookingType,
     }).from(bookingsSchema).where(eq(bookingsSchema.id, bookingId)).for('update').limit(1);
     if (!booking || booking.bookingType !== 'service' || booking.status !== 'pending'
-      || Number(booking.paidAmount) !== 0) return false;
+      || Number(booking.paidAmount) !== 0) {
+      return false;
+    }
     const meta = normalizeMeta(booking.meta);
     const previous = normalizeMeta(meta.last_payment_failure);
-    if (Number(previous.event_created) >= event.created) return false;
+    if (Number(previous.event_created) >= event.created) {
+      return false;
+    }
     const reference = normalizeMeta(meta.payment_reference);
     if (meta.payment_reference == null && Object.hasOwn(meta, 'checkout_issuance_started')) {
       throw new Error('Checkout reference is not available for failure processing.');
     }
-    if (!Object.hasOwn(reference, 'stripe_account') || reference.stripe_account !== (event.account ?? null)) return false;
+    if (!Object.hasOwn(reference, 'stripe_account') || reference.stripe_account !== (event.account ?? null)) {
+      return false;
+    }
     if (typeof reference.checkout_session_id === 'string') {
       const id = reference.checkout_session_id;
       const session = await stripe.checkout.sessions.retrieve(id, {}, {
-        ...(event.account ? { stripeAccount: event.account } : {}), timeout: 3000, maxNetworkRetries: 0,
+        ...(event.account ? { stripeAccount: event.account } : {}),
+        timeout: 3000,
+        maxNetworkRetries: 0,
       });
       if (session.id !== id || session.mode !== 'payment' || session.livemode !== event.livemode
         || session.metadata?.booking_id !== String(bookingId) || session.metadata?.booking_type !== 'service'
         || session.amount_total !== intent.amount || session.currency !== intent.currency
-        || session.payment_status !== 'unpaid') return false;
+        || session.payment_status !== 'unpaid') {
+        return false;
+      }
       const associatedIntent = typeof session.payment_intent === 'string'
-        ? session.payment_intent : session.payment_intent?.id;
-      if (!associatedIntent && session.status === 'open') throw new Error('Checkout intent is not linked yet.');
-      if (associatedIntent !== intent.id) return false;
+        ? session.payment_intent
+        : session.payment_intent?.id;
+      if (!associatedIntent && session.status === 'open') {
+        throw new Error('Checkout intent is not linked yet.');
+      }
+      if (associatedIntent !== intent.id) {
+        return false;
+      }
     } else if (reference.payment_intent_id !== intent.id) {
       return false;
     }
@@ -276,7 +289,7 @@ async function paymentAlreadyRecorded(intentId: string | null | undefined) {
   // Check if this payment intent was already recorded for ANY booking
   // This is important because the same payment intent should only create ONE payment record
   const existing = await db
-    .select({ 
+    .select({
       id: paymentsSchema.id,
       bookingId: paymentsSchema.bookingId,
       amount: paymentsSchema.amount,
@@ -284,13 +297,6 @@ async function paymentAlreadyRecorded(intentId: string | null | undefined) {
     .from(paymentsSchema)
     .where(eq(paymentsSchema.stripePaymentIntentId, intentId))
     .limit(1);
-
-  if (existing.length > 0) {
-    console.log('[Stripe Webhook] Payment intent already exists:', {
-      intentId,
-      existingPayment: existing[0],
-    });
-  }
 
   return existing.length > 0;
 }
@@ -370,13 +376,13 @@ function extractRefundContext(event: Stripe.Event): RefundContext | null {
   const eventType = event.type as string;
   if (eventType === 'refund.succeeded') {
     const refund = event.data.object as Stripe.Refund;
-    const paymentIntentId = typeof refund.payment_intent === 'string' 
-      ? refund.payment_intent 
+    const paymentIntentId = typeof refund.payment_intent === 'string'
+      ? refund.payment_intent
       : refund.payment_intent && typeof refund.payment_intent === 'object'
         ? (refund.payment_intent as Stripe.PaymentIntent).id
         : null;
-    const chargeId = typeof refund.charge === 'string' 
-      ? refund.charge 
+    const chargeId = typeof refund.charge === 'string'
+      ? refund.charge
       : refund.charge && typeof refund.charge === 'object'
         ? (refund.charge as Stripe.Charge).id
         : null;
@@ -454,7 +460,7 @@ async function handleRefund(event: Stripe.Event) {
     // Set timeouts to prevent hanging
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
     await tx.execute(sql`SET LOCAL statement_timeout = '15s'`);
-    
+
     const cancellationRows = await tx
       .select({
         id: cancellationsSchema.id,

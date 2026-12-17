@@ -1,6 +1,6 @@
 /**
  * Salon Policy Plugin
- * 
+ *
  * Salon-specific cancellation and refund policies.
  */
 
@@ -14,10 +14,10 @@ import type {
 
 export const salonPolicyPlugin: PolicyPlugin = {
   businessCategory: 'salon',
-  
+
   evaluateCancellationPolicy(context: PolicyContext): CancellationPolicyResult {
     const hoursUntilStart = (context.scheduledStart.getTime() - context.cancelledAt.getTime()) / (1000 * 60 * 60);
-    
+
     // Salon: Free cancellation if more than 24 hours before appointment
     if (hoursUntilStart >= 24) {
       return {
@@ -27,7 +27,7 @@ export const salonPolicyPlugin: PolicyPlugin = {
         message: 'Full refund available for cancellations made 24+ hours in advance.',
       };
     }
-    
+
     // Partial refund if 12-24 hours before
     if (hoursUntilStart >= 12) {
       return {
@@ -37,7 +37,7 @@ export const salonPolicyPlugin: PolicyPlugin = {
         message: '50% refund available for cancellations made 12-24 hours in advance.',
       };
     }
-    
+
     // No refund if less than 12 hours
     return {
       canCancel: true,
@@ -46,11 +46,11 @@ export const salonPolicyPlugin: PolicyPlugin = {
       message: 'Cancellation is allowed but no refund is available due to late cancellation.',
     };
   },
-  
+
   evaluateRefundPolicy(context: RefundContext): RefundPolicyResult {
     const totalPaid = context.payments.reduce((sum, p) => sum + p.amount, 0);
     const refundableAmount = Math.min(context.requestedRefundAmount, totalPaid);
-    
+
     return {
       canRefund: refundableAmount > 0,
       refundableAmount,
@@ -58,4 +58,3 @@ export const salonPolicyPlugin: PolicyPlugin = {
     };
   },
 };
-

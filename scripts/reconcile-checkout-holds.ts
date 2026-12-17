@@ -5,12 +5,12 @@ import { loadEnvConfig } from '@next/env';
 async function main() {
   const { values } = parseArgs({
     options: {
-      limit: { type: 'string', default: '25' },
+      'limit': { type: 'string', default: '25' },
       'after-id': { type: 'string', default: '0' },
-      cancelled: { type: 'boolean' },
-      refunds: { type: 'boolean' },
+      'cancelled': { type: 'boolean' },
+      'refunds': { type: 'boolean' },
       'stripe-cutover-check': { type: 'boolean' },
-      help: { type: 'boolean' },
+      'help': { type: 'boolean' },
     },
   });
   if (values['stripe-cutover-check']) {

@@ -80,10 +80,9 @@ export async function getCustomerFinancialSummary(
   let currency = 'USD';
 
   for (const booking of allBookings) {
-    const balanceDue = parseFloat(booking.balanceDue ?? '0');
-    const paidAmount = parseFloat(booking.paidAmount ?? '0');
-    const totalAmount = parseFloat(booking.totalAmount ?? '0');
-    
+    const balanceDue = Number.parseFloat(booking.balanceDue ?? '0');
+    const paidAmount = Number.parseFloat(booking.paidAmount ?? '0');
+
     // Extract currency from itemConfig
     const config = (booking.itemConfig ?? {}) as Record<string, unknown>;
     const bookingCurrency = (config.currency as string) ?? 'USD';
@@ -145,4 +144,3 @@ export async function getCustomerFinancialSummary(
     total_lifetime_bookings: allBookings.length,
   };
 }
-

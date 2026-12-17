@@ -73,8 +73,8 @@ export async function GET(request: Request, context: RouteContext) {
       const bookingData = {
         booking_code: appointment.booking_code,
         booking_type: (appointment.booking_type === 'reservation' ? 'room' : appointment.booking_type) as
-          | 'service'
-          | 'room',
+        | 'service'
+        | 'room',
         status: appointment.status,
         start: appointment.starts_at,
         end: appointment.ends_at,

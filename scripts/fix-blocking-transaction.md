@@ -13,8 +13,8 @@ SELECT pg_terminate_backend(27730);
 After killing it, verify the transaction is terminated:
 
 ```sql
-SELECT pid, state, xact_start, query 
-FROM pg_stat_activity 
+SELECT pid, state, xact_start, query
+FROM pg_stat_activity
 WHERE pid = 27730;
 ```
 
@@ -48,4 +48,3 @@ The timeout mechanism is now in place, so future blocking transactions will:
 3. Log diagnostic information about blockers
 
 But you still need to kill the current blocker (PID 27730) to unblock operations.
-

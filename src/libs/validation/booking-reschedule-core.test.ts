@@ -6,6 +6,7 @@ import { fingerprintRescheduleRequest } from '@/services/appointments';
 describe('Core reschedule validation & fingerprint', () => {
   it('requires organization_id, customer_id, new_starts_at, expected_revision', () => {
     const missing = validateCoreBookingReschedule({});
+
     expect(missing.success).toBe(false);
 
     const ok = validateCoreBookingReschedule({
@@ -14,6 +15,7 @@ describe('Core reschedule validation & fingerprint', () => {
       new_starts_at: '2026-09-01T10:00:00.000Z',
       expected_revision: '2026-08-01T00:00:00.000Z',
     });
+
     expect(ok.success).toBe(true);
   });
 
@@ -25,6 +27,7 @@ describe('Core reschedule validation & fingerprint', () => {
       expected_revision: 'rev',
       staff_id: 9,
     });
+
     expect(parsed.success).toBe(false);
   });
 
@@ -38,6 +41,7 @@ describe('Core reschedule validation & fingerprint', () => {
       expectedRevision: 'rev-1',
       reason: null as string | null,
     };
+
     expect(fingerprintRescheduleRequest(base)).toBe('e1fd3b49edfff7ebbbd0d1d08c7b3715d9b05f376ae4355a9572094eed93c08c');
     expect(fingerprintRescheduleRequest({ ...base, staffAssignment: 'flexible' })).not.toBe(fingerprintRescheduleRequest(base));
     expect(fingerprintRescheduleRequest(base)).not.toBe(

@@ -5,7 +5,7 @@
 Request:
 
 ```json
-{"organization_id":1,"query":"What services do you offer?","booking_domains":["service"]}
+{ "organization_id": 1, "query": "What services do you offer?", "booking_domains": ["service"] }
 ```
 
 `organization_id` is a positive integer; `query` is a nonempty string.

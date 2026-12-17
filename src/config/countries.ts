@@ -276,10 +276,10 @@ export function getCountryTimezones(countryCode: string | null | undefined): rea
 
 export function validateOrganizationTimezone(value: string): string {
   const timezone = value.trim();
-  if (timezone !== 'UTC' && !/^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+$/.test(timezone)) {
+  if (timezone !== 'UTC' && !/^[A-Z][\w+-]*(?:\/[\w+-]+)+$/i.test(timezone)) {
     throw new RangeError('Enter an IANA timezone such as America/New_York.');
   }
-  new Intl.DateTimeFormat('en', { timeZone: timezone });
+  new Intl.DateTimeFormat('en', { timeZone: timezone }).resolvedOptions();
   return timezone;
 }
 

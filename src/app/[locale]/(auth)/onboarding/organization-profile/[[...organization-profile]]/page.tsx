@@ -1,4 +1,5 @@
 import { getTranslations } from 'next-intl/server';
+
 import OrganizationProfilePage from '@/app/[locale]/(auth)/dashboard/organization-profile/[[...organization-profile]]/page';
 
 export async function generateMetadata(props: { params: Promise<{ locale: string }> }) {

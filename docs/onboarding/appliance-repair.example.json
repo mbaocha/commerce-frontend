@@ -2,21 +2,21 @@
   "action": "initialize",
   "organization_id": 10001,
   "services": [
-    {"name": "Appliance diagnostic visit", "price": 65, "duration_minutes": 45},
-    {"name": "Appliance repair consultation", "price": 35, "duration_minutes": 30}
+    { "name": "Appliance diagnostic visit", "price": 65, "duration_minutes": 45 },
+    { "name": "Appliance repair consultation", "price": 35, "duration_minutes": 30 }
   ],
   "staff": [
-    {"name": "Alex Example", "start": "08:00", "end": "17:00", "services": ["Appliance diagnostic visit", "Appliance repair consultation"]}
+    { "name": "Alex Example", "start": "08:00", "end": "17:00", "services": ["Appliance diagnostic visit", "Appliance repair consultation"] }
   ],
   "business_hours": [
-    {"day": 1, "start": "08:00", "end": "17:00"},
-    {"day": 2, "start": "08:00", "end": "17:00"},
-    {"day": 3, "start": "08:00", "end": "17:00"},
-    {"day": 4, "start": "08:00", "end": "17:00"},
-    {"day": 5, "start": "08:00", "end": "17:00"}
+    { "day": 1, "start": "08:00", "end": "17:00" },
+    { "day": 2, "start": "08:00", "end": "17:00" },
+    { "day": 3, "start": "08:00", "end": "17:00" },
+    { "day": 4, "start": "08:00", "end": "17:00" },
+    { "day": 5, "start": "08:00", "end": "17:00" }
   ],
   "booking_window_hours": 336,
   "faqs": [
-    {"question": "Where is the workshop drop-off?", "answer": "Use the marked workshop drop-off beside the blue door on Cedar Lane."}
+    { "question": "Where is the workshop drop-off?", "answer": "Use the marked workshop drop-off beside the blue door on Cedar Lane." }
   ]
 }

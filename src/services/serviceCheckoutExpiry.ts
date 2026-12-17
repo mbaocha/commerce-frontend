@@ -1,10 +1,9 @@
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
-import { stripeKey } from '@/libs/stripeMode.mjs';
-
-import { observe } from '@/libs/operations';
 import { db } from '@/libs/DB';
+import { observe } from '@/libs/operations';
+import { stripeKey } from '@/libs/stripeMode.mjs';
 import { bookingsSchema, paymentsSchema } from '@/models/Schema';
 
 import { DEFAULT_HOLD_MINUTES, isServicePendingHoldExpired, parseServiceHoldExpiresAt } from './serviceBookingLifecycle';
@@ -28,12 +27,17 @@ type Hold = {
 };
 
 async function recoverCheckoutSuccess(
-  stripe: Stripe, session: Stripe.Checkout.Session, account: string | null, options: Stripe.RequestOptions,
+  stripe: Stripe,
+  session: Stripe.Checkout.Session,
+  account: string | null,
+  options: Stripe.RequestOptions,
   requireRecordedForCancelled = false,
 ) {
   if (session.status !== 'complete' || !session.id.startsWith('cs_')
     || (account !== null && !account.startsWith('acct_'))
-    || !Number.isSafeInteger(session.created) || session.created <= 0) return false;
+    || !Number.isSafeInteger(session.created) || session.created <= 0) {
+    return false;
+  }
 
   const { commitServicePaymentSuccess, matchesCheckoutSuccess } = await import('./bookingPaymentSuccess');
   let cursor: string | undefined;
@@ -46,18 +50,28 @@ async function recoverCheckoutSuccess(
       ...(cursor ? { starting_after: cursor } : {}),
     };
     const events = account ? await stripe.events.list(query, options) : await stripe.events.list(query);
-    if (!Array.isArray(events.data) || typeof events.has_more !== 'boolean') return false;
+    if (!Array.isArray(events.data) || typeof events.has_more !== 'boolean') {
+      return false;
+    }
     for (const event of events.data) {
       if (matchesCheckoutSuccess(session, account, event) && event.created >= session.created
-        && (!success || event.created < success.created)) success = event;
+        && (!success || event.created < success.created)) {
+        success = event;
+      }
     }
     if (!events.has_more) {
-      if (!success) return false;
+      if (!success) {
+        return false;
+      }
       const outcome = await commitServicePaymentSuccess(stripe, success, { session, account });
-      if (!requireRecordedForCancelled) return outcome.credited;
+      if (!requireRecordedForCancelled) {
+        return outcome.credited;
+      }
       const intent = success.data.object;
       const chargeId = typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id;
-      if (!chargeId) return false;
+      if (!chargeId) {
+        return false;
+      }
       const [recorded] = await db.select({ id: paymentsSchema.id }).from(paymentsSchema).where(and(
         eq(paymentsSchema.bookingId, Number(session.metadata?.booking_id)),
         eq(paymentsSchema.bookingType, 'service'),
@@ -72,7 +86,9 @@ async function recoverCheckoutSuccess(
       return !!recorded;
     }
     const next = events.data.at(-1)?.id;
-    if (!next?.startsWith('evt_') || next === cursor) return false;
+    if (!next?.startsWith('evt_') || next === cursor) {
+      return false;
+    }
     cursor = next;
   }
   return false;
@@ -80,20 +96,28 @@ async function recoverCheckoutSuccess(
 
 /** Revisit a pending hold without releasing unknown or legacy payments. */
 export async function expireServiceCheckoutHold(
-  hold: Hold, onOutcome?: (reason: SkipReason | 'provider_failure') => void,
+  hold: Hold,
+  onOutcome?: (reason: SkipReason | 'provider_failure') => void,
 ): Promise<boolean> {
   const outcome = await reconcileHold(hold, false);
-  if (outcome === 'expired') return true;
-  if (outcome !== 'recovered') onOutcome?.(outcome);
+  if (outcome === 'expired') {
+    return true;
+  }
+  if (outcome !== 'recovered') {
+    onOutcome?.(outcome);
+  }
   return false;
 }
 
 async function reconcileHold(
-  hold: Hold, recoverSuccess: boolean,
+  hold: Hold,
+  recoverSuccess: boolean,
 ): Promise<SkipReason | 'provider_failure' | 'expired' | 'recovered'> {
   const { id, status, meta, createdAt } = hold;
   if (meta.service_checkout !== true
-    || !isServicePendingHoldExpired(status, parseServiceHoldExpiresAt(meta), createdAt)) return 'hold_not_eligible';
+    || !isServicePendingHoldExpired(status, parseServiceHoldExpiresAt(meta), createdAt)) {
+    return 'hold_not_eligible';
+  }
 
   const reference = meta.payment_reference;
   if (reference != null || Object.hasOwn(meta, 'checkout_issuance_started')) {
@@ -104,7 +128,9 @@ async function reconcileHold(
       return reference == null ? 'checkout_reference_missing' : 'checkout_reference_invalid';
     }
     const key = stripeKey();
-    if (!key) return 'stripe_not_configured';
+    if (!key) {
+      return 'stripe_not_configured';
+    }
     const stripe = new Stripe(key, { timeout: 3000, maxNetworkRetries: 0 });
     const options = reference.stripe_account ? { stripeAccount: reference.stripe_account } : {};
     const sessionId = reference.checkout_session_id;
@@ -113,27 +139,42 @@ async function reconcileHold(
       && session.metadata?.booking_id === String(id)
       && session.metadata?.booking_type === 'service';
     try {
-      let session = reference.stripe_account ? await stripe.checkout.sessions.retrieve(sessionId, {}, options)
+      let session = reference.stripe_account
+        ? await stripe.checkout.sessions.retrieve(sessionId, {}, options)
         : await stripe.checkout.sessions.retrieve(sessionId);
-      if (!matchesHold(session)) return 'checkout_reference_invalid';
+      if (!matchesHold(session)) {
+        return 'checkout_reference_invalid';
+      }
       if (session.status === 'open') {
-        session = reference.stripe_account ? await stripe.checkout.sessions.expire(sessionId, {}, options)
+        session = reference.stripe_account
+          ? await stripe.checkout.sessions.expire(sessionId, {}, options)
           : await stripe.checkout.sessions.expire(sessionId);
-        if (!matchesHold(session)) return 'checkout_reference_invalid';
+        if (!matchesHold(session)) {
+          return 'checkout_reference_invalid';
+        }
       }
       if (session.payment_status !== 'unpaid') {
         if (recoverSuccess && session.payment_status === 'paid'
-          && await recoverCheckoutSuccess(stripe, session, reference.stripe_account, options)) return 'recovered';
+          && await recoverCheckoutSuccess(stripe, session, reference.stripe_account, options)) {
+          return 'recovered';
+        }
         return 'checkout_not_unpaid';
       }
-      if (session.status !== 'expired' && session.status !== 'complete') return 'checkout_not_terminal';
+      if (session.status !== 'expired' && session.status !== 'complete') {
+        return 'checkout_not_terminal';
+      }
       if (session.payment_intent === null) {
-        if (session.status !== 'expired') return 'checkout_not_terminal';
+        if (session.status !== 'expired') {
+          return 'checkout_not_terminal';
+        }
       } else {
         const intentId = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent.id;
-        const intent = reference.stripe_account ? await stripe.paymentIntents.retrieve(intentId, {}, options)
+        const intent = reference.stripe_account
+          ? await stripe.paymentIntents.retrieve(intentId, {}, options)
           : await stripe.paymentIntents.retrieve(intentId);
-        if (intent.livemode !== (process.env.STRIPE_MODE === 'live') || intent.status !== 'canceled') return 'payment_intent_not_canceled';
+        if (intent.livemode !== (process.env.STRIPE_MODE === 'live') || intent.status !== 'canceled') {
+          return 'payment_intent_not_canceled';
+        }
       }
     } catch {
       // Includes completion winning the race against expiration. A later
@@ -229,7 +270,9 @@ export async function reconcileCancelledCheckoutSessions({ limit = 25, afterId =
     nextAfterId: rows.length > limit ? batch[batch.length - 1]!.id : null,
   };
   const key = stripeKey();
-  if (!batch.length || !key) return { ...result, pending: batch.length };
+  if (!batch.length || !key) {
+    return { ...result, pending: batch.length };
+  }
   const stripe = new Stripe(key, { timeout: 3000, maxNetworkRetries: 0 });
   for (const row of batch) {
     const ref = row.meta?.payment_reference;
@@ -246,10 +289,12 @@ export async function reconcileCancelledCheckoutSessions({ limit = 25, afterId =
       session.livemode === (process.env.STRIPE_MODE === 'live') && session.id === id && session.metadata?.booking_id === String(row.id)
       && session.metadata?.booking_type === 'service';
     try {
-      let session = ref.stripe_account ? await stripe.checkout.sessions.retrieve(id, {}, options)
+      let session = ref.stripe_account
+        ? await stripe.checkout.sessions.retrieve(id, {}, options)
         : await stripe.checkout.sessions.retrieve(id);
       if (matches(session) && session.status === 'open') {
-        session = ref.stripe_account ? await stripe.checkout.sessions.expire(id, {}, options)
+        session = ref.stripe_account
+          ? await stripe.checkout.sessions.expire(id, {}, options)
           : await stripe.checkout.sessions.expire(id);
       }
       if (!matches(session) || (session.status !== 'expired'
@@ -261,11 +306,11 @@ export async function reconcileCancelledCheckoutSessions({ limit = 25, afterId =
       }
       const [cleared] = await db.update(bookingsSchema)
         .set({ meta: sql`${bookingsSchema.meta} - 'cancellation_checkout_pending'` })
-        .where(and(eq(bookingsSchema.id, row.id), cancelled,
-          sql`${bookingsSchema.meta}->'payment_reference' = ${JSON.stringify(ref)}::jsonb`))
+        .where(and(eq(bookingsSchema.id, row.id), cancelled, sql`${bookingsSchema.meta}->'payment_reference' = ${JSON.stringify(ref)}::jsonb`))
         .returning({ id: bookingsSchema.id });
-      if (cleared) result.completed++;
-      else {
+      if (cleared) {
+        result.completed++;
+      } else {
         observe('recovery', 'pending');
         result.pending++;
       }

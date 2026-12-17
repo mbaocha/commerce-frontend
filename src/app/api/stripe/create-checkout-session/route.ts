@@ -3,9 +3,8 @@ import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
-import { stripeKey, verifyPrice } from '@/libs/stripeMode.mjs';
-
 import { db } from '@/libs/DB';
+import { stripeKey, verifyPrice } from '@/libs/stripeMode.mjs';
 import { organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import { hasConflictingStripeCustomerBinding } from '@/services/stripeTenantBinding';
 import { getCurrencyFromCountry, getPriceId } from '@/utils/currency';
@@ -22,7 +21,9 @@ export async function POST(req: Request) {
 
   try {
     const { userId, orgId } = await auth();
-    if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    if (!userId) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
     const org = await getOrganization();
     if ((orgId && !org) || (org && org.userId !== userId)) {
       return NextResponse.json({ error: 'Unauthorized organization' }, { status: 403 });
@@ -62,15 +63,18 @@ export async function POST(req: Request) {
 
         if (subscriptions.data.length > 0) {
           const subscription = subscriptions.data[0];
-          if (subscription?.livemode !== (process.env.STRIPE_MODE === 'live')) throw new Error('Invalid subscription');
+          if (subscription?.livemode !== (process.env.STRIPE_MODE === 'live')) {
+            throw new Error('Invalid subscription');
+          }
           // Get currency from the first item's price
           if (subscription?.items?.data && subscription.items.data.length > 0) {
             const priceId = subscription.items.data[0]?.price?.id;
             if (priceId) {
               const price = await stripe.prices.retrieve(priceId);
-              if (price.livemode !== subscription.livemode) throw new Error('Invalid subscription price');
+              if (price.livemode !== subscription.livemode) {
+                throw new Error('Invalid subscription price');
+              }
               existingSubscriptionCurrency = price.currency.toLowerCase();
-              console.log(`Customer has existing subscription in ${existingSubscriptionCurrency.toUpperCase()} currency`);
             }
           }
         }
@@ -120,8 +124,6 @@ export async function POST(req: Request) {
         ...(org ? { organizationId: String(org.id) } : {}),
       },
     });
-
-    console.log('Checkout session created successfully');
 
     return NextResponse.json({
       sessionId: session.id,

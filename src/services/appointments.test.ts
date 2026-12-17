@@ -50,17 +50,20 @@ describe('getCanonicalAppointment financial evidence', () => {
   it('keeps subtype keys on reservations and omits legacy service-family values', async () => {
     const legacyService = { ...row, itemCanonicalKey: 'haircut' };
     setRows([legacyService], []);
+
     expect((await getCanonicalAppointment(query))?.item)
       .toEqual({ id: row.catalogItemId, name: row.itemName, canonical_key: null });
 
     const room = { ...row, bookingType: 'room', itemCanonicalKey: 'room' };
     setRows([room], []);
+
     expect((await getCanonicalAppointment(query))?.item)
       .toEqual({ id: row.catalogItemId, name: row.itemName, canonical_key: 'room' });
   });
 
   it('returns booked amounts, payment currency and persisted hold evidence', async () => {
     setRows([row], [{ currency: 'GBP' }]);
+
     expect(await getCanonicalAppointment(query)).toMatchObject({
       status: 'pending',
       paid_amount: '5.00',
@@ -74,6 +77,7 @@ describe('getCanonicalAppointment financial evidence', () => {
 
   it('uses configured currency when no payment exists and preserves unknown payment requirements', async () => {
     setRows([{ ...row, paidAmount: '0.00', meta: {} as typeof row.meta }], []);
+
     expect(await getCanonicalAppointment(query)).toMatchObject({
       currency: 'EUR',
       payment_required_before_confirmation: undefined,
@@ -84,6 +88,7 @@ describe('getCanonicalAppointment financial evidence', () => {
 
   it('leaves the currency unknown if payment records disagree', async () => {
     setRows([row], [{ currency: 'GBP' }, { currency: 'EUR' }]);
+
     expect(await getCanonicalAppointment(query)).toMatchObject({ currency: null });
   });
 
@@ -102,6 +107,7 @@ describe('getCanonicalAppointment financial evidence', () => {
     };
     setRows([owned], []);
     const details = await getCanonicalAppointment(query);
+
     expect(details?.booking_subject).toEqual({ name: 'Example', vehicle_identifier: 'XY123', service_recipient: 'Example' });
     expect(await toCanonicalAppointment(owned)).not.toHaveProperty('booking_subject');
   });
@@ -109,20 +115,24 @@ describe('getCanonicalAppointment financial evidence', () => {
   it('projects the legacy attendee without replacing a stored service recipient', async () => {
     const legacy = { ...row, meta: { ...row.meta, customerName: 'Maya' } };
     setRows([legacy], []);
+
     expect((await getCanonicalAppointment(query))?.booking_subject).toEqual({ service_recipient: 'Maya' });
 
     const modern = { ...legacy, bookingSubject: { service_recipient: 'Aisha' } };
     setRows([modern], []);
+
     expect((await getCanonicalAppointment(query))?.booking_subject).toEqual({ service_recipient: 'Aisha' });
   });
 
   it('omits missing subject data', async () => {
     setRows([row], []);
+
     expect(await getCanonicalAppointment(query)).not.toHaveProperty('booking_subject');
   });
 
   it('never looks up payment details when the owned lookup returns no row', async () => {
     setRows([], []);
+
     expect(await getCanonicalAppointment(query)).toBeNull();
     expect(db.selectDistinct).not.toHaveBeenCalled();
   });

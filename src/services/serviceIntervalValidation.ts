@@ -3,7 +3,6 @@
  * Uses organization-local timezone (never UTC date-string slicing).
  */
 
-import { supportsAppointments } from '@/services/serviceScheduling';
 import {
   and,
   eq,
@@ -26,6 +25,7 @@ import {
   staffServicesSchema,
 } from '@/models/Schema';
 import { NON_BLOCKING_SERVICE_SCHEDULE_STATUSES } from '@/services/schedulingLock';
+import { supportsAppointments } from '@/services/serviceScheduling';
 import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
 
 import { bookingHours, scheduleDate, scheduleIntervalFits, scheduleMinutes } from './scheduleTime';
@@ -160,7 +160,9 @@ export async function validateServiceStaffInterval(
 
   const config = (settings?.config ?? null) as AvailabilityConfig | null;
   if (!config) {
-    if (params.forManualCreate) return { ok: true };
+    if (params.forManualCreate) {
+      return { ok: true };
+    }
     return {
       ok: false,
       error: {
@@ -172,7 +174,9 @@ export async function validateServiceStaffInterval(
 
   if (params.reschedule) {
     const error = reschedulePolicyError(config.rescheduling_policy, params.reschedule.originalStartsAt, now);
-    if (error && !params.reschedule.overridePolicy) return { ok: false, error };
+    if (error && !params.reschedule.overridePolicy) {
+      return { ok: false, error };
+    }
 
     const [assignment] = await client.select({ config: catalogItemsSchema.config })
       .from(staffServicesSchema)
@@ -197,10 +201,14 @@ export async function validateServiceStaffInterval(
   const close = scheduleMinutes(businessHour?.endTime);
   if (!businessHour?.isOpen || open === null || close === null
     || !scheduleIntervalFits(
-      startsAt, endsAt, date, timezone,
+      startsAt,
+      endsAt,
+      date,
+      timezone,
       Math.max(open, scheduleMinutes(staff.workStartTime) ?? open),
       Math.min(close, scheduleMinutes(staff.workEndTime) ?? close),
-      scheduleMinutes(staff.breakStartTime), scheduleMinutes(staff.breakEndTime),
+      scheduleMinutes(staff.breakStartTime),
+      scheduleMinutes(staff.breakEndTime),
     )) {
     return {
       ok: false,
@@ -270,7 +278,9 @@ export async function validateServiceStaffInterval(
     };
   }
 
-  if (params.forManualCreate) return { ok: true };
+  if (params.forManualCreate) {
+    return { ok: true };
+  }
 
   const earliestHours = bookingHours(config.booking_rules?.earliestBookingHours) ?? (params.forExactCreate ? 0 : undefined);
   if (typeof earliestHours === 'number' && Number.isFinite(earliestHours)) {

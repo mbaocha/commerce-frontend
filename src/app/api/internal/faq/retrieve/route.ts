@@ -1,18 +1,18 @@
-import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { holidaysSchema, paymentOptionsSettingsSchema } from '@/models/Schema';
-import { extractServiceReservationFee, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
-import { supportsAppointments } from '@/services/serviceScheduling';
 import { canonicalId, serviceIds } from '@/services/knowledgeScope';
-import { getBusinessTypeForOrg } from '@/utils/businessType';
-import { qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
-import { categoryLabel, servicePhraseKey } from '@/utils/serviceCategory';
-import { embed } from '@/utils/embeddings';
 import { getOrganizationDetails } from '@/services/organizationDetails';
+import { extractServiceReservationFee, resolveUnpaidServiceCurrency } from '@/services/serviceBookingLifecycle';
+import { qualifyServiceName, serviceLabelConflict } from '@/services/serviceCategories';
+import { supportsAppointments } from '@/services/serviceScheduling';
+import { getBusinessTypeForOrg } from '@/utils/businessType';
+import { embed } from '@/utils/embeddings';
+import { categoryLabel, servicePhraseKey } from '@/utils/serviceCategory';
 
 const NO_HIT_THRESHOLD = 0.55;
 const MAX_CHUNKS = 5;
@@ -53,32 +53,40 @@ function buildStructuredContext(
       ...(peerCounts && {
         scoped_peer_count: peerCounts.get(servicePhraseKey(s.name)),
         scoped_label: peerCounts.get(servicePhraseKey(s.name)) === 1
-          ? s.name.trim() : qualifyServiceName(s.name, s.config.category),
+          ? s.name.trim()
+          : qualifyServiceName(s.name, s.config.category),
       }),
       type: s.type,
-      ...(Object.hasOwn(s.config, 'completionOperation') ? {
-        completion_operation: supportsAppointments(s.config) ? 'appointment'
-          : s.config.completionOperation === 'information' ? 'information' : null,
-      } : {}),
+      ...(Object.hasOwn(s.config, 'completionOperation')
+        ? {
+            completion_operation: supportsAppointments(s.config)
+              ? 'appointment'
+              : s.config.completionOperation === 'information' ? 'information' : null,
+          }
+        : {}),
       config: {
         category: peerCounts ? categoryLabel(s.config.category) : s.config.category,
         details: s.config.details,
         price: s.config.price,
-        ...(supportsAppointments(s.config) ? {
-          durationMinutes: s.config.durationMinutes ?? s.config.duration_minutes
-            ?? s.config.duration ?? s.config.defaultDuration,
-          reservationFee: extractServiceReservationFee(s.config),
-        } : {}),
+        ...(supportsAppointments(s.config)
+          ? {
+              durationMinutes: s.config.durationMinutes ?? s.config.duration_minutes
+                ?? s.config.duration ?? s.config.defaultDuration,
+              reservationFee: extractServiceReservationFee(s.config),
+            }
+          : {}),
         currency: resolveUnpaidServiceCurrency({}, s.config, organization.country),
       },
     })),
-    ...(bookingDomains ? {
-      extras: (bookingDomains.includes('reservation') ? catalog.extras : []).map(extra => ({
-        name: extra.name,
-        type: extra.type,
-        config: extra.config,
-      })),
-    } : {}),
+    ...(bookingDomains
+      ? {
+          extras: (bookingDomains.includes('reservation') ? catalog.extras : []).map(extra => ({
+            name: extra.name,
+            type: extra.type,
+            config: extra.config,
+          })),
+        }
+      : {}),
     reservations: (bookingDomains && !bookingDomains.includes('reservation') ? [] : catalog.room_types).map(r => ({
       name: r.name,
       type: r.type,
@@ -89,7 +97,9 @@ function buildStructuredContext(
 
 export async function POST(request: Request) {
   const authError = assertInternalServiceAuth(request);
-  if (authError) return authError;
+  if (authError) {
+    return authError;
+  }
 
   try {
     let body: unknown;
@@ -109,24 +119,36 @@ export async function POST(request: Request) {
     const validSelection = (details: NonNullable<Awaited<ReturnType<typeof getOrganizationDetails>>>) =>
       !service_ids || (getBusinessTypeForOrg(details.organization) === 'services'
         && service_ids.every(id => details.catalog.services.some(item => item.id === id)));
-    if (service_ids && booking_domains && !booking_domains.includes('service')) return fail('Invalid service scope', 422);
+    if (service_ids && booking_domains && !booking_domains.includes('service')) {
+      return fail('Invalid service scope', 422);
+    }
 
     // Don't send an invalid scope to the provider. No transaction stays open during embedding.
     if (!structured_only) {
       const details = await getOrganizationDetails(organization_id);
-      if (!details) return fail('Organization not found', 404);
-      if (!validSelection(details)) return fail('Invalid service scope', 422);
+      if (!details) {
+        return fail('Organization not found', 404);
+      }
+      if (!validSelection(details)) {
+        return fail('Invalid service scope', 422);
+      }
     }
 
     const read = (embedding?: number[]) => db.transaction(async (tx) => {
       const details = await getOrganizationDetails(organization_id, false, tx);
-      if (!details) return fail('Organization not found', 404);
-      if (!validSelection(details)) return fail('Invalid service scope', 422);
+      if (!details) {
+        return fail('Organization not found', 404);
+      }
+      if (!validSelection(details)) {
+        return fail('Invalid service scope', 422);
+      }
       // Qualify against the current full catalogue, returning only requested rows.
       const peers = service_ids ? new Map<string, number>() : undefined;
       if (service_ids && peers) {
         const labels = details.catalog.services.map(s => ({ name: s.name, category: s.config.category }));
-        if (serviceLabelConflict(labels)) return fail('Ambiguous service catalogue', 422);
+        if (serviceLabelConflict(labels)) {
+          return fail('Ambiguous service catalogue', 422);
+        }
         for (const { name } of labels) {
           const key = servicePhraseKey(name);
           peers.set(key, (peers.get(key) ?? 0) + 1);
@@ -148,7 +170,9 @@ export async function POST(request: Request) {
           .map(method => method.fullName) ?? null,
       };
 
-      if (!embedding) return ok({ chunks: [], structured_context, retrieval_status: structured_only ? 'skipped' : 'unavailable' });
+      if (!embedding) {
+        return ok({ chunks: [], structured_context, retrieval_status: structured_only ? 'skipped' : 'unavailable' });
+      }
 
       const vector = sql`${JSON.stringify(embedding)}::vector`;
       const requested = service_ids ? sql`ARRAY[${sql.join(service_ids.map(id => sql`${id}`), sql`, `)}]::integer[]` : sql`NULL::integer[]`;
@@ -208,7 +232,9 @@ export async function POST(request: Request) {
       return ok({ chunks, structured_context, retrieval_status: chunks.length ? 'hit' : 'miss' });
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    if (structured_only) return await read();
+    if (structured_only) {
+      return await read();
+    }
     try {
       return await read(await embed(query));
     } catch (error) {

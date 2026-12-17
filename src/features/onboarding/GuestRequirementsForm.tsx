@@ -51,14 +51,14 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
     dataRef.current = data;
   }, [data]);
 
-  const validate = (currentData: typeof data): string | null => {
-    if (currentData.requirementLevel !== 'none' && currentData.allowedTypes.length === 0) {
-      return 'At least one ID type must be selected when requirements are enabled';
-    }
-    return null;
-  };
-
   const save = useCallback(async () => {
+    const validate = (currentData: typeof data): string | null => {
+      if (currentData.requirementLevel !== 'none' && currentData.allowedTypes.length === 0) {
+        return 'At least one ID type must be selected when requirements are enabled';
+      }
+      return null;
+    };
+
     const currentData = dataRef.current;
     setError(null);
     setSuccess(null);
@@ -141,7 +141,6 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
     };
   }, [mode, initial]);
 
-
   const toggleIdType = (type: GuestRequirements['allowedTypes'][number]) => {
     setData((prev) => {
       const newTypes = prev.allowedTypes.includes(type)
@@ -169,13 +168,13 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
       </div>
 
       {error && (
-        <div className="rounded-md bg-red-50 border border-red-200 p-3 text-sm text-red-800">
+        <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
           {error}
         </div>
       )}
 
       {success && (
-        <div className="rounded-md bg-green-50 border border-green-200 p-3 text-sm text-green-800">
+        <div className="rounded-md border border-green-200 bg-green-50 p-3 text-sm text-green-800">
           {success}
         </div>
       )}
@@ -184,16 +183,17 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
       <div className="space-y-2">
         <label className="block text-sm font-medium text-foreground">
           When to Require Guest ID
+
+          <select
+            value={data.requirementLevel}
+            onChange={e => setData(prev => ({ ...prev, requirementLevel: e.target.value as GuestRequirements['requirementLevel'] }))}
+            className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+          >
+            <option value="none">No requirement</option>
+            <option value="primary_on_checkin">Primary guest ID at check-in</option>
+            <option value="all_on_checkin">All occupants ID at check-in</option>
+          </select>
         </label>
-        <select
-          value={data.requirementLevel}
-          onChange={(e) => setData(prev => ({ ...prev, requirementLevel: e.target.value as GuestRequirements['requirementLevel'] }))}
-          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-        >
-          <option value="none">No requirement</option>
-          <option value="primary_on_checkin">Primary guest ID at check-in</option>
-          <option value="all_on_checkin">All occupants ID at check-in</option>
-        </select>
         <p className="text-xs text-muted-foreground">
           {data.requirementLevel === 'none' && 'No ID information will be collected.'}
           {data.requirementLevel === 'primary_on_checkin' && 'The check-in process will ask for the primary guest\'s ID information.'}
@@ -204,11 +204,11 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
       {/* Allowed ID Types - only show if requirement level is not 'none' */}
       {data.requirementLevel !== 'none' && (
         <div className="space-y-2">
-          <label className="block text-sm font-medium text-foreground">
+          <span className="block text-sm font-medium text-foreground">
             Allowed ID Types
-          </label>
+          </span>
           <div className="space-y-2">
-            {ID_TYPE_OPTIONS.map((option) => (
+            {ID_TYPE_OPTIONS.map(option => (
               <label key={option.value} className="flex items-center space-x-2">
                 <input
                   type="checkbox"
@@ -231,15 +231,16 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
         <div className="space-y-2">
           <label className="block text-sm font-medium text-foreground">
             Capture Mode
+
+            <select
+              value={data.captureMode}
+              onChange={e => setData(prev => ({ ...prev, captureMode: e.target.value as GuestRequirements['captureMode'] }))}
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              <option value="number_only">ID Number Only</option>
+              <option value="number_and_type">ID Number + Type</option>
+            </select>
           </label>
-          <select
-            value={data.captureMode}
-            onChange={(e) => setData(prev => ({ ...prev, captureMode: e.target.value as GuestRequirements['captureMode'] }))}
-            className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-          >
-            <option value="number_only">ID Number Only</option>
-            <option value="number_and_type">ID Number + Type</option>
-          </select>
           <p className="text-xs text-muted-foreground">
             {data.captureMode === 'number_only' && 'Only the ID number will be collected. ID type selection will be hidden.'}
             {data.captureMode === 'number_and_type' && 'Both the ID number and type will be collected.'}
@@ -255,14 +256,14 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
               type="checkbox"
               id="requireVerificationCheckbox"
               checked={data.requireVerificationCheckbox}
-              onChange={(e) => setData(prev => ({ ...prev, requireVerificationCheckbox: e.target.checked }))}
+              onChange={e => setData(prev => ({ ...prev, requireVerificationCheckbox: e.target.checked }))}
               className="size-4 rounded border-gray-300 text-primary focus:ring-primary"
             />
             <label htmlFor="requireVerificationCheckbox" className="text-sm font-medium text-foreground">
               Show "ID Verified" checkbox
             </label>
           </div>
-          <p className="text-xs text-muted-foreground ml-6">
+          <p className="ml-6 text-xs text-muted-foreground">
             When enabled, staff can mark IDs as verified during check-in.
           </p>
 
@@ -271,14 +272,14 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
               type="checkbox"
               id="allowIdNotes"
               checked={data.allowIdNotes}
-              onChange={(e) => setData(prev => ({ ...prev, allowIdNotes: e.target.checked }))}
+              onChange={e => setData(prev => ({ ...prev, allowIdNotes: e.target.checked }))}
               className="size-4 rounded border-gray-300 text-primary focus:ring-primary"
             />
             <label htmlFor="allowIdNotes" className="text-sm font-medium text-foreground">
               Allow ID notes
             </label>
           </div>
-          <p className="text-xs text-muted-foreground ml-6">
+          <p className="ml-6 text-xs text-muted-foreground">
             When enabled, staff can add notes about the ID document.
           </p>
         </div>
@@ -286,16 +287,16 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
 
       {/* Date of Birth Collection */}
       <div className="space-y-2">
-        <label className="block text-sm font-medium text-foreground">
+        <span className="block text-sm font-medium text-foreground">
           Date of Birth Collection
-        </label>
+        </span>
         <div className="space-y-2 rounded-md border border-border bg-muted/20 p-4">
           <div className="flex items-center space-x-2">
             <input
               type="checkbox"
               id="collectDobForPrimary"
               checked={data.collectDobForPrimary}
-              onChange={(e) => setData(prev => ({ ...prev, collectDobForPrimary: e.target.checked }))}
+              onChange={e => setData(prev => ({ ...prev, collectDobForPrimary: e.target.checked }))}
               className="size-4 rounded border-gray-300 text-primary focus:ring-primary"
             />
             <label htmlFor="collectDobForPrimary" className="text-sm font-medium text-foreground">
@@ -307,7 +308,7 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
               type="checkbox"
               id="collectDobForOtherAdults"
               checked={data.collectDobForOtherAdults}
-              onChange={(e) => setData(prev => ({ ...prev, collectDobForOtherAdults: e.target.checked }))}
+              onChange={e => setData(prev => ({ ...prev, collectDobForOtherAdults: e.target.checked }))}
               className="size-4 rounded border-gray-300 text-primary focus:ring-primary"
             />
             <label htmlFor="collectDobForOtherAdults" className="text-sm font-medium text-foreground">
@@ -319,7 +320,7 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
               type="checkbox"
               id="collectDobForMinors"
               checked={data.collectDobForMinors}
-              onChange={(e) => setData(prev => ({ ...prev, collectDobForMinors: e.target.checked }))}
+              onChange={e => setData(prev => ({ ...prev, collectDobForMinors: e.target.checked }))}
               className="size-4 rounded border-gray-300 text-primary focus:ring-primary"
             />
             <label htmlFor="collectDobForMinors" className="text-sm font-medium text-foreground">
@@ -334,16 +335,16 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
 
       {/* Address Collection */}
       <div className="space-y-2">
-        <label className="block text-sm font-medium text-foreground">
+        <span className="block text-sm font-medium text-foreground">
           Address Collection
-        </label>
+        </span>
         <div className="space-y-2 rounded-md border border-border bg-muted/20 p-4">
           <div className="flex items-center space-x-2">
             <input
               type="checkbox"
               id="collectAddressForPrimary"
               checked={data.collectAddressForPrimary}
-              onChange={(e) => setData(prev => ({ ...prev, collectAddressForPrimary: e.target.checked }))}
+              onChange={e => setData(prev => ({ ...prev, collectAddressForPrimary: e.target.checked }))}
               className="size-4 rounded border-gray-300 text-primary focus:ring-primary"
             />
             <label htmlFor="collectAddressForPrimary" className="text-sm font-medium text-foreground">
@@ -360,6 +361,7 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
       {mode === 'settings' && !onRegisterSubmit && (
         <div className="flex justify-end">
           <button
+            type="button"
             onClick={() => void save()}
             disabled={isSaving}
             className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
@@ -371,4 +373,3 @@ export default function GuestRequirementsForm(props: GuestRequirementsFormProps)
     </div>
   );
 }
-

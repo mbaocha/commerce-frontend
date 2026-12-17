@@ -1,8 +1,8 @@
-import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { catalogItemsSchema } from '@/models/Schema';
 import { getOrganizationDetails } from '@/services/organizationDetails';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
@@ -23,7 +23,9 @@ type RouteContext = {
 
 export async function GET(request: Request, context: RouteContext) {
   const authError = assertInternalServiceAuth(request);
-  if (authError) return authError;
+  if (authError) {
+    return authError;
+  }
 
   try {
     const params = await context.params;

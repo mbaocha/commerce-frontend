@@ -1,3 +1,5 @@
+import type { Buffer } from 'node:buffer';
+
 export async function extractText(buffer: Buffer, fileType: string): Promise<string> {
   switch (fileType) {
     case 'pdf': {

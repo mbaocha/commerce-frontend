@@ -6,7 +6,9 @@ const protectedWork = vi.hoisted(() => {
   vi.stubEnv('INTERNAL_API_SECRET', 'commerce-admission-test');
   vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_admission');
   vi.stubEnv('STRIPE_WEBHOOK_SECRET', 'whsec_admission');
-  return vi.fn(() => { throw new Error('Protected work invoked before admission'); });
+  return vi.fn(() => {
+    throw new Error('Protected work invoked before admission');
+  });
 });
 vi.mock('@/libs/DB', () => ({
   db: new Proxy({}, { get: () => protectedWork }),
@@ -47,9 +49,13 @@ type Handler = (request: Request, context: { params: Promise<Record<string, stri
 
 async function getHandler(method: string, route: string): Promise<Handler> {
   const load = routes[`./${route}/route.ts`];
-  if (!load) throw new Error(`Missing route ${route}`);
+  if (!load) {
+    throw new Error(`Missing route ${route}`);
+  }
   const handler = (await load() as Record<string, Handler>)[method];
-  if (!handler) throw new Error(`Missing ${method} on ${route}`);
+  if (!handler) {
+    throw new Error(`Missing ${method} on ${route}`);
+  }
   return handler;
 }
 
@@ -72,16 +78,22 @@ describe('Core-to-Commerce route admission', () => {
     const context = { params: Promise.resolve({ organizationId: '7', bookingCode: 'SYNTHETIC', customerId: '7' }) };
     for (const key of [undefined, '', 'incorrect', 'different-ingress-key', 'different-nlu-key', 'commerce-admission-test, commerce-admission-test']) {
       const headers = new Headers();
-      if (key !== undefined) headers.set('x-internal-service-key', key);
+      if (key !== undefined) {
+        headers.set('x-internal-service-key', key);
+      }
       const response = await handler(new Request(`http://localhost/api/internal/${pathname}`, {
-        method, headers, body: method === 'GET' ? undefined : '{}',
+        method,
+        headers,
+        body: method === 'GET' ? undefined : '{}',
       }), context);
+
       expect(response.status).toBe(401);
       expect(await response.json()).toMatchObject({ data: null });
       expect(protectedWork).not.toHaveBeenCalled();
     }
     vi.stubEnv('INTERNAL_API_SECRET', '');
     const response = await handler(new Request(`http://localhost/api/internal/${pathname}`, { method }), context);
+
     expect(response.status).toBe(503);
     expect(protectedWork).not.toHaveBeenCalled();
   });
@@ -109,6 +121,7 @@ describe('retired internal methods', () => {
       headers: { 'x-internal-service-key': 'commerce-admission-test' },
     });
     const result = await handler(request, { params: Promise.resolve({}) });
+
     expect(result.status).toBe(404);
     expect(protectedWork).not.toHaveBeenCalled();
   });

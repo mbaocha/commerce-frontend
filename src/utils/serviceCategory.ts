@@ -14,6 +14,6 @@ export function categoryLabel(value: unknown): string | null {
 
 // Match Core's catalogue phrase normalization.
 export function servicePhraseKey(value: string): string {
-  return value.normalize('NFC').replace(/[\p{White_Space}\u001C-\u001F]+/gu, ' ')
+  return value.normalize('NFC').replace(new RegExp(`[\\p{White_Space}${String.fromCharCode(28, 29, 30, 31)}]+`, 'gu'), ' ')
     .replace(/^ | $/g, '').toLowerCase();
 }

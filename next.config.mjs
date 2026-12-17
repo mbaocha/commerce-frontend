@@ -1,14 +1,20 @@
-import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import withBundleAnalyzer from '@next/bundle-analyzer';
 import { withSentryConfig } from '@sentry/nextjs';
 import createJiti from 'jiti';
 import withNextIntl from 'next-intl/plugin';
 
+import { stripeKey } from './src/libs/stripeMode.mjs';
+
 const jiti = createJiti(fileURLToPath(import.meta.url));
 
 jiti('./src/libs/Env');
+stripeKey();
+if (process.env.NODE_ENV !== 'production' && process.env.STRIPE_MODE !== 'test') {
+  throw new Error('Commerce development requires Stripe test mode');
+}
 
 // Use standard relative path - should work with both webpack and Turbopack
 const withNextIntlConfig = withNextIntl();

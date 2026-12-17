@@ -1,11 +1,11 @@
 'use server';
 
 import { auth } from '@clerk/nextjs/server';
-import { getOrganization } from '@/utils/organization';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { holidaysSchema } from '@/models/Schema';
+import { getOrganization } from '@/utils/organization';
 
 export async function saveHolidays(holidays: any[]) {
   try {
@@ -46,7 +46,6 @@ export async function saveHolidays(holidays: any[]) {
       }));
 
       await db.insert(holidaysSchema).values(holidaysToInsert);
-      console.log(`Inserted ${holidaysToInsert.length} holidays (${holidays.length - uniqueHolidays.length} duplicates removed)`);
     }
 
     return {

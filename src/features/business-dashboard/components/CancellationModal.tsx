@@ -1,27 +1,29 @@
 /**
  * Cancellation Modal
- * 
+ *
  * Universal cancellation UI that works for all business types.
  * Calls cancellation service, not embedded business rules.
  */
 
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
-  DialogHeader,
-  DialogTitle,
   DialogDescription,
   DialogFooter,
+  DialogHeader,
+  DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import type { UniversalBooking } from '@/types/booking';
+
 import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
 
-export interface CancellationModalProps {
+export type CancellationModalProps = {
   isOpen: boolean;
   booking: (Omit<UniversalBooking, 'updatedAt'> & { updatedAt: Date | null }) | null;
   serviceName?: string; // Service/room name to display
@@ -30,7 +32,7 @@ export interface CancellationModalProps {
   onClose: () => void;
   onRefreshBooking?: () => Promise<void>;
   onSuccess: (cancellationId?: number) => void; // Pass cancellation ID if available
-}
+};
 
 type CancellationType = 'cancelled' | 'no_show' | 'rescheduled';
 
@@ -89,7 +91,9 @@ export function CancellationModal({
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || !bookingId) return;
+    if (!isOpen || !bookingId) {
+      return;
+    }
     const controller = new AbortController();
     setQuote(null);
 
@@ -100,9 +104,13 @@ export function CancellationModal({
           cache: 'no-store',
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error('Could not load the cancellation quote.');
+        if (!response.ok) {
+          throw new Error('Could not load the cancellation quote.');
+        }
         const { data } = await response.json();
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) {
+          return;
+        }
         if (isService && data.provider_revision !== displayedRevision) {
           setError('Booking has changed. Review the refreshed booking and quote before cancelling.');
           await refreshBooking.current?.();
@@ -121,7 +129,9 @@ export function CancellationModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bookingId || !reason || !canSubmit || isLoading) return;
+    if (!bookingId || !reason || !canSubmit || isLoading) {
+      return;
+    }
 
     const cancellationType: CancellationType = reason === 'no_show' || reason === 'rescheduled'
       ? reason
@@ -131,10 +141,12 @@ export function CancellationModal({
       reason,
       notes: notes || null,
       expected_revision: displayedRevision,
-      ...(cancellationType === 'cancelled' && reviewedQuote?.quote_id ? {
-        approved_terms: reviewedQuote.quote_id,
-        quote_expires_at: reviewedQuote.expires_at,
-      } : {}),
+      ...(cancellationType === 'cancelled' && reviewedQuote?.quote_id
+        ? {
+            approved_terms: reviewedQuote.quote_id,
+            quote_expires_at: reviewedQuote.expires_at,
+          }
+        : {}),
     });
 
     setIsLoading(true);
@@ -178,7 +190,9 @@ export function CancellationModal({
     }
   };
 
-  if (!booking) return null;
+  if (!booking) {
+    return null;
+  }
 
   const formatDate = (date: Date) => {
     return new Date(date).toLocaleDateString('en-US', {
@@ -197,19 +211,28 @@ export function CancellationModal({
   };
 
   return (
-    <Dialog open={isOpen} onOpenChange={open => { if (!open && !isLoading) onClose(); }}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open && !isLoading) {
+          onClose();
+        }
+      }}
+    >
       <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle>Cancel Booking</DialogTitle>
           <DialogDescription>
-            Cancel booking for {booking.bookingCode || `#${booking.id}`}
+            Cancel booking for
+            {' '}
+            {booking.bookingCode || `#${booking.id}`}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Booking Summary */}
-          <div className="rounded-lg border p-4 bg-muted/50">
-            <h3 className="font-semibold mb-2">Booking Details</h3>
+          <div className="rounded-lg border bg-muted/50 p-4">
+            <h3 className="mb-2 font-semibold">Booking Details</h3>
             <div className="space-y-1 text-sm">
               {customerName && (
                 <div>
@@ -227,18 +250,26 @@ export function CancellationModal({
                 {serviceName || (typeof booking.metadata?.serviceName === 'string' ? booking.metadata.serviceName : null) || `Service #${booking.serviceId}`}
               </div>
               <div>
-                <span className="font-medium">Date:</span> {formatDate(booking.scheduledStart)}
+                <span className="font-medium">Date:</span>
+                {' '}
+                {formatDate(booking.scheduledStart)}
               </div>
               <div>
-                <span className="font-medium">Time:</span> {formatTime(booking.scheduledStart)}
+                <span className="font-medium">Time:</span>
+                {' '}
+                {formatTime(booking.scheduledStart)}
               </div>
               <div>
-                <span className="font-medium">Total:</span> {isService
+                <span className="font-medium">Total:</span>
+                {' '}
+                {isService
                   ? formatPersistedPaymentAmount(booking.totalAmount, displayCurrency ?? null)
                   : `${booking.currency} ${booking.totalAmount.toFixed(2)}`}
               </div>
               <div>
-                <span className="font-medium">Paid:</span> {isService
+                <span className="font-medium">Paid:</span>
+                {' '}
+                {isService
                   ? formatPersistedPaymentAmount(booking.paidAmount, displayCurrency ?? null)
                   : `${booking.currency} ${booking.paidAmount.toFixed(2)}`}
               </div>
@@ -249,11 +280,12 @@ export function CancellationModal({
           {reviewedQuote?.refund_policy && (
             <div className={`rounded-lg border p-3 text-sm ${
               reviewedQuote.refund_policy.refundType === 'free'
-                ? 'bg-green-50 border-green-200 dark:bg-green-950 dark:border-green-800 text-green-800 dark:text-green-200'
+                ? 'border-green-200 bg-green-50 text-green-800 dark:border-green-800 dark:bg-green-950 dark:text-green-200'
                 : reviewedQuote.refund_policy.refundType === 'partial'
-                ? 'bg-yellow-50 border-yellow-200 dark:bg-yellow-950 dark:border-yellow-800 text-yellow-800 dark:text-yellow-200'
-                : 'bg-gray-50 border-gray-200 dark:bg-gray-950 dark:border-gray-800 text-gray-700 dark:text-gray-300'
-            }`}>
+                  ? 'border-yellow-200 bg-yellow-50 text-yellow-800 dark:border-yellow-800 dark:bg-yellow-950 dark:text-yellow-200'
+                  : 'border-gray-200 bg-gray-50 text-gray-700 dark:border-gray-800 dark:bg-gray-950 dark:text-gray-300'
+            }`}
+            >
               {reviewedQuote.refund_policy.message || (
                 <>
                   {reviewedQuote.refund_policy.refundType === 'free' && 'Full refund available per cancellation policy.'}
@@ -266,20 +298,26 @@ export function CancellationModal({
 
           {reviewedQuote?.financial_evidence?.automatic_refund_available && reason !== 'no_show' && reason !== 'rescheduled' && (
             <p className="text-sm">
-              Confirming cancellation starts the policy refund of {reviewedQuote.financial_evidence.currency}{' '}
-              {reviewedQuote.financial_evidence.refundable_amount.toFixed(2)}.
+              Confirming cancellation starts the policy refund of
+              {' '}
+              {reviewedQuote.financial_evidence.currency}
+              {' '}
+              {reviewedQuote.financial_evidence.refundable_amount.toFixed(2)}
+              .
             </p>
           )}
 
           {/* Reason for Cancellation - Required Dropdown */}
           <div className="space-y-2">
             <label htmlFor="reason" className="text-sm font-medium">
-              Reason for Cancellation <span className="text-destructive">*</span>
+              Reason for Cancellation
+              {' '}
+              <span className="text-destructive">*</span>
             </label>
             <select
               id="reason"
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={e => setReason(e.target.value)}
               required
               className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -302,7 +340,7 @@ export function CancellationModal({
             <Textarea
               id="notes"
               value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+              onChange={e => setNotes(e.target.value)}
               placeholder="Additional notes about this cancellation"
               rows={3}
             />
@@ -336,4 +374,3 @@ export function CancellationModal({
     </Dialog>
   );
 }
-

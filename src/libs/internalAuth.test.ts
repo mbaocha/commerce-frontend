@@ -16,20 +16,25 @@ describe('assertInternalServiceAuth', () => {
   it('rejects when secret is not configured', async () => {
     vi.stubEnv('INTERNAL_API_SECRET', '');
     const response = assertInternalServiceAuth(new Request('http://localhost/api/internal/bookings/x'));
+
     expect(response?.status).toBe(503);
   });
 
   it('fails closed when the configured secret is null', async () => {
     setInternalAuthSecretForTests(null);
     const response = assertInternalServiceAuth(new Request('http://localhost/api/internal/bookings/x'));
+
     expect(response?.status).toBe(503);
   });
 
   it('rejects missing header when secret is configured', async () => {
     setInternalAuthSecretForTests('test-secret');
     const response = assertInternalServiceAuth(new Request('http://localhost/api/internal/bookings/x'));
+
     expect(response?.status).toBe(401);
+
     const body = await response!.json();
+
     expect(body.success).toBe(false);
   });
 
@@ -40,6 +45,7 @@ describe('assertInternalServiceAuth', () => {
         headers: { [INTERNAL_SERVICE_KEY_HEADER]: 'test-secret' },
       }),
     );
+
     expect(response).toBeNull();
   });
 
@@ -50,6 +56,7 @@ describe('assertInternalServiceAuth', () => {
         headers: { [INTERNAL_SERVICE_KEY_HEADER]: 'wrong' },
       }),
     );
+
     expect(response?.status).toBe(401);
   });
 });

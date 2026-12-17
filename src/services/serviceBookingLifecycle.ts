@@ -105,7 +105,9 @@ export function defaultCurrencyForCountry(country: string | null | undefined) {
 }
 
 export function resolveUnpaidServiceCurrency(
-  meta: Record<string, unknown>, config: Record<string, unknown> | null, country: string | null,
+  meta: Record<string, unknown>,
+  config: Record<string, unknown> | null,
+  country: string | null,
 ): string {
   return readApprovedServiceCurrency(meta) ?? extractCatalogCurrency(config ?? {}) ?? defaultCurrencyForCountry(country);
 }
@@ -128,24 +130,38 @@ export function serviceAppointmentTerms(config: Record<string, unknown>, country
 }
 
 export function resolveServicePaymentCurrency(
-  meta: Record<string, unknown>, creditedCurrencies: Array<string | null>, paidAmount: string,
-  config: Record<string, unknown> | null, country: string | null,
+  meta: Record<string, unknown>,
+  creditedCurrencies: Array<string | null>,
+  paidAmount: string,
+  config: Record<string, unknown> | null,
+  country: string | null,
   allowProspectiveFallback = true,
 ): string | null {
   const issuance = meta.checkout_issuance;
   const stored = issuance && typeof issuance === 'object' && 'version' in issuance && issuance.version === 1
     && 'currency' in issuance && typeof issuance.currency === 'string' && /^[a-z]{3}$/i.test(issuance.currency)
-    ? issuance.currency.toUpperCase() : null;
+    ? issuance.currency.toUpperCase()
+    : null;
   const currencies = new Set(creditedCurrencies.map(code => code?.toUpperCase() ?? null));
-  if (stored) currencies.add(stored);
-  if (currencies.size > 1) return null;
-  if (currencies.size === 1) return currencies.values().next().value ?? null;
-  if (Number(paidAmount) !== 0 || meta.payment_reference != null || Object.hasOwn(meta, 'checkout_issuance_started')) return null;
+  if (stored) {
+    currencies.add(stored);
+  }
+  if (currencies.size > 1) {
+    return null;
+  }
+  if (currencies.size === 1) {
+    return currencies.values().next().value ?? null;
+  }
+  if (Number(paidAmount) !== 0 || meta.payment_reference != null || Object.hasOwn(meta, 'checkout_issuance_started')) {
+    return null;
+  }
   return allowProspectiveFallback ? resolveUnpaidServiceCurrency(meta, config, country) : readApprovedServiceCurrency(meta);
 }
 
 export function checkoutBlocksManualPayment(meta: Record<string, unknown> | null, paidAmount: string) {
-  if (!meta || (!Object.hasOwn(meta, 'checkout_issuance_started') && meta.payment_reference == null)) return false;
+  if (!meta || (!Object.hasOwn(meta, 'checkout_issuance_started') && meta.payment_reference == null)) {
+    return false;
+  }
   const last = meta.last_payment_event;
   const reference = meta.payment_reference;
   return !(Number(paidAmount) > 0 && last && typeof last === 'object' && reference && typeof reference === 'object'
@@ -250,7 +266,9 @@ export function deriveServiceLifecycleStatus(
   holdExpiresAt: Date | null,
   createdAt?: Date | null,
 ): ServiceLifecycleStatus {
-  if (status === 'expired') return 'expired';
+  if (status === 'expired') {
+    return 'expired';
+  }
   if (status === 'confirmed' || status === 'upcoming' || status === 'completed') {
     return 'confirmed';
   }

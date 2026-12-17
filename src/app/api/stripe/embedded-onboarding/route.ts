@@ -2,9 +2,8 @@ import { auth, currentUser } from '@clerk/nextjs/server';
 import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
-import { stripeKey } from '@/libs/stripeMode.mjs';
-
 import { getPhoneCodeFromCountry } from '@/config/countries';
+import { stripeKey } from '@/libs/stripeMode.mjs';
 import { establishStripeConnectAccount, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 import { getOrganization } from '@/utils/organization';
 
@@ -25,10 +24,13 @@ function onboardingStatus(account: Stripe.Account) {
   const transfersActive = account.capabilities?.transfers === 'active';
   const verificationComplete = additionalInformationRequired === false && !pendingVerification
     && !reason && account.details_submitted;
-  const verification = restricted ? 'restricted'
-    : pendingVerification ? 'pending'
-    : additionalInformationRequired ? 'action-required'
-    : verificationComplete ? 'complete' : 'unknown';
+  const verification = restricted
+    ? 'restricted'
+    : pendingVerification
+      ? 'pending'
+      : additionalInformationRequired
+        ? 'action-required'
+        : verificationComplete ? 'complete' : 'unknown';
 
   return {
     details_submitted: account.details_submitted,
@@ -115,13 +117,7 @@ function formatPhoneForStripe(phone: string | null | undefined, country: string 
 
 export async function POST(req: Request) {
   try {
-    if (DEBUG) {
-      console.log('Stripe embedded onboarding API called');
-    }
     const { accountId, country: requestCountry } = await req.json();
-    if (DEBUG) {
-      console.log('Request data:', { accountId, country: requestCountry });
-    }
 
     const { userId } = await auth();
     const organizationData = await getOrganization();
@@ -143,15 +139,10 @@ export async function POST(req: Request) {
     // This is the first-time onboarding flow
     if (!finalAccountId) {
       if (!effectiveCountry) {
-        console.log('No country provided');
         return NextResponse.json(
           { error: 'Country is required when creating a new account' },
           { status: 400 },
         );
-      }
-
-      if (DEBUG) {
-        console.log('🆕 Creating NEW Stripe account for onboarding (first time)');
       }
 
       // Build account creation params with profile information
@@ -181,17 +172,11 @@ export async function POST(req: Request) {
           // Add product_description (business about) if available
           if (organizationData.businessAbout) {
             accountParams.business_profile.product_description = organizationData.businessAbout;
-            if (DEBUG) {
-              console.log('Setting business_profile.product_description');
-            }
           }
 
           const formattedSupportPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
           if (formattedSupportPhone) {
             accountParams.business_profile.support_phone = formattedSupportPhone;
-            if (DEBUG) {
-              console.log('Setting business_profile.support_phone');
-            }
           }
         }
 
@@ -217,9 +202,6 @@ export async function POST(req: Request) {
                 accountParams.business_profile = {};
               }
               accountParams.business_profile.mcc = mcc;
-              if (DEBUG) {
-                console.log(`Setting business_profile.mcc: ${mcc} for category: ${categoryDisplayName}`);
-              }
             }
           }
         }
@@ -232,9 +214,6 @@ export async function POST(req: Request) {
           const formattedCompanyPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
           if (formattedCompanyPhone) {
             accountParams.company.phone = formattedCompanyPhone;
-            if (DEBUG) {
-              console.log('Setting company.phone');
-            }
           }
           if (organizationData.businessAddress) {
             // Parse address if needed - Stripe expects structured address
@@ -255,34 +234,22 @@ export async function POST(req: Request) {
           const firstName = organizationData.firstName?.trim();
           if (firstName && firstName.length > 0) {
             accountParams.individual.first_name = firstName;
-            if (DEBUG) {
-              console.log('Setting individual first_name');
-            }
           }
 
           // Set last name - check for non-empty string
           const lastName = organizationData.lastName?.trim();
           if (lastName && lastName.length > 0) {
             accountParams.individual.last_name = lastName;
-            if (DEBUG) {
-              console.log('Setting individual last_name');
-            }
           }
 
           // Set email from Clerk if available
           if (userEmail) {
             accountParams.individual.email = userEmail;
-            if (DEBUG) {
-              console.log('Setting individual email');
-            }
           }
 
           const formattedIndividualPhone = formatPhoneForStripe(organizationData.businessPhone, effectiveCountry);
           if (formattedIndividualPhone) {
             accountParams.individual.phone = formattedIndividualPhone;
-            if (DEBUG) {
-              console.log('Setting individual.phone');
-            }
           }
           if (organizationData.businessAddress) {
             const addressLines = organizationData.businessAddress.split('\n');
@@ -293,26 +260,17 @@ export async function POST(req: Request) {
               country: effectiveCountry,
             };
           }
-
         }
       }
 
       finalAccountId = await establishStripeConnectAccount(
-        organizationData.id, () => stripe.accounts.create(accountParams),
+        organizationData.id,
+        () => stripe.accounts.create(accountParams),
       );
-      if (DEBUG) {
-        console.log('✅ Created NEW account:', finalAccountId);
-      }
-
     } else {
       // Account already exists - this happens when the embedded form requests a fresh session
       // The account should already have been created with individual data on the first call
       // We just need to create a new session, no updates needed
-      if (DEBUG) {
-        console.log('🔄 Account already exists:', finalAccountId);
-        console.log('📋 Creating new session for existing account');
-        console.log('⚠️ Note: If phone number was updated in DB, it will NOT update in Stripe for existing accounts');
-      }
 
       // For EXISTING accounts, we may safely update business_profile and company.* only
       if (organizationData) {
@@ -382,48 +340,22 @@ export async function POST(req: Request) {
           // Do not attempt to update individual.* on existing Express accounts
           if (Object.keys(updateParams).length > 0) {
             await stripe.accounts.update(finalAccountId, updateParams);
-            if (DEBUG) {
-              console.log('✅ Updated existing account with business_profile/company where applicable');
-            }
           }
-        } catch (updateErr) {
+        } catch {
           if (DEBUG) {
             console.warn('⚠️ Skipped updating existing account fields');
           }
         }
       }
-
-      // Retrieve and log what Stripe currently has
-      try {
-        const existingAccount = await stripe.accounts.retrieve(finalAccountId);
-        if (DEBUG && existingAccount.individual?.phone) {
-          console.log('📋 Stripe account has phone (masked)');
-        }
-      } catch (err) {
-        if (DEBUG) {
-          console.warn('Could not retrieve account to check phone');
-        }
-      }
-    }
-
-    if (DEBUG) {
-      console.log('Creating fresh account session for account:', finalAccountId);
     }
 
     // First, let's check the account status
     const retrievedAccount = await stripe.accounts.retrieve(finalAccountId);
-    if (DEBUG) {
-      console.log('Account status:', retrievedAccount.details_submitted, retrievedAccount.charges_enabled, retrievedAccount.payouts_enabled);
-    }
 
     const accountSession = await stripe.accountSessions.create({
       account: finalAccountId,
       components: { account_onboarding: { enabled: true } },
     });
-
-    if (DEBUG) {
-      console.log('Fresh account session created successfully');
-    }
 
     return NextResponse.json({
       accountId: finalAccountId,

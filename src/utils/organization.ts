@@ -55,8 +55,12 @@ export const getOrganization = cache(async () => {
     .limit(2);
 
   const organization = organizations[0];
-  if (organizations.length !== 1 || !organization) return null;
-  if (!organization.clerkOrgId) return organization;
+  if (organizations.length !== 1 || !organization) {
+    return null;
+  }
+  if (!organization.clerkOrgId) {
+    return organization;
+  }
 
   const [membership] = await db.select({ id: organizationMembersSchema.id })
     .from(organizationMembersSchema)

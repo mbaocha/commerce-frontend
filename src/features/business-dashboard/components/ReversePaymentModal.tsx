@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
+
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -9,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
+
 import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
 
 type Payment = {
@@ -39,8 +41,10 @@ export function ReversePaymentModal({
   const [error, setError] = useState<string | null>(null);
 
   const handleConfirm = async () => {
-    if (!payment) return;
-    
+    if (!payment) {
+      return;
+    }
+
     setError(null);
     try {
       await onConfirm();
@@ -50,7 +54,9 @@ export function ReversePaymentModal({
     }
   };
 
-  if (!payment) return null;
+  if (!payment) {
+    return null;
+  }
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
@@ -80,13 +86,13 @@ export function ReversePaymentModal({
               {payment.notes && (() => {
                 // Check if notes is JSON (technical data from Stripe webhooks)
                 const isJson = payment.notes.trim().startsWith('{') || payment.notes.trim().startsWith('[');
-                
+
                 // Parse JSON notes to extract human-readable information
                 if (isJson) {
                   try {
                     const parsed = JSON.parse(payment.notes);
                     const parts: string[] = [];
-                    
+
                     // Extract useful information from JSON
                     if (parsed.status) {
                       parts.push(`Status: ${parsed.status}`);
@@ -97,13 +103,13 @@ export function ReversePaymentModal({
                     if (parsed.currency) {
                       parts.push(`Currency: ${parsed.currency.toUpperCase()}`);
                     }
-                    
+
                     const readableNotes = parts.length > 0 ? parts.join(' • ') : 'Stripe payment processed';
-                    
+
                     return (
                       <div className="flex justify-between">
                         <span className="text-gray-600 dark:text-gray-400">Notes:</span>
-                        <span className="font-medium text-gray-900 dark:text-gray-100 text-right max-w-[70%]">
+                        <span className="max-w-[70%] text-right font-medium text-gray-900 dark:text-gray-100">
                           {readableNotes}
                         </span>
                       </div>
@@ -120,7 +126,7 @@ export function ReversePaymentModal({
                     );
                   }
                 }
-                
+
                 // Show non-JSON notes (user-entered notes) as-is
                 return (
                   <div className="flex justify-between">
@@ -163,4 +169,3 @@ export function ReversePaymentModal({
     </Dialog>
   );
 }
-

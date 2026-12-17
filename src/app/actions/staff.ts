@@ -14,8 +14,6 @@ export async function saveStaff(staff: any[]) {
     }
 
     // Debug: Log incoming staff data
-    // eslint-disable-next-line no-console
-    console.log('[saveStaff] Incoming staff data:', JSON.stringify(staff, null, 2));
 
     // Get existing staff IDs for tracking what to delete
     const existingStaff = await db
@@ -24,8 +22,7 @@ export async function saveStaff(staff: any[]) {
       .where(eq(staffSchema.organizationId, organization.id));
 
     const existingStaffIds = new Set(existingStaff.map(s => s.id));
-    // eslint-disable-next-line no-console
-    console.log('[saveStaff] Existing staff IDs:', Array.from(existingStaffIds));
+
     const incomingStaffIds = new Set(
       staff.filter((m: any) => m.id != null).map((m: any) => m.id),
     );
@@ -96,19 +93,14 @@ export async function saveStaff(staff: any[]) {
 
         // Then insert new assignments (only if any exist)
         const serviceIds = serviceAssignmentsMap.get(id);
-        // eslint-disable-next-line no-console
-        console.log(`[saveStaff] Updating staff ${id}, serviceIds:`, serviceIds);
+
         if (serviceIds && serviceIds.length > 0) {
           const assignments = serviceIds.map(serviceId => ({
             staffId: id,
             serviceId,
           }));
-          // eslint-disable-next-line no-console
-          console.log(`[saveStaff] Inserting ${assignments.length} service assignments for staff ${id}`);
+
           await db.insert(staffServicesSchema).values(assignments);
-        } else {
-          // eslint-disable-next-line no-console
-          console.log(`[saveStaff] No service assignments to insert for staff ${id}`);
         }
       }
 

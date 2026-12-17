@@ -15,5 +15,3 @@ declare module 'recharts' {
   export const Bar: any;
   export const ReferenceLine: any;
 }
-
-

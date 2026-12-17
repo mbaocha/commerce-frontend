@@ -115,8 +115,12 @@ function internalRouteAdmission(method: string, path: string): 'handler' | 'cler
   const relative = path.slice('/api/internal'.length);
   const accessMethod = method === 'HEAD' ? 'GET' : method;
   if (commerceServiceRoutes[accessMethod]?.some(route => route.test(relative))
-    || (accessMethod === 'POST' && /^\/payments\/webhook\/?$/.test(relative))) return 'handler';
-  if (commerceClerkRoutes[accessMethod]?.some(route => route.test(relative))) return 'clerk';
+    || (accessMethod === 'POST' && /^\/payments\/webhook\/?$/.test(relative))) {
+    return 'handler';
+  }
+  if (commerceClerkRoutes[accessMethod]?.some(route => route.test(relative))) {
+    return 'clerk';
+  }
   return null;
 }
 
@@ -131,7 +135,7 @@ export default function middleware(
   }
 
   const [firstSegment = ''] = pathname.slice(1).split('/');
-  const unlocalizedPath = AllLocales.some(locale => locale === firstSegment)
+  const unlocalizedPath = AllLocales.includes(firstSegment)
     ? pathname.slice(firstSegment.length + 1)
     : pathname;
   if (process.env.NODE_ENV === 'production'
@@ -158,8 +162,12 @@ export default function middleware(
   // Only explicitly classified internal methods reach their owning admission guard.
   if (unlocalizedPath.startsWith('/api/internal/')) {
     const admission = internalRouteAdmission(request.method, unlocalizedPath);
-    if (admission === 'handler') return NextResponse.next();
-    if (admission !== 'clerk') return new NextResponse(null, { status: 404 });
+    if (admission === 'handler') {
+      return NextResponse.next();
+    }
+    if (admission !== 'clerk') {
+      return new NextResponse(null, { status: 404 });
+    }
   }
 
   // Check if route needs Clerk authentication (protected routes or internal API routes)

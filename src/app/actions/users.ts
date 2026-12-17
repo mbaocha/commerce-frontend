@@ -68,5 +68,3 @@ export async function getUsersInfo(userIds: string[]): Promise<Record<string, { 
     return result;
   }
 }
-
-

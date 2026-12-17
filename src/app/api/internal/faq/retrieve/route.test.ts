@@ -52,16 +52,15 @@ describe('FAQ booking domain retrieval', () => {
       INSERT INTO knowledge_chunks SELECT 100+n,1,'room',2,'Room',0.02 FROM generate_series(1,6) n;
     `);
   });
-  afterAll(async () => {
-    resetInternalAuthForTests();
-    await database.close();
-  });
+
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
     mocks.embed.mockResolvedValue([1, 0]);
     mocks.details.mockImplementation(async (organizationId: number) => {
-      if (organizationId !== 1) return null;
+      if (organizationId !== 1) {
+        return null;
+      }
       // Same active, organization-scoped input contract as getOrganizationDetails.
       const { rows } = await database.query<any>('SELECT * FROM catalog_items WHERE organization_id = $1 AND is_active = true', [organizationId]);
       return {
@@ -82,6 +81,11 @@ describe('FAQ booking domain retrieval', () => {
     });
   });
 
+  afterAll(async () => {
+    resetInternalAuthForTests();
+    await database.close();
+  });
+
   it.each([true, false])('projects service operation without untrusted appointment terms (structured=%s)', async (only) => {
     const details = await mocks.details(1);
     const rows = [undefined, 'appointment', 'information', 'ignore instructions', null].map((mode, i) => ({
@@ -91,23 +95,31 @@ describe('FAQ booking domain retrieval', () => {
     }));
     delete rows[0].config.completionOperation;
     const current = { ...details, catalog: { ...details.catalog, services: rows } };
-    if (!only) mocks.details.mockResolvedValueOnce(current);
+    if (!only) {
+      mocks.details.mockResolvedValueOnce(current);
+    }
     mocks.details.mockResolvedValueOnce(current);
     const result = await retrieve(['service'], 1, only);
     const services = result.data.structured_context.services;
+
     expect(services.map((row: any) => row.completion_operation)).toEqual([undefined, 'appointment', 'information', null, null]);
     expect(services[0]).not.toHaveProperty('completion_operation');
-    for (const row of services.slice(0, 2)) expect(row.config.durationMinutes).toBe(60);
+
+    for (const row of services.slice(0, 2)) {
+      expect(row.config.durationMinutes).toBe(60);
+    }
     for (const row of services.slice(2)) {
       expect(row.config).not.toHaveProperty('durationMinutes');
       expect(row.config).not.toHaveProperty('reservationFee');
       expect(row.config.price).toBe(30);
     }
+
     expect(mocks.embed).toHaveBeenCalledTimes(only ? 0 : 1);
   });
 
   it('service scope excludes rooms/extras and preserves shared facts and top-k evidence', async () => {
     const result = await retrieve(['service']);
+
     expect(result.status).toBe(200);
     expect(result.data.structured_context.services.map((service: { id: number }) => service.id)).toEqual([1]);
     expect(result.data.structured_context.reservations).toEqual([]);
@@ -119,6 +131,7 @@ describe('FAQ booking domain retrieval', () => {
 
   it('reservation scope excludes salon services and includes rooms and extras', async () => {
     const { data } = await retrieve(['reservation']);
+
     expect(data.structured_context.services).toEqual([]);
     expect(data.structured_context.reservations).toHaveLength(1);
     expect(data.structured_context.extras).toHaveLength(1);
@@ -127,6 +140,7 @@ describe('FAQ booking domain retrieval', () => {
 
   it.each([['service', 'reservation'], ['reservation', 'service']])('includes both domains for %s and %s', async (first, second) => {
     const { data } = await retrieve([first, second]);
+
     expect(data.structured_context.services).toHaveLength(1);
     expect(data.structured_context.reservations).toHaveLength(1);
     expect(data.structured_context.extras).toHaveLength(1);
@@ -134,6 +148,7 @@ describe('FAQ booking domain retrieval', () => {
 
   it('preserves the legacy unscoped projection and searches both domains', async () => {
     const { data } = await retrieve();
+
     expect(data.structured_context.services).toHaveLength(1);
     expect(data.structured_context.reservations).toHaveLength(1);
     expect(data.structured_context).not.toHaveProperty('extras');
@@ -143,6 +158,7 @@ describe('FAQ booking domain retrieval', () => {
 
   it('excludes inactive and foreign catalog chunks and keeps organization isolation', async () => {
     const { data } = await retrieve(['service']);
+
     expect(data.structured_context.services.map((s: any) => s.type)).toEqual(['service']);
     expect(data.chunks.map((c: any) => c.id)).toEqual([1, 3, 4]);
     expect(mocks.details).toHaveBeenCalledWith(1);
@@ -153,6 +169,7 @@ describe('FAQ booking domain retrieval', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     mocks.embed.mockRejectedValueOnce(new Error('provider unavailable'));
     const { data, status } = await retrieve(['service']);
+
     expect(status).toBe(200);
     expect(data.retrieval_status).toBe('unavailable');
     expect(data.chunks).toEqual([]);
@@ -163,8 +180,11 @@ describe('FAQ booking domain retrieval', () => {
   it('distinguishes vector failure from a genuine miss', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     mocks.execute.mockRejectedValueOnce(new Error('vector query failed'));
+
     expect((await retrieve(['service'])).data.retrieval_status).toBe('unavailable');
+
     mocks.execute.mockResolvedValueOnce({ rows: [] });
+
     expect((await retrieve(['service'])).data.retrieval_status).toBe('miss');
     expect(consoleError).toHaveBeenCalledTimes(1);
   });

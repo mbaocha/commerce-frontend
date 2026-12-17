@@ -17,8 +17,8 @@ SELECT pg_terminate_backend(28808);
 After killing it, verify the transaction is terminated:
 
 ```sql
-SELECT pid, state, xact_start, query 
-FROM pg_stat_activity 
+SELECT pid, state, xact_start, query
+FROM pg_stat_activity
 WHERE pid = 28808;
 ```
 
@@ -30,7 +30,7 @@ If you need to find all blocking transactions:
 
 ```sql
 -- Find all idle transactions older than 5 seconds
-SELECT 
+SELECT
   pid,
   usename,
   state,
@@ -54,7 +54,7 @@ SELECT
   blocking.query AS blocking_query
 FROM pg_stat_activity blocked
 JOIN pg_locks blocked_locks ON blocked.pid = blocked_locks.pid
-JOIN pg_locks blocking_locks 
+JOIN pg_locks blocking_locks
   ON blocking_locks.locktype = blocked_locks.locktype
   AND blocking_locks.relation IS NOT DISTINCT FROM blocked_locks.relation
   AND blocking_locks.pid != blocked_locks.pid
@@ -82,4 +82,3 @@ The timeout mechanism is now in place, so future blocking transactions will:
 3. Log diagnostic information about blockers
 
 But you still need to kill the current blocker (PID 28808) to unblock operations.
-

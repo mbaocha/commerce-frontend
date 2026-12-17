@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -15,7 +16,9 @@ import { getOrganizationStaff } from '@/services/organizationStaff';
 const requestScope = { organization_id: z.number().int().positive().max(2147483647) };
 export const expectedSchemaVersion = z.literal(2).optional();
 const writeScope = {
-  ...requestScope, expected_revision: z.string().uuid().nullable(), expected_schema_version: expectedSchemaVersion,
+  ...requestScope,
+  expected_revision: z.string().uuid().nullable(),
+  expected_schema_version: expectedSchemaVersion,
 };
 const jsonMap = z.custom<Record<string, unknown>>(
   value => value !== null && typeof value === 'object' && !Array.isArray(value),
@@ -52,7 +55,9 @@ const conditionSchema = z.record(z.array(z.string()));
 const authoringSchema = z.object({
   definitions: z.array(z.object({
     name: z.string(),
-    type: z.enum(['text', 'enum', 'catalog']),
+    type: z.enum(['text', 'enum', 'catalog', 'boolean', 'integer', 'decimal', 'money', 'calendar_date']),
+    unit: z.string().optional(),
+    currency: z.string().optional(),
     origin: z.enum(['platform', 'vertical', 'business']),
     enabled: z.boolean().optional(),
     applicable: z.boolean().optional(),
@@ -64,8 +69,10 @@ const authoringSchema = z.object({
     required_when: conditionSchema.nullish(),
   })),
   limits: z.object({
-    custom_fields: z.number().int(), enum_values: z.number().int(),
-    enum_value_bytes: z.number().int(), description_bytes: z.number().int(),
+    custom_fields: z.number().int(),
+    enum_values: z.number().int(),
+    enum_value_bytes: z.number().int(),
+    description_bytes: z.number().int(),
   }),
 });
 const validationSchema = z.object({
@@ -84,7 +91,8 @@ async function readState(tx: Tx, organizationId: number) {
     revision: publications.revision,
     entity_configuration: publications.entityConfiguration,
   }).from(organizationsSchema).leftJoin(
-    publications, eq(publications.organizationId, organizationsSchema.id),
+    publications,
+    eq(publications.organizationId, organizationsSchema.id),
   ).where(eq(organizationsSchema.id, organizationId));
   if (!state) {
     throw new Error('Organization does not exist');
@@ -94,7 +102,9 @@ async function readState(tx: Tx, organizationId: number) {
 
 async function readCatalogue(tx: Tx, organizationId: number) {
   const { services, retired_service_ids } = await getOrganizationServices(
-    organizationId, { includeRetired: true }, tx,
+    organizationId,
+    { includeRetired: true },
+    tx,
   );
   if (!retired_service_ids) {
     throw new Error('Authoritative retirement evidence is missing');
@@ -142,7 +152,8 @@ async function validate(snapshot: object, authoring = false) {
     const manifest = await servingManifest();
     const result = await new Promise<{ stdout: string; exitCode: number | string | null }>((resolve, reject) => {
       const child = execFile(
-        manifest.python, ['-B', '-m', 'core.config.validate_entity_publication', ...(authoring ? ['--authoring-view'] : [])],
+        manifest.python,
+        ['-B', '-m', 'core.config.validate_entity_publication', ...(authoring ? ['--authoring-view'] : [])],
         {
           cwd: join(manifest.release_root, 'src'),
           env: { NODE_ENV: 'production', PYTHONNOUSERSITE: '1' },
@@ -204,15 +215,24 @@ export async function inspectPublicationAuthoring(organizationId: number) {
     inspectPublication(organizationId),
     getOrganizationServices(organizationId),
   ]);
-  const services = catalogue.services.map(({ id, name, category }) => ({ id, name, category }));
-  requireCompatibleWriter(state.entity_configuration);
+  const services = catalogue.services.map(({ id, name, category, completion_operation }) => ({
+    id,
+    name,
+    category,
+    ...(completion_operation !== undefined ? { completion_operation } : {}),
+  }));
   const { authoring } = await validate(state, true);
-  if (!authoring) throw validatorFailure();
+  if (!authoring) {
+    throw validatorFailure();
+  }
   return { ...state, ...authoring, services };
 }
 
 export async function validatePublication(
-  organizationId: number, expectedRevision: string | null, input: PublicationDocument, expected?: 2,
+  organizationId: number,
+  expectedRevision: string | null,
+  input: PublicationDocument,
+  expected?: 2,
 ) {
   const document = { ...input, revision: randomUUID() };
   const original = await publicationSnapshot(organizationId, expectedRevision, true);
@@ -236,6 +256,18 @@ async function publicationSnapshot(organizationId: number, expectedRevision: str
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }
 
+// Derive protected names from Core, never from the client draft. Existing legacy
+// overrides must survive unchanged, including overrides for retired services.
+function protectedSettings(document: Record<string, unknown> | null, names: Set<string>) {
+  const select = (fields: unknown) => Object.fromEntries(
+    Object.entries(jsonMap.parse(fields)).filter(([name]) => names.has(name)),
+  );
+  const overrides = Object.entries(jsonMap.parse(document?.service_overrides ?? {}))
+    .map(([id, fields]) => [id, select(fields)] as const)
+    .filter(([, fields]) => Object.keys(fields).length);
+  return { entities: select(document?.entities ?? {}), overrides: Object.fromEntries(overrides) };
+}
+
 export async function writePublication(
   request: Exclude<Command, { action: 'inspect' }>,
   owner?: Owner,
@@ -245,6 +277,17 @@ export async function writePublication(
   requireCompatibleWriter(original.state.entity_configuration, request.expected_schema_version);
   const revision = randomUUID();
   const document = request.action === 'publish' ? { ...request.document, revision } : null;
+  const inherited = owner ? await validate(original.state, true) : null;
+  if (inherited) {
+    if (!inherited.authoring) {
+      throw validatorFailure();
+    }
+    const protectedNames = new Set(inherited.authoring.definitions
+      .filter(field => field.origin !== 'business').map(field => field.name));
+    if (!isDeepStrictEqual(protectedSettings(original.state.entity_configuration, protectedNames), protectedSettings(document, protectedNames))) {
+      throw new PublicationError('invalid', 'Standard booking fields cannot be changed.');
+    }
+  }
   const changes = request.action === 'publish' ? request.service_operations ?? [] : [];
   const operations = new Map(changes.map(change => [change.service_id, change.completion_operation]));
   const services = original.catalogue?.services.map((service) => {
@@ -255,11 +298,14 @@ export async function writePublication(
     !services?.some(service => service.id === change.service_id))) {
     throw new PublicationError('invalid', 'Select distinct active services from this catalogue.');
   }
-  const validated = original.catalogue ? await validate({
-    ...original.catalogue, services,
-    business_category_id: original.state.business_category_id,
-    entity_configuration: document,
-  }) : null;
+  const validated = original.catalogue
+    ? await validate({
+      ...original.catalogue,
+      services,
+      business_category_id: original.state.business_category_id,
+      entity_configuration: document,
+    })
+    : null;
 
   await db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
@@ -293,7 +339,8 @@ export async function writePublication(
       throw new PublicationError('changed', 'Authoritative publication inputs changed');
     }
 
-    if (validated && !isDeepStrictEqual(validated.manifest, await servingManifest())) {
+    if ((inherited && !isDeepStrictEqual(inherited.manifest, await servingManifest()))
+      || (validated && !isDeepStrictEqual(validated.manifest, await servingManifest()))) {
       throw validatorFailure();
     }
     if (request.expected_schema_version === 2) {
@@ -310,7 +357,9 @@ export async function writePublication(
         eq(catalogItemsSchema.isActive, true),
         sql`jsonb_typeof(${catalogItemsSchema.config}) = 'object'`,
       )).returning({ id: catalogItemsSchema.id });
-      if (updated.length !== 1) throw new PublicationError('changed', 'Service configuration changed.');
+      if (updated.length !== 1) {
+        throw new PublicationError('changed', 'Service configuration changed.');
+      }
     }
     if (owner) {
       const committed = await tx.execute(sql`SELECT public.commit_owner_entity_publication(

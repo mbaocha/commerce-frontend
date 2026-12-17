@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -6,16 +7,19 @@ import { z } from 'zod';
 import { getBusinessTypeForCategory, selectVerticalTemplate } from '@/config/globalConfig';
 import { connection, db } from '@/libs/DB';
 import {
-  availabilitySettingsSchema, bookingsSchema, catalogItemsSchema,
+  availabilitySettingsSchema,
+  bookingsSchema,
+  catalogItemsSchema,
   organizationsSchema,
-  staffSchema, staffServicesSchema,
+  staffSchema,
+  staffServicesSchema,
 } from '@/models/Schema';
-import { organizationServiceScope, serviceLabelConflict } from '@/services/serviceCategories';
 import { buildDefaultAvailabilityConfig, getAvailabilitySettings } from '@/services/availabilitySettings';
+import { organizationServiceScope, serviceLabelConflict } from '@/services/serviceCategories';
 
 const id = z.number().int().positive().max(2147483647);
 const name = z.string().trim().min(1).max(255);
-const time = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/);
+const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
 const service = z.object({
   name,
   price: z.number().min(0).max(100000),
@@ -25,13 +29,17 @@ const workHours = { start: time, end: time };
 const scope = { organization_id: id };
 const commandSchema = z.discriminatedUnion('action', [
   z.object({
-    ...scope, action: z.literal('initialize'),
+    ...scope,
+    action: z.literal('initialize'),
     services: z.array(service).min(1).max(30),
     staff: z.array(z.object({
-      name, ...workHours, services: z.array(name).min(1).max(30),
+      name,
+      ...workHours,
+      services: z.array(name).min(1).max(30),
     }).strict()).min(1).max(30),
     business_hours: z.array(z.object({
-      ...workHours, day: z.number().int().min(0).max(6),
+      ...workHours,
+      day: z.number().int().min(0).max(6),
     }).strict()).min(1).max(7),
     booking_window_hours: z.number().int().min(1).max(2160),
   }).strict(),
@@ -44,7 +52,9 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 function catalogueRow(organizationId: number, entry: z.infer<typeof service>) {
   return {
-    organizationId, name: entry.name, type: 'service' as const,
+    organizationId,
+    name: entry.name,
+    type: 'service' as const,
     config: { price: entry.price, durationMinutes: entry.duration_minutes, reservationFee: 0 },
   };
 }
@@ -66,7 +76,9 @@ async function lockTemplateFree(tx: Tx, organizationId: number) {
 
 function validateInitialization(request: Initial) {
   const conflict = serviceLabelConflict(request.services.map(row => ({ name: row.name, category: null })));
-  if (conflict) throw new Error(conflict);
+  if (conflict) {
+    throw new Error(conflict);
+  }
   const names = new Set(request.services.map(row => row.name.toLowerCase()));
   const covered = new Set(request.staff.flatMap(member => member.services.map(value => value.toLowerCase())));
   if (names.size !== request.services.length
@@ -76,7 +88,6 @@ function validateInitialization(request: Initial) {
     || new Set(request.business_hours.map(day => day.day)).size !== request.business_hours.length) {
     throw new Error('Invalid or incomplete service eligibility or opening hours');
   }
-
 }
 
 async function assertPristine(reader: Pick<typeof db, 'select'>, organizationId: number) {
@@ -99,17 +110,25 @@ async function initialize(tx: Tx, request: Initial) {
   const staffIds: number[] = [];
   for (const member of request.staff) {
     const [staff] = await tx.insert(staffSchema).values({
-      organizationId, name: member.name, role: '', workStartTime: member.start, workEndTime: member.end,
+      organizationId,
+      name: member.name,
+      role: '',
+      workStartTime: member.start,
+      workEndTime: member.end,
     }).returning({ id: staffSchema.id });
     staffIds.push(staff!.id);
     await tx.insert(staffServicesSchema).values(member.services.map(value => ({
-      staffId: staff!.id, serviceId: serviceIds.get(value.toLowerCase())!,
+      staffId: staff!.id,
+      serviceId: serviceIds.get(value.toLowerCase())!,
     })));
   }
 
   const config = buildDefaultAvailabilityConfig();
   config.business_hours = request.business_hours.map(day => ({
-    dayOfWeek: day.day, isOpen: true, startTime: day.start, endTime: day.end,
+    dayOfWeek: day.day,
+    isOpen: true,
+    startTime: day.start,
+    endTime: day.end,
   }));
   config.booking_rules = { earliestBookingHours: 0, latestBookingHours: request.booking_window_hours };
   await tx.insert(availabilitySettingsSchema).values({ id: randomUUID(), organizationId, config });
@@ -120,26 +139,35 @@ async function initialize(tx: Tx, request: Initial) {
 async function replaceService(tx: Tx, request: Extract<Command, { action: 'replace_service' }>) {
   const organizationId = request.organization_id;
   const scope = and(
-    eq(catalogItemsSchema.id, request.service_id), eq(catalogItemsSchema.organizationId, organizationId),
-    eq(catalogItemsSchema.type, 'service'), eq(catalogItemsSchema.isActive, true),
+    eq(catalogItemsSchema.id, request.service_id),
+    eq(catalogItemsSchema.organizationId, organizationId),
+    eq(catalogItemsSchema.type, 'service'),
+    eq(catalogItemsSchema.isActive, true),
   );
   const [current] = await tx.select({ id: catalogItemsSchema.id }).from(catalogItemsSchema).where(scope).for('update');
-  if (!current) throw new Error('Expected an active service belonging to this organization');
+  if (!current) {
+    throw new Error('Expected an active service belonging to this organization');
+  }
   await lockTemplateFree(tx, organizationId);
 
   const [booking] = await tx.select({ id: bookingsSchema.id }).from(bookingsSchema).where(
     and(eq(bookingsSchema.organizationId, organizationId), eq(bookingsSchema.catalogItemId, current.id)),
   ).limit(1);
-  if (booking) throw new Error('An appointment still references this service');
+  if (booking) {
+    throw new Error('An appointment still references this service');
+  }
   const others = await tx.select().from(catalogItemsSchema).where(and(
-    organizationServiceScope(organizationId), eq(catalogItemsSchema.isActive, true),
+    organizationServiceScope(organizationId),
+    eq(catalogItemsSchema.isActive, true),
     sql`${catalogItemsSchema.id} <> ${current.id}`,
   ));
   const conflict = serviceLabelConflict([
     ...others.map(row => ({ name: row.name, category: row.config.category })),
     { name: request.replacement.name, category: null },
   ]);
-  if (conflict) throw new Error(conflict);
+  if (conflict) {
+    throw new Error(conflict);
+  }
   await tx.update(catalogItemsSchema).set({ isActive: false, updatedAt: new Date() }).where(scope);
   const [replacement] = await tx.insert(catalogItemsSchema).values(catalogueRow(organizationId, request.replacement))
     .returning({ id: catalogItemsSchema.id });
@@ -151,7 +179,8 @@ async function setEligibility(tx: Tx, request: Extract<Command, { action: 'set_e
     const services = await tx.select({ id: catalogItemsSchema.id }).from(catalogItemsSchema).where(and(
       inArray(catalogItemsSchema.id, request.service_ids),
       eq(catalogItemsSchema.organizationId, request.organization_id),
-      eq(catalogItemsSchema.type, 'service'), eq(catalogItemsSchema.isActive, true),
+      eq(catalogItemsSchema.type, 'service'),
+      eq(catalogItemsSchema.isActive, true),
     )).orderBy(catalogItemsSchema.id).for('share');
     if (services.length !== request.service_ids.length) {
       throw new Error('Eligibility requires distinct active services belonging to this organization');
@@ -159,9 +188,12 @@ async function setEligibility(tx: Tx, request: Extract<Command, { action: 'set_e
   }
 
   const [staff] = await tx.select({ id: staffSchema.id }).from(staffSchema).where(and(
-    eq(staffSchema.id, request.staff_id), eq(staffSchema.organizationId, request.organization_id),
+    eq(staffSchema.id, request.staff_id),
+    eq(staffSchema.organizationId, request.organization_id),
   )).for('update');
-  if (!staff) throw new Error('Staff does not belong to this organization');
+  if (!staff) {
+    throw new Error('Staff does not belong to this organization');
+  }
 
   await lockTemplateFree(tx, request.organization_id);
   await tx.delete(staffServicesSchema).where(eq(staffServicesSchema.staffId, staff.id));
@@ -179,13 +211,17 @@ async function main() {
     SELECT has_table_privilege(current_user, 'public.organization_entity_publications', 'INSERT')
        AND has_table_privilege(current_user, 'public.organization_entity_publications', 'UPDATE') AS allowed
   `);
-  if (authority?.allowed !== true) throw new Error('Platform configuration operator privileges are required');
+  if (authority?.allowed !== true) {
+    throw new Error('Platform configuration operator privileges are required');
+  }
 
   const pieces: Buffer[] = [];
   let size = 0;
   for await (const piece of process.stdin) {
     size += piece.length;
-    if (size > 128 * 1024) throw new Error('Onboarding command exceeds the input limit');
+    if (size > 128 * 1024) {
+      throw new Error('Onboarding command exceeds the input limit');
+    }
     pieces.push(piece);
   }
   const request = commandSchema.parse(JSON.parse(Buffer.concat(pieces).toString('utf8')));
@@ -198,15 +234,21 @@ async function main() {
         ('public.staff', 'INSERT'), ('public.staff_services', 'INSERT'),
         ('public.availability_settings', 'INSERT')) AS grants(name, permission)
     `);
-    if (grants?.allowed !== true) throw new Error('Commerce onboarding table grants are required');
+    if (grants?.allowed !== true) {
+      throw new Error('Commerce onboarding table grants are required');
+    }
     await assertPristine(db, organizationId);
   }
-  if (request.action === 'initialize') validateInitialization(request);
+  if (request.action === 'initialize') {
+    validateInitialization(request);
+  }
   return db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
     // Phase 7 takes its catalogue locks before the organization lock.
     await tx.execute(sql`LOCK TABLE public.catalog_items, public.staff, public.staff_services IN ROW EXCLUSIVE MODE`);
-    if (request.action === 'replace_service') return replaceService(tx, request);
+    if (request.action === 'replace_service') {
+      return replaceService(tx, request);
+    }
     if (request.action === 'initialize') {
       await lockTemplateFree(tx, organizationId);
       return initialize(tx, request);

@@ -120,12 +120,14 @@ describe.skipIf(!hasDbConfig)(
           config: { currency: 'GBP', duration_minutes: 30 },
           isActive: true,
         })
-        .returning({ id: catalogItemsSchema.id });
+        .returning({ id: catalogItemsSchema.id, canonicalKey: catalogItemsSchema.canonicalKey });
       if (!catalogItem) {
         throw new Error('Failed to insert haircut catalog item fixture');
       }
 
-      // Service bookings require staff_id (DB check bookings_check3)
+      expect(catalogItem.canonicalKey).toBe('haircut');
+
+      // Preserve a staff assignment in this fixture.
       const [staff] = await db
         .insert(staffSchema)
         .values({
@@ -269,6 +271,7 @@ describe.skipIf(!hasDbConfig)(
       const appointment = json.data.appointments.find(
         (a: { appointment_id: number }) => a.appointment_id === fx.futurePendingId,
       );
+
       expect(appointment).toMatchObject({
         appointment_id: fx.futurePendingId,
         booking_code: fx.futurePendingCode,
@@ -278,7 +281,8 @@ describe.skipIf(!hasDbConfig)(
         status: 'pending',
         item: expect.objectContaining({
           id: fx.catalogItemId,
-          canonical_key: 'haircut',
+          canonical_key: null,
+          name: `Premium haircut ${MARKER}`,
         }),
       });
 
@@ -286,7 +290,8 @@ describe.skipIf(!hasDbConfig)(
       expect(appointment).not.toHaveProperty('total_amount');
 
       const booking = json.data.bookings.find((b: { id: number }) => b.id === fx.futurePendingId);
-      expect(booking?.item?.canonical_key).toBe('haircut');
+
+      expect(booking?.item).toMatchObject({ id: fx.catalogItemId, canonical_key: '' });
     });
 
     it('returns bounded inquiry facts only within the owned presentation IDs', async () => {
@@ -303,6 +308,7 @@ describe.skipIf(!hasDbConfig)(
 
       const res = await request(fx.orgId, fx.customerId, authHeaders());
       const body = await res.json();
+
       expect(res.status).toBe(200);
       expect(body.data.has_more).toBe(false);
       expect(body.data.appointments).toHaveLength(1);
@@ -315,11 +321,14 @@ describe.skipIf(!hasDbConfig)(
         currency: 'GBP',
         booking_subject: { service_recipient: 'Maya', engine_type: 'Petrol' },
       });
+
       for (const [orgId, customerId] of [[fx.orgId, fx.otherCustomerId], [fx.otherOrgId, fx.otherOrgCustomerId]]) {
         const foreign = await request(orgId!, customerId!, authHeaders());
+
         expect(foreign.status).toBe(200);
         expect((await foreign.json()).data.appointments).toEqual([]);
       }
+
       expect((await request(fx.orgId, fx.customerId, {})).status).toBe(401);
     });
 
@@ -343,6 +352,7 @@ describe.skipIf(!hasDbConfig)(
       expect(json.data.total).toBeGreaterThanOrEqual(1);
 
       const ids = json.data.appointments.map((a: { appointment_id: number }) => a.appointment_id);
+
       expect(ids).toContain(fx.futurePendingId);
       expect(ids).not.toContain(fx.pastPendingId);
       expect(ids).not.toContain(fx.futureCancelledId);
@@ -350,7 +360,8 @@ describe.skipIf(!hasDbConfig)(
       const hit = json.data.appointments.find(
         (a: { appointment_id: number }) => a.appointment_id === fx.futurePendingId,
       );
-      expect(hit.item.canonical_key).toBe('haircut');
+
+      expect(hit.item).toMatchObject({ id: fx.catalogItemId, name: `Premium haircut ${MARKER}`, canonical_key: null });
     });
 
     it('another customer in the same org cannot retrieve the booking', async () => {
@@ -363,7 +374,9 @@ describe.skipIf(!hasDbConfig)(
       const json = await res.json();
 
       expect(res.status).toBe(200);
+
       const ids = json.data.appointments.map((a: { appointment_id: number }) => a.appointment_id);
+
       expect(ids).not.toContain(fx.futurePendingId);
     });
 
@@ -378,7 +391,9 @@ describe.skipIf(!hasDbConfig)(
       const json = await res.json();
 
       expect(res.status).toBe(200);
+
       const ids = json.data.appointments.map((a: { appointment_id: number }) => a.appointment_id);
+
       expect(ids).not.toContain(fx.futurePendingId);
     });
 
@@ -417,7 +432,7 @@ describe.skipIf(!hasDbConfig)(
         booking_code: fx.futurePendingCode,
         organization_id: fx.orgId,
         customer_id: fx.customerId,
-        item: expect.objectContaining({ canonical_key: 'haircut' }),
+        item: expect.objectContaining({ canonical_key: null, name: `Premium haircut ${MARKER}` }),
       });
     });
   },

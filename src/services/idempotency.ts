@@ -39,7 +39,7 @@ export async function claimIdempotencyKey(
   | { kind: 'in_progress'; record: IdempotencyRecord }
   | { kind: 'conflict'; record: IdempotencyRecord }
   | { kind: 'terminal_failure'; record: IdempotencyRecord }
-> {
+  > {
   const inserted = await tx
     .insert(idempotencyRecordsSchema)
     .values({
@@ -116,7 +116,9 @@ export async function claimIdempotencyKey(
 }
 
 export async function readIdempotencyReceipt(
-  organizationId: number, operation: string, idempotencyKey: string,
+  organizationId: number,
+  operation: string,
+  idempotencyKey: string,
   executor: Pick<Tx, 'select'> = db,
 ): Promise<IdempotencyRecord | null> {
   const [row] = await executor.select().from(idempotencyRecordsSchema).where(and(

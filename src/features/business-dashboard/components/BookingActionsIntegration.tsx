@@ -13,6 +13,7 @@
 import React, { useCallback, useState } from 'react';
 
 import { getBookingPayments } from '@/app/actions/dashboard';
+import { operatorDialog } from '@/components/ui/operatorDialog';
 import type { UniversalBooking } from '@/types/booking';
 
 import { CancellationModal } from './CancellationModal';
@@ -20,16 +21,8 @@ import type { SchedulerBooking } from './EditBookingDrawer';
 import { RefundModal } from './RefundModal';
 
 // Toast notification helper (using existing toast system)
-function showToast(message: string, tone: 'success' | 'error' = 'success') {
-  // This would integrate with your existing toast system
-  // For example, if using sonner:
-  // import { toast } from 'sonner';
-  // toast[tone](message);
-
-  // Or if using custom toast state:
-  // setToast({ message, tone });
-
-  console.log(`[Toast ${tone}]:`, message);
+function showToast(message: string, _tone: 'success' | 'error' = 'success') {
+  void operatorDialog(message);
 }
 
 /**
@@ -146,24 +139,26 @@ export function useBookingActions(organizationId: number, onRefresh?: () => void
       )
     : null;
 
-  const RefundModalComponent = selectedBooking ? (
-    <RefundModal
-      isOpen={refundModalOpen}
-      cancellationId={selectedCancellationId}
-      bookingId={selectedBooking.bookingId}
-      bookingType={selectedBooking.bookingType}
-      organizationId={organizationId}
-      bookingCode={selectedBooking.bookingReference || selectedBooking.bookingCode || undefined}
-      payments={refundPayments}
-      onClose={() => {
-        setRefundModalOpen(false);
-        setSelectedBooking(null);
-        setSelectedCancellationId(null);
-        setRefundPayments([]);
-      }}
-      onSuccess={handleRefundSuccess}
-    />
-  ) : null;
+  const RefundModalComponent = selectedBooking
+    ? (
+        <RefundModal
+          isOpen={refundModalOpen}
+          cancellationId={selectedCancellationId}
+          bookingId={selectedBooking.bookingId}
+          bookingType={selectedBooking.bookingType}
+          organizationId={organizationId}
+          bookingCode={selectedBooking.bookingReference || selectedBooking.bookingCode || undefined}
+          payments={refundPayments}
+          onClose={() => {
+            setRefundModalOpen(false);
+            setSelectedBooking(null);
+            setSelectedCancellationId(null);
+            setRefundPayments([]);
+          }}
+          onSuccess={handleRefundSuccess}
+        />
+      )
+    : null;
 
   return {
     handleCancelBooking,

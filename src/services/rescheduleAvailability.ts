@@ -12,9 +12,9 @@ import {
   staffLeaveSchema,
   staffSchema,
 } from '@/models/Schema';
-import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
 import type { CanonicalRescheduleAvailability, RescheduleStaffConstraint } from '@/types/appointment';
 import { RESCHEDULABLE_STATUSES } from '@/types/appointment';
+import type { AvailabilityConfig } from '@/types/AvailabilitySettings';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 import {
@@ -63,7 +63,9 @@ function buildCandidateWindow(
   const businessHour = config.business_hours?.find(h => h.dayOfWeek === localDayOfWeek(date));
   const start = scheduleMinutes(businessHour?.startTime);
   const end = scheduleMinutes(businessHour?.endTime);
-  if (!businessHour?.isOpen || start === null || end === null) return null;
+  if (!businessHour?.isOpen || start === null || end === null) {
+    return null;
+  }
   const open = Math.max(start, scheduleMinutes(staff.workStartTime) ?? start);
   const close = Math.min(end, scheduleMinutes(staff.workEndTime) ?? end);
   return open < close ? { open, close } : null;
@@ -258,16 +260,16 @@ export async function getRescheduleAvailability(
   const staff = input.staffAssignment
     ? await findEligibleRescheduleStaff(db, input.organizationId, row.catalogItemId, input.preferredStaffId)
     : await db.select({
-        id: staffSchema.id,
-        name: staffSchema.name,
-        workStartTime: staffSchema.workStartTime,
-        workEndTime: staffSchema.workEndTime,
-      }).from(staffSchema)
-        .where(and(
-          eq(staffSchema.id, row.staffId!),
-          eq(staffSchema.organizationId, input.organizationId),
-          eq(staffSchema.isAvailable, true),
-        ));
+      id: staffSchema.id,
+      name: staffSchema.name,
+      workStartTime: staffSchema.workStartTime,
+      workEndTime: staffSchema.workEndTime,
+    }).from(staffSchema)
+      .where(and(
+        eq(staffSchema.id, row.staffId!),
+        eq(staffSchema.organizationId, input.organizationId),
+        eq(staffSchema.isAvailable, true),
+      ));
   if (!staff.length) {
     return {
       ok: false,
@@ -284,11 +286,16 @@ export async function getRescheduleAvailability(
   const slotsByStart = new Map<string, CanonicalRescheduleAvailability['available_slots'][number]>();
   for (const member of staff) {
     const dayCheck = await assertDaySearchable({
-      organizationId: input.organizationId, staffId: member.id, date: input.date, config,
+      organizationId: input.organizationId,
+      staffId: member.id,
+      date: input.date,
+      config,
     });
     const window = buildCandidateWindow(input.date, config, member);
     if (!dayCheck.ok || !window) {
-      if (input.staffAssignment) continue;
+      if (input.staffAssignment) {
+        continue;
+      }
       return {
         ok: false,
         status: 422,
@@ -296,13 +303,17 @@ export async function getRescheduleAvailability(
         message: dayCheck.ok ? 'No schedulable window on the selected date.' : dayCheck.message,
       };
     }
-    if (policyError) continue;
+    if (policyError) {
+      continue;
+    }
     for (let minute = window.open; minute < window.close; minute += slotStepMinutes) {
       const clock = new Date(Math.round(minute * 60000)).toISOString().slice(11, 19);
       for (const slotStart of scheduleInstants(input.date, clock, timezone)) {
         const startsAtIso = slotStart.toISOString();
         const existing = slotsByStart.get(startsAtIso);
-        if (existing && !input.includeStaffOptions) continue;
+        if (existing && !input.includeStaffOptions) {
+          continue;
+        }
         const slotEnd = new Date(slotStart.getTime() + durationMs);
         const validation = await validateServiceStaffInterval(db, {
           organizationId: input.organizationId,
@@ -314,7 +325,9 @@ export async function getRescheduleAvailability(
           now,
           reschedule: { serviceId: row.catalogItemId, originalStartsAt: row.startsAt },
         });
-        if (!validation.ok) continue;
+        if (!validation.ok) {
+          continue;
+        }
         const option = { id: member.id, name: member.name };
         if (existing) {
           existing.staff_options?.push(option);

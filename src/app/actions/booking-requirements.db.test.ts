@@ -19,7 +19,8 @@ const head = randomUUID();
 const first = actor(`clerk-owner-${head}`, `owner-${head}`);
 const second = actor(`clerk-peer-${head}`, `peer-${head}`);
 const draft = {
-  schema_version: 1, entities: { booking_note: { type: 'text', role: 'booking_subject' } },
+  schema_version: 1,
+  entities: { booking_note: { type: 'text', role: 'booking_subject' } },
   service_overrides: {},
 };
 
@@ -34,7 +35,9 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
   beforeAll(async () => {
     admin = new Pool({ host: socket, port: Number(process.env.DB_PORT), database: 'dcart' });
     const target = await admin.query('SHOW data_directory');
+
     expect(target.rows[0].data_directory).toBe(join(runDirectory!, 'postgres'));
+
     ({ connection } = await import('@/libs/DB'));
     ({ loadServices } = await import('./services'));
     for (const identity of [first, second]) {
@@ -43,21 +46,26 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
         [identity.userId, 'Synthetic publication action', identity.orgId, 'other_services'],
       );
       const id = response.rows[0].id;
-      if (identity === first) firstId = id;
-      else secondId = id;
+      if (identity === first) {
+        firstId = id;
+      } else {
+        secondId = id;
+      }
       await admin.query(
         'INSERT INTO organization_members (organization_id, clerk_user_id, role) VALUES ($1, $2, $3)',
         [id, identity.userId, 'owner'],
       );
       await admin.query(
-        "INSERT INTO catalog_items (organization_id,type,name) VALUES ($1,'service','Fixture consultation')", [id],
+        'INSERT INTO catalog_items (organization_id,type,name) VALUES ($1,\'service\',\'Fixture consultation\')',
+        [id],
       );
       await admin.query(
-        "INSERT INTO staff (organization_id,name,role) VALUES ($1,'Fixture staff','provider')", [id],
+        'INSERT INTO staff (organization_id,name,role) VALUES ($1,\'Fixture staff\',\'provider\')',
+        [id],
       );
     }
     await admin.query(
-      "INSERT INTO organization_members (organization_id,clerk_user_id,role) VALUES ($1,$2,'member')",
+      'INSERT INTO organization_members (organization_id,clerk_user_id,role) VALUES ($1,$2,\'member\')',
       [firstId, second.userId],
     );
     auth.mockImplementation(() => actors.getStore() ?? {});
@@ -78,6 +86,7 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       .toMatchObject({ ok: false, code: 'forbidden' });
     expect(await actors.run(actor(second.orgId, first.userId), () => actions.publishBookingRequirements(draft, null)))
       .toMatchObject({ ok: false, code: 'forbidden' });
+
     for (const sql of [
       'INSERT INTO organization_entity_publications (organization_id, revision) SELECT id, gen_random_uuid() FROM organizations WHERE false',
       'UPDATE organization_entity_publications SET entity_configuration = NULL WHERE false',
@@ -88,9 +97,12 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     const role = await connection.connect();
     try {
       await role.query('BEGIN');
+
       await expect(role.query('TRUNCATE organization_entity_publications')).rejects.toMatchObject({ code: '42501' });
+
       await role.query('ROLLBACK');
       await role.query('BEGIN');
+
       await expect(role.query('SET LOCAL ROLE dcart_publication_owner')).rejects.toMatchObject({ code: '42501' });
     } finally {
       await role.query('ROLLBACK');
@@ -100,11 +112,13 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       'SELECT lock_owner_entity_publication($1,$2,$3,true) AS authorized',
       [firstId, second.userId, first.orgId],
     );
+
     expect(denied.rows[0].authorized).toBe(false);
   });
 
   it('validates without writing, serializes competing owners and preserves a removal token', async () => {
     const read = () => actors.run(first, actions.readBookingRequirements);
+
     expect(await read()).toMatchObject({ ok: true, data: { revision: null } });
     expect(await actors.run(first, () => actions.validateBookingRequirements(draft, null))).toMatchObject({ ok: true });
     expect(await read()).toMatchObject({ ok: true, data: { revision: null } });
@@ -113,23 +127,37 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       actions.publishBookingRequirements(draft, null),
       actions.publishBookingRequirements({ ...draft, entities: {} }, null),
     ]));
+
     expect(attempts.filter(result => result.ok)).toHaveLength(1);
     expect(attempts.find(result => !result.ok)).toMatchObject({ code: 'stale' });
+
     const published = await read();
+
     expect(published).toMatchObject({ ok: true, data: { organization_id: firstId } });
-    if (!published.ok || !published.data.revision) throw new Error('Publication did not persist');
+
+    if (!published.ok || !published.data.revision) {
+      throw new Error('Publication did not persist');
+    }
     const revision = published.data.revision;
+
     expect(published.data.entity_configuration).toEqual({
-      ...(attempts[0].ok ? draft : { ...draft, entities: {} }), revision,
+      ...(attempts[0].ok ? draft : { ...draft, entities: {} }),
+      revision,
     });
     expect(await actors.run(second, actions.readBookingRequirements))
       .toMatchObject({ ok: true, data: { organization_id: secondId, revision: null } });
+
     const removal = await actors.run(first, () => actions.removeBookingRequirements(revision));
+
     expect(removal).toMatchObject({ ok: true });
     expect(await actors.run(first, () => actions.publishBookingRequirements(draft, revision)))
       .toMatchObject({ ok: false, code: 'stale' });
     expect(await read()).toMatchObject({ ok: true, data: { entity_configuration: null } });
-    if (!removal.ok) throw new Error('Removal did not persist');
+
+    if (!removal.ok) {
+      throw new Error('Removal did not persist');
+    }
+
     expect(await actors.run(first, () => actions.publishBookingRequirements(draft, removal.data.revision)))
       .toMatchObject({ ok: true });
   });
@@ -137,32 +165,41 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
   it('publishes service operations with the validated revision and preserves omissions', async () => {
     const read = () => actors.run(first, actions.readBookingRequirements);
     const initial = await read();
-    if (!initial.ok) throw new Error('Owner could not inspect the publication');
+    if (!initial.ok) {
+      throw new Error('Owner could not inspect the publication');
+    }
     const original = initial.data.revision;
     const query = 'SELECT id,config FROM catalog_items WHERE organization_id=$1 ORDER BY id';
     const service = async () => (await connection.query(query, [firstId])).rows[0];
     const id = (await service()).id;
     const foreign = (await connection.query(query, [secondId])).rows[0].id;
     const retired = (await admin.query(
-      "INSERT INTO catalog_items(organization_id,type,name,is_active) VALUES ($1,'service','Retired',false) RETURNING id",
+      'INSERT INTO catalog_items(organization_id,type,name,is_active) VALUES ($1,\'service\',\'Retired\',false) RETURNING id',
       [firstId],
     )).rows[0].id;
     const mode = { service_id: id, completion_operation: 'information' };
     const publish = (changes: unknown, revision = original) =>
       actors.run(first, () => actions.publishBookingRequirements(draft, revision, changes));
+
     expect(await actors.run(actor(first.orgId, second.userId), () =>
       actions.publishBookingRequirements(draft, original, [mode]))).toMatchObject({ ok: false, code: 'forbidden' });
+
     for (const invalid of [
-      [mode, mode], [mode, { ...mode, service_id: foreign }], [{ ...mode, service_id: retired }],
-      [{ ...mode, service_id: 2147483647 }], [{ ...mode, completion_operation: 'unsupported' }],
+      [mode, mode],
+      [mode, { ...mode, service_id: foreign }],
+      [{ ...mode, service_id: retired }],
+      [{ ...mode, service_id: 2147483647 }],
+      [{ ...mode, completion_operation: 'unsupported' }],
       [{ ...mode, completion_operation: null }],
     ]) {
       expect(await publish(invalid)).toMatchObject({ ok: false, code: 'invalid' });
     }
+
     expect(await read()).toEqual(initial);
     expect((await service()).config).not.toHaveProperty('completionOperation');
+
     const malformed = (await admin.query(
-      "INSERT INTO catalog_items(organization_id,type,name,config) VALUES ($1,'service','Invalid','[]') RETURNING id",
+      'INSERT INTO catalog_items(organization_id,type,name,config) VALUES ($1,\'service\',\'Invalid\',\'[]\') RETURNING id',
       [firstId],
     )).rows[0].id;
     try {
@@ -173,17 +210,28 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       await admin.query('DELETE FROM catalog_items WHERE id=$1 AND organization_id=$2', [malformed, firstId]);
     }
     const written = await publish([mode]);
-    if (!written.ok) throw new Error(written.message);
+    if (!written.ok) {
+      throw new Error(written.message);
+    }
     const revision = written.data.revision;
+
     expect(revision).not.toBe(original);
     expect(await read()).toMatchObject({ data: { revision, entity_configuration: { ...draft, revision } } });
     expect((await service()).config.completionOperation).toBe('information');
+
     const scheduled = { ...mode, completion_operation: 'appointment' };
+
     expect(await publish([scheduled])).toMatchObject({ ok: false, code: 'stale' });
+
     const edited = await publish(undefined, revision);
-    if (!edited.ok) throw new Error(edited.message);
+    if (!edited.ok) {
+      throw new Error(edited.message);
+    }
     const removed = await actors.run(first, () => actions.removeBookingRequirements(edited.data.revision));
-    if (!removed.ok) throw new Error(removed.message);
+    if (!removed.ok) {
+      throw new Error(removed.message);
+    }
+
     expect((await service()).config.completionOperation).toBe('information');
     expect(await publish([scheduled], removed.data.revision)).toMatchObject({ ok: true });
     expect((await service()).config.completionOperation).toBe('appointment');
@@ -192,7 +240,9 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
   it('rejects malformed versions in both the owner function and the table without advancing revision', async () => {
     const read = () => actors.run(first, actions.readBookingRequirements);
     const before = await read();
-    if (!before.ok) throw new Error(before.message);
+    if (!before.ok) {
+      throw new Error(before.message);
+    }
     for (const version of [undefined, '2', 3, null, true]) {
       const revision = randomUUID();
       const document = JSON.stringify({ ...draft, revision, schema_version: version });
@@ -200,6 +250,7 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
         'SELECT public.commit_owner_entity_publication($1,$2,$3,$4,$5,$6) AS status',
         [firstId, first.userId, first.orgId, before.data.revision, revision, document],
       );
+
       expect(result.rows[0].status).toBe('invalid');
       await expect(admin.query(
         'UPDATE organization_entity_publications SET revision=$2, entity_configuration=$3 WHERE organization_id=$1',
@@ -212,9 +263,12 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
   it('requires explicit awareness of the current typed document across edits and rollback', async () => {
     const read = () => actors.run(first, actions.readBookingRequirements);
     const initial = await read();
-    if (!initial.ok) throw new Error('Read failed');
+    if (!initial.ok) {
+      throw new Error('Read failed');
+    }
     const id = (await connection.query(
-      'SELECT id FROM catalog_items WHERE organization_id=$1 ORDER BY id', [firstId],
+      'SELECT id FROM catalog_items WHERE organization_id=$1 ORDER BY id',
+      [firstId],
     )).rows[0].id;
     const typed = {
       schema_version: 2,
@@ -226,13 +280,29 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     const owner = <T>(work: () => Promise<T>) => actors.run(first, work);
     const publish = (doc: unknown, rev: string | null, changes: unknown, version?: number) =>
       owner(() => actions.publishBookingRequirements(doc, rev, changes, version));
+
     expect(await publish(typed, initial.data.revision, off)).toMatchObject({ ok: false });
+
+    for (const forged of [
+      { ...draft, entities: { staff: { enabled: true } } },
+      { ...draft, service_overrides: { [id]: { staff: { applicable: true } } } },
+    ]) {
+      expect(await publish(forged, initial.data.revision, on)).toMatchObject({ ok: false, code: 'invalid' });
+    }
     const created = await publish(typed, initial.data.revision, on);
-    if (!created.ok) throw new Error(created.message);
+    if (!created.ok) {
+      throw new Error(created.message);
+    }
     const revision = created.data.revision;
     const current = await read();
+
     expect(current).toMatchObject({ data: { entity_configuration: { ...typed, revision } } });
-    expect(await owner(actions.readBookingRequirementsEditor)).toMatchObject({ ok: false, code: 'invalid' });
+    expect(await owner(actions.readBookingRequirementsEditor)).toMatchObject({
+      ok: true,
+      data: { entity_configuration: typed, definitions: expect.arrayContaining([
+        expect.objectContaining({ name: 'budget', type: 'money', currency: 'GBP', origin: 'business' }),
+      ]) },
+    });
     expect(await owner(() => actions.validateBookingRequirements(draft, revision))).toMatchObject({ ok: false });
     expect(await owner(() => actions.validateBookingRequirements(typed, revision, 2))).toMatchObject({ ok: true });
     expect(await publish(draft, revision, off)).toMatchObject({ ok: false, code: 'invalid' });
@@ -241,47 +311,82 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       .toMatchObject({ ok: false, code: 'forbidden' });
     expect(await publish(typed, revision, off, 2)).toMatchObject({ ok: false });
     expect(await read()).toEqual(current);
+
+    const optional = (override: Record<string, boolean>) => ({
+      schema_version: 2,
+      entities: {
+        patient_type: { type: 'enum', role: 'booking_subject', values: [{ value: 'New patient' }, { value: 'Existing patient' }] },
+        shared_service_field: { type: 'text', role: 'booking_subject', applicable: true },
+      },
+      service_overrides: { [id]: { shared_service_field: { applicable_when: { patient_type: ['New patient'] }, ...override } } },
+    });
+    const validateOptional = (override: Record<string, boolean>) =>
+      owner(() => actions.validateBookingRequirements(optional(override), revision, 2));
+
+    expect(await validateOptional({ applicable: true, activate_on_selection: true })).toMatchObject({ ok: true });
+    expect(await validateOptional({ applicable: false, activate_on_selection: true })).toMatchObject({ ok: false });
+    expect(await validateOptional({ applicable: false })).toMatchObject({ ok: true });
+    expect(await validateOptional({})).toMatchObject({ ok: true });
+
     const update = await publish(typed, revision, undefined, 2);
-    if (!update.ok) throw new Error(update.message);
+    if (!update.ok) {
+      throw new Error(update.message);
+    }
+
     expect(await owner(() => actions.removeBookingRequirements(revision, 2))).toMatchObject({ code: 'stale' });
     await expect(admin.query(
-      'UPDATE organization_entity_publications SET entity_configuration=NULL WHERE organization_id=$1', [firstId],
+      'UPDATE organization_entity_publications SET entity_configuration=NULL WHERE organization_id=$1',
+      [firstId],
     )).rejects.toThrow('cannot replace typed');
     await expect(connection.query(
       'SELECT public.commit_owner_entity_publication($1,$2,$3,$4,gen_random_uuid(),NULL)',
       [firstId, first.userId, first.orgId, update.data.revision],
     )).rejects.toThrow('cannot replace typed');
+
     const restored = await publish(draft, update.data.revision, off, 2);
-    if (!restored.ok) throw new Error(restored.message);
+    if (!restored.ok) {
+      throw new Error(restored.message);
+    }
+
     expect(await read()).toMatchObject({ data: { entity_configuration: { ...draft, revision: restored.data.revision } } });
+
     const next = await publish(typed, restored.data.revision, on);
-    if (!next.ok) throw new Error(next.message);
+    if (!next.ok) {
+      throw new Error(next.message);
+    }
     const removed = await owner(() => actions.removeBookingRequirements(next.data.revision, 2));
-    if (!removed.ok) throw new Error(removed.message);
+    if (!removed.ok) {
+      throw new Error(removed.message);
+    }
+
     expect(removed.data.revision).not.toBe(next.data.revision);
     expect(await publish(draft, removed.data.revision, off)).toMatchObject({ ok: true });
   });
 
   it('rejects changed catalogue, staff or ownership after validation', async () => {
     const current = await actors.run(first, actions.readBookingRequirements);
-    if (!current.ok) throw new Error('Owner could not read configuration');
+    if (!current.ok) {
+      throw new Error('Owner could not read configuration');
+    }
     const previous = current.data.revision;
     const waitForCommitLock = async () => {
       for (let index = 0; index < 35; index++) {
         const activity = await admin.query(
-          "SELECT 1 FROM pg_stat_activity WHERE usename=$1 AND wait_event_type='Lock' AND query LIKE '%lock_owner_entity_publication%'",
+          'SELECT 1 FROM pg_stat_activity WHERE usename=$1 AND wait_event_type=\'Lock\' AND query LIKE \'%lock_owner_entity_publication%\'',
           [process.env.DB_USER],
         );
-        if (activity.rowCount) return;
+        if (activity.rowCount) {
+          return;
+        }
         await new Promise(resolve => setTimeout(resolve, 30));
       }
       throw new Error('Owner action did not reach the competing commit lock.');
     };
     for (const change of [
-      "UPDATE catalog_items SET name='Changed independently' WHERE organization_id=$1",
-      "UPDATE staff SET name='Changed independently' WHERE organization_id=$1",
-      "UPDATE organizations SET clerk_org_id='remapped-clerk-fixture' WHERE id=$1",
-      "UPDATE organization_members SET role='member' WHERE organization_id=$1 AND role='owner'",
+      'UPDATE catalog_items SET name=\'Changed independently\' WHERE organization_id=$1',
+      'UPDATE staff SET name=\'Changed independently\' WHERE organization_id=$1',
+      'UPDATE organizations SET clerk_org_id=\'remapped-clerk-fixture\' WHERE id=$1',
+      'UPDATE organization_members SET role=\'member\' WHERE organization_id=$1 AND role=\'owner\'',
     ]) {
       const contender = await (change.startsWith('UPDATE organization_members') ? admin : connection).connect();
       try {
@@ -292,16 +397,23 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
         await waitForCommitLock();
         if (change.startsWith('UPDATE catalog_items')) {
           const peer = await actors.run(second, () => actions.publishBookingRequirements(draft, null));
+
           expect(peer).toMatchObject({ ok: true });
         }
         await contender.query('COMMIT');
+
         expect(await attempt).toMatchObject({
-          ok: false, code: /^UPDATE (catalog_items|staff)/.test(change) ? 'changed' : 'forbidden',
+          ok: false,
+          code: /^UPDATE (?:catalog_items|staff)/.test(change) ? 'changed' : 'forbidden',
         });
+
         const persisted = await admin.query(
-          'SELECT revision FROM organization_entity_publications WHERE organization_id=$1', [firstId],
+          'SELECT revision FROM organization_entity_publications WHERE organization_id=$1',
+          [firstId],
         );
+
         expect(persisted.rows[0].revision).toBe(previous);
+
         if (change.startsWith('UPDATE organizations')) {
           await admin.query('UPDATE organizations SET clerk_org_id=$1 WHERE id=$2', [first.orgId, firstId]);
         }
@@ -318,7 +430,9 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     const spec = JSON.parse(readFileSync(manifest, 'utf8'));
     writeFileSync(path, JSON.stringify(spec), { mode: 0o600 });
     const before = await actors.run(second, actions.readBookingRequirements);
-    if (!before.ok) throw new Error('Owner could not read configuration');
+    if (!before.ok) {
+      throw new Error('Owner could not read configuration');
+    }
     const contender = await admin.connect();
     vi.stubEnv('DIALOGCART_SERVING_VALIDATOR_MANIFEST', path);
     try {
@@ -328,15 +442,20 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       let waiting = false;
       for (let index = 0; index < 35 && !waiting; index++) {
         const activity = await admin.query(
-          "SELECT 1 FROM pg_stat_activity WHERE usename=$1 AND wait_event_type='Lock' AND query LIKE '%lock_owner_entity_publication%'",
+          'SELECT 1 FROM pg_stat_activity WHERE usename=$1 AND wait_event_type=\'Lock\' AND query LIKE \'%lock_owner_entity_publication%\'',
           [process.env.DB_USER],
         );
         waiting = Boolean(activity.rowCount);
-        if (!waiting) await new Promise(resolve => setTimeout(resolve, 30));
+        if (!waiting) {
+          await new Promise(resolve => setTimeout(resolve, 30));
+        }
       }
+
       expect(waiting).toBe(true);
+
       writeFileSync(path, JSON.stringify({ ...spec, serving_artifacts: [...spec.serving_artifacts, 'f'.repeat(64)] }));
       await contender.query('COMMIT');
+
       expect(await attempt).toMatchObject({ ok: false, code: 'validator' });
       expect(await actors.run(second, actions.readBookingRequirements)).toEqual(before);
     } finally {
@@ -351,10 +470,13 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     const incompatible = join(runDirectory!, `incompatible-validator-${head}.json`);
     const parsed = JSON.parse(readFileSync(manifest, 'utf8'));
     writeFileSync(incompatible, JSON.stringify({ ...parsed, serving_artifacts: [
-      ...parsed.serving_artifacts, 'f'.repeat(64),
+      ...parsed.serving_artifacts,
+      'f'.repeat(64),
     ] }), { mode: 0o600 });
     const before = await actors.run(second, actions.readBookingRequirements);
-    if (!before.ok) throw new Error('Owner could not read configuration');
+    if (!before.ok) {
+      throw new Error('Owner could not read configuration');
+    }
     vi.stubEnv('DIALOGCART_SERVING_VALIDATOR_MANIFEST', incompatible);
     try {
       expect(await actors.run(second, () => actions.publishBookingRequirements(draft, before.data.revision)))
@@ -367,17 +489,52 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
 
   it('shares pool capacity with ordinary Commerce requests and resumes both after checkout pressure', async () => {
     const before = await actors.run(second, actions.readBookingRequirements);
-    if (!before.ok) throw new Error('Owner could not read configuration');
+    if (!before.ok) {
+      throw new Error('Owner could not read configuration');
+    }
     const slots = await Promise.all(Array.from({ length: connection.options.max! }, () => connection.connect()));
     const publish = actors.run(second, () => actions.publishBookingRequirements(draft, before.data.revision));
     const services = actors.run(second, loadServices);
     try {
       await vi.waitFor(() => expect(connection.waitingCount).toBe(2));
     } finally {
-      for (const slot of slots) slot.release();
+      for (const slot of slots) {
+        slot.release();
+      }
     }
+
     expect(await publish).toMatchObject({ ok: true, data: { organization_id: secondId } });
     expect(await services).toMatchObject({ success: true, data: [{ name: 'Fixture consultation' }] });
     expect(connection.waitingCount).toBe(0);
+  });
+
+  it('keeps inherited settings immutable on edit, override and removal', async () => {
+    const revision = randomUUID();
+    const serviceId = (await admin.query(
+      'SELECT id FROM catalog_items WHERE organization_id=$1 LIMIT 1',
+      [secondId],
+    )).rows[0].id;
+    const original = {
+      schema_version: 1,
+      revision,
+      entities: { staff: { enabled: true } },
+      service_overrides: { [serviceId]: { staff: { required: false } } },
+    };
+    await admin.query(
+      'INSERT INTO organization_entity_publications (organization_id, revision, entity_configuration) VALUES ($1,$2,$3) ON CONFLICT (organization_id) DO UPDATE SET revision=$2, entity_configuration=$3',
+      [secondId, revision, original],
+    );
+    const publish = (document: unknown) => actors.run(second, () => actions.publishBookingRequirements(document, revision));
+    const retained = {
+      schema_version: 1,
+      entities: { ...original.entities, ...draft.entities },
+      service_overrides: original.service_overrides,
+    };
+
+    expect(await publish(draft)).toMatchObject({ ok: false, code: 'invalid' });
+    expect(await publish({ ...retained, service_overrides: {} })).toMatchObject({ ok: false, code: 'invalid' });
+    expect(await actors.run(second, () => actions.removeBookingRequirements(revision))).toMatchObject({ ok: false, code: 'invalid' });
+    expect(await actors.run(second, actions.readBookingRequirements)).toMatchObject({ data: { entity_configuration: original } });
+    expect(await publish(retained)).toMatchObject({ ok: true });
   });
 });

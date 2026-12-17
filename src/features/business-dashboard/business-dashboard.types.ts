@@ -124,7 +124,7 @@ export type WebhookEvent = {
 
 export type BookingRow = {
   booking_code: string;
-  booking_type: 'service' | 'room';
+  booking_type: 'service' | 'room' | 'reservation';
   status: string;
   customer: string;
   item_name: string;

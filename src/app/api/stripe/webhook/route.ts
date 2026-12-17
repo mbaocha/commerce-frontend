@@ -5,15 +5,13 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 
-import { stripeKey } from '@/libs/stripeMode.mjs';
-
-import { stripeEvent } from '@/services/stripeEvent';
 import { db } from '@/libs/DB';
+import { stripeKey } from '@/libs/stripeMode.mjs';
 import { billingSubscriptionsSchema, organizationsSchema, subscriptionCancellationsSchema } from '@/models/Schema';
+import { stripeEvent } from '@/services/stripeEvent';
 import { hasConflictingStripeCustomerBinding, lockStripeBillingCustomer, stripeSubscriptionTenant, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 
 const stripe = new Stripe(stripeKey(), { apiVersion: '2024-06-20' });
-
 
 export async function POST(req: NextRequest) {
   const body = await req.text();
@@ -40,7 +38,9 @@ export async function POST(req: NextRequest) {
         const chargesEnabled = !!account.charges_enabled;
         if (detailsSubmitted || chargesEnabled) {
           const tenantId = await uniqueStripeConnectTenantId(connectId);
-          if (tenantId === null) break;
+          if (tenantId === null) {
+            break;
+          }
           await db
             .update(organizationsSchema)
             .set({
@@ -57,7 +57,9 @@ export async function POST(req: NextRequest) {
       case 'checkout.session.completed': {
         const session = event.data.object as Stripe.Checkout.Session;
         if (session.mode !== 'subscription' || session.status !== 'complete'
-          || typeof session.customer !== 'string' || typeof session.subscription !== 'string') break;
+          || typeof session.customer !== 'string' || typeof session.subscription !== 'string') {
+          break;
+        }
         const customerId = session.customer;
         const subscriptionId = session.subscription;
         const metadataOrgId = session.metadata?.organizationId;
@@ -65,7 +67,9 @@ export async function POST(req: NextRequest) {
         let scope = eq(organizationsSchema.stripeCustomerId, customerId);
         if (metadataOrgId !== undefined) {
           const organizationId = Number(metadataOrgId);
-          if (!userId || !Number.isSafeInteger(organizationId) || organizationId < 1) break;
+          if (!userId || !Number.isSafeInteger(organizationId) || organizationId < 1) {
+            break;
+          }
           scope = and(eq(organizationsSchema.id, organizationId), eq(organizationsSchema.userId, userId))!;
         } else if (userId) {
           scope = eq(organizationsSchema.userId, userId);
@@ -76,13 +80,19 @@ export async function POST(req: NextRequest) {
           const organization = matches[0];
           if (matches.length !== 1 || !organization
             || (organization.stripeCustomerId && organization.stripeCustomerId !== customerId)
-            || await hasConflictingStripeCustomerBinding(organization.id, customerId, tx)) return null;
+            || await hasConflictingStripeCustomerBinding(organization.id, customerId, tx)) {
+            return null;
+          }
 
           const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-          if (subscription.livemode !== event.livemode || subscription.customer !== customerId) return null;
+          if (subscription.livemode !== event.livemode || subscription.customer !== customerId) {
+            return null;
+          }
           if (organization.stripeSubscriptionId && organization.stripeSubscriptionId !== subscription.id) {
             const current = await stripe.subscriptions.retrieve(organization.stripeSubscriptionId);
-            if (current.livemode !== event.livemode || current.customer !== customerId || current.created >= subscription.created) return null;
+            if (current.livemode !== event.livemode || current.customer !== customerId || current.created >= subscription.created) {
+              return null;
+            }
           }
           await tx.update(organizationsSchema).set({
             stripeCustomerId: customerId,
@@ -108,7 +118,9 @@ export async function POST(req: NextRequest) {
 
           return subscription;
         });
-        if (!bound) break;
+        if (!bound) {
+          break;
+        }
 
         // Only clean up subscriptions older than the committed authority. A
         // later completion can safely become authoritative during this list.
@@ -117,7 +129,6 @@ export async function POST(req: NextRequest) {
           for (const sub of subs.data) {
             if (sub.livemode === event.livemode && sub.id !== bound.id && sub.customer === customerId && sub.created < bound.created) {
               await stripe.subscriptions.cancel(sub.id);
-              console.log('Cancelled previous active subscription:', sub.id);
             }
           }
         } catch (err) {
@@ -127,25 +138,24 @@ export async function POST(req: NextRequest) {
       }
 
       case 'invoice.payment_succeeded': {
-        const invoice = event.data.object as Stripe.Invoice;
-        console.log('Invoice payment succeeded:', invoice.id);
         // Handle successful recurring payments
         break;
       }
 
       case 'invoice.payment_failed': {
-        const invoice = event.data.object as Stripe.Invoice;
-        console.log('Invoice payment failed:', invoice.id);
         // Handle failed payments
         break;
       }
 
       case 'customer.subscription.updated': {
         const subscription = event.data.object as Stripe.Subscription;
-        if (typeof subscription.customer !== 'string') break;
+        if (typeof subscription.customer !== 'string') {
+          break;
+        }
         const org = await stripeSubscriptionTenant(subscription.id, subscription.customer, false);
-        if (!org) break;
-        console.log('Subscription updated:', subscription.id);
+        if (!org) {
+          break;
+        }
 
         // Update subscription status
         await db
@@ -161,10 +171,13 @@ export async function POST(req: NextRequest) {
 
       case 'customer.subscription.deleted': {
         const subscription = event.data.object as Stripe.Subscription;
-        if (typeof subscription.customer !== 'string') break;
+        if (typeof subscription.customer !== 'string') {
+          break;
+        }
         const org = await stripeSubscriptionTenant(subscription.id, subscription.customer, true);
-        if (!org) break;
-        console.log('Subscription cancelled:', subscription.id);
+        if (!org) {
+          break;
+        }
 
         // Update subscription status to cancelled
         await db
@@ -186,14 +199,17 @@ export async function POST(req: NextRequest) {
           await db.update(subscriptionCancellationsSchema).set({ reason: feedback, comment }).where(historyScope);
         } else {
           await db.insert(subscriptionCancellationsSchema).values({
-            organizationId: org.id, stripeSubscriptionId: subscription.id, reason: feedback, comment,
+            organizationId: org.id,
+            stripeSubscriptionId: subscription.id,
+            reason: feedback,
+            comment,
           });
         }
         break;
       }
 
       default:
-        console.log(`Unhandled event type: ${event.type}`);
+        break;
     }
 
     return NextResponse.json({ received: true });

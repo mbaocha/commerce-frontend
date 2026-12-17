@@ -1,4 +1,3 @@
-import { supportsAppointments } from '@/services/serviceScheduling';
 import {
   and,
   eq,
@@ -25,10 +24,17 @@ import {
 } from '@/models/Schema';
 import { NON_BLOCKING_SERVICE_SCHEDULE_STATUSES } from '@/services/schedulingLock';
 import { expireServiceCheckoutHold } from '@/services/serviceCheckoutExpiry';
+import { supportsAppointments } from '@/services/serviceScheduling';
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 import {
-  bookingHours, nextScheduleDate, scheduleDate, scheduleDayStart, scheduleInstants, scheduleIntervalFits, scheduleMinutes,
+  bookingHours,
+  nextScheduleDate,
+  scheduleDate,
+  scheduleDayStart,
+  scheduleInstants,
+  scheduleIntervalFits,
+  scheduleMinutes,
 } from './scheduleTime';
 import { extractCatalogCurrency } from './serviceBookingLifecycle';
 
@@ -291,7 +297,9 @@ async function fetchLeaveForRange(
   from: string,
   to: string,
 ) {
-  if (staffIds.length === 0) return [];
+  if (staffIds.length === 0) {
+    return [];
+  }
   return db
     .select({
       staffId: staffLeaveSchema.staffId,
@@ -314,7 +322,9 @@ async function fetchConflicts(
   from: Date,
   to: Date,
 ) {
-  if (staffIds.length === 0) return [];
+  if (staffIds.length === 0) {
+    return [];
+  }
   const rows = await db
     .select({
       id: bookingsSchema.id,
@@ -339,8 +349,12 @@ async function fetchConflicts(
     );
   const conflicts: Array<{ staffId: number; start: Date; end: Date }> = [];
   for (const row of rows) {
-    if (!row.staffId || !row.start || !row.end) continue;
-    if (await expireServiceCheckoutHold({ ...row, meta: row.meta ?? {} })) continue;
+    if (!row.staffId || !row.start || !row.end) {
+      continue;
+    }
+    if (await expireServiceCheckoutHold({ ...row, meta: row.meta ?? {} })) {
+      continue;
+    }
     conflicts.push({ staffId: row.staffId, start: row.start, end: row.end });
   }
   return conflicts;
@@ -367,13 +381,17 @@ function computeSlotsForDay(
   const businessHour = findBusinessHour(availabilityConfig, date);
   const open = scheduleMinutes(businessHour?.startTime);
   const close = scheduleMinutes(businessHour?.endTime);
-  if (open === null || close === null || open >= close) return [];
+  if (open === null || close === null || open >= close) {
+    return [];
+  }
 
   const earliest = bookingHours(availabilityConfig.booking_rules?.earliestBookingHours);
   const latest = bookingHours(availabilityConfig.booking_rules?.latestBookingHours);
   const slots: Slot[] = [];
   for (const staff of staffMembers) {
-    if (staffOnLeave.has(staff.id)) continue;
+    if (staffOnLeave.has(staff.id)) {
+      continue;
+    }
     const workStart = Math.max(open, scheduleMinutes(staff.workStartTime) ?? open);
     const workEnd = Math.min(close, scheduleMinutes(staff.workEndTime) ?? close);
     const breakStart = scheduleMinutes(staff.breakStartTime);
@@ -385,9 +403,15 @@ function computeSlotsForDay(
         const end = new Date(start.getTime() + serviceDuration * 60000);
         const advanceHours = (start.getTime() - now.getTime()) / HOUR_IN_MS;
         if ((advanceHours < (earliest ?? 0))
-          || (latest !== null && latest > 0 && advanceHours > latest)) continue;
-        if (!scheduleIntervalFits(start, end, date, timezone, workStart, workEnd, breakStart, breakEnd)) continue;
-        if (staffConflicts.some(conflict => rangesOverlap(start, end, conflict.start, conflict.end))) continue;
+          || (latest !== null && latest > 0 && advanceHours > latest)) {
+          continue;
+        }
+        if (!scheduleIntervalFits(start, end, date, timezone, workStart, workEnd, breakStart, breakEnd)) {
+          continue;
+        }
+        if (staffConflicts.some(conflict => rangesOverlap(start, end, conflict.start, conflict.end))) {
+          continue;
+        }
         slots.push({
           slot_interval_minutes: slotStepMinutes,
           start_time: start.toISOString(),

@@ -19,7 +19,9 @@ export function reportDateRange(
   let start = today;
   let end = today;
   if (period === 'custom' && customStartDate && customEndDate) {
-    if (!isCivilDate(customStartDate) || !isCivilDate(customEndDate) || customStartDate > customEndDate) return null;
+    if (!isCivilDate(customStartDate) || !isCivilDate(customEndDate) || customStartDate > customEndDate) {
+      return null;
+    }
     start = customStartDate;
     end = customEndDate;
   } else if (period === 'last7days') {

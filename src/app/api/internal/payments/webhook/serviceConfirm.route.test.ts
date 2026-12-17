@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { POST } from '@/app/api/internal/payments/webhook/route';
+
 const stripeMocks = vi.hoisted(() => ({
   constructEvent: vi.fn(),
   retrieveCheckout: vi.fn(),
@@ -28,8 +30,6 @@ vi.mock('@/libs/DB', () => ({
   },
 }));
 
-import { POST } from '@/app/api/internal/payments/webhook/route';
-
 function makeWebhookRequest(payload: string, signature = 'sig_test') {
   return new Request('http://localhost/api/internal/payments/webhook', {
     method: 'POST',
@@ -52,16 +52,28 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
   };
   const holdDeadline = '2026-08-31T09:15:00Z';
   const timelyEvent = {
-    id: 'evt_checkout', created: Date.parse(holdDeadline) / 1000 - 1, account: 'acct_test', livemode: false,
-    type: 'payment_intent.succeeded', data: { object: intent },
+    id: 'evt_checkout',
+    created: Date.parse(holdDeadline) / 1000 - 1,
+    account: 'acct_test',
+    livemode: false,
+    type: 'payment_intent.succeeded',
+    data: { object: intent },
   };
   const checkout = {
-    id: 'cs_test', mode: 'payment', status: 'complete', payment_status: 'paid',
-    payment_intent: intent.id, amount_total: 2500, currency: 'usd', livemode: false,
+    id: 'cs_test',
+    mode: 'payment',
+    status: 'complete',
+    payment_status: 'paid',
+    payment_intent: intent.id,
+    amount_total: 2500,
+    currency: 'usd',
+    livemode: false,
     metadata: { booking_id: '60', booking_type: 'service' },
   };
   const checkoutMeta = {
-    service_checkout: true, checkout_issuance_started: true, hold_expires_at: holdDeadline,
+    service_checkout: true,
+    checkout_issuance_started: true,
+    hold_expires_at: holdDeadline,
     payment_reference: { checkout_session_id: checkout.id, stripe_account: timelyEvent.account },
   };
 
@@ -101,10 +113,17 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
     const select = vi.fn()
       .mockReturnValueOnce({
         from: () => ({ where: () => ({ for: () => ({ limit: async () => [{
-          id: 60, organizationId: 1, status, bookingType: 'service',
-          totalAmount: '80.00', paidAmount: '0.00', balanceDue: '80.00',
+          id: 60,
+          organizationId: 1,
+          status,
+          bookingType: 'service',
+          totalAmount: '80.00',
+          paidAmount: '0.00',
+          balanceDue: '80.00',
           meta: { hold_expires_at: holdDeadline },
-          startsAt: new Date('2099-08-31T10:00:00Z'), endsAt: new Date('2099-08-31T11:00:00Z'), staffId: 5,
+          startsAt: new Date('2099-08-31T10:00:00Z'),
+          endsAt: new Date('2099-08-31T11:00:00Z'),
+          staffId: 5,
           ...overrides,
         }] }) }) }),
       })
@@ -124,6 +143,7 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
   it('confirms an owned Checkout success delivered after the hold deadline', async () => {
     stripeMocks.constructEvent.mockReturnValue(timelyEvent);
     const { updateSet, paymentValues } = wireSuccess('pending', false, false, { meta: checkoutMeta });
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(200);
     expect(stripeMocks.retrieveCheckout).toHaveBeenCalledWith('cs_test', {}, expect.objectContaining({
       stripeAccount: 'acct_test',
@@ -133,12 +153,17 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
   });
 
   it.each([
-    { id: 'cs_other' }, { payment_intent: 'pi_other' }, { amount_total: 2400 }, { currency: 'gbp' },
-    { metadata: { booking_id: '61', booking_type: 'service' } }, { livemode: true },
+    { id: 'cs_other' },
+    { payment_intent: 'pi_other' },
+    { amount_total: 2400 },
+    { currency: 'gbp' },
+    { metadata: { booking_id: '61', booking_type: 'service' } },
+    { livemode: true },
   ])('retains mismatched Checkout evidence for reconciliation (%j)', async (mismatch) => {
     stripeMocks.constructEvent.mockReturnValue(timelyEvent);
     stripeMocks.retrieveCheckout.mockResolvedValueOnce({ ...checkout, ...mismatch });
     const { updateSet, paymentValues } = wireSuccess('pending', false, false, { meta: checkoutMeta });
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(200);
     expect(updateSet).not.toHaveBeenCalled();
     expect(paymentValues).toHaveBeenCalledWith(expect.objectContaining({
@@ -154,6 +179,7 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
   ])('does not apply an unverified, late or unfulfillable Checkout payment (%j)', async ({ event, booking }) => {
     stripeMocks.constructEvent.mockReturnValue({ ...timelyEvent, ...event });
     const { updateSet, paymentValues } = wireSuccess('pending', false, false, { meta: checkoutMeta, ...booking });
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(200);
     expect(stripeMocks.retrieveCheckout).not.toHaveBeenCalled();
     expect(updateSet).not.toHaveBeenCalled();
@@ -167,20 +193,24 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
     const { updateSet, paymentValues } = wireSuccess('pending', false, false, {
       meta: { ...checkoutMeta, payment_reference: undefined },
     });
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(503);
     expect(updateSet).not.toHaveBeenCalled();
     expect(paymentValues).not.toHaveBeenCalled();
 
     const withReference = wireSuccess('pending', false, false, { meta: checkoutMeta });
     stripeMocks.retrieveCheckout.mockRejectedValueOnce(new Error('timeout'));
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(503);
     expect(withReference.paymentValues).not.toHaveBeenCalled();
 
     wireSuccess('pending', false, false, { meta: checkoutMeta });
     stripeMocks.retrieveCheckout.mockResolvedValueOnce({ ...checkout, payment_status: 'unpaid' });
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(503);
 
     const retry = wireSuccess('pending', false, false, { meta: checkoutMeta });
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(200);
     expect(retry.updateSet).toHaveBeenCalledOnce();
   });
@@ -191,6 +221,7 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
       meta: { ...checkoutMeta, payment_reference: undefined },
     });
     select.mockReturnValueOnce({ from: () => ({ where: () => ({ limit: async () => [{ status: 'failed' }] }) }) });
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(200);
     expect(stripeMocks.retrieveCheckout).not.toHaveBeenCalled();
     expect(updateSet).not.toHaveBeenCalled();
@@ -209,6 +240,7 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
     });
     const { updateSet, paymentValues } = wireSuccess();
     const response = await POST(makeWebhookRequest('{}'));
+
     expect(response.status).toBe(200);
     expect(updateSet).toHaveBeenCalledWith(expect.objectContaining({ status: 'confirmed' }));
     expect(paymentValues).toHaveBeenCalledWith(expect.objectContaining({
@@ -218,6 +250,7 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
 
   it('records a payment on an expired booking for reconciliation without reactivating it', async () => {
     const { updateSet, paymentValues } = wireSuccess('expired');
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(200);
     expect(updateSet).not.toHaveBeenCalled();
     expect(paymentValues).toHaveBeenCalledWith(expect.objectContaining({
@@ -228,6 +261,7 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
   it('ignores duplicate Stripe event IDs inside the transaction', async () => {
     const { select } = wireSuccess('pending', true);
     const response = await POST(makeWebhookRequest('{}'));
+
     expect(response.status).toBe(200);
     expect((await response.json()).data).toEqual({ received: true, duplicate: true });
     expect(select).not.toHaveBeenCalled();
@@ -235,6 +269,7 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
 
   it('does not reapply balances for a PaymentIntent already recorded', async () => {
     const { updateSet, paymentValues } = wireSuccess('confirmed', false, true);
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(200);
     expect(updateSet).not.toHaveBeenCalled();
     expect(paymentValues).not.toHaveBeenCalled();
@@ -242,16 +277,22 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
 
   it('returns a retryable error when the transaction fails', async () => {
     dbMocks.transaction.mockRejectedValueOnce(new Error('transaction rolled back'));
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(503);
+
     const { paymentValues } = wireSuccess();
+
     expect((await POST(makeWebhookRequest('{}'))).status).toBe(200);
     expect(paymentValues).toHaveBeenCalledOnce();
   });
 
   it('keeps an out-of-order failure from changing a confirmed appointment', async () => {
     stripeMocks.constructEvent.mockReturnValue({
-      id: 'evt_service_fail_1', type: 'payment_intent.payment_failed',
-      created: 1000, livemode: false, data: { object: { ...intent, livemode: false } },
+      id: 'evt_service_fail_1',
+      type: 'payment_intent.payment_failed',
+      created: 1000,
+      livemode: false,
+      data: { object: { ...intent, livemode: false } },
     });
     const update = vi.fn();
     const lock = vi.fn().mockReturnValue({
@@ -265,6 +306,7 @@ describe('POST /api/internal/payments/webhook — service booking confirmation',
     }));
 
     const response = await POST(makeWebhookRequest('{}'));
+
     expect(response.status).toBe(200);
     expect((await response.json()).data.duplicate).toBe(false);
     expect(lock).toHaveBeenCalledWith('update');

@@ -1,6 +1,6 @@
-import { eq } from 'drizzle-orm';
 import { format, parseISO } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
+import { eq } from 'drizzle-orm';
 
 import { getCountryTimezones, validateOrganizationTimezone } from '@/config/countries';
 import { db } from '@/libs/DB';
@@ -45,7 +45,7 @@ type BookingData = {
  */
 export function formatWhatsAppTime(date: Date | string, timezone: string = 'UTC'): string {
   const dateObj = typeof date === 'string' ? parseISO(date) : date;
-  
+
   try {
     // Use date-fns-tz for timezone-aware formatting
     return formatInTimeZone(dateObj, timezone, 'h:mm a');
@@ -60,7 +60,7 @@ export function formatWhatsAppTime(date: Date | string, timezone: string = 'UTC'
  */
 export function formatWhatsAppDate(date: Date | string, timezone: string = 'UTC'): string {
   const dateObj = typeof date === 'string' ? parseISO(date) : date;
-  
+
   try {
     return formatInTimeZone(dateObj, timezone, 'EEEE, MMMM d');
   } catch {
@@ -73,7 +73,7 @@ export function formatWhatsAppDate(date: Date | string, timezone: string = 'UTC'
  */
 export function formatWhatsAppWeekday(date: Date | string, timezone: string = 'UTC'): string {
   const dateObj = typeof date === 'string' ? parseISO(date) : date;
-  
+
   try {
     return formatInTimeZone(dateObj, timezone, 'EEEE');
   } catch {
@@ -90,8 +90,12 @@ export function getDateContext(date: Date | string, timezone: string = 'UTC'): '
     ? date
     : formatInTimeZone(date, timezone, 'yyyy-MM-dd');
   const today = formatInTimeZone(now, timezone, 'yyyy-MM-dd');
-  if (localDate === today) return 'today';
-  if (localDate === nextScheduleDate(today)) return 'tomorrow';
+  if (localDate === today) {
+    return 'today';
+  }
+  if (localDate === nextScheduleDate(today)) {
+    return 'tomorrow';
+  }
   return 'later';
 }
 
@@ -116,7 +120,7 @@ function getCurrencySymbol(currency: string): string {
     CAD: 'C$',
     AUD: 'A$',
   };
-  
+
   return symbols[currency.toUpperCase()] || currency.toUpperCase();
 }
 
@@ -129,9 +133,9 @@ export function formatAvailabilitySlots(
   timezone: string = 'UTC',
   staffName?: string | null,
 ): {
-  formatted: string;
-  slots: string[];
-} {
+    formatted: string;
+    slots: string[];
+  } {
   if (slots.length === 0) {
     const dateContext = getDateContext(date, timezone);
     if (dateContext === 'today') {
@@ -152,9 +156,11 @@ export function formatAvailabilitySlots(
   const labels = slots.map(slot => formatWhatsAppTime(slot.start_time, timezone));
   const times = labels.map((label, index) => labels.some(
     (candidate, other) => candidate === label && slots[other]?.start_time !== slots[index]?.start_time,
-  ) ? `${label} (${formatInTimeZone(slots[index]!.start_time, timezone, 'xxx')})` : label);
+  )
+    ? `${label} (${formatInTimeZone(slots[index]!.start_time, timezone, 'xxx')})`
+    : label);
   const dateContext = getDateContext(date, timezone);
-  
+
   let prefix: string;
   if (dateContext === 'today') {
     prefix = 'Available today:';
@@ -213,7 +219,7 @@ export function formatBookingSummaryFull(
 
   const startDate = parseISO(booking.start);
   const endDate = parseISO(booking.end);
-  
+
   const date = formatWhatsAppDate(startDate, timezone);
   const time = formatWhatsAppTime(startDate, timezone);
   const status = booking.status.charAt(0).toUpperCase() + booking.status.slice(1).replace(/_/g, ' ');

@@ -5,7 +5,6 @@ import {
   findAvailableServiceSlots,
   SERVICE_AVAILABILITY_VIOLATION_CODE,
 } from '@/services/serviceAvailability';
-
 import { getOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 vi.mock('@/utils/whatsapp-formatting', () => ({ getOrganizationTimezone: vi.fn(async () => 'UTC') }));
@@ -116,8 +115,7 @@ describe('findAvailableServiceSlots — business closure evidence', () => {
 
   it.each([
     ['2026-03-08', ['2026-03-08T06:00:00.000Z', '2026-03-08T07:00:00.000Z']],
-    ['2026-11-01', ['2026-11-01T05:00:00.000Z', '2026-11-01T06:00:00.000Z',
-      '2026-11-01T07:00:00.000Z', '2026-11-01T08:00:00.000Z']],
+    ['2026-11-01', ['2026-11-01T05:00:00.000Z', '2026-11-01T06:00:00.000Z', '2026-11-01T07:00:00.000Z', '2026-11-01T08:00:00.000Z']],
   ])('generates distinct elapsed offers through the clock transition on %s', async (day, expected) => {
     vi.mocked(getOrganizationTimezone).mockResolvedValueOnce('America/New_York');
     vi.useFakeTimers();
@@ -130,9 +128,15 @@ describe('findAvailableServiceSlots — business closure evidence', () => {
         staff: [{ ...staffMember, workStartTime: '01:00', workEndTime: '04:00' }],
       });
       const result = await findAvailableServiceSlots({
-        organizationId: 1, serviceId: 2, date: undefined, dateString: day,
+        organizationId: 1,
+        serviceId: 2,
+        date: undefined,
+        dateString: day,
       });
-      if (!('data' in result)) throw new Error(result.violation.message);
+      if (!('data' in result)) {
+        throw new Error(result.violation.message);
+      }
+
       expect(result.data.available_slots.map(slot => slot.start_time)).toEqual(expected);
       expect(result.data.available_slots.every(slot => Date.parse(slot.end_time) - Date.parse(slot.start_time) === 3600000)).toBe(true);
     } finally {
@@ -147,7 +151,10 @@ describe('findAvailableServiceSlots — business closure evidence', () => {
       const fixture = {
         settingsConfig: {
           business_hours: [2, 3, 4, 5, 6].map(dayOfWeek => ({
-            dayOfWeek, isOpen: true, startTime: '09:00', endTime: '17:00',
+            dayOfWeek,
+            isOpen: true,
+            startTime: '09:00',
+            endTime: '17:00',
           })),
           booking_rules: { earliestBookingHours: 34 },
         },
@@ -158,7 +165,10 @@ describe('findAvailableServiceSlots — business closure evidence', () => {
 
       mockAvailabilitySelects(fixture);
       const undated = await findAvailableServiceSlots({ ...request, dateString: null });
-      if (!('data' in undated)) throw new Error(undated.violation.message);
+      if (!('data' in undated)) {
+        throw new Error(undated.violation.message);
+      }
+
       expect(undated.data.date).toBeNull();
       expect(undated.data.available_slots).toHaveLength(96);
       expect([...new Set(undated.data.available_slots.map(slot => slot.start_time.slice(0, 10)))]).toEqual(expectedDays);
@@ -166,7 +176,10 @@ describe('findAvailableServiceSlots — business closure evidence', () => {
       for (const day of expectedDays) {
         mockAvailabilitySelects(fixture);
         const dated = await findAvailableServiceSlots({ ...request, dateString: day });
-        if (!('data' in dated)) throw new Error(dated.violation.message);
+        if (!('data' in dated)) {
+          throw new Error(dated.violation.message);
+        }
+
         expect(dated.data.date).toBe(day);
         expect(dated.data.available_slots).toHaveLength(32);
         expect(dated.data.available_slots[0]?.start_time).toBe(`${day}T09:00:00.000Z`);
@@ -190,16 +203,25 @@ describe('findAvailableServiceSlots — business closure evidence', () => {
       mockAvailabilitySelects({
         settingsConfig: {
           business_hours: Array.from({ length: 7 }, (_, dayOfWeek) => ({
-            dayOfWeek, isOpen: true, startTime: '09:00', endTime: '17:00',
+            dayOfWeek,
+            isOpen: true,
+            startTime: '09:00',
+            endTime: '17:00',
           })),
           booking_rules: { earliestBookingHours: advanceDays * 24 },
         },
       });
 
       const result = await findAvailableServiceSlots({
-        organizationId: 1, serviceId: 2, date: undefined, dateString: null,
+        organizationId: 1,
+        serviceId: 2,
+        date: undefined,
+        dateString: null,
       });
-      if (!('data' in result)) throw new Error(result.violation.message);
+      if (!('data' in result)) {
+        throw new Error(result.violation.message);
+      }
+
       expect(result.data.date).toBeNull();
       expect(result.data.available_slots).toHaveLength(expectedDays.length * 8);
       expect([...new Set(result.data.available_slots.map(slot => slot.start_time.slice(0, 10)))]).toEqual(expectedDays);

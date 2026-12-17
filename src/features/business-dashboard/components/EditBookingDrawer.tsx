@@ -1,11 +1,9 @@
 'use client';
 
-import { formatCollectionMinor } from './CollectionValues';
-import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
 import { formatInTimeZone } from 'date-fns-tz';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { type UpdateBookingPayload, getBookingPayments, getBookingRefundRecords, getBookingRefundTotals, reversePayment } from '@/app/actions/dashboard';
+import { getBookingPayments, getBookingRefundRecords, getBookingRefundTotals, reversePayment, type UpdateBookingPayload } from '@/app/actions/dashboard';
 import { getUsersInfo } from '@/app/actions/users';
 import { Button } from '@/components/ui/button';
 import { DateInput } from '@/components/ui/date-input';
@@ -21,18 +19,24 @@ import {
 } from '@/components/ui/drawer';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { PHONE_COUNTRIES, PhoneInput, usePhoneInput } from '@/components/ui/PhoneInput';
+import { operatorDialog } from '@/components/ui/operatorDialog';
+import { PhoneInput } from '@/components/ui/PhoneInput';
+import { PHONE_COUNTRIES, usePhoneInput } from '@/components/ui/usePhoneInput';
+import { bookingSubjectDisplayFields, buildDashboardBookedForNameUpdate, parseStoredBookedFor } from '@/services/serviceRecipient';
+import type { BookingSubjectSnapshot } from '@/types/bookedFor';
 import { normalizeToE164, parseE164 } from '@/utils/phone';
 import { formatUserName } from '@/utils/user';
-import type { BookingSubjectSnapshot } from '@/types/bookedFor';
-import { bookingSubjectDisplayFields, buildDashboardBookedForNameUpdate, parseStoredBookedFor } from '@/services/serviceRecipient';
 
+import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
+import { formatCollectionMinor } from './formatCollectionMinor';
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { ReversePaymentModal } from './ReversePaymentModal';
 
 function BookingSubjectDetails({ snapshot }: { snapshot: BookingSubjectSnapshot | null | undefined }) {
   const fields = bookingSubjectDisplayFields(snapshot);
-  if (!fields.length) return null;
+  if (!fields.length) {
+    return null;
+  }
   return (
     <section aria-label="Booking information" className="rounded-lg border border-border bg-muted/20 p-4">
       <h4 className="mb-3 text-sm font-semibold text-foreground">Booking information</h4>
@@ -40,7 +44,7 @@ function BookingSubjectDetails({ snapshot }: { snapshot: BookingSubjectSnapshot 
         {fields.map(field => (
           <div key={field.key} className="min-w-0">
             <dt className="break-words text-xs font-medium text-muted-foreground">{field.label}</dt>
-            <dd className="break-words whitespace-pre-wrap text-sm text-foreground">{field.value}</dd>
+            <dd className="whitespace-pre-wrap break-words text-sm text-foreground">{field.value}</dd>
           </div>
         ))}
       </dl>
@@ -147,7 +151,6 @@ export function EditBookingDrawer({
   timezone = 'UTC',
   isOpen,
   booking,
-  organizationId,
   onClose,
   onSubmit,
   onReload,
@@ -155,7 +158,6 @@ export function EditBookingDrawer({
   serviceOptions,
   staffOptions,
   roomOptions,
-  roomPricing,
   roomExtras,
   isHospitality,
   defaultCountryCode,
@@ -189,6 +191,9 @@ export function EditBookingDrawer({
   const [refundTotals, setRefundTotals] = useState<NonNullable<Awaited<ReturnType<typeof getBookingRefundTotals>>['data']> | null>(null);
   const [serviceMoney, setServiceMoney] = useState<{ bookingId: number; revision: string; currency: string | null } | null>(null);
   const lookupGeneration = useRef(0);
+  const invalidateLookup = useCallback(() => {
+    lookupGeneration.current++;
+  }, []);
   const pendingServicePayment = useRef(false);
   const bookingId = booking?.bookingId;
   const paymentReviewRevision = booking?.bookingType === 'service' ? booking.updatedAt?.toISOString() : undefined;
@@ -225,7 +230,9 @@ export function EditBookingDrawer({
     setIsLoadingPayments(true);
     try {
       const [result, totals] = await Promise.all([getBookingPayments(bookingId), getBookingRefundTotals(bookingId)]);
-      if (generation !== lookupGeneration.current) return;
+      if (generation !== lookupGeneration.current) {
+        return;
+      }
       setRefundTotals(totals.success && totals.data ? totals.data : null);
       setServiceMoney(result.success && result.serviceMoney
         ? { ...result.serviceMoney, bookingId }
@@ -259,7 +266,6 @@ export function EditBookingDrawer({
           }
         });
         // Also add booking audit user IDs
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const bookingWithMeta = booking as any;
         if (bookingWithMeta.createdBy) {
           userIds.add(bookingWithMeta.createdBy);
@@ -270,7 +276,9 @@ export function EditBookingDrawer({
 
         // Fetch refund records and add their user IDs
         const refundRecordsResult = await getBookingRefundRecords(bookingId);
-        if (generation !== lookupGeneration.current) return;
+        if (generation !== lookupGeneration.current) {
+          return;
+        }
         if (refundRecordsResult.success && refundRecordsResult.data) {
           const refundsData = refundRecordsResult.data.map(r => ({
             ...r,
@@ -286,24 +294,30 @@ export function EditBookingDrawer({
 
         if (userIds.size > 0) {
           const users = await getUsersInfo(Array.from(userIds));
-          if (generation === lookupGeneration.current) setUserNames(users);
+          if (generation === lookupGeneration.current) {
+            setUserNames(users);
+          }
         }
       }
     } catch (error) {
       console.error('Error fetching payments:', error);
     } finally {
-      if (generation === lookupGeneration.current) setIsLoadingPayments(false);
+      if (generation === lookupGeneration.current) {
+        setIsLoadingPayments(false);
+      }
     }
-  }, [bookingId, isOpen]);
+  }, [booking, bookingId, isOpen]);
 
   useEffect(() => {
     setPayments([]);
     setRefundTotals(null);
     setRefundRecords([]);
     setServiceMoney(null);
-    if (isOpen && bookingId) void fetchPayments();
-    return () => { lookupGeneration.current++; };
-  }, [bookingId, isOpen, fetchPayments, paymentReviewRevision]);
+    if (isOpen && bookingId) {
+      void fetchPayments();
+    }
+    return invalidateLookup;
+  }, [bookingId, isOpen, fetchPayments, paymentReviewRevision, invalidateLookup]);
 
   // Reset payment state when modal opens/closes
   useEffect(() => {
@@ -312,13 +326,11 @@ export function EditBookingDrawer({
       // Use a small delay to ensure state update happens after modal is mounted
       const timer = setTimeout(() => {
         setIsRecordingPayment(false);
-        console.log('[EditBookingDrawer] Payment modal opened, reset processing state (delayed)');
       }, 0);
       return () => clearTimeout(timer);
     } else {
       // Also reset when modal closes
       setIsRecordingPayment(false);
-      console.log('[EditBookingDrawer] Payment modal closed, reset processing state');
     }
     return undefined;
   }, [isPaymentModalOpen]);
@@ -328,6 +340,7 @@ export function EditBookingDrawer({
   // Will be initialized when booking loads
   const [phoneInputInitialized, setPhoneInputInitialized] = useState(false);
   const phoneInput = usePhoneInput(defaultCountryCode || 'GB', null);
+  const { setCountryCode, setLocalNumber } = phoneInput;
 
   // The revision and clock must belong to the snapshot that initialized the inputs.
   const [formSnapshot, setFormSnapshot] = useState<BookingFormSnapshot | null>(null);
@@ -358,6 +371,7 @@ export function EditBookingDrawer({
   const [adminNotes, setAdminNotes] = useState('');
   const [hasPriceOverride, setHasPriceOverride] = useState(false);
   const [selectedExtras, setSelectedExtras] = useState<Array<{
+    rowKey: string;
     extraId: number | string;
     name: string;
     price: number;
@@ -392,19 +406,9 @@ export function EditBookingDrawer({
 
   // Initialize form from booking
   useEffect(() => {
-    console.log('[EditBookingDrawer] useEffect triggered:', {
-      isOpen,
-      hasBooking: !!booking,
-      bookingType: booking?.bookingType,
-    });
-
     if (isOpen && booking) {
       setFormSnapshot({ booking, timezone });
       // Get booking meta for additional data
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const bookingWithMeta = booking as any;
-      const meta = (bookingWithMeta.meta ?? {}) as Record<string, unknown>;
-
       // Extract customer data — service: contact vs recipient; room: unchanged primary-guest display
       if (booking.bookingType === 'service') {
         setCustomerName(booking.contactName || booking.bookedBy?.name || '');
@@ -432,15 +436,15 @@ export function EditBookingDrawer({
           // Find country by phone code
           const country = PHONE_COUNTRIES.find(c => c.phoneCode === parsed.phoneCode);
           if (country) {
-            phoneInput.setCountryCode(country.code);
+            setCountryCode(country.code);
           }
-          phoneInput.setLocalNumber(parsed.localNumber);
+          setLocalNumber(parsed.localNumber);
         } else {
           // If not E.164, treat as local number (legacy data)
-          phoneInput.setLocalNumber(bookingPhone);
+          setLocalNumber(bookingPhone);
         }
       } else {
-        phoneInput.setLocalNumber('');
+        setLocalNumber('');
       }
       setPhoneInputInitialized(true);
 
@@ -465,7 +469,6 @@ export function EditBookingDrawer({
         }
 
         // Try to get checkout date from checkOutDate first, then endsAt as fallback
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const bookingWithData = booking as any;
         let checkOutDateToUse: Date | null = null;
 
@@ -495,6 +498,7 @@ export function EditBookingDrawer({
       const extras = booking.extras || [];
       if (extras.length > 0) {
         setSelectedExtras(extras.map(extra => ({
+          rowKey: crypto.randomUUID(),
           extraId: String(extra.id || ''),
           name: extra.name,
           price: extra.price,
@@ -513,8 +517,8 @@ export function EditBookingDrawer({
       setCustomerName('');
       setCustomerEmail('');
       setCustomerPhone('');
-      phoneInput.setLocalNumber('');
-      phoneInput.setCountryCode('GB');
+      setLocalNumber('');
+      setCountryCode('GB');
       setPhoneInputInitialized(false);
       setServiceName('');
       setStaffName('');
@@ -531,7 +535,7 @@ export function EditBookingDrawer({
       setHasPriceOverride(false);
       setSelectedExtras([]);
     }
-  }, [booking, isOpen, timezone]);
+  }, [booking, isOpen, timezone, setCountryCode, setLocalNumber]);
 
   const handleAddExtra = () => {
     if (roomExtras.length === 0) {
@@ -542,6 +546,7 @@ export function EditBookingDrawer({
       return;
     }
     setSelectedExtras(prev => [...prev, {
+      rowKey: crypto.randomUUID(),
       extraId: String(firstExtra.id),
       name: firstExtra.name,
       price: firstExtra.price,
@@ -585,7 +590,9 @@ export function EditBookingDrawer({
     || (formSnapshot?.booking === booking && formSnapshot.timezone === timezone && Boolean(serviceRevision));
 
   const handleReload = async () => {
-    if (!onReload || !review || isReloading) return;
+    if (!onReload || !review || isReloading) {
+      return;
+    }
     setIsReloading(true);
     setReloadFailed(false);
     try {
@@ -609,7 +616,7 @@ export function EditBookingDrawer({
 
     // Validate phone number if provided
     if (!customerPhone || !customerPhone.trim()) {
-      alert('Phone number is required. Please enter a valid phone number.');
+      void operatorDialog('Phone number is required. Please enter a valid phone number.');
       return;
     }
 
@@ -632,13 +639,17 @@ export function EditBookingDrawer({
     if (booking.bookingType === 'service') {
       payload.expectedRevision = serviceRevision;
       if (isEditable) {
-        if (serviceName.trim() !== booking.serviceName.trim()) payload.serviceName = serviceName.trim();
+        if (serviceName.trim() !== booking.serviceName.trim()) {
+          payload.serviceName = serviceName.trim();
+        }
         payload.staffName = staffName.trim();
         if (time !== formatInTimeZone(booking.start, timezone, 'HH:mm')) {
           payload.time = time;
         }
         const overrideReason = rescheduleOverrideReason.trim();
-        if (payload.time && overrideReason) payload.rescheduleOverrideReason = overrideReason;
+        if (payload.time && overrideReason) {
+          payload.rescheduleOverrideReason = overrideReason;
+        }
 
         // Only send bookedFor when the recipient name input genuinely changed.
         // Name-only edits re-submit the complete existing sanitized snapshot so fields are preserved.
@@ -667,7 +678,7 @@ export function EditBookingDrawer({
       }
       // Note: amountPaid is NOT included in payload - payments must be recorded via Payments section
       if (booking.bookingType === 'room' && selectedExtras.length > 0) {
-        payload.extras = selectedExtras;
+        payload.extras = selectedExtras.map(({ rowKey: _rowKey, ...extra }) => extra);
       }
     }
 
@@ -691,12 +702,15 @@ export function EditBookingDrawer({
   };
 
   const serviceCurrency = serviceMoney && serviceMoney.bookingId === bookingId
-    && serviceMoney.revision === paymentReviewRevision ? serviceMoney.currency : null;
+    && serviceMoney.revision === paymentReviewRevision
+    ? serviceMoney.currency
+    : null;
   const compatibleServiceRefunds = Boolean(serviceCurrency && refundTotals && refundTotals.unresolvedCount === 0
     && refundTotals.verified.every(refund => refund.currency === serviceCurrency));
   const paidMinor = BigInt(Math.round(amountPaid * 100));
   const refundMinor = compatibleServiceRefunds && refundTotals?.verified.length
-    ? BigInt(refundTotals.verified[0]!.amountMinor) : 0n;
+    ? BigInt(refundTotals.verified[0]!.amountMinor)
+    : 0n;
 
   // Get booking code from bookingReference (prioritizes top-level booking_code column, with fallback to meta.booking_code for legacy data)
   const bookingCode = useMemo(() => {
@@ -711,7 +725,6 @@ export function EditBookingDrawer({
     if (!booking) {
       return null;
     }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const bookingWithMeta = booking as any;
     const meta = (bookingWithMeta.meta ?? {}) as Record<string, unknown>;
     const bookedBy = typeof meta.booked_by === 'object' && meta.booked_by !== null
@@ -853,7 +866,6 @@ export function EditBookingDrawer({
                     </div>
                     {/* Check-in audit trail: who checked in (use updatedBy when status changed to checked_in) */}
                     {(() => {
-                      // eslint-disable-next-line @typescript-eslint/no-explicit-any
                       const bookingWithMeta = booking as any;
                       const checkInUserId = bookingWithMeta.updatedBy && isCheckedIn ? bookingWithMeta.updatedBy : null;
                       if (checkInUserId) {
@@ -879,7 +891,6 @@ export function EditBookingDrawer({
                     </div>
                     {/* Check-out audit trail: who checked out (use updatedBy when status changed to completed) */}
                     {(() => {
-                      // eslint-disable-next-line @typescript-eslint/no-explicit-any
                       const bookingWithMeta = booking as any;
                       const checkOutUserId = bookingWithMeta.updatedBy && isCompleted ? bookingWithMeta.updatedBy : null;
                       if (checkOutUserId) {
@@ -921,24 +932,26 @@ export function EditBookingDrawer({
                       className="w-full"
                     />
                   </div>
-                  {booking.bookingType === 'service' ? (
-                    <div>
-                      <Label className="mb-1 block text-sm font-medium text-foreground">
-                        Booking for
-                        <span className="ml-1 text-xs font-normal text-muted-foreground">
-                          (optional — blank if same as contact)
-                        </span>
-                      </Label>
-                      <Input
-                        type="text"
-                        value={bookedForName}
-                        onChange={e => setBookedForName(e.target.value)}
-                        disabled={!isEditable}
-                        placeholder="Person receiving the service"
-                        className="w-full"
-                      />
-                    </div>
-                  ) : null}
+                  {booking.bookingType === 'service'
+                    ? (
+                        <div>
+                          <Label className="mb-1 block text-sm font-medium text-foreground">
+                            Booking for
+                            <span className="ml-1 text-xs font-normal text-muted-foreground">
+                              (optional — blank if same as contact)
+                            </span>
+                          </Label>
+                          <Input
+                            type="text"
+                            value={bookedForName}
+                            onChange={e => setBookedForName(e.target.value)}
+                            disabled={!isEditable}
+                            placeholder="Person receiving the service"
+                            className="w-full"
+                          />
+                        </div>
+                      )
+                    : null}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <Label className="mb-1 block text-sm font-medium text-foreground">Email</Label>
@@ -975,7 +988,7 @@ export function EditBookingDrawer({
                             setCustomerPhone(e164 || '');
                           }}
                           defaultCountryCode={phoneInput.countryCode}
-                          required={true}
+                          required
                           disabled={!isEditable}
                           placeholder="8123456789"
                           error={undefined}
@@ -1032,14 +1045,14 @@ export function EditBookingDrawer({
                           />
                         </div>
                         {isEditable && time !== formatInTimeZone(booking.start, timezone, 'HH:mm') && (
-                          <label className="block text-sm font-medium text-foreground">
+                          <span className="block text-sm font-medium text-foreground">
                             Policy override reason (optional, owners and admins)
                             <Input
                               value={rescheduleOverrideReason}
                               onChange={e => setRescheduleOverrideReason(e.target.value)}
                               className="mt-1 w-full"
                             />
-                          </label>
+                          </span>
                         )}
                       </div>
                     </div>
@@ -1132,7 +1145,7 @@ export function EditBookingDrawer({
                     ? (
                         <div className="space-y-2">
                           {selectedExtras.map((extra, index) => (
-                            <div key={index} className="flex items-center gap-2 rounded-md border border-border bg-background p-2">
+                            <div key={extra.rowKey} className="flex items-center gap-2 rounded-md border border-border bg-background p-2">
                               <div className="grid flex-1 grid-cols-12 gap-2">
                                 <select
                                   value={extra.name}
@@ -1233,42 +1246,44 @@ export function EditBookingDrawer({
               <div className="mb-3 flex items-center justify-between">
                 <h4 className="text-sm font-semibold text-foreground">Payments</h4>
                 <div className="flex gap-2">
-                  {booking.status === 'cancelled' || booking.status === 'no-show' ? (
-                    <>
-                      {(() => {
-                        const totalRefunded = refundTotals?.totalRefunded || 0;
-                        const netPaid = booking.paidAmount - totalRefunded;
-                        // Only show Issue Refund button if netPaid > 0
-                        if (netPaid > 0 && onIssueRefund) {
-                          return (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => {
-                                if (onIssueRefund) {
-                                  onIssueRefund(booking);
-                                }
-                              }}
-                            >
-                              Issue Refund
-                            </Button>
-                          );
-                        }
-                        return null;
-                      })()}
-                    </>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={!serviceFormReady || serviceNeedsReload || isReloading || isRecordingPayment}
-                      onClick={() => setPaymentBooking(booking)}
-                    >
-                      Record Payment
-                    </Button>
-                  )}
+                  {booking.status === 'cancelled' || booking.status === 'no-show'
+                    ? (
+                        <>
+                          {(() => {
+                            const totalRefunded = refundTotals?.totalRefunded || 0;
+                            const netPaid = booking.paidAmount - totalRefunded;
+                            // Only show Issue Refund button if netPaid > 0
+                            if (netPaid > 0 && onIssueRefund) {
+                              return (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => {
+                                    if (onIssueRefund) {
+                                      onIssueRefund(booking);
+                                    }
+                                  }}
+                                >
+                                  Issue Refund
+                                </Button>
+                              );
+                            }
+                            return null;
+                          })()}
+                        </>
+                      )
+                    : (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={!serviceFormReady || serviceNeedsReload || isReloading || isRecordingPayment}
+                          onClick={() => setPaymentBooking(booking)}
+                        >
+                          Record Payment
+                        </Button>
+                      )}
                 </div>
               </div>
               {(booking.status === 'cancelled' || booking.status === 'no-show') && (
@@ -1279,244 +1294,255 @@ export function EditBookingDrawer({
                 </div>
               )}
 
-              {isLoadingPayments ? (
-                <div className="py-4 text-center text-sm text-muted-foreground">Loading payments...</div>
-              ) : payments.length === 0 && refundRecords.length === 0 ? (
-                <div className="py-4 text-center text-sm text-muted-foreground">No payments recorded</div>
-              ) : (
-                <div className="space-y-2">
-                  {/* Payment entries */}
-                  {payments.map((payment) => {
-                    // A payment is a reversal if:
-                    // 1. Amount is negative
-                    // 2. Payment method is 'reversal'
-                    // 3. reversedPaymentId is set (this payment reversed another payment)
-                    const isReversal = payment.amount < 0
-                      || payment.paymentMethod === 'reversal'
-                      || payment.reversedPaymentId !== null;
+              {isLoadingPayments
+                ? (
+                    <div className="py-4 text-center text-sm text-muted-foreground">Loading payments...</div>
+                  )
+                : payments.length === 0 && refundRecords.length === 0
+                  ? (
+                      <div className="py-4 text-center text-sm text-muted-foreground">No payments recorded</div>
+                    )
+                  : (
+                      <div className="space-y-2">
+                        {/* Payment entries */}
+                        {payments.map((payment) => {
+                          // A payment is a reversal if:
+                          // 1. Amount is negative
+                          // 2. Payment method is 'reversal'
+                          // 3. reversedPaymentId is set (this payment reversed another payment)
+                          const isReversal = payment.amount < 0
+                            || payment.paymentMethod === 'reversal'
+                            || payment.reversedPaymentId !== null;
 
-                    // Check if this payment has already been reversed
-                    // (i.e., there's another payment that reversed this one)
-                    // A payment has been reversed if another payment has reversedPaymentId pointing to this payment's ID
-                    const hasBeenReversed = payments.some(p => p.reversedPaymentId === payment.id);
+                          // Check if this payment has already been reversed
+                          // (i.e., there's another payment that reversed this one)
+                          // A payment has been reversed if another payment has reversedPaymentId pointing to this payment's ID
+                          const hasBeenReversed = payments.some(p => p.reversedPaymentId === payment.id);
 
+                          // Only show reverse button if:
+                          // 1. Payment is not already a reversal
+                          // 2. Payment amount is positive (payment has been made)
+                          // 3. This payment hasn't been reversed by another payment
+                          // 4. Booking is not cancelled or no-show (use refund instead)
+                          const isCancelledOrNoShow = booking.status === 'cancelled' || booking.status === 'no-show';
+                          const canReverse = !isReversal
+                            && payment.amount > 0
+                            && !hasBeenReversed
+                            && !(booking.bookingType === 'service' && payment.reconciliationRequired)
+                            && !isCancelledOrNoShow;
 
-                    // Only show reverse button if:
-                    // 1. Payment is not already a reversal
-                    // 2. Payment amount is positive (payment has been made)
-                    // 3. This payment hasn't been reversed by another payment
-                    // 4. Booking is not cancelled or no-show (use refund instead)
-                    const isCancelledOrNoShow = booking.status === 'cancelled' || booking.status === 'no-show';
-                    const canReverse = !isReversal
-                      && payment.amount > 0
-                      && !hasBeenReversed
-                      && !(booking.bookingType === 'service' && payment.reconciliationRequired)
-                      && !isCancelledOrNoShow;
-
-                    return (
-                      <div
-                        key={payment.id}
-                        className="flex items-center justify-between rounded-md border border-border bg-background p-3"
-                      >
-                        <div className="flex-1 space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className={`text-sm font-medium ${isReversal ? 'text-red-600 dark:text-red-400' : 'text-foreground'}`}>
-                              {isReversal ? '-' : ''}
-                              {formatPersistedPaymentAmount(Math.abs(payment.amount), payment.currency)}
-                            </span>
-                            <span className="text-xs text-muted-foreground">
-                              {payment.paymentDate.toLocaleDateString()}
-                              {' '}
-                              {payment.paymentDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                            <span className="capitalize">{payment.paymentMethod || 'Offline'}</span>
-                            {payment.source && (
-                              <>
-                                <span>•</span>
-                                <span className="text-xs">{payment.source.replace(/_/g, ' ')}</span>
-                              </>
-                            )}
-                            {payment.notes && (() => {
-                              // Check if notes is JSON (technical data from Stripe webhooks)
-                              const isJson = payment.notes.trim().startsWith('{') || payment.notes.trim().startsWith('[');
-                              // Hide JSON notes as they're technical metadata, not user-facing information
-                              if (isJson) {
-                                return null;
-                              }
-                              // Show non-JSON notes (user-entered notes)
-                              return (
-                                <>
-                                  <span>•</span>
-                                  <span className="truncate">{payment.notes}</span>
-                                </>
-                              );
-                            })()}
-                          </div>
-                          {/* Audit trail: who recorded this payment */}
-                          {payment.createdBy && (
-                            <div className="text-xs text-muted-foreground/70">
-                              {isReversal ? 'Reversed' : 'Recorded'}
-                              {' '}
-                              by
-                              {formatUserName(userNames[payment.createdBy], payment.createdBy)}
-                              {' '}
-                              on
-                              {payment.createdAt.toLocaleDateString()}
-                              {' '}
-                              {payment.createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          return (
+                            <div
+                              key={payment.id}
+                              className="flex items-center justify-between rounded-md border border-border bg-background p-3"
+                            >
+                              <div className="flex-1 space-y-1">
+                                <div className="flex items-center justify-between">
+                                  <span className={`text-sm font-medium ${isReversal ? 'text-red-600 dark:text-red-400' : 'text-foreground'}`}>
+                                    {isReversal ? '-' : ''}
+                                    {formatPersistedPaymentAmount(Math.abs(payment.amount), payment.currency)}
+                                  </span>
+                                  <span className="text-xs text-muted-foreground">
+                                    {payment.paymentDate.toLocaleDateString()}
+                                    {' '}
+                                    {payment.paymentDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                                  <span className="capitalize">{payment.paymentMethod || 'Offline'}</span>
+                                  {payment.source && (
+                                    <>
+                                      <span>•</span>
+                                      <span className="text-xs">{payment.source.replace(/_/g, ' ')}</span>
+                                    </>
+                                  )}
+                                  {payment.notes && (() => {
+                                    // Check if notes is JSON (technical data from Stripe webhooks)
+                                    const isJson = payment.notes.trim().startsWith('{') || payment.notes.trim().startsWith('[');
+                                    // Hide JSON notes as they're technical metadata, not user-facing information
+                                    if (isJson) {
+                                      return null;
+                                    }
+                                    // Show non-JSON notes (user-entered notes)
+                                    return (
+                                      <>
+                                        <span>•</span>
+                                        <span className="truncate">{payment.notes}</span>
+                                      </>
+                                    );
+                                  })()}
+                                </div>
+                                {/* Audit trail: who recorded this payment */}
+                                {payment.createdBy && (
+                                  <div className="text-xs text-muted-foreground/70">
+                                    {isReversal ? 'Reversed' : 'Recorded'}
+                                    {' '}
+                                    by
+                                    {formatUserName(userNames[payment.createdBy], payment.createdBy)}
+                                    {' '}
+                                    on
+                                    {payment.createdAt.toLocaleDateString()}
+                                    {' '}
+                                    {payment.createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  </div>
+                                )}
+                              </div>
+                              {canReverse && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={!serviceFormReady || serviceNeedsReload || isReloading}
+                                  onClick={() => {
+                                    setSelectedPaymentForReversal({
+                                      ...payment,
+                                      bookingId: booking.bookingId,
+                                      expectedRevision: booking.bookingType === 'service' ? serviceRevision : undefined,
+                                    });
+                                  }}
+                                  className="ml-2 h-8 text-xs text-red-600 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-900/20"
+                                >
+                                  Reverse
+                                </Button>
+                              )}
                             </div>
-                          )}
-                        </div>
-                        {canReverse && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={!serviceFormReady || serviceNeedsReload || isReloading}
-                            onClick={() => {
-                              setSelectedPaymentForReversal({
-                                ...payment,
-                                bookingId: booking.bookingId,
-                                expectedRevision: booking.bookingType === 'service' ? serviceRevision : undefined,
-                              });
-                            }}
-                            className="ml-2 h-8 text-xs text-red-600 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-900/20"
+                          );
+                        })}
+
+                        {/* Refund entries (as negative ledger entries) */}
+                        {refundRecords.map(refund => (
+                          <div
+                            key={`refund-${refund.id}`}
+                            className="flex items-center justify-between rounded-md border border-border bg-background p-3"
                           >
-                            Reverse
-                          </Button>
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  {/* Refund entries (as negative ledger entries) */}
-                  {refundRecords.map(refund => (
-                    <div
-                      key={`refund-${refund.id}`}
-                      className="flex items-center justify-between rounded-md border border-border bg-background p-3"
-                    >
-                      <div className="flex-1 space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span className="text-sm font-medium text-red-600 dark:text-red-400">
-                            {formatPersistedPaymentAmount(-refund.amount, refund.currency)}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {refund.processedAt.toLocaleDateString()}
-                            {' '}
-                            {refund.processedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                          <span className="capitalize">Refund</span>
-                          {refund.refundMethod && refund.refundMethod !== 'manual' && (
-                            <>
-                              <span>•</span>
-                              <span className="text-xs">{refund.refundMethod.replace(/_/g, ' ')}</span>
-                            </>
-                          )}
-                        </div>
-                        {/* Audit trail: who processed this refund */}
-                        {refund.updatedBy && (
-                          <div className="text-xs text-muted-foreground/70">
-                            Refunded by
-                            {' '}
-                            {formatUserName(userNames[refund.updatedBy], refund.updatedBy)}
-                            {' '}
-                            on
-                            {' '}
-                            {refund.processedAt.toLocaleDateString()}
-                            {' '}
-                            {refund.processedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            <div className="flex-1 space-y-1">
+                              <div className="flex items-center justify-between">
+                                <span className="text-sm font-medium text-red-600 dark:text-red-400">
+                                  {formatPersistedPaymentAmount(-refund.amount, refund.currency)}
+                                </span>
+                                <span className="text-xs text-muted-foreground">
+                                  {refund.processedAt.toLocaleDateString()}
+                                  {' '}
+                                  {refund.processedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                                <span className="capitalize">Refund</span>
+                                {refund.refundMethod && refund.refundMethod !== 'manual' && (
+                                  <>
+                                    <span>•</span>
+                                    <span className="text-xs">{refund.refundMethod.replace(/_/g, ' ')}</span>
+                                  </>
+                                )}
+                              </div>
+                              {/* Audit trail: who processed this refund */}
+                              {refund.updatedBy && (
+                                <div className="text-xs text-muted-foreground/70">
+                                  Refunded by
+                                  {' '}
+                                  {formatUserName(userNames[refund.updatedBy], refund.updatedBy)}
+                                  {' '}
+                                  on
+                                  {' '}
+                                  {refund.processedAt.toLocaleDateString()}
+                                  {' '}
+                                  {refund.processedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        )}
+                        ))}
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    )}
 
-              {booking.bookingType === 'service' ? (
-                <dl className="mt-4 space-y-2 border-t border-border pt-3 text-sm">
-                  <div className="flex justify-between">
-                    <dt>Paid:</dt>
-                    <dd>{formatPersistedPaymentAmount(amountPaid, serviceCurrency)}</dd>
-                  </div>
-                  {refundTotals && refundTotals.refundCount > 0 && (
-                    <div className="flex justify-between">
-                      <dt>Refunded:</dt>
-                      <dd>{compatibleServiceRefunds && serviceCurrency
-                        ? formatCollectionMinor(String(refundMinor), serviceCurrency) : 'Unavailable'}</dd>
+              {booking.bookingType === 'service'
+                ? (
+                    <dl className="mt-4 space-y-2 border-t border-border pt-3 text-sm">
+                      <div className="flex justify-between">
+                        <dt>Paid:</dt>
+                        <dd>{formatPersistedPaymentAmount(amountPaid, serviceCurrency)}</dd>
+                      </div>
+                      {refundTotals && refundTotals.refundCount > 0 && (
+                        <div className="flex justify-between">
+                          <dt>Refunded:</dt>
+                          <dd>
+                            {compatibleServiceRefunds && serviceCurrency
+                              ? formatCollectionMinor(String(refundMinor), serviceCurrency)
+                              : 'Unavailable'}
+                          </dd>
+                        </div>
+                      )}
+                      <div className="flex justify-between">
+                        <dt>Net Paid:</dt>
+                        <dd>
+                          {compatibleServiceRefunds && serviceCurrency && refundMinor <= paidMinor
+                            ? formatCollectionMinor(String(paidMinor - refundMinor), serviceCurrency)
+                            : 'Unavailable'}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt>Balance Due:</dt>
+                        <dd>{formatPersistedPaymentAmount(balanceDue, serviceCurrency)}</dd>
+                      </div>
+                    </dl>
+                  )
+                : (
+                    <div className="mt-4 space-y-2 border-t border-border pt-3 text-sm">
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">Paid:</span>
+                        <span className="font-medium text-foreground">{formatCurrency(amountPaid)}</span>
+                      </div>
+                      {refundTotals && refundTotals.totalRefunded > 0 && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-muted-foreground">Refunded:</span>
+                          <span className="font-medium text-red-600 dark:text-red-400">{formatCurrency(refundTotals.totalRefunded)}</span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">Net Paid:</span>
+                        {(() => {
+                          const totalRefunded = refundTotals?.totalRefunded || 0;
+                          const netPaid = amountPaid - totalRefunded;
+                          if (netPaid <= 0 && amountPaid > 0) {
+                            return (
+                              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
+                                ✓ Fully refunded
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className={`font-medium ${netPaid > 0 ? 'text-foreground' : 'text-muted-foreground'}`}>
+                              {formatCurrency(netPaid)}
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      {(() => {
+                        const totalRefunded = refundTotals?.totalRefunded || 0;
+                        const netPaid = amountPaid - totalRefunded;
+                        // Only show balance due if netPaid > 0
+                        if (netPaid > 0) {
+                          return (
+                            <div className="flex items-center justify-between">
+                              <span className="text-muted-foreground">Balance Due:</span>
+                              {balanceDue > 0
+                                ? (
+                                    <span className="font-semibold text-amber-600 dark:text-amber-500">
+                                      {formatCurrency(balanceDue)}
+                                    </span>
+                                  )
+                                : (
+                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
+                                      ✓ Fully Paid
+                                    </span>
+                                  )}
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
                     </div>
                   )}
-                  <div className="flex justify-between">
-                    <dt>Net Paid:</dt>
-                    <dd>{compatibleServiceRefunds && serviceCurrency && refundMinor <= paidMinor
-                      ? formatCollectionMinor(String(paidMinor - refundMinor), serviceCurrency) : 'Unavailable'}</dd>
-                  </div>
-                  <div className="flex justify-between">
-                    <dt>Balance Due:</dt>
-                    <dd>{formatPersistedPaymentAmount(balanceDue, serviceCurrency)}</dd>
-                  </div>
-                </dl>
-              ) : (
-              <div className="mt-4 space-y-2 border-t border-border pt-3 text-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Paid:</span>
-                  <span className="font-medium text-foreground">{formatCurrency(amountPaid)}</span>
-                </div>
-                {refundTotals && refundTotals.totalRefunded > 0 && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-muted-foreground">Refunded:</span>
-                    <span className="font-medium text-red-600 dark:text-red-400">{formatCurrency(refundTotals.totalRefunded)}</span>
-                  </div>
-                )}
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Net Paid:</span>
-                  {(() => {
-                    const totalRefunded = refundTotals?.totalRefunded || 0;
-                    const netPaid = amountPaid - totalRefunded;
-                    if (netPaid <= 0 && amountPaid > 0) {
-                      return (
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
-                          ✓ Fully refunded
-                        </span>
-                      );
-                    }
-                    return (
-                      <span className={`font-medium ${netPaid > 0 ? 'text-foreground' : 'text-muted-foreground'}`}>
-                        {formatCurrency(netPaid)}
-                      </span>
-                    );
-                  })()}
-                </div>
-                {(() => {
-                  const totalRefunded = refundTotals?.totalRefunded || 0;
-                  const netPaid = amountPaid - totalRefunded;
-                  // Only show balance due if netPaid > 0
-                  if (netPaid > 0) {
-                    return (
-                      <div className="flex items-center justify-between">
-                        <span className="text-muted-foreground">Balance Due:</span>
-                        {balanceDue > 0
-                          ? (
-                              <span className="font-semibold text-amber-600 dark:text-amber-500">
-                                {formatCurrency(balanceDue)}
-                              </span>
-                            )
-                          : (
-                              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
-                                ✓ Fully Paid
-                              </span>
-                            )}
-                      </div>
-                    );
-                  }
-                  return null;
-                })()}
-              </div>
-              )}
             </div>
 
             {/* Notes Section */}
@@ -1532,7 +1558,6 @@ export function EditBookingDrawer({
 
             {/* Booking Metadata Footer (Audit Trail) */}
             {(() => {
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
               const bookingWithMeta = booking as any;
               const createdBy = bookingWithMeta.createdBy;
               const updatedBy = bookingWithMeta.updatedBy;
@@ -1629,6 +1654,7 @@ export function EditBookingDrawer({
           {(booking.status === 'cancelled' || booking.status === 'no-show')
             ? (
                 <button
+                  type="button"
                   disabled
                   className="w-full cursor-not-allowed rounded-md bg-gray-200 px-4 py-2 text-sm font-medium text-gray-500"
                 >
@@ -1657,7 +1683,7 @@ export function EditBookingDrawer({
           onRecord={async (payload) => {
             if (!paymentBooking || !onRecordPayment) {
               console.error('[EditBookingDrawer] Missing booking or onRecordPayment:', { hasBooking: !!booking, hasOnRecordPayment: !!onRecordPayment });
-              alert('Cannot record payment: Missing booking information.');
+              void operatorDialog('Cannot record payment: Missing booking information.');
               return;
             }
 
@@ -1671,14 +1697,20 @@ export function EditBookingDrawer({
             }
 
             const service = paymentBooking.bookingType === 'service';
-            if (service && pendingServicePayment.current) return;
-            if (service) pendingServicePayment.current = true;
+            if (service && pendingServicePayment.current) {
+              return;
+            }
+            if (service) {
+              pendingServicePayment.current = true;
+            }
             setIsRecordingPayment(true);
 
-            const timeoutId = service ? undefined : setTimeout(() => {
-              console.warn('[EditBookingDrawer] Payment recording timeout - resetting state');
-              setIsRecordingPayment(false);
-            }, 30000);
+            const timeoutId = service
+              ? undefined
+              : setTimeout(() => {
+                console.warn('[EditBookingDrawer] Payment recording timeout - resetting state');
+                setIsRecordingPayment(false);
+              }, 30000);
 
             try {
               const result = await onRecordPayment({ ...payload, expectedRevision });
@@ -1690,9 +1722,11 @@ export function EditBookingDrawer({
                 // Refresh payments list
                 await fetchPayments();
                 if (onPaymentRecorded) {
-                  await onPaymentRecorded().catch(error => {
+                  await onPaymentRecorded().catch((error) => {
                     console.error('[EditBookingDrawer] Payment recorded, booking refresh failed:', error);
-                    if (expectedRevision) setReview({ rejectedRevision: expectedRevision });
+                    if (expectedRevision) {
+                      setReview({ rejectedRevision: expectedRevision });
+                    }
                   });
                 }
               } else if ((result.stale || result.outcomeUnknown) && expectedRevision) {
@@ -1701,7 +1735,7 @@ export function EditBookingDrawer({
               } else {
                 const errorMessage = result.error || 'Failed to record payment';
                 console.error('[EditBookingDrawer] Payment failed');
-                alert(errorMessage);
+                void operatorDialog(errorMessage);
               }
             } catch (error) {
               clearTimeout(timeoutId);
@@ -1710,10 +1744,12 @@ export function EditBookingDrawer({
                 setPaymentBooking(null);
                 setReview({ rejectedRevision: expectedRevision, outcomeUnknown: true });
               } else {
-                alert(`An error occurred while recording payment: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`);
+                void operatorDialog(`An error occurred while recording payment: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`);
               }
             } finally {
-              if (service) pendingServicePayment.current = false;
+              if (service) {
+                pendingServicePayment.current = false;
+              }
               setIsRecordingPayment(false);
             }
           }}

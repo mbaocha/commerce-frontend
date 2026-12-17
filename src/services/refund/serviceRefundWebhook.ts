@@ -13,12 +13,13 @@ export async function commitServiceRefundEvent(stripe: Stripe, event: Stripe.Eve
   const object = event.data.object as Stripe.Refund | Stripe.Charge;
   const intentId = objectId(object.payment_intent);
   const chargeId = aggregate ? object.id : objectId((object as Stripe.Refund).charge);
-  if (!intentId && !chargeId) return null;
+  if (!intentId && !chargeId) {
+    return null;
+  }
 
   return db.transaction(async (tx) => {
     const rows = await tx.select({ payment: paymentsSchema }).from(paymentsSchema)
-      .innerJoin(bookingsSchema, and(eq(bookingsSchema.id, paymentsSchema.bookingId),
-        eq(bookingsSchema.organizationId, paymentsSchema.organizationId), eq(bookingsSchema.bookingType, 'service')))
+      .innerJoin(bookingsSchema, and(eq(bookingsSchema.id, paymentsSchema.bookingId), eq(bookingsSchema.organizationId, paymentsSchema.organizationId), eq(bookingsSchema.bookingType, 'service')))
       .where(and(eq(paymentsSchema.bookingType, 'service'), or(
         intentId ? eq(paymentsSchema.stripePaymentIntentId, intentId) : undefined,
         chargeId ? eq(paymentsSchema.stripeChargeId, chargeId) : undefined,
@@ -26,17 +27,25 @@ export async function commitServiceRefundEvent(stripe: Stripe, event: Stripe.Eve
     const account = event.account ?? null;
     const payments = rows.map(row => row.payment)
       .filter(payment => paymentAccount(payment) === account || paymentAccount(payment) === undefined);
-    if (rows.length === 0) return null;
+    if (rows.length === 0) {
+      return null;
+    }
 
     const [receipt] = await tx.insert(webhookEventsSchema).values({
-      stripeEventId: event.id, type: event.type, raw: serializeStripeObject(event),
+      stripeEventId: event.id,
+      type: event.type,
+      raw: serializeStripeObject(event),
     }).onConflictDoNothing({ target: webhookEventsSchema.stripeEventId }).returning({ id: webhookEventsSchema.id });
-    if (!receipt) return { duplicate: true };
+    if (!receipt) {
+      return { duplicate: true };
+    }
 
     for (const payment of payments) {
       await lockBookingRowForUpdate(tx, payment.bookingId, payment.organizationId);
       const [current] = await tx.select().from(paymentsSchema).where(eq(paymentsSchema.id, payment.id));
-      if (!current) continue;
+      if (!current) {
+        continue;
+      }
       const exact = payments.length === 1 && paymentAccount(current) === account
         && current.stripePaymentIntentId === intentId && current.stripeChargeId === chargeId
         && current.currency?.toUpperCase() === object.currency?.toUpperCase()
@@ -54,7 +63,8 @@ export async function commitServiceRefundEvent(stripe: Stripe, event: Stripe.Eve
         // without identities tying it to that observation.
         const accountedAtCutoff = processed.reduce((total, operation) =>
           operation.processedAt && operation.processedAt.getTime() < event.created * 1000
-            ? total + operation.amountMinor : total, 0);
+            ? total + operation.amountMinor
+            : total, 0);
         const requiresIdentification = charge.amount_refunded > accountedAtCutoff;
         let observation = charge;
         if (charge.refunds?.has_more !== false && Number.isSafeInteger(event.created)
@@ -62,9 +72,8 @@ export async function commitServiceRefundEvent(stripe: Stripe, event: Stripe.Eve
           try {
             // A later list may contain replacements. Bind same-second entries
             // to the original event's embedded identity or Stripe request key.
-            observation = await completeServiceChargeRefundList(stripe, charge, account, event.created,
-              refund => operations.some(operation => providerKey(operation) === event.request?.idempotency_key
-                && matchesServiceRefund(operation, refund, account)));
+            observation = await completeServiceChargeRefundList(stripe, charge, account, event.created, refund => operations.some(operation => providerKey(operation) === event.request?.idempotency_key
+              && matchesServiceRefund(operation, refund, account)));
           } catch {
             // Keep the signed receipt and let the incomplete observation hold the balance.
           }

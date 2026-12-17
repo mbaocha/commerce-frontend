@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { GET, PATCH } from '@/app/api/internal/bookings/[bookingCode]/route';
-import { GET as getQuote } from '@/app/api/internal/bookings/[bookingCode]/cancellation-quote/route';
 import { POST as postCancel } from '@/app/api/internal/bookings/[bookingCode]/cancel/route';
+import { GET as getQuote } from '@/app/api/internal/bookings/[bookingCode]/cancellation-quote/route';
+import { GET, PATCH } from '@/app/api/internal/bookings/[bookingCode]/route';
 import {
   INTERNAL_SERVICE_KEY_HEADER,
   setInternalAuthSecretForTests,
@@ -62,6 +62,7 @@ describe('Core booking routes Phase C', () => {
       new Request('http://localhost/api/internal/bookings/12345?organization_id=1&customer_id=7'),
       ctx('12345'),
     );
+
     expect(res.status).toBe(401);
   });
 
@@ -101,6 +102,7 @@ describe('Core booking routes Phase C', () => {
       }),
       ctx('ABC'),
     );
+
     expect(res.status).toBe(422);
     expect(getCanonicalAppointment).not.toHaveBeenCalled();
   });
@@ -159,6 +161,7 @@ describe('Core booking routes Phase C', () => {
       }),
       ctx('12345'),
     );
+
     expect(res.status).toBe(422);
     expect(cancelAppointmentByCode).not.toHaveBeenCalled();
   });
@@ -213,6 +216,7 @@ describe('Core booking routes Phase C', () => {
 
   it('closes the unsupported PATCH without resource lookup or mutation', async () => {
     const response = await PATCH();
+
     expect(response.status).toBe(404);
     expect(getCanonicalAppointment).not.toHaveBeenCalled();
     expect(rescheduleBooking).not.toHaveBeenCalled();

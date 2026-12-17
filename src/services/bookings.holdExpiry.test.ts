@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clock } from '@/libs/clock';
 import { db } from '@/libs/DB';
 import { catalogItemsSchema } from '@/models/Schema';
-import { createBooking } from '@/services/bookings';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
+import { createBooking } from '@/services/bookings';
 
 vi.mock('@/utils/whatsapp-formatting', () => ({ getOrganizationTimezone: vi.fn(async () => 'UTC') }));
 
@@ -238,6 +238,7 @@ describe('createBooking — service hold_expires_at', () => {
 
     const inserted = values.mock.calls[0]![0] as Record<string, unknown>;
     const meta = inserted.meta as Record<string, unknown>;
+
     expect(meta.hold_expires_at).toBe('2026-01-05T08:15:00.000Z');
     expect(meta.hold_expires_at).not.toContain('2026-06-15');
   });
@@ -277,6 +278,7 @@ describe('createBooking — service hold_expires_at', () => {
 
     const inserted = values.mock.calls[0]![0] as Record<string, unknown>;
     const meta = inserted.meta as Record<string, unknown>;
+
     expect(meta.hold_expires_at).toBe('2026-08-31T09:15:00.000Z');
     expect(clock.now).toHaveBeenCalled();
   });
@@ -316,6 +318,7 @@ describe('createBooking — service hold_expires_at', () => {
 
     const inserted = values.mock.calls[0]![0] as Record<string, unknown>;
     const meta = inserted.meta as Record<string, unknown>;
+
     expect(meta.hold_expires_at).toBe('2026-09-01T00:05:00.000Z');
   });
 
@@ -354,6 +357,7 @@ describe('createBooking — service hold_expires_at', () => {
 
     const inserted = values.mock.calls[0]![0] as Record<string, unknown>;
     const meta = inserted.meta as Record<string, unknown>;
+
     expect(inserted.status).toBe('confirmed');
     expect(meta.hold_expires_at).toBeUndefined();
     expect(result.booking.hold_expires_at).toBeNull();

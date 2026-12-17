@@ -1,7 +1,7 @@
-import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import type { ZodError } from 'zod';
 
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
+import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { validateCustomerCreation, validateCustomerRegistration } from '@/libs/validation/customer';
 import { createCustomerOnly, upsertCustomer } from '@/services/customers';
 
@@ -11,13 +11,17 @@ function formatValidationMessage(error: ZodError) {
 
 export async function POST(request: Request) {
   const authError = assertInternalServiceAuth(request);
-  if (authError) return authError;
+  if (authError) {
+    return authError;
+  }
 
   try {
     const payload = await request.json();
     if (payload && typeof payload === 'object' && Object.hasOwn(payload, 'create_only')) {
       const creation = validateCustomerCreation(payload);
-      if (!creation.success) return fail('Invalid customer creation request', 422);
+      if (!creation.success) {
+        return fail('Invalid customer creation request', 422);
+      }
 
       try {
         const customer = await createCustomerOnly(creation.data.create_only);

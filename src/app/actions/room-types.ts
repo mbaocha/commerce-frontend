@@ -180,15 +180,23 @@ async function indexRoomChunks(orgId: number) {
       ),
     );
 
-  if (withDescription.length === 0) return;
+  if (withDescription.length === 0) {
+    return;
+  }
 
   const rows = withDescription.map((room) => {
     const cfg = (room.config ?? {}) as Record<string, any>;
     const description = (cfg.description as string).trim();
     const parts: string[] = [`Room: ${room.name}`];
-    if (cfg.category) parts.push(`Category: ${cfg.category}`);
-    if (cfg.maxGuests) parts.push(`Max guests: ${cfg.maxGuests}`);
-    if (cfg.pricePerNight && cfg.currency) parts.push(`Price: ${cfg.currency} ${cfg.pricePerNight}/night`);
+    if (cfg.category) {
+      parts.push(`Category: ${cfg.category}`);
+    }
+    if (cfg.maxGuests) {
+      parts.push(`Max guests: ${cfg.maxGuests}`);
+    }
+    if (cfg.pricePerNight && cfg.currency) {
+      parts.push(`Price: ${cfg.currency} ${cfg.pricePerNight}/night`);
+    }
     return { room, description, embedText: `[${parts.join(' | ')}]\n${description}` };
   });
 
@@ -201,7 +209,9 @@ async function indexRoomChunks(orgId: number) {
       content: r.description,
       embedding: embeddings[i]!,
     }));
-    if (valid.length > 0) await db.insert(knowledgeChunksSchema).values(valid);
+    if (valid.length > 0) {
+      await db.insert(knowledgeChunksSchema).values(valid);
+    }
   } catch (err) {
     console.error('[indexRoomChunks] Batch embedding failed:', err);
   }

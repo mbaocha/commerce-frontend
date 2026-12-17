@@ -90,7 +90,9 @@ export function RefundModal({
   const submitting = useRef(false);
 
   useEffect(() => {
-    if (!isOpen || !service) return;
+    if (!isOpen || !service) {
+      return;
+    }
     try {
       const saved = sessionStorage.getItem(storageKey);
       setPending(saved ? JSON.parse(saved) as RefundSubmission : null);
@@ -149,11 +151,6 @@ export function RefundModal({
   useEffect(() => {
     if (isOpen && bookingId) {
       const modalOpenTime = performance.now();
-      console.log('[RefundModal] ⏱️ Modal opened, checking if data fetch needed', {
-        hasInitialPayments: !!initialPayments && initialPayments.length > 0,
-        hasInitialCancellationId: !!initialCancellationId,
-        timestamp: modalOpenTime,
-      });
 
       // Only show loading state if we don't have initial data
       const needsDataFetch = !initialPayments || initialPayments.length === 0 || !initialCancellationId;
@@ -169,84 +166,33 @@ export function RefundModal({
 
           // Fetch payments if not provided
           if (!initialPayments || initialPayments.length === 0) {
-            const paymentsFetchStart = performance.now();
-            console.log('[RefundModal] ⏱️ Starting payments fetch', { timestamp: paymentsFetchStart });
-
             promises.push(
               import('@/app/actions/dashboard').then((m) => {
-                const importTime = performance.now();
-                console.log('[RefundModal] ⏱️ Dashboard module imported', {
-                  timeSinceStart: importTime - paymentsFetchStart,
-                  timestamp: importTime,
-                });
                 return m.getBookingPayments(bookingId);
               }).then((result) => {
-                const paymentsFetchEnd = performance.now();
-                console.log('[RefundModal] ⏱️ Payments fetch completed', {
-                  timeSinceStart: paymentsFetchEnd - paymentsFetchStart,
-                  totalTime: paymentsFetchEnd - fetchStartTime,
-                  paymentCount: result.data?.length || 0,
-                  timestamp: paymentsFetchEnd,
-                });
                 return result;
               }),
             );
           } else {
-            console.log('[RefundModal] ⏱️ Using initial payments (skipping fetch)', {
-              paymentCount: initialPayments.length,
-              timestamp: performance.now(),
-            });
             promises.push(Promise.resolve({ success: true, data: initialPayments }));
           }
 
           // Fetch cancellation ID if not provided
           if (!initialCancellationId) {
-            const cancellationFetchStart = performance.now();
-            console.log('[RefundModal] ⏱️ Starting cancellation ID fetch', { timestamp: cancellationFetchStart });
-
             promises.push(
               fetch(`/api/internal/bookings/${bookingId}/cancellation`, {
                 credentials: 'include',
               }).then(async (r) => {
-                const fetchTime = performance.now();
-                console.log('[RefundModal] ⏱️ Cancellation API response received', {
-                  timeSinceStart: fetchTime - cancellationFetchStart,
-                  status: r.status,
-                  ok: r.ok,
-                  timestamp: fetchTime,
-                });
                 return r.ok ? r.json() : Promise.resolve({ success: false });
               }).then((data) => {
-                const cancellationFetchEnd = performance.now();
-                console.log('[RefundModal] ⏱️ Cancellation ID fetch completed', {
-                  timeSinceStart: cancellationFetchEnd - cancellationFetchStart,
-                  totalTime: cancellationFetchEnd - fetchStartTime,
-                  hasCancellationId: !!data.data?.cancellation_id,
-                  timestamp: cancellationFetchEnd,
-                });
                 return data;
               }),
             );
           } else {
-            console.log('[RefundModal] ⏱️ Using initial cancellation ID (skipping fetch)', {
-              timestamp: performance.now(),
-            });
             promises.push(Promise.resolve({ success: true, data: { cancellation_id: initialCancellationId } }));
           }
 
-          const parallelStart = performance.now();
-          console.log('[RefundModal] ⏱️ Starting parallel promise resolution', { timestamp: parallelStart });
-
           const [paymentsResult, cancellationResult] = await Promise.allSettled(promises);
-
-          const parallelEnd = performance.now();
-          console.log('[RefundModal] ⏱️ Parallel promises resolved', {
-            timeSinceStart: parallelEnd - parallelStart,
-            totalTime: parallelEnd - fetchStartTime,
-            paymentsStatus: paymentsResult?.status,
-            cancellationStatus: cancellationResult?.status,
-            timestamp: parallelEnd,
-          });
 
           // Process payments result
           if (paymentsResult?.status === 'fulfilled' && paymentsResult.value.success && paymentsResult.value.data) {
@@ -260,10 +206,6 @@ export function RefundModal({
               }))
               : paymentsResult.value.data;
             setPayments(paymentsData);
-            console.log('[RefundModal] ⏱️ Payments state updated', {
-              paymentCount: paymentsData.length,
-              timestamp: performance.now(),
-            });
           }
 
           // Process cancellation ID result
@@ -271,18 +213,8 @@ export function RefundModal({
             const cancellationData = cancellationResult.value;
             if (cancellationData.success && cancellationData.data?.cancellation_id) {
               setCancellationId(cancellationData.data.cancellation_id);
-              console.log('[RefundModal] ⏱️ Cancellation ID state updated', {
-                timestamp: performance.now(),
-              });
             }
           }
-
-          const fetchEndTime = performance.now();
-          console.log('[RefundModal] ⏱️ Data fetch complete', {
-            totalTime: fetchEndTime - fetchStartTime,
-            timeSinceModalOpen: fetchEndTime - modalOpenTime,
-            timestamp: fetchEndTime,
-          });
         } catch (error) {
           const errorTime = performance.now();
           console.error('[RefundModal] ❌ Error fetching data', {
@@ -340,10 +272,6 @@ export function RefundModal({
   useEffect(() => {
     // If initialRefundMethods are provided, use them and skip fetching
     if (isOpen && initialRefundMethods && initialRefundMethods.length > 0) {
-      console.log('[RefundModal] ⏱️ Using initial refund methods (skipping fetch)', {
-        methodCount: initialRefundMethods.length,
-        timestamp: performance.now(),
-      });
       setEnabledRefundMethods(initialRefundMethods);
       if (initialRefundMethods.length > 0 && initialRefundMethods[0]) {
         setRefundMethod(initialRefundMethods[0].refundMethod);
@@ -355,27 +283,11 @@ export function RefundModal({
     if (isOpen && payments.length > 0 && (!initialRefundMethods || initialRefundMethods.length === 0)) {
       const loadRefundMethods = async () => {
         const methodsLoadStart = performance.now();
-        console.log('[RefundModal] ⏱️ Starting payment methods load', {
-          paymentCount: payments.length,
-          timestamp: methodsLoadStart,
-        });
-        try {
-          const importStart = performance.now();
-          const { getPaymentOptionsSettings } = await import('@/app/actions/payment-options');
-          const importEnd = performance.now();
-          console.log('[RefundModal] ⏱️ Payment options module imported', {
-            timeSinceStart: importEnd - importStart,
-            timestamp: importEnd,
-          });
 
-          const settingsFetchStart = performance.now();
+        try {
+          const { getPaymentOptionsSettings } = await import('@/app/actions/payment-options');
+
           const result = await getPaymentOptionsSettings();
-          const settingsFetchEnd = performance.now();
-          console.log('[RefundModal] ⏱️ Payment options settings fetched', {
-            timeSinceStart: settingsFetchEnd - settingsFetchStart,
-            totalTime: settingsFetchEnd - methodsLoadStart,
-            timestamp: settingsFetchEnd,
-          });
 
           const hasStripePayments = payments.some(p => p.stripePaymentIntentId);
           const methods: Array<{ refundMethod: RefundMethod; label: string }> = [];
@@ -421,13 +333,6 @@ export function RefundModal({
           if (methods.length > 0 && methods[0]) {
             setRefundMethod(methods[0].refundMethod);
           }
-
-          const methodsLoadEnd = performance.now();
-          console.log('[RefundModal] ⏱️ Payment methods load complete', {
-            totalTime: methodsLoadEnd - methodsLoadStart,
-            methodCount: methods.length,
-            timestamp: methodsLoadEnd,
-          });
         } catch (error) {
           const errorTime = performance.now();
           console.error('[RefundModal] ❌ Error loading payment options', {
@@ -479,10 +384,7 @@ export function RefundModal({
       return;
     }
 
-    const quoteStart = performance.now();
-
     try {
-      const fetchStart = performance.now();
       const response = await fetch(
         `/api/internal/cancellations/${cancellationId}/refund/quote?amount=${amount}&method=${method}&currency=${encodeURIComponent(refundCurrency)}`,
         {
@@ -492,30 +394,14 @@ export function RefundModal({
       );
 
       if (signal?.aborted) {
-        console.log('[RefundModal] ⏱️ Quote fetch aborted');
         return;
       }
-
-      const fetchEnd = performance.now();
-      console.log('[RefundModal] ⏱️ Quote API response received', {
-        timeSinceStart: fetchEnd - fetchStart,
-        status: response.status,
-        timestamp: fetchEnd,
-      });
 
       const data = await response.json();
 
       if (signal?.aborted) {
-        console.log('[RefundModal] ⏱️ Quote fetch aborted after parse');
         return;
       }
-
-      const parseEnd = performance.now();
-      console.log('[RefundModal] ⏱️ Quote response parsed', {
-        timeSinceStart: parseEnd - fetchEnd,
-        totalTime: parseEnd - quoteStart,
-        timestamp: parseEnd,
-      });
 
       if (response.ok && data.data) {
         // Map snake_case API response to camelCase
@@ -531,7 +417,6 @@ export function RefundModal({
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        console.log('[RefundModal] ⏱️ Quote fetch cancelled');
         return;
       }
       console.error('Failed to fetch refund quote:', err);
@@ -543,10 +428,7 @@ export function RefundModal({
       return;
     }
 
-    const quoteStart = performance.now();
-
     try {
-      const fetchStart = performance.now();
       // Use bookingCode route (it handles numeric IDs)
       const response = await fetch(
         `/api/internal/bookings/${bookingId}/refund/quote?amount=${amount}&method=${method}&currency=${encodeURIComponent(refundCurrency)}`,
@@ -557,30 +439,14 @@ export function RefundModal({
       );
 
       if (signal?.aborted) {
-        console.log('[RefundModal] ⏱️ Quote fetch aborted');
         return;
       }
-
-      const fetchEnd = performance.now();
-      console.log('[RefundModal] ⏱️ Quote by booking API response received', {
-        timeSinceStart: fetchEnd - fetchStart,
-        status: response.status,
-        timestamp: fetchEnd,
-      });
 
       const data = await response.json();
 
       if (signal?.aborted) {
-        console.log('[RefundModal] ⏱️ Quote fetch aborted after parse');
         return;
       }
-
-      const parseEnd = performance.now();
-      console.log('[RefundModal] ⏱️ Quote by booking response parsed', {
-        timeSinceStart: parseEnd - fetchEnd,
-        totalTime: parseEnd - quoteStart,
-        timestamp: parseEnd,
-      });
 
       if (response.ok && data.data) {
         // Map snake_case API response to camelCase
@@ -596,7 +462,6 @@ export function RefundModal({
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        console.log('[RefundModal] ⏱️ Quote fetch cancelled');
         return;
       }
       console.error('Failed to fetch refund quote:', err);
@@ -647,24 +512,12 @@ export function RefundModal({
     const debounceDelay = isInitialLoad ? 0 : 500; // 500ms debounce for user edits
 
     quoteDebounceTimeoutRef.current = setTimeout(() => {
-      const quoteFetchStart = performance.now();
-
       // Store params to prevent duplicates
       lastQuoteParamsRef.current = currentParams;
 
-      const quotePromise = cancellationId
+      void (cancellationId
         ? fetchRefundQuote(amount, refundMethod, abortController.signal)
-        : fetchRefundQuoteByBooking(amount, refundMethod, abortController.signal);
-
-      quotePromise.then(() => {
-        if (!abortController.signal.aborted) {
-          const quoteFetchEnd = performance.now();
-          console.log('[RefundModal] ⏱️ Refund quote fetch complete', {
-            totalTime: quoteFetchEnd - quoteFetchStart,
-            timestamp: quoteFetchEnd,
-          });
-        }
-      });
+        : fetchRefundQuoteByBooking(amount, refundMethod, abortController.signal));
     }, debounceDelay);
 
     // Cleanup function
@@ -678,12 +531,14 @@ export function RefundModal({
         quoteAbortControllerRef.current = null;
       }
     };
-  }, [isOpen, cancellationId, bookingId, refundAmount, refundMethod, refundCurrency, fetchRefundQuote, fetchRefundQuoteByBooking]);
+  }, [isOpen, cancellationId, bookingId, refundAmount, refundMethod, refundCurrency, fetchRefundQuote, fetchRefundQuoteByBooking, pending]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (submitting.current) return;
+    if (submitting.current) {
+      return;
+    }
 
     if (!pending && !cancellationId && !bookingId) {
       setError('Cannot process refund: Booking information is missing.');
@@ -691,7 +546,7 @@ export function RefundModal({
     }
 
     const amount = Number.parseFloat(refundAmount);
-    if (!pending && (isNaN(amount) || amount <= 0)) {
+    if (!pending && (Number.isNaN(amount) || amount <= 0)) {
       setError('Refund amount must be greater than zero');
       return;
     }
@@ -757,8 +612,6 @@ export function RefundModal({
   };
 
   const totalPaid = payments.length > 0 ? payments.reduce((sum, p) => sum + p.amount, 0) : 0;
-  const hasStripePayments = payments.length > 0 && payments.some(p => p.stripePaymentIntentId);
-
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
       <DialogContent className="sm:max-w-[500px]">
@@ -876,7 +729,12 @@ export function RefundModal({
 
           {pending && (
             <p role="status">
-              Retry the saved refund for {pending.body.refund_currency} {pending.body.refund_amount.toFixed(2)}.
+              Retry the saved refund for
+              {' '}
+              {pending.body.refund_currency}
+              {' '}
+              {pending.body.refund_amount.toFixed(2)}
+              .
             </p>
           )}
           <fieldset disabled={pending !== null || isLoading} className="space-y-4">

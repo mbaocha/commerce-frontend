@@ -6,7 +6,9 @@ import React from 'react';
 
 import type { CollectionMethods, CollectionSummary, ServiceRefundSummary } from '@/app/actions/dashboard';
 import { getI18nPath } from '@/utils/Helpers';
-import CollectionValues, { formatCollectionMinor } from './CollectionValues';
+
+import CollectionValues from './CollectionValues';
+import { formatCollectionMinor } from './formatCollectionMinor';
 
 type PaymentStats = {
   collections?: Record<'today' | 'last7days' | 'last30days', CollectionSummary>;
@@ -43,7 +45,7 @@ const formatCurrency = (amount: number | null | undefined, currency = 'USD') => 
       minimumFractionDigits: Math.abs(value - Math.trunc(value)) > 0.001 ? 2 : 0,
       maximumFractionDigits: Math.abs(value - Math.trunc(value)) > 0.001 ? 2 : 0,
     }).format(value);
-  } catch (error) {
+  } catch {
     return `${currency} ${value.toFixed(2)}`;
   }
 };
@@ -99,17 +101,17 @@ export default function PaymentsSection({
       </section>
 
       {paymentStats?.historicalRoomRefunds
-        && (paymentStats.historicalRoomRefunds.processedToday > 0 || paymentStats.historicalRoomRefunds.pending > 0)
-        && (
-          <p className="text-sm text-muted-foreground">
-            Historical room refunds with recorded evidence:
-            {' '}
-            {paymentStats.historicalRoomRefunds.processedToday}
-            {' processed today, '}
-            {paymentStats.historicalRoomRefunds.pending}
-            {' pending.'}
-          </p>
-        )}
+      && (paymentStats.historicalRoomRefunds.processedToday > 0 || paymentStats.historicalRoomRefunds.pending > 0)
+      && (
+        <p className="text-sm text-muted-foreground">
+          Historical room refunds with recorded evidence:
+          {' '}
+          {paymentStats.historicalRoomRefunds.processedToday}
+          {' processed today, '}
+          {paymentStats.historicalRoomRefunds.pending}
+          {' pending.'}
+        </p>
+      )}
 
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="rounded-xl border border-border bg-card p-6 shadow-sm">
@@ -130,7 +132,10 @@ export default function PaymentsSection({
             </dl>
             <p className="mt-2 text-sm text-muted-foreground">{summary ? `${summary.count} records` : '—'}</p>
             {Boolean(summary?.unresolvedCount) && (
-              <p className="mt-1 text-sm text-muted-foreground">Unresolved currency or amount: {summary?.unresolvedCount}</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Unresolved currency or amount:
+                {summary?.unresolvedCount}
+              </p>
             )}
           </div>
         ))}
@@ -144,7 +149,7 @@ export default function PaymentsSection({
           {methodGroups.length === 0 && (
             <p className="mt-3 text-sm text-muted-foreground">No resolved collections today.</p>
           )}
-          {methodGroups.map(group => {
+          {methodGroups.map((group) => {
             const total = group.methods.reduce((sum, method) => sum + Number(method.amountMinor), 0);
             return (
               <section key={group.currency} aria-label={group.currency} className="mt-4">
@@ -156,7 +161,8 @@ export default function PaymentsSection({
                       <dd>
                         {formatCurrency(Number(method.amountMinor) / 100, group.currency)}
                         {' • '}
-                        {Math.round(Number(method.amountMinor) / total * 100)}%
+                        {Math.round(Number(method.amountMinor) / total * 100)}
+                        %
                       </dd>
                     </div>
                   ))}
@@ -203,9 +209,15 @@ export default function PaymentsSection({
 
             {refunds && (
               <div className="rounded-lg border border-border bg-card p-6 shadow-sm">
-                <p className="text-sm">Failed service refund records dated today: {refunds.failedRecordedTodayCount}</p>
+                <p className="text-sm">
+                  Failed service refund records dated today:
+                  {refunds.failedRecordedTodayCount}
+                </p>
                 {refunds.processedDateUnavailableCount > 0 && (
-                  <p className="mt-2 text-sm">Processed service refunds with unavailable date: {refunds.processedDateUnavailableCount}</p>
+                  <p className="mt-2 text-sm">
+                    Processed service refunds with unavailable date:
+                    {refunds.processedDateUnavailableCount}
+                  </p>
                 )}
               </div>
             )}
@@ -238,4 +250,3 @@ export default function PaymentsSection({
     </div>
   );
 }
-

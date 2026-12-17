@@ -14,8 +14,12 @@ export async function establishStripeConnectAccount(
       .where(eq(organizationsSchema.id, organizationId))
       .limit(1)
       .for('update');
-    if (!organization) throw new Error('Organization not found');
-    if (organization.accountId) return organization.accountId;
+    if (!organization) {
+      throw new Error('Organization not found');
+    }
+    if (organization.accountId) {
+      return organization.accountId;
+    }
 
     const account = await createAccount();
     await tx.update(organizationsSchema).set({
@@ -26,7 +30,6 @@ export async function establishStripeConnectAccount(
     return account.id;
   });
 }
-
 
 export async function lockStripeBillingCustomer(
   transaction: Pick<typeof db, 'execute'>,
@@ -52,7 +55,6 @@ export async function hasConflictingStripeCustomerBinding(
   return Boolean(other);
 }
 
-
 export async function uniqueStripeConnectTenantId(accountId: string): Promise<number | null> {
   const rows = await db.select({ id: organizationsSchema.id }).from(organizationsSchema)
     .where(eq(organizationsSchema.stripeConnectAccountId, accountId)).limit(2);
@@ -73,6 +75,8 @@ export async function stripeSubscriptionTenant(
   const tenant = rows[0];
   if (rows.length !== 1 || !tenant
     || (tenant.stripeCustomerId && tenant.stripeCustomerId !== customerId)
-    || await hasConflictingStripeCustomerBinding(tenant.id, customerId)) return null;
+    || await hasConflictingStripeCustomerBinding(tenant.id, customerId)) {
+    return null;
+  }
   return tenant;
 }

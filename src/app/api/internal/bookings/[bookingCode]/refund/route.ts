@@ -1,16 +1,17 @@
 /**
  * Booking-based Refund API Route
- * 
+ *
  * Processes refunds for bookings without requiring a cancellation record.
  * Supports manual refunds (cash, POS, transfer) and Stripe refunds.
  * Handles both numeric bookingId and string bookingCode.
  */
 
 import { auth } from '@clerk/nextjs/server';
+import { z } from 'zod';
+
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { processRefund, ServiceRefundError } from '@/services/refund/RefundService';
 import { getOrganization } from '@/utils/organization';
-import { z } from 'zod';
 
 type RouteContext = {
   params: Promise<{
@@ -67,10 +68,10 @@ export async function POST(request: Request, context: RouteContext) {
     }
 
     // If bookingCode is numeric, it's actually a bookingId
-    const numericId = parseInt(bookingCode, 10);
+    const numericId = Number.parseInt(bookingCode, 10);
     let bookingId: number;
 
-    if (!isNaN(numericId) && String(numericId) === bookingCode) {
+    if (!Number.isNaN(numericId) && String(numericId) === bookingCode) {
       // Numeric ID provided directly
       bookingId = numericId;
     } else if (parsed.data.booking_id) {
@@ -98,8 +99,7 @@ export async function POST(request: Request, context: RouteContext) {
     });
 
     if (!result.success) {
-      return fail(result.error || 'Failed to process refund', 422,
-        result.operationId ? { operation_id: result.operationId, status: result.refundStatus } : null);
+      return fail(result.error || 'Failed to process refund', 422, result.operationId ? { operation_id: result.operationId, status: result.refundStatus } : null);
     }
 
     return ok({
@@ -121,7 +121,9 @@ export async function POST(request: Request, context: RouteContext) {
       return fail('Invalid JSON payload', 400);
     }
 
-    if (err instanceof ServiceRefundError) return fail(err.message, err.status, { retryable: false });
+    if (err instanceof ServiceRefundError) {
+      return fail(err.message, err.status, { retryable: false });
+    }
 
     if (err instanceof Error) {
       return fail(err.message, 422);
@@ -130,4 +132,3 @@ export async function POST(request: Request, context: RouteContext) {
     return errorResponse(err);
   }
 }
-

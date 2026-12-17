@@ -1,5 +1,3 @@
-// @ts-nocheck
-
 'use client';
 
 import { useSearchParams } from 'next/navigation';
@@ -191,7 +189,6 @@ export function BusinessDashboard() {
     };
   }, []);
 
-
   useEffect(() => {
     if (!refundFocusCode) {
       return;
@@ -223,7 +220,6 @@ export function BusinessDashboard() {
           setUpcomingAppointments(upcoming);
           setCancelledAppointments(cancelled);
           setDashboardStats(result.data.stats);
-
         }
       } catch (error) {
         console.error('Error loading dashboard data:', error);
@@ -233,7 +229,7 @@ export function BusinessDashboard() {
     };
 
     loadDashboardData();
-  }, []);
+  }, [mapAppointmentFromApi, mapCancellationFromApi]);
 
   useEffect(() => {
     if (activeSection !== 'payments' || activePaymentsTab !== 'refunds') {
@@ -379,7 +375,9 @@ export function BusinessDashboard() {
   };
 
   const handleCopyRefundMemo = async (item: RefundItem) => {
-    if (!item.refundCurrency || !item.refundAmountMinor) return;
+    if (!item.refundCurrency || !item.refundAmountMinor) {
+      return;
+    }
     const memo = `${item.bookingCode}:${item.refundAmountMinor}:${item.refundCurrency}`;
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {

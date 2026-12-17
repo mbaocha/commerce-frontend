@@ -30,8 +30,13 @@ export const DashboardHeader = (props: {
     <>
       <div className="flex items-center">
         <Link href="/dashboard" data-booking-information-exit className="max-sm:hidden">
-          <Image src="/assets/images/dialogcart-wordmark.png" alt="DialogCart" width={330} height={70}
-            className="h-[30px] w-auto dark:rounded dark:bg-white" />
+          <Image
+            src="/assets/images/dialogcart-wordmark.png"
+            alt="DialogCart"
+            width={330}
+            height={70}
+            className="h-[30px] w-auto dark:rounded dark:bg-white"
+          />
         </Link>
 
         <svg
@@ -64,7 +69,7 @@ export const DashboardHeader = (props: {
 
         {props.menu.length > 0 && (
           <nav className="ml-3 max-lg:hidden">
-            <ul className="flex_row flex items-center gap-x-3 text-lg font-medium [&_a:hover]:opacity-100 [&_a]:opacity-75">
+            <ul className="flex flex-row items-center gap-x-3 text-lg font-medium [&_a:hover]:opacity-100 [&_a]:opacity-75">
               {/* Show additional menu items if provided */}
               {props.menu.map(item => (
                 <li key={item.href}>

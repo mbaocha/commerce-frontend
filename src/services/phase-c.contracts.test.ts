@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
+import { bookingSearchSchema, CORE_ACTIVE_STATUS_IN } from '@/libs/validation/booking-search';
 import { fingerprintCancelRequest } from '@/services/appointments';
 import {
   ACTIVE_CANCELLABLE_STATUSES,
   CANONICAL_CORE_SEARCH_DOC,
 } from '@/types/appointment';
-import { bookingSearchSchema, CORE_ACTIVE_STATUS_IN } from '@/libs/validation/booking-search';
 
 describe('Phase C appointment contracts', () => {
   it('documents active cancellable statuses including pending and confirmed', () => {
@@ -20,6 +20,7 @@ describe('Phase C appointment contracts', () => {
       organization_id: 1,
       require_customer_id: true,
     });
+
     expect(missing.success).toBe(false);
 
     const ok = bookingSearchSchema.safeParse({
@@ -31,6 +32,7 @@ describe('Phase C appointment contracts', () => {
       sort_by: 'starts_at',
       sort_order: 'asc',
     });
+
     expect(ok.success).toBe(true);
   });
 
@@ -39,6 +41,7 @@ describe('Phase C appointment contracts', () => {
       organization_id: 1,
       customer_id: 7,
     });
+
     expect(parsed.sort_order).toBe('asc');
     expect(parsed.sort_by).toBe('starts_at');
   });
@@ -56,6 +59,7 @@ describe('Phase C appointment contracts', () => {
     const a = fingerprintCancelRequest(cancelBase);
     const b = fingerprintCancelRequest(cancelBase);
     const c = fingerprintCancelRequest({ ...cancelBase, reason: 'changed' });
+
     expect(a).toBe(b);
     expect(a).not.toBe(c);
   });

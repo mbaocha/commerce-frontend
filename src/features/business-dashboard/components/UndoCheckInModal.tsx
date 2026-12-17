@@ -1,6 +1,8 @@
 'use client';
 
 import React from 'react';
+
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -9,7 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
 
 type UndoCheckInModalProps = {
   isOpen: boolean;
@@ -23,15 +24,18 @@ export function UndoCheckInModal({
   onCancel,
 }: UndoCheckInModalProps) {
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => {
-      if (!open) {
-        onCancel();
-      }
-    }}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open) {
+          onCancel();
+        }
+      }}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">
               <span className="text-lg">↩️</span>
             </div>
             <div className="flex-1">
@@ -42,8 +46,10 @@ export function UndoCheckInModal({
 
         <DialogDescription className="space-y-2">
           <p className="text-sm text-muted-foreground">
-            This will revert this reservation back to{' '}
-            <span className="font-medium text-foreground">Upcoming</span>.
+            This will revert this reservation back to
+            {' '}
+            <span className="font-medium text-foreground">Upcoming</span>
+            .
           </p>
           <p className="text-sm text-muted-foreground">
             The guest will no longer be marked as checked in.
@@ -74,4 +80,3 @@ export function UndoCheckInModal({
     </Dialog>
   );
 }
-

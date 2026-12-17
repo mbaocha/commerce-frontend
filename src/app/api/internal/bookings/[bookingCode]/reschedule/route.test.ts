@@ -35,6 +35,7 @@ describe('POST /api/internal/bookings/{bookingCode}/reschedule', () => {
       }),
       ctx('ABC'),
     );
+
     expect(res.status).toBe(401);
   });
 
@@ -55,6 +56,7 @@ describe('POST /api/internal/bookings/{bookingCode}/reschedule', () => {
       }),
       ctx('ABC'),
     );
+
     expect(res.status).toBe(422);
     expect(rescheduleAppointmentByCode).not.toHaveBeenCalled();
   });
@@ -85,6 +87,7 @@ describe('POST /api/internal/bookings/{bookingCode}/reschedule', () => {
       ctx('ABC'),
     );
     const json = await res.json();
+
     expect(res.status).toBe(409);
     expect(json.data.code).toBe('stale_revision');
   });

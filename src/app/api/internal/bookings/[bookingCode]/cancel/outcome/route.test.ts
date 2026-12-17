@@ -41,6 +41,7 @@ it('passes the exact submitted operation to the scoped read', async () => {
   vi.mocked(lookupCancellationOutcome).mockResolvedValue({ status: 'processing' });
   const key = 'x'.repeat(255);
   const response = await POST(request({ key: ` ${key} ` }), context);
+
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ data: { status: 'processing' } });
   expect(lookupCancellationOutcome).toHaveBeenCalledWith({
