@@ -189,19 +189,59 @@ export async function serviceImageDelivery(organizationId: number, ids: number[]
       const label = ambiguous ? qualifyServiceName(service.name, service.config.category) : service.name.trim();
       return [{ service_id: id, label, revision: image.id, alt: image.alt }];
     });
-    return Promise.all(ordered.map(async (row) => {
-      const url = new URL(await signImage(organizationId, row.revision));
-      const query = url.searchParams;
-      const stamp = query.get('X-Amz-Date') ?? '';
-      const ttl = Number(query.get('X-Amz-Expires'));
-      const issued = Date.parse(stamp.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, '$1-$2-$3T$4:$5:$6Z'));
-      const now = Date.now();
-      if (!url.pathname.endsWith(`/media/${organizationId}/${row.revision}`)
-        || !query.get('X-Amz-Signature') || !Number.isInteger(ttl) || ttl < 1 || ttl > 300
-        || !Number.isFinite(issued) || issued > now || issued + ttl * 1000 <= now) {
-        throw new Error('Invalid signed image');
-      }
-      return { ...row, organization_id: organizationId, url: url.href, expires_at: issued / 1000 + ttl };
-    }));
+    return signRows(organizationId, ordered);
+  });
+}
+
+async function signRows(organizationId: number, ordered: { service_id: number; label: string; revision: string; alt: string }[]) {
+  return Promise.all(ordered.map(async (row) => {
+    const url = new URL(await signImage(organizationId, row.revision));
+    const query = url.searchParams;
+    const stamp = query.get('X-Amz-Date') ?? '';
+    const ttl = Number(query.get('X-Amz-Expires'));
+    const issued = Date.parse(stamp.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, '$1-$2-$3T$4:$5:$6Z'));
+    const now = Date.now();
+    if (!url.pathname.endsWith(`/media/${organizationId}/${row.revision}`)
+      || !query.get('X-Amz-Signature') || !Number.isInteger(ttl) || ttl < 1 || ttl > 300
+      || !Number.isFinite(issued) || issued > now || issued + ttl * 1000 <= now) {
+      throw new Error('Invalid signed image');
+    }
+    return { ...row, organization_id: organizationId, url: url.href, expires_at: issued / 1000 + ttl };
+  }));
+}
+
+export async function optionImageDelivery(organizationId: number, serviceId: number, field: string, revision: string) {
+  return db.transaction(async (tx) => {
+    const organization = await lockServiceCatalogue(tx, organizationId);
+    const [service] = await tx.select({ id: services.id }).from(services).where(and(
+      organizationServiceScope(organizationId),
+      eq(services.id, serviceId),
+      eq(services.isActive, true),
+    ));
+    const [publication] = await tx.select().from(publications).where(and(
+      eq(publications.organizationId, organizationId),
+      eq(publications.revision, revision),
+    ));
+    const config = publishedFields.safeParse(publication?.entityConfiguration);
+    if (!service || getBusinessTypeForOrg(organization) !== 'services' || !config.success) {
+      return { images: [] };
+    }
+    const values = config.data.entities[field]?.values?.map(item => item.value);
+    if (!values?.length || values.length > 8 || new Set(values).size !== values.length
+      || !values.every(value => includesOption(config.data, serviceId, field, value))) {
+      return { images: [] };
+    }
+    const rows = await tx.select().from(images).where(and(
+      eq(images.organizationId, organizationId),
+      eq(images.serviceId, serviceId),
+      eq(images.fieldName, field),
+      eq(images.publicationRevision, revision),
+      eq(images.status, 'current'),
+    ));
+    const ordered = values.flatMap((label) => {
+      const match = rows.find(row => row.optionValue === label);
+      return match ? [{ service_id: serviceId, label, revision: match.id, alt: match.alt }] : [];
+    });
+    return { field, publication_revision: revision, values, images: await signRows(organizationId, ordered) };
   });
 }

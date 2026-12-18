@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 
+import { GET } from '@/app/api/internal/organizations/[organizationId]/services/route';
 import { db } from '@/libs/DB';
+import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
 import { bookingsSchema, catalogItemsSchema, customersSchema, organizationMembersSchema, organizationsSchema, serviceImagesSchema } from '@/models/Schema';
 import { cleanImages, currentImage } from '@/services/serviceImages';
 
@@ -17,7 +19,10 @@ const { organization, upload, remove, prepare } = vi.hoisted(() => ({
   prepare: vi.fn(),
 }));
 vi.mock('@clerk/nextjs/server', () => ({ auth: organization }));
-vi.mock('@/utils/storage', () => ({ prepareImage: prepare, deleteImage: remove }));
+vi.mock('@/utils/storage', () => ({ prepareImage: prepare, deleteImage: remove, signImage: (tenant: number, key: string) => {
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z/, 'Z');
+  return `https://fixture.invalid/media/${tenant}/${key}?X-Amz-Date=${stamp}&X-Amz-Expires=300&X-Amz-Signature=fixture`;
+} }));
 vi.mock('@/utils/embeddings', () => ({ embedBatch: vi.fn(async () => []) }));
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
@@ -351,6 +356,42 @@ it.runIf(isolated).each(['dental', 'photography'])('scopes option images to effe
   expect((await loadServiceImage(id, target)).success).toBe(false);
 
   const fresh = { ...target, publicationRevision: next };
+  const query = (service: number, rev: string = next) => `image_services=${service}&image_field=finish_choice&image_revision=${rev}`;
+  const request = (params: string, tenant = organizationId) => GET(
+    new Request(`http://localhost/api/internal/organizations/${tenant}/services?${params}`, { headers: { 'x-internal-service-key': 'synthetic' } }),
+    { params: Promise.resolve({ organizationId: String(tenant) }) },
+  );
+  const delivery = async (params: string, tenant = organizationId) => {
+    const result = await request(params, tenant);
+
+    expect(result.status).toBe(200);
+    expect(result.headers.get('cache-control')).toContain('no-store');
+
+    return (await result.json()).data;
+  };
+  vi.stubEnv('MEDIA_S3_BUCKET', 'fixture');
+  setInternalAuthSecretForTests('synthetic');
+  try {
+    for (const invalid of ['image_field=finish_choice', 'image_revision=x', `${query(id)}&image_field=x`, `${query(id)}&image_services=1`, query(id, 'bad')]) {
+      expect((await request(invalid)).status).toBe(422);
+    }
+
+    expect(await delivery(query(id))).toMatchObject({
+      field: 'finish_choice',
+      publication_revision: next,
+      values: ['Fine', 'Plain'],
+      images: [{ label: 'Fine', service_id: id, revision: initial.image.id }],
+    });
+    expect(await delivery(query(id, revision))).toEqual({ images: [] });
+    expect(await delivery(query(two!.id))).toEqual({ images: [] });
+
+    const [foreign] = await db.insert(organizationsSchema).values({ userId: randomUUID(), businessName: randomUUID(), businessCategoryId }).returning();
+
+    expect(await delivery(query(id), foreign!.id)).toEqual({ images: [] });
+  } finally {
+    resetInternalAuthForTests();
+    vi.unstubAllEnvs();
+  }
 
   expect(await loadServiceImage(id, fresh)).toEqual(initial);
 
@@ -361,6 +402,14 @@ it.runIf(isolated).each(['dental', 'photography'])('scopes option images to effe
 
   expect((await publishServiceImage(id, initial.revision, file, fresh)).success).toBe(false);
 
+  vi.stubEnv('MEDIA_S3_BUCKET', 'fixture');
+  setInternalAuthSecretForTests('synthetic');
+  try {
+    expect((await delivery(query(id, changed))).images).toEqual([]);
+  } finally {
+    resetInternalAuthForTests();
+    vi.unstubAllEnvs();
+  }
   const rows = await db.select().from(serviceImagesSchema).where(eq(serviceImagesSchema.serviceId, id));
 
   expect(rows.filter(row => row.status === 'current').map(row => row.fieldName)).toEqual([null]);

@@ -5,8 +5,7 @@ import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { catalogItemsSchema } from '@/models/Schema';
 import { getOrganizationServices } from '@/services/organizationServices';
-
-import { serviceImageDelivery } from '@/services/serviceImages';
+import { optionImageDelivery, serviceImageDelivery } from '@/services/serviceImages';
 
 type RouteContext = {
   params: Promise<{
@@ -34,17 +33,26 @@ export async function GET(request: Request, context: RouteContext) {
     }
 
     const url = new URL(request.url);
-    if (url.searchParams.has('image_services')) {
-      const raw = url.searchParams.get('image_services')!;
+    const option = url.searchParams.has('image_field') || url.searchParams.has('image_revision');
+    if (option || url.searchParams.has('image_services')) {
+      const field = url.searchParams.get('image_field') ?? '';
+      const revision = url.searchParams.get('image_revision') ?? '';
+      const raw = url.searchParams.get('image_services') ?? '';
       const ids = raw.split(',').map(Number);
-      if (String(organizationId) !== organizationIdRaw || url.searchParams.size !== 1
-        || ids.length > 8 || new Set(ids).size !== ids.length || ids.join(',') !== raw
-        || ids.some(id => !Number.isSafeInteger(id) || id < 1 || id > 2147483647)) {
+      if (String(organizationId) !== organizationIdRaw || url.searchParams.size !== (option ? 3 : 1)
+        || (option && (ids.length !== 1 || !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/.test(field)
+          || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(revision)))
+          || ids.length > 8 || new Set(ids).size !== ids.length || ids.join(',') !== raw
+          || ids.some(id => !Number.isSafeInteger(id) || id < 1 || id > 2147483647)) {
         return fail('Invalid image selection.', 422);
       }
       try {
-        const images = process.env.MEDIA_S3_BUCKET ? await serviceImageDelivery(organizationId, ids) : [];
-        const response = ok({ images });
+        const data = !process.env.MEDIA_S3_BUCKET
+          ? { images: [] }
+          : option
+            ? await optionImageDelivery(organizationId, ids[0]!, field, revision)
+            : { images: await serviceImageDelivery(organizationId, ids) };
+        const response = ok(data);
         response.headers.set('Cache-Control', 'private, no-store');
         return response;
       } catch {
