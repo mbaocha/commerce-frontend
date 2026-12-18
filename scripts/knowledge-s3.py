@@ -20,7 +20,10 @@ s3 = boto3.client(
 )
 target = dict(Bucket=env["KNOWLEDGE_S3_BUCKET"], Key=key)
 if action == "put":
-    s3.put_object(**target, Body=sys.stdin.buffer.read())
+    metadata = {"ContentType": "image/png", "CacheControl": "private, no-store"} if key.startswith("media/") else {}
+    s3.put_object(**target, Body=sys.stdin.buffer.read(), **metadata)
+elif action == "sign" and key.startswith("media/"):
+    sys.stdout.write(s3.generate_presigned_url("get_object", Params=target, ExpiresIn=300))
 elif action == "get":
     sys.stdout.buffer.write(s3.get_object(**target)["Body"].read(10 * 1024 * 1024 + 1))
 elif action == "delete":
