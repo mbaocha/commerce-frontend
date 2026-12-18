@@ -113,9 +113,10 @@ async function verifyPublicationPermissions(client) {
       AND NOT has_schema_privilege($1, n.oid, 'CREATE')
       AND NOT has_schema_privilege($1, n.oid, 'USAGE WITH GRANT OPTION')
       AND NOT has_schema_privilege($2, n.oid, 'CREATE')
-      AND (SELECT count(*) = 2 FROM pg_proc p
+      AND (SELECT count(*) = 3 FROM pg_proc p
            WHERE p.oid IN (
              'public.lock_owner_entity_publication(integer,text,text,boolean)'::regprocedure,
+             'public.lock_service_image_member(integer,text)'::regprocedure,
              'public.commit_owner_entity_publication(integer,text,text,uuid,uuid,jsonb)'::regprocedure)
              AND p.proowner = c.relowner AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog']
              AND has_function_privilege($1, p.oid, 'EXECUTE')
@@ -141,7 +142,7 @@ async function verifyRuntimePermissions(client) {
       ('idempotency_records', 'arwd'), ('knowledge_chunks', 'ard'), ('knowledge_documents', 'arwd'),
       ('organization_entity_publications', 'r'), ('organization_members', 'ar'),
       ('organizations', 'arw'), ('payment_options_settings', 'arw'), ('payments', 'arw'),
-      ('service_refund_operations', 'arw'), ('staff', 'arwd'), ('staff_leave', 'r'),
+      ('service_images', 'arw'), ('service_refund_operations', 'arw'), ('staff', 'arwd'), ('staff_leave', 'r'),
       ('staff_services', 'ard'), ('subscription_cancellations', 'arw'),
       ('webhook_events', 'ar'), ('whatsapp_integrations', 'arw')
     ), public_objects AS (
@@ -231,10 +232,10 @@ const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f
 
 // 0002 changes privileges only. Reapply those grants when adopting an untracked schema.
 function matchesRelease(fingerprint, applied) {
-  const { beforeTypedPublications, beforeKnowledgeScope, release } = JSON.parse(read('schema-fingerprints.json'));
+  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, release } = JSON.parse(read('schema-fingerprints.json'));
   return (applied === 2 || applied === 3)
     ? fingerprint === beforeTypedPublications
-    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 && fingerprint === release;
+    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 && fingerprint === release;
 }
 
 async function adoptOperational(client, settings, migrations, rows) {
@@ -333,6 +334,8 @@ async function main() {
           throw new Error('Nonempty Commerce schema requires explicit adoption');
         }
       } else if (fingerprint === fingerprints.release) {
+        applied = 6;
+      } else if (fingerprint === fingerprints.beforeServiceImages) {
         applied = 5;
       } else if (fingerprint === fingerprints.beforeKnowledgeScope) {
         applied = 4;

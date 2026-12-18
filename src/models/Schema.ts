@@ -160,6 +160,7 @@ export const organizationEntityPublicationsSchema = pgTable('organization_entity
 export const catalogItemTypeEnum = pgEnum('catalog_item_type', ['service', 'reservation']);
 
 export const catalogItemsSchema = pgTable('catalog_items', {
+  imageRevision: uuid('image_revision'),
   id: serial('id').primaryKey(),
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
   type: catalogItemTypeEnum('type').notNull(),
@@ -695,3 +696,20 @@ export const dashboardRefundRecords = pgView('dashboard_refund_records', {
   submittedAt: timestamp('submitted_at', { mode: 'date' }).notNull(),
   transactionAt: timestamp('transaction_at', { mode: 'date' }),
 }).existing();
+
+export const serviceImagesSchema = pgTable('service_images', {
+  id: uuid('id').primaryKey(),
+  organizationId: integer('organization_id').notNull().references(() => organizationsSchema.id),
+  serviceId: integer('service_id').notNull().references(() => catalogItemsSchema.id),
+  alt: varchar('alt', { length: 300 }).notNull(),
+  size: integer('size').notNull(),
+  contentType: text('content_type').notNull(),
+  status: text('status').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, table => ({
+  current: uniqueIndex('service_image_current').on(table.organizationId, table.serviceId).where(sql`${table.status} = 'current'`),
+  description: check('service_images_alt_check', sql`length(trim(${table.alt})) > 0`),
+  bytes: check('service_images_size_check', sql`${table.size} between 1 and 5242880`),
+  type: check('service_images_content_type_check', sql`${table.contentType} = 'image/png'`),
+  lifecycle: check('service_images_status_check', sql`${table.status} in ('pending','current','retired','deleted')`),
+}));

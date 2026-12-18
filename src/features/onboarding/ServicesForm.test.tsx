@@ -8,6 +8,12 @@ const { loadServices, saveServices } = vi.hoisted(() => ({
   saveServices: vi.fn<typeof import('@/app/actions/services').saveServices>(),
 }));
 
+const { publishImage } = vi.hoisted(() => ({ publishImage: vi.fn() }));
+vi.mock('@/app/actions/serviceImages', () => ({
+  loadServiceImage: async () => ({ success: true, revision: null, image: null }),
+  publishServiceImage: publishImage,
+}));
+
 vi.mock('@/app/actions/organization', () => ({
   loadOrganization: async () => ({ success: true, data: { country: 'GB' } }),
 }));
@@ -72,6 +78,26 @@ it('creates and edits services without a separate booking-information action', a
 
   expect(screen.getByRole('heading', { name: 'Edit Service' })).toBeVisible();
   expect(screen.getByLabelText('Service Name')).toHaveValue('Consultation');
+
+  publishImage.mockRejectedValueOnce(new Error('lost response'))
+    .mockResolvedValueOnce({ success: true, revision: 'test', image: { id: 'test', alt: 'Example' } })
+    .mockResolvedValueOnce({ success: true, revision: null, image: null });
+  fireEvent.change(screen.getByLabelText(/PNG or JPEG/), { target: { files: [new File(['test'], 'a.png', { type: 'image/png' })] } });
+  fireEvent.change(screen.getByLabelText('Image description'), { target: { value: 'Example' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Publish image' }));
+
+  expect(await screen.findByText(/Unable to verify publication/)).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Publish image' }));
+
+  expect(await screen.findByText('Image published.')).toBeVisible();
+  expect(screen.getByText('Published description: Example')).toBeVisible();
+  expect(publishImage).toHaveBeenCalledWith(42, null, expect.any(FormData));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remove image' }));
+
+  expect(await screen.findByText('Image removed.')).toBeVisible();
+  expect(publishImage).toHaveBeenLastCalledWith(42, 'test', null);
 
   fireEvent.click(screen.getByRole('button', { name: 'Update Service' }));
 

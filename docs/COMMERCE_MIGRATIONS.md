@@ -160,3 +160,16 @@ transaction-compatible SQL in the journal and rehearse installation and upgrade
 on isolated PostgreSQL. Run `npm run db:migrate` from the approved exact release.
 The command verifies every applied hash and timestamp and applies only the
 remaining entries. Repeat the same invocation to verify a no-op.
+
+### 0005 service images
+
+Apply before enabling image authoring. Existing services start without an image.
+The image UUID identifies the immutable object. Removal and retirement advance the service image revision even when no image remains. The
+partial unique index allows one current image per tenant and service. Commerce
+retains size and lifecycle metadata for reconciliation. Count pending and
+retired objects separately from published bytes. A deleted row records an
+acknowledged object delete, without asserting removal of older bucket versions.
+
+For rollback disable image writes and delivery first. Reconcile pending uploads
+and retired objects against private storage before retiring access. Keep the
+table and journal intact. The previous service reader ignores these rows.

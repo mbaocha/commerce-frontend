@@ -3,6 +3,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { operatorDialog } from '@/components/ui/operatorDialog';
+import ServiceImageEditor from './ServiceImageEditor';
 import { formatPrice, getCurrencyFromCountry, getCurrencySymbol } from '@/utils/currency';
 import { categoryKey } from '@/utils/serviceCategory';
 
@@ -612,6 +613,7 @@ export default function ServicesForm(props: ServicesFormProps) {
                 <label className="mb-1 block text-sm font-medium" htmlFor="service-details">Details</label>
                 <textarea id="service-details" value={form.details} onChange={event => setField('details', event.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2" placeholder="Enter details" rows={3} />
               </div>
+              {form.id && <ServiceImageEditor key={form.id} serviceId={form.id} />}
             </div>
 
             <div className="mt-4 border-t pt-4">

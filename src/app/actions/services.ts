@@ -15,6 +15,7 @@ import {
   serviceChunkScope,
   serviceLabelConflict,
 } from '@/services/serviceCategories';
+import { cleanImages, retireImages } from '@/services/serviceImages';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
 import { embedBatch } from '@/utils/embeddings';
 import { getOrganization } from '@/utils/organization';
@@ -153,6 +154,7 @@ export async function saveServices(services: any[]) {
 
       if (servicesToDelete.length > 0) {
         const idsToDelete = servicesToDelete.map(s => s.id);
+        await retireImages(tx, organization.id, idsToDelete);
         await tx
           .update(catalogItemsSchema)
           .set({
@@ -163,10 +165,15 @@ export async function saveServices(services: any[]) {
       }
 
       await invalidateServiceChunks(tx, organization.id, changedIndexInputs);
-      return { success: true as const, message: 'Services saved successfully', createdServiceIds: created.map(row => row.id) };
+      return { success: true as const, message: 'Services saved successfully', createdServiceIds: created.map(row => row.id), retired: servicesToDelete.length };
     });
     if (result.success) {
+      const { retired, ...saved } = result;
+      if (retired) {
+        await cleanImages(authenticated.id).catch(() => undefined);
+      }
       refreshServiceIndex(authenticated.id);
+      return saved;
     }
     return result;
   } catch (error) {
