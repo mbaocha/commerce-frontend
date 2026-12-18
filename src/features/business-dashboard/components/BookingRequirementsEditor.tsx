@@ -8,6 +8,7 @@ import {
   publishBookingRequirements,
   readBookingRequirementsEditor,
 } from '@/app/actions/booking-requirements';
+import ServiceImageEditor from '@/features/onboarding/ServiceImageEditor';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 
 type Loaded = Extract<Awaited<ReturnType<typeof readBookingRequirementsEditor>>, { ok: true }>['data'];
@@ -47,6 +48,40 @@ function serviceLabel(service: Service) {
 
 function effectiveAssignment(base: Change, override?: Change) {
   return (override?.applicable ?? base.applicable) !== false;
+}
+
+function OptionImages({ field, services, document, revision }: {
+  field: string; services: Service[]; document: Document; revision: string;
+}) {
+  const [selected, setSelected] = useState('');
+  const choices = services.flatMap((service) => {
+    const effective = { ...document.entities[field], ...document.service_overrides[String(service.id)]?.[field] };
+    return (effective.values ?? []).map(({ value }) => ({
+      key: JSON.stringify([service.id, value]), service, value,
+    }));
+  });
+  const current = choices.find(choice => choice.key === selected);
+  if (!choices.length) {
+    return null;
+  }
+  return (
+    <div className="mt-2">
+      <label>
+        Option images
+        <select className="block max-w-full rounded border p-2" value={selected} onChange={event => setSelected(event.target.value)}>
+          <option value="">Choose a service and option</option>
+          {choices.map(choice => (
+            <option key={choice.key} value={choice.key}>{serviceLabel(choice.service)} · {choice.value}</option>
+          ))}
+        </select>
+      </label>
+      {current && (
+        <ServiceImageEditor key={selected} serviceId={current.service.id} option={{
+          fieldName: field, optionValue: current.value, publicationRevision: revision,
+        }} />
+      )}
+    </div>
+  );
 }
 
 function ServicesSummary({ services }: { services: Service[] }) {
@@ -729,6 +764,9 @@ export default function BookingRequirementsEditor() {
                                 <div>
                                   <p className="text-xs font-medium">{effective.applicable === false ? 'Selected services' : 'All services by default'}</p>
                                   <ServicesSummary services={applicableServices} />
+                                  {effective.type === 'enum' && snapshot?.revision && !changed && !stale && !busy && (
+                                    <OptionImages key={snapshot.revision} field={field.name} services={applicableServices} document={baseline} revision={snapshot.revision} />
+                                  )}
                                 </div>
                                 <p className="bi-mobile text-xs text-muted-foreground">
                                   {displayedWhen}

@@ -160,6 +160,7 @@ export const organizationEntityPublicationsSchema = pgTable('organization_entity
 export const catalogItemTypeEnum = pgEnum('catalog_item_type', ['service', 'reservation']);
 
 export const catalogItemsSchema = pgTable('catalog_items', {
+  optionImageRevision: uuid('option_image_revision'),
   imageRevision: uuid('image_revision'),
   id: serial('id').primaryKey(),
   organizationId: integer('organization_id').references(() => organizationsSchema.id, { onDelete: 'cascade' }).notNull(),
@@ -701,13 +702,20 @@ export const serviceImagesSchema = pgTable('service_images', {
   id: uuid('id').primaryKey(),
   organizationId: integer('organization_id').notNull().references(() => organizationsSchema.id),
   serviceId: integer('service_id').notNull().references(() => catalogItemsSchema.id),
+  fieldName: text('field_name'),
+  optionValue: text('option_value'),
+  publicationRevision: uuid('publication_revision'),
   alt: varchar('alt', { length: 300 }).notNull(),
   size: integer('size').notNull(),
   contentType: text('content_type').notNull(),
   status: text('status').notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 }, table => ({
-  current: uniqueIndex('service_image_current').on(table.organizationId, table.serviceId).where(sql`${table.status} = 'current'`),
+  current: uniqueIndex('service_image_current').on(table.organizationId, table.serviceId).where(sql`${table.status} = 'current' AND ${table.fieldName} IS NULL`),
+  option: uniqueIndex('option_image_current').on(table.organizationId, table.serviceId, table.fieldName, table.optionValue)
+    .where(sql`${table.status} = 'current' AND ${table.fieldName} IS NOT NULL`),
+  identity: check('option_image_identity', sql`(${table.fieldName} IS NULL AND ${table.optionValue} IS NULL AND ${table.publicationRevision} IS NULL)
+    OR (${table.fieldName} IS NOT NULL AND ${table.fieldName} <> '' AND ${table.optionValue} IS NOT NULL AND ${table.optionValue} <> '' AND ${table.publicationRevision} IS NOT NULL)`),
   description: check('service_images_alt_check', sql`length(trim(${table.alt})) > 0`),
   bytes: check('service_images_size_check', sql`${table.size} between 1 and 5242880`),
   type: check('service_images_content_type_check', sql`${table.contentType} = 'image/png'`),

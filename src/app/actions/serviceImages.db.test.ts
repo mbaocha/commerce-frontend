@@ -264,3 +264,110 @@ it.runIf(isolated)('publishes only current tenant images and reconciles replacem
 
   expect(rows.every(row => row.status === 'deleted')).toBe(true);
 });
+
+it.runIf(isolated).each(['dental', 'photography'])('scopes option images to effective published values for %s', async (businessCategoryId) => {
+  const { publishBookingRequirements } = await import('./booking-requirements');
+  const userId = randomUUID();
+  const orgId = randomUUID();
+  const [tenant] = await db.insert(organizationsSchema).values({ userId, clerkOrgId: orgId, businessName: randomUUID(), businessCategoryId }).returning();
+  const organizationId = tenant!.id;
+  const member = randomUUID();
+  await db.insert(organizationMembersSchema).values([
+    { organizationId, clerkUserId: userId, role: 'owner' },
+    { organizationId, clerkUserId: member, role: 'member' },
+  ]);
+  const [one, two] = await db.insert(catalogItemsSchema).values(['Example', 'Other'].map(name => ({
+    organizationId,
+    type: 'service' as const,
+    name,
+    config: { durationMinutes: 30, price: 40 },
+  }))).returning();
+  await db.execute((await import('drizzle-orm')).sql`INSERT INTO staff (organization_id,name,role) VALUES (${organizationId},'Example','provider')`);
+  organization.mockResolvedValue({ userId, orgId });
+  const publish = async (revision: string | null, optionValue: string) => {
+    const result = await publishBookingRequirements({
+      schema_version: 1,
+      entities: { finish_choice: { type: 'enum', role: 'booking_subject', values: [{ value: optionValue }, { value: 'Plain' }] } },
+      service_overrides: { [two!.id]: { finish_choice: { applicable: false } } },
+    }, revision);
+    if (!result.ok) {
+      throw new Error(result.message);
+    }
+    return result.data.revision;
+  };
+  const revision = await publish(null, 'Fine');
+  const target = { fieldName: 'finish_choice', optionValue: 'Fine', publicationRevision: revision };
+  const file = new FormData();
+  file.set('image', new Blob(['sample'], { type: 'image/png' }), 'image.png');
+  file.set('alt', 'Fine example');
+  const id = one!.id;
+  const save = () => publishServiceImage(id, null, file, target);
+  prepare.mockImplementation(() => ({ asset: { id: randomUUID(), contentType: 'image/png', size: 6 }, upload }));
+  upload.mockReset();
+  organization.mockResolvedValue({ userId: member, orgId });
+
+  expect((await save()).success).toBe(false);
+
+  organization.mockResolvedValue({ userId, orgId });
+
+  expect((await publishServiceImage(two!.id, null, file, target)).success).toBe(false);
+  expect(upload).not.toHaveBeenCalled();
+  expect((await save()).success).toBe(true);
+  expect((await publishServiceImage(id, null, file, { ...target, optionValue: 'Other' })).success).toBe(false);
+
+  const initial = await loadServiceImage(id, target);
+  if (!initial.success || !initial.image) {
+    throw new Error('Image not published');
+  }
+
+  expect((await publishServiceImage(id, null, file)).success).toBe(true);
+  expect(await loadServiceImage(id, target)).toEqual(initial);
+
+  upload.mockRejectedValueOnce(new Error('lost write'));
+
+  expect((await publishServiceImage(id, initial.revision, file, target)).success).toBe(false);
+  expect(await loadServiceImage(id, target)).toEqual(initial);
+
+  const { Client } = await import('pg');
+  const admin = new Client({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: 'postgres', database: process.env.DB_NAME });
+  await admin.connect();
+  try {
+    const changeRole = (role: string) => admin.query('UPDATE organization_members SET role=$1 WHERE organization_id=$2 AND clerk_user_id=$3', [role, organizationId, userId]);
+    upload.mockImplementationOnce(async () => {
+      await changeRole('member');
+    });
+
+    expect((await publishServiceImage(id, initial.revision, file, target)).success).toBe(false);
+    expect((await loadServiceImage(id, target)).success).toBe(false);
+
+    await changeRole('owner');
+
+    expect(await loadServiceImage(id, target)).toEqual(initial);
+  } finally {
+    await admin.end();
+  }
+  const next = await publish(revision, 'Fine');
+
+  expect((await loadServiceImage(id, target)).success).toBe(false);
+
+  const fresh = { ...target, publicationRevision: next };
+
+  expect(await loadServiceImage(id, fresh)).toEqual(initial);
+
+  let changed = next;
+  upload.mockImplementationOnce(async () => {
+    changed = await publish(next, 'New');
+  });
+
+  expect((await publishServiceImage(id, initial.revision, file, fresh)).success).toBe(false);
+
+  const rows = await db.select().from(serviceImagesSchema).where(eq(serviceImagesSchema.serviceId, id));
+
+  expect(rows.filter(row => row.status === 'current').map(row => row.fieldName)).toEqual([null]);
+  expect((await publishServiceImage(id, initial.revision, file, { ...fresh, publicationRevision: changed, optionValue: 'New' })).success).toBe(true);
+  expect((await saveServices([])).success).toBe(true);
+
+  const retired = await db.select().from(serviceImagesSchema).where(eq(serviceImagesSchema.serviceId, id));
+
+  expect(retired.some(row => row.status === 'current')).toBe(false);
+}, 30000);

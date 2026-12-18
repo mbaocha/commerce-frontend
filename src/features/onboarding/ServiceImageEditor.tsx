@@ -3,10 +3,11 @@
 import { useEffect, useState } from 'react';
 
 import { loadServiceImage, publishServiceImage } from '@/app/actions/serviceImages';
+import type { OptionTarget } from '@/services/serviceImages';
 
 type Image = { id: string; alt: string };
 
-export default function ServiceImageEditor({ serviceId }: { serviceId: number }) {
+export default function ServiceImageEditor({ serviceId, option }: { serviceId: number; option?: OptionTarget }) {
   const [image, setImage] = useState<Image | null>();
   const [revision, setRevision] = useState<string | null>(null);
   const [file, setFile] = useState<File>();
@@ -16,7 +17,7 @@ export default function ServiceImageEditor({ serviceId }: { serviceId: number })
 
   useEffect(() => {
     let active = true;
-    loadServiceImage(serviceId).then((result) => {
+    loadServiceImage(serviceId, option).then((result) => {
       if (active) {
         if (result.success) {
           setImage(result.image);
@@ -29,7 +30,7 @@ export default function ServiceImageEditor({ serviceId }: { serviceId: number })
     return () => {
       active = false;
     };
-  }, [serviceId]);
+  }, [serviceId, option]);
 
   async function publish(remove: boolean) {
     if (image === undefined || busy) {
@@ -46,7 +47,9 @@ export default function ServiceImageEditor({ serviceId }: { serviceId: number })
     }
     setBusy(true);
     try {
-      const result = await publishServiceImage(serviceId, revision, remove ? null : data);
+      const result = option
+        ? await publishServiceImage(serviceId, revision, remove ? null : data, option)
+        : await publishServiceImage(serviceId, revision, remove ? null : data);
       if (result.success) {
         setImage(result.image);
         setRevision(result.revision);
@@ -65,7 +68,7 @@ export default function ServiceImageEditor({ serviceId }: { serviceId: number })
 
   return (
     <fieldset disabled={busy || image === undefined} className="space-y-2 rounded border p-3">
-      <legend>Service image</legend>
+      <legend>{option ? 'Option image' : 'Service image'}</legend>
       <p>Image changes publish immediately, separately from service edits.</p>
       {image && (
         <p>

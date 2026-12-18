@@ -13,6 +13,8 @@ import { catalogItemsSchema, organizationEntityPublicationsSchema as publication
 import { getOrganizationServices } from '@/services/organizationServices';
 import { getOrganizationStaff } from '@/services/organizationStaff';
 
+import { reconcileOptionImages } from '@/services/serviceImages';
+
 const requestScope = { organization_id: z.number().int().positive().max(2147483647) };
 export const expectedSchemaVersion = z.literal(2).optional();
 const writeScope = {
@@ -378,6 +380,7 @@ export async function writePublication(
       await tx.insert(publications).values({ organizationId, ...values })
         .onConflictDoUpdate({ target: publications.organizationId, set: values });
     }
+    await reconcileOptionImages(tx, organizationId, document, revision);
   });
 
   return { organization_id: organizationId, revision, retired_override_service_ids: validated?.retired ?? [] };

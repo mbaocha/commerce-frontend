@@ -10,6 +10,8 @@ vi.mock('@/app/actions/booking-requirements', () => ({
   readBookingRequirementsEditor: vi.fn(),
 }));
 
+const loadImage = vi.hoisted(() => vi.fn());
+vi.mock('@/app/actions/serviceImages', () => ({ loadServiceImage: loadImage, publishServiceImage: vi.fn() }));
 const read = vi.mocked(readBookingRequirementsEditor);
 const save = vi.mocked(publishBookingRequirements);
 type Snapshot = Extract<Awaited<ReturnType<typeof read>>, { ok: true }>['data'];
@@ -413,4 +415,15 @@ it.each(['rename', 'exclude', 'restore'])('preserves a v2 selection marker only 
       ? rule
       : { applicable_when: rule.applicable_when, ...(action === 'exclude' ? { applicable: false } : {}) } } },
   }), 'original', [], 2);
+});
+
+it('edits the canonical choice on its published service only', async () => {
+  loadImage.mockResolvedValue({ success: true, image: null, revision: null });
+  render(<BookingRequirementsEditor />);
+  const select = await screen.findByLabelText(/Option images/);
+  fireEvent.change(select, { target: { value: JSON.stringify([1, 'New patient']) } });
+  await waitFor(() => expect(loadImage).toHaveBeenCalledWith(1, {
+    fieldName: 'patient_type', optionValue: 'New patient', publicationRevision: 'original',
+  }));
+  expect(save).not.toHaveBeenCalled();
 });

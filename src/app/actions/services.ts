@@ -154,7 +154,7 @@ export async function saveServices(services: any[]) {
 
       if (servicesToDelete.length > 0) {
         const idsToDelete = servicesToDelete.map(s => s.id);
-        await retireImages(tx, organization.id, idsToDelete);
+        await retireImages(tx, organization.id, idsToDelete, undefined, undefined, true);
         await tx
           .update(catalogItemsSchema)
           .set({

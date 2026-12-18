@@ -173,3 +173,14 @@ acknowledged object delete, without asserting removal of older bucket versions.
 For rollback disable image writes and delivery first. Reconcile pending uploads
 and retired objects against private storage before retiring access. Keep the
 table and journal intact. The previous service reader ignores these rows.
+
+### 0006 option images
+
+Deploy scoped readers before enabling option image writes. Existing images
+remain service images. Option rows use the published service, field, canonical
+value and publication revision. Changing an unrelated requirement preserves
+eligible associations. Withdrawing a choice retires its images.
+
+Before reverting to a 0005 reader, stop option writes and issuance, retire all
+current option rows under the catalogue lock and reconcile storage. A 0005
+reader cannot distinguish an option image from the service image.

@@ -1,7 +1,8 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
 
 import { db } from '@/libs/DB';
-import { catalogItemsSchema as services, organizationsSchema, serviceImagesSchema as images } from '@/models/Schema';
+import { catalogItemsSchema as services, organizationEntityPublicationsSchema as publications, organizationsSchema, serviceImagesSchema as images } from '@/models/Schema';
 import { lockServiceCatalogue, organizationServiceScope, qualifyServiceName } from '@/services/serviceCategories';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
 import { servicePhraseKey } from '@/utils/serviceCategory';
@@ -9,7 +10,60 @@ import { deleteImage, signImage } from '@/utils/storage';
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-export async function currentImage(tx: Transaction, organizationId: number, serviceId: number, actor: { userId: string | null; orgId?: string | null }) {
+export const optionTarget = z.object({
+  fieldName: z.string().min(1),
+  optionValue: z.string().min(1),
+  publicationRevision: z.string().uuid(),
+}).strict();
+export type OptionTarget = z.infer<typeof optionTarget>;
+
+const choice = z.object({
+  type: z.string().optional(),
+  enabled: z.boolean().optional(),
+  applicable: z.boolean().optional(),
+  values: z.array(z.object({ value: z.string() })).optional(),
+});
+const publishedFields = z.object({
+  entities: z.record(z.string(), choice),
+  service_overrides: z.record(z.string(), z.record(z.string(), choice)),
+});
+
+function includesOption(configuration: z.infer<typeof publishedFields>, serviceId: number, name: string, value: string) {
+  if (!Object.hasOwn(configuration.entities, name)) {
+    return false;
+  }
+  const base = configuration.entities[name];
+  const override = configuration.service_overrides[String(serviceId)]?.[name];
+  const applicable = override?.applicable ?? base?.applicable;
+  return base?.type === 'enum' && base.enabled !== false
+    && applicable !== false && base.values?.some(item => item.value === value) === true;
+}
+
+function imageScope(option?: OptionTarget) {
+  return option
+    ? and(eq(images.fieldName, option.fieldName), eq(images.optionValue, option.optionValue))
+    : isNull(images.fieldName);
+}
+
+// Run inside the existing locked publication. Never revive a withdrawn value.
+export async function reconcileOptionImages(tx: Transaction, organizationId: number, document: unknown, revision: string) {
+  const active = await tx.select().from(images).where(and(eq(images.organizationId, organizationId), isNotNull(images.fieldName), eq(images.status, 'current')));
+  if (!active.length) {
+    return;
+  }
+  const config = publishedFields.safeParse(document);
+  const retained = active.filter(row => config.success && includesOption(config.data, row.serviceId, row.fieldName!, row.optionValue!));
+  const keep = new Set(retained.map(row => row.id));
+  for (const status of ['current', 'retired'] as const) {
+    const ids = active.filter(row => keep.has(row.id) === (status === 'current')).map(row => row.id);
+    if (ids.length) {
+      await tx.update(images).set(status === 'current' ? { publicationRevision: revision } : { status, updatedAt: new Date() })
+        .where(and(eq(images.organizationId, organizationId), inArray(images.id, ids)));
+    }
+  }
+}
+
+export async function currentImage(tx: Transaction, organizationId: number, serviceId: number, actor: { userId: string | null; orgId?: string | null }, option?: OptionTarget) {
   const organization = await lockServiceCatalogue(tx, organizationId);
   // getOrganization is request-cached. Recheck the admitted actor against
   // the locked catalogue after storage I/O, including the legacy owner path.
@@ -31,7 +85,22 @@ export async function currentImage(tx: Transaction, organizationId: number, serv
       throw new Error('Unavailable membership');
     }
   }
-  const [service] = await tx.select({ revision: services.imageRevision }).from(services).where(and(
+  if (option) {
+    if (!actor.orgId) {
+      throw new Error('Active owner required');
+    }
+    const lock = await tx.execute(sql`SELECT public.lock_owner_entity_publication(
+      ${organizationId}, ${actor.userId}, ${actor.orgId}, false) AS authorized`);
+    if (lock.rows[0]?.authorized !== true) {
+      throw new Error('Owner required');
+    }
+    const [publication] = await tx.select().from(publications).where(eq(publications.organizationId, organizationId));
+    if (!publication || publication.revision !== option.publicationRevision
+      || !includesOption(publishedFields.parse(publication.entityConfiguration), serviceId, option.fieldName, option.optionValue)) {
+      throw new Error('Unavailable choice');
+    }
+  }
+  const [service] = await tx.select({ revision: option ? services.optionImageRevision : services.imageRevision }).from(services).where(and(
     organizationServiceScope(organizationId),
     eq(services.id, serviceId),
     eq(services.isActive, true),
@@ -42,20 +111,25 @@ export async function currentImage(tx: Transaction, organizationId: number, serv
   const [image] = await tx.select({ id: images.id, alt: images.alt }).from(images).where(and(
     eq(images.organizationId, organizationId),
     eq(images.serviceId, serviceId),
+    imageScope(option),
     eq(images.status, 'current'),
   ));
-  if (image && service.revision !== image.id) {
+  if (!option && image && service.revision !== image.id) {
     throw new Error('Inconsistent publication');
   }
   return { image: image ?? null, revision: service.revision };
 }
 
-export async function retireImages(tx: Transaction, organizationId: number, ids: number[], replacement?: string) {
-  await tx.update(services).set({ imageRevision: replacement ?? sql`gen_random_uuid()` })
+export async function retireImages(tx: Transaction, organizationId: number, ids: number[], replacement?: string, option?: OptionTarget, retireService = false) {
+  const revision = replacement ?? sql`gen_random_uuid()`;
+  await tx.update(services).set(retireService
+    ? { imageRevision: revision, optionImageRevision: sql`gen_random_uuid()` }
+    : option ? { optionImageRevision: revision } : { imageRevision: revision })
     .where(and(organizationServiceScope(organizationId), inArray(services.id, ids)));
   await tx.update(images).set({ status: 'retired', updatedAt: new Date() }).where(and(
     eq(images.organizationId, organizationId),
     inArray(images.serviceId, ids),
+    retireService ? undefined : imageScope(option),
     eq(images.status, 'current'),
   ));
 }
@@ -103,6 +177,7 @@ export async function serviceImageDelivery(organizationId: number, ids: number[]
       eq(images.organizationId, organizationId),
       eq(images.status, 'current'),
       inArray(images.serviceId, ids),
+      isNull(images.fieldName),
     ));
     const ordered = ids.flatMap((id) => {
       const service = catalogue.find(row => row.id === id);

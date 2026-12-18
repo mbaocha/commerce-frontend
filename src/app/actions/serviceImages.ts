@@ -7,30 +7,32 @@ import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { serviceImagesSchema as images } from '@/models/Schema';
-import { cleanImages, currentImage, retireImages } from '@/services/serviceImages';
+import { cleanImages, currentImage, type OptionTarget, optionTarget, retireImages } from '@/services/serviceImages';
 import { getOrganization } from '@/utils/organization';
 import { prepareImage } from '@/utils/storage';
 
 const failure = { success: false as const, error: 'Image unavailable. Reload the service and try again.' };
 
-export async function loadServiceImage(serviceId: number) {
+export async function loadServiceImage(serviceId: number, target?: OptionTarget) {
   try {
+    const option = optionTarget.optional().parse(target);
     const actor = await auth();
     const organization = await getOrganization();
     if (!organization || !Number.isSafeInteger(serviceId) || serviceId < 1) {
       return failure;
     }
-    const image = await db.transaction(tx => currentImage(tx, organization.id, serviceId, actor));
+    const image = await db.transaction(tx => currentImage(tx, organization.id, serviceId, actor, option));
     return { success: true as const, ...image };
   } catch {
     return failure;
   }
 }
 
-export async function publishServiceImage(serviceId: number, expected: string | null, data: FormData | null) {
+export async function publishServiceImage(serviceId: number, expected: string | null, data: FormData | null, target?: OptionTarget) {
   let tenant: number | undefined;
   let pending: string | undefined;
   try {
+    const option = optionTarget.optional().parse(target);
     const actor = await auth();
     const organization = await getOrganization();
     if (!organization || !Number.isSafeInteger(serviceId) || serviceId < 1
@@ -38,7 +40,7 @@ export async function publishServiceImage(serviceId: number, expected: string | 
       return failure;
     }
     const orgId = organization.id;
-    const previous = await db.transaction(tx => currentImage(tx, orgId, serviceId, actor));
+    const previous = await db.transaction(tx => currentImage(tx, orgId, serviceId, actor, option));
     if (previous.revision !== expected) {
       return failure;
     }
@@ -51,18 +53,18 @@ export async function publishServiceImage(serviceId: number, expected: string | 
         return failure;
       }
       const { asset, upload } = await prepareImage(orgId, file.type, Buffer.from(await file.arrayBuffer()));
-      await db.insert(images).values({ ...asset, organizationId: orgId, serviceId, alt: alt.trim(), status: 'pending' });
+      await db.insert(images).values({ ...asset, ...option, organizationId: orgId, serviceId, alt: alt.trim(), status: 'pending' });
       pending = asset.id;
       await upload();
     }
     const image = await db.transaction(async (tx) => {
-      const current = await currentImage(tx, orgId, serviceId, actor);
+      const current = await currentImage(tx, orgId, serviceId, actor, option);
       if (current.revision !== expected) {
         throw new Error('Changed publication');
       }
-      await retireImages(tx, orgId, [serviceId], pending);
+      await retireImages(tx, orgId, [serviceId], pending, option);
       if (!pending) {
-        return currentImage(tx, orgId, serviceId, actor);
+        return currentImage(tx, orgId, serviceId, actor, option);
       }
       const [published] = await tx.update(images).set({ status: 'current', updatedAt: new Date() }).where(and(
         eq(images.id, pending),
