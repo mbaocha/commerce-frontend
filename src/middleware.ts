@@ -89,11 +89,11 @@ function runIntlWithoutActionRewrite(request: NextRequest) {
 const commerceServiceRoutes: Record<string, RegExp[]> = {
   GET: [
     /^\/(?:availability\/(?:services|staff)|customers\/[^/]+\/financial-summary)\/?$/,
-    /^\/organizations\/[^/]+\/(?:details|services|staff|customers|bookings\/search)\/?$/,
+    /^\/organizations\/[^/]+\/(?:details|speech|services|staff|customers|bookings\/search)\/?$/,
     /^\/bookings\/[^/]+(?:\/(?:cancellation-quote|cancel\/quote|payment-status|payment-url|reschedule\/availability))?\/?$/,
   ],
   POST: [
-    /^\/(?:customers|faq\/retrieve|bookings(?:\/(?:intent|exact-create\/(?:outcome|quote)))?)\/?$/,
+    /^\/(?:customers|faq\/(?:retrieve|media)|bookings(?:\/(?:intent|exact-create\/(?:outcome|quote)))?)\/?$/,
     /^\/bookings\/[^/]+\/(?:cancel(?:\/outcome)?|reschedule(?:\/outcome)?|payment-url)\/?$/,
   ],
   PATCH: [/^\/organizations\/[^/]+\/customers\/[^/]+\/?$/],

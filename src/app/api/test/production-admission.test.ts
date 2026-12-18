@@ -35,6 +35,9 @@ it('passes classified service and signed methods to their handlers and denies ot
   const event = {} as NextFetchEvent;
   for (const [method, pathname] of [
     ['GET', '/api/internal/organizations/7/details'],
+    ['GET', '/api/internal/organizations/7/speech'],
+    ['HEAD', '/api/internal/organizations/7/speech'],
+    ['POST', '/api/internal/faq/media'],
     ['POST', '/api/internal/payments/webhook'],
     ['POST', '/api/internal/bookings/exact-create/quote'],
     ['POST', '/api/internal/bookings/intent'],
@@ -47,6 +50,10 @@ it('passes classified service and signed methods to their handlers and denies ot
   for (const [method, pathname] of [
     ['POST', '/api/internal/unknown'],
     ['GET', '/api/internal/bookings/exact-create/quote'],
+    ['POST', '/api/internal/organizations/7/speech'],
+    ['GET', '/api/internal/organizations/7/speech-extra'],
+    ['GET', '/api/internal/faq/media'],
+    ['POST', '/api/internal/faq/media/other'],
     ['POST', '/api/internal/bookings/exact-create/unknown'],
     ['POST', '/fr/api/internal/unknown'],
     ['DELETE', '/api/internal/customers'],

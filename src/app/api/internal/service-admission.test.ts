@@ -22,6 +22,7 @@ const grants = [
   ['POST', 'bookings'],
   ['POST', 'bookings/intent'],
   ['POST', 'bookings/exact-create/outcome'],
+  ['POST', 'bookings/exact-create/quote'],
   ['GET', 'bookings/[bookingCode]'],
   ['POST', 'bookings/[bookingCode]/cancel'],
   ['POST', 'bookings/[bookingCode]/cancel/outcome'],
