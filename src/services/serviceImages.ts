@@ -2,9 +2,10 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { catalogItemsSchema as services, organizationsSchema, serviceImagesSchema as images } from '@/models/Schema';
-import { lockServiceCatalogue, organizationServiceScope } from '@/services/serviceCategories';
+import { lockServiceCatalogue, organizationServiceScope, qualifyServiceName } from '@/services/serviceCategories';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
-import { deleteImage } from '@/utils/storage';
+import { servicePhraseKey } from '@/utils/serviceCategory';
+import { deleteImage, signImage } from '@/utils/storage';
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -82,4 +83,50 @@ export async function cleanImages(organizationId: number) {
         .where(and(eq(images.organizationId, organizationId), eq(images.id, id), eq(images.status, 'retired')));
     }
   }
+}
+
+// Only called by the authenticated Core catalogue reader. Never put signed
+// URLs in the catalogue cache. Lock against publication until signing ends.
+export async function serviceImageDelivery(organizationId: number, ids: number[]) {
+  return db.transaction(async (tx) => {
+    const organization = await lockServiceCatalogue(tx, organizationId);
+    if (getBusinessTypeForOrg(organization) !== 'services') {
+      return [];
+    }
+    const catalogue = await tx.select({
+      id: services.id,
+      name: services.name,
+      config: services.config,
+      revision: services.imageRevision,
+    }).from(services).where(and(organizationServiceScope(organizationId), eq(services.isActive, true)));
+    const published = await tx.select().from(images).where(and(
+      eq(images.organizationId, organizationId),
+      eq(images.status, 'current'),
+      inArray(images.serviceId, ids),
+    ));
+    const ordered = ids.flatMap((id) => {
+      const service = catalogue.find(row => row.id === id);
+      const image = published.find(row => row.serviceId === id);
+      if (!service || !image || service.revision !== image.id) {
+        return [];
+      }
+      const ambiguous = catalogue.some(row => row.id !== id && servicePhraseKey(row.name) === servicePhraseKey(service.name));
+      const label = ambiguous ? qualifyServiceName(service.name, service.config.category) : service.name.trim();
+      return [{ service_id: id, label, revision: image.id, alt: image.alt }];
+    });
+    return Promise.all(ordered.map(async (row) => {
+      const url = new URL(await signImage(organizationId, row.revision));
+      const query = url.searchParams;
+      const stamp = query.get('X-Amz-Date') ?? '';
+      const ttl = Number(query.get('X-Amz-Expires'));
+      const issued = Date.parse(stamp.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, '$1-$2-$3T$4:$5:$6Z'));
+      const now = Date.now();
+      if (!url.pathname.endsWith(`/media/${organizationId}/${row.revision}`)
+        || !query.get('X-Amz-Signature') || !Number.isInteger(ttl) || ttl < 1 || ttl > 300
+        || !Number.isFinite(issued) || issued > now || issued + ttl * 1000 <= now) {
+        throw new Error('Invalid signed image');
+      }
+      return { ...row, organization_id: organizationId, url: url.href, expires_at: issued / 1000 + ttl };
+    }));
+  });
 }
