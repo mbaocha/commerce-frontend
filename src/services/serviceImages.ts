@@ -200,19 +200,23 @@ export async function serviceImageDelivery(organizationId: number, ids: number[]
 
 async function signRows(organizationId: number, ordered: { service_id: number; label: string; revision: string; alt: string }[]) {
   return Promise.all(ordered.map(async (row) => {
-    const url = new URL(await signImage(organizationId, row.revision));
-    const query = url.searchParams;
-    const stamp = query.get('X-Amz-Date') ?? '';
-    const ttl = Number(query.get('X-Amz-Expires'));
-    const issued = Date.parse(stamp.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, '$1-$2-$3T$4:$5:$6Z'));
-    const now = Date.now();
-    if (!url.pathname.endsWith(`/media/${organizationId}/${row.revision}`)
-      || !query.get('X-Amz-Signature') || !Number.isInteger(ttl) || ttl < 1 || ttl > 300
-      || !Number.isFinite(issued) || issued > now || issued + ttl * 1000 <= now) {
-      throw new Error('Invalid signed image');
-    }
-    return { ...row, organization_id: organizationId, url: url.href, expires_at: issued / 1000 + ttl };
+    return { ...row, ...await signedImage(organizationId, row.revision) };
   }));
+}
+
+export async function signedImage(organizationId: number, revision: string) {
+  const url = new URL(await signImage(organizationId, revision));
+  const query = url.searchParams;
+  const stamp = query.get('X-Amz-Date') ?? '';
+  const ttl = Number(query.get('X-Amz-Expires'));
+  const issued = Date.parse(stamp.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, '$1-$2-$3T$4:$5:$6Z'));
+  const now = Date.now();
+  if (!url.pathname.endsWith(`/media/${organizationId}/${revision}`)
+    || !query.get('X-Amz-Signature') || !Number.isInteger(ttl) || ttl < 1 || ttl > 300
+    || !Number.isFinite(issued) || issued > now || issued + ttl * 1000 <= now) {
+    throw new Error('Invalid signed image');
+  }
+  return { organization_id: organizationId, url: url.href, expires_at: issued / 1000 + ttl };
 }
 
 export async function optionImageDelivery(organizationId: number, serviceId: number, field: string, revision: string) {

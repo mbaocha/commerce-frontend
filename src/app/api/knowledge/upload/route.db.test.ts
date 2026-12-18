@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 
 import { deleteDocument, loadDocuments } from '@/app/actions/knowledge';
+import { POST as deliver } from '@/app/api/internal/faq/media/route';
 import { POST as retrieve } from '@/app/api/internal/faq/retrieve/route';
 import { db } from '@/libs/DB';
 import { resetInternalAuthForTests, setInternalAuthSecretForTests } from '@/libs/internalAuth';
@@ -23,6 +24,10 @@ vi.mock('@/utils/storage', async importOriginal => ({
   ...await importOriginal<typeof import('@/utils/storage')>(),
   prepareImage: async () => ({ asset: { id: crypto.randomUUID(), size: 7, contentType: 'image/png' }, upload: mocks.put }),
   deleteImage: mocks.remove,
+  signImage: async (tenant: number, id: string) => {
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z/, 'Z');
+    return `https://fixture.invalid/media/${tenant}/${id}?X-Amz-Date=${stamp}&X-Amz-Expires=300&X-Amz-Signature=fixture`;
+  },
 }));
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }));
 vi.mock('@/utils/embeddings', () => ({ embed: mocks.embed, embedBatch: mocks.embedBatch }));
@@ -74,10 +79,10 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
       businessName: 'Foreign',
       businessCategoryId: 'dental',
     }).returning();
-    const [local, other] = await db.insert(catalogItemsSchema).values([org, foreign!.id].map(organizationId => ({
+    const [local, other, second, third] = await db.insert(catalogItemsSchema).values([org, foreign!.id, org, org].map((organizationId, index) => ({
       organizationId,
       type: 'service' as const,
-      name: 'Synthetic',
+      name: `Synthetic ${index}`,
     }))).returning();
     const scoped = (id: number) => ({ type: 'services', service_ids: [id] });
     const media = (metadata: unknown, image = false) => {
@@ -103,6 +108,16 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
 
       expect((await media({ ...video, scope: scoped(other!.id) })).status).toBe(409);
 
+      const search = async (ids?: number[]) => (await (await retrieve(new Request('http://localhost/api/internal/faq/retrieve', {
+        method: 'POST',
+        headers: { 'x-internal-service-key': key },
+        body: JSON.stringify({ organization_id: org, query: 'Preparing', include_media: true, service_ids: ids, booking_domains: ['service'] }),
+      }))).json()).data.chunks;
+      const issue = (binding: object, secret = key) => deliver(new Request('http://localhost/api/internal/faq/media', {
+        method: 'POST',
+        headers: { 'x-internal-service-key': secret },
+        body: JSON.stringify(binding),
+      }));
       const clip = (await (await media(video)).json()).data.document;
       const query = await retrieve(new Request('http://localhost/api/internal/faq/retrieve', {
         method: 'POST',
@@ -113,6 +128,22 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
       expect((await query.json()).data.chunks).toEqual([]);
       expect(mocks.embedBatch.mock.lastCall?.[0].join(' ')).toContain(video.transcript);
       expect(mocks.embedBatch.mock.lastCall?.[0].join(' ')).not.toContain(video.url);
+
+      expect(await search()).toEqual([]);
+      expect(await search([second!.id])).toEqual([]);
+
+      const [hit] = await search([local!.id]);
+
+      expect(hit).toMatchObject({ media_kind: 'video', media_revision: clip.mediaRevision, source_id: clip.id });
+      expect(JSON.stringify(hit)).not.toContain(video.url);
+
+      const binding = { organization_id: org, service_ids: [local!.id], source_id: clip.id, chunk_id: hit.id, revision: clip.mediaRevision, kind: 'video' };
+
+      expect((await (await issue(binding)).json()).data.media.url).toBe(video.url);
+      expect((await issue(binding, 'invalid')).ok).toBe(false);
+      expect((await issue({ ...binding, organization_id: foreign!.id, service_ids: [other!.id] })).status).toBe(404);
+      expect((await issue({ ...binding, service_ids: [second!.id] })).status).toBe(404);
+      expect((await issue({ ...binding, chunk_id: hit.id + 1 })).status).toBe(404);
 
       const previous = { id: clip.id, revision: clip.mediaRevision };
       const edit = { ...video, previous, url: 'https://vimeo.com/123', transcript: 'Updated' };
@@ -131,6 +162,7 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
 
       expect((await media(edit)).status).toBe(409);
       expect(await indexed()).toEqual(original);
+      expect((await issue(binding)).status).toBe(404);
       expect((await loadDocuments()).data?.[0]?.mediaRevision).toBe(clip.mediaRevision);
 
       await db.update(catalogItemsSchema).set({ isActive: true }).where(eq(catalogItemsSchema.id, local!.id));
@@ -146,7 +178,18 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
 
       const updated = (await edits.find(res => res.ok)!.json()).data.document;
 
+      expect((await issue(binding)).status).toBe(404);
       expect(await deleteDocument(clip.id, updated.mediaRevision)).toEqual({ success: true });
+      expect(await search([local!.id])).toEqual([]);
+
+      const pair = [local!.id, second!.id];
+      const comparison = (await (await media({ ...video, transcript: undefined, scope: { type: 'services', service_ids: pair, comparison: true } })).json()).data.document;
+      const [side] = await search(pair);
+      const compare = { ...binding, service_ids: pair, source_id: comparison.id, chunk_id: side.id, revision: comparison.mediaRevision };
+
+      expect((await issue(compare)).ok).toBe(true);
+      expect((await issue({ ...compare, service_ids: [local!.id, third!.id] })).status).toBe(404);
+      expect(await deleteDocument(comparison.id, comparison.mediaRevision)).toEqual({ success: true });
 
       mocks.put.mockRejectedValueOnce(new Error('Lost response'));
 
@@ -154,9 +197,17 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
       expect(mocks.remove).toHaveBeenCalledTimes(1);
 
       const photo = (await (await media(image, true)).json()).data.document;
+      const [picture] = await search();
+      const pictureBinding = { organization_id: org, source_id: photo.id, chunk_id: picture.id, revision: photo.mediaRevision, kind: 'image' };
+      const delivery = await issue(pictureBinding);
+
+      expect(delivery.headers.get('Cache-Control')).toContain('no-store');
+      expect((await delivery.json()).data.media).toMatchObject({ alt: image.alt, revision: photo.mediaRevision });
+
       const change = { ...image, previous: { id: photo.id, revision: photo.mediaRevision } };
       const replacement = (await (await media(change, true)).json()).data.document;
 
+      expect((await issue(pictureBinding)).status).toBe(404);
       expect(mocks.remove).toHaveBeenCalledWith(org, photo.fileUrl);
       expect(replacement.fileUrl).not.toEqual(photo.fileUrl);
       expect(await deleteDocument(photo.id)).toMatchObject({ success: false });

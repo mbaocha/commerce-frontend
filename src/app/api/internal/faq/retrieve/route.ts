@@ -21,6 +21,7 @@ const RetrieveRequestSchema = z.object({
   organization_id: canonicalId,
   service_ids: serviceIds.optional(),
   query: z.string().min(1),
+  include_media: z.boolean().optional(),
   structured_only: z.boolean().optional(),
   booking_domains: z.array(z.enum(['service', 'reservation'])).min(1).optional(),
 }).strict();
@@ -182,6 +183,7 @@ export async function POST(request: Request) {
       const result = await tx.execute(sql`
         WITH eligible AS MATERIALIZED (
           SELECT c.id, c.source_type, c.source_id, c.content,
+            ${parsed.data.include_media ? sql`d.media_revision, CASE WHEN d.media_revision IS NOT NULL THEN d.file_type END AS media_kind,` : sql``}
             1 - (embedding <=> ${vector}) AS score,
             COALESCE(d.comparison, false) AS comparison,
             CASE WHEN c.source_type = 'service' THEN ARRAY[c.source_id]
@@ -190,7 +192,7 @@ export async function POST(request: Request) {
             END AS service_ids
           FROM knowledge_chunks c
           LEFT JOIN knowledge_documents d ON c.source_type = 'document'
-            AND d.org_id = c.org_id AND d.id = c.source_id AND d.status = 'indexed' AND d.media_revision IS NULL
+            AND d.org_id = c.org_id AND d.id = c.source_id AND d.status = 'indexed' AND (d.media_revision IS NULL OR ${parsed.data.include_media === true})
           WHERE c.org_id = ${organization_id} AND (
             (d.id IS NOT NULL AND (
               cardinality(d.service_ids) = 0
