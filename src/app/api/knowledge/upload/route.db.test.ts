@@ -82,7 +82,8 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
     const [local, other, second, third] = await db.insert(catalogItemsSchema).values([org, foreign!.id, org, org].map((organizationId, index) => ({
       organizationId,
       type: 'service' as const,
-      name: `Synthetic ${index}`,
+      name: index === 3 ? 'Synthetic 2' : `Synthetic ${index}`,
+      config: { category: index === 3 ? 'Layout' : 'Editing' },
     }))).returning();
     const scoped = (id: number) => ({ type: 'services', service_ids: [id] });
     const media = (metadata: unknown, image = false) => {
@@ -118,6 +119,12 @@ describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', 
         headers: { 'x-internal-service-key': secret },
         body: JSON.stringify(binding),
       }));
+
+      expect((await loadDocuments()).services).toEqual(expect.arrayContaining([
+        { id: second!.id, name: 'Synthetic 2 (Editing)' },
+        { id: third!.id, name: 'Synthetic 2 (Layout)' },
+      ]));
+
       const clip = (await (await media(video)).json()).data.document;
       const query = await retrieve(new Request('http://localhost/api/internal/faq/retrieve', {
         method: 'POST',

@@ -2,6 +2,10 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 
+import type { knowledgeDocumentsSchema } from '@/models/Schema';
+
+import KnowledgeMedia from './KnowledgeMedia';
+
 type DocStatus = 'pending' | 'processing' | 'indexed' | 'failed';
 
 type KnowledgeDoc = {
@@ -48,6 +52,7 @@ function StatusBadge({ status }: { status: DocStatus }) {
 
 export default function KnowledgeDocuments() {
   const [documents, setDocuments] = useState<KnowledgeDoc[]>([]);
+  const [sources, setSources] = useState<(typeof knowledgeDocumentsSchema.$inferSelect)[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -72,8 +77,9 @@ export default function KnowledgeDocuments() {
         }
         if (docResult.success && docResult.data) {
           setServices(docResult.services ?? []);
+          setSources(docResult.data.filter(d => d.mediaRevision));
           setDocuments(
-            docResult.data.map(d => ({
+            docResult.data.filter(d => !d.mediaRevision).map(d => ({
               id: d.id,
               name: d.name,
               fileSizeBytes: d.fileSizeBytes,
@@ -208,6 +214,7 @@ export default function KnowledgeDocuments() {
         </p>
       </div>
 
+      <KnowledgeMedia sources={sources} services={services} />
       <fieldset disabled={uploading} className="space-y-3 text-sm">
         <legend className="font-semibold">Scope for uploads and classification</legend>
         <label className="flex items-center gap-3">

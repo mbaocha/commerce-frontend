@@ -7,9 +7,11 @@ import { db } from '@/libs/DB';
 import { knowledgeChunksSchema, knowledgeDocumentsSchema } from '@/models/Schema';
 import { retireKnowledgeImage } from '@/services/knowledgeMedia';
 import { getOrganizationServices } from '@/services/organizationServices';
+import { qualifyServiceName } from '@/services/serviceCategories';
 import { cleanImages, lockImagePublisher } from '@/services/serviceImages';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
 import { getOrganization } from '@/utils/organization';
+import { servicePhraseKey } from '@/utils/serviceCategory';
 import { deleteFile } from '@/utils/storage';
 
 export async function loadDocuments() {
@@ -26,7 +28,10 @@ export async function loadDocuments() {
       .orderBy(knowledgeDocumentsSchema.createdAt);
 
     const services = getBusinessTypeForOrg(organization) === 'services'
-      ? (await getOrganizationServices(organization.id)).services.map(({ id, name }) => ({ id, name }))
+      ? (await getOrganizationServices(organization.id)).services.map(({ id, name, category }, _, rows) => ({
+          id,
+          name: rows.filter(row => servicePhraseKey(row.name) === servicePhraseKey(name)).length > 1 ? qualifyServiceName(name, category) : name,
+        }))
       : [];
     return { success: true, data: docs, services };
   } catch (err) {
