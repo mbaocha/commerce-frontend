@@ -41,7 +41,37 @@ it.runIf(isolated)('publishes only current tenant images and reconciles replacem
   const data = new FormData();
   data.set('image', new Blob(['fixture'], { type: 'image/png' }), 'file.png');
   data.set('alt', 'A published example');
-  prepare.mockImplementation(() => ({ asset: { id: randomUUID(), contentType: 'image/png', size: 7 }, upload }));
+  const objects = new Map<string, Uint8Array>();
+  let serial = 0;
+  prepare.mockImplementation((tenant: number) => {
+    const key = randomUUID();
+    const body = new Uint8Array(++serial * 17);
+    return {
+      asset: { id: key, contentType: 'image/png', size: body.byteLength },
+      upload: async () => {
+        objects.set(`${tenant}/${key}`, body);
+        await upload();
+      },
+    };
+  });
+  remove.mockImplementation(async (tenant: number, key: string) => objects.delete(`${tenant}/${key}`));
+  async function reconcile(tenant: number, current: number, retired = 0) {
+    const rows = await db.select().from(serviceImagesSchema).where(eq(serviceImagesSchema.organizationId, tenant));
+    const stored = [...objects].filter(([key]) => key.startsWith(`${tenant}/`));
+    const active = rows.filter(row => row.status !== 'deleted');
+
+    expect(active.filter(row => row.status === 'current')).toHaveLength(current);
+    expect(active.filter(row => row.status === 'retired')).toHaveLength(retired);
+    expect(active).toHaveLength(current + retired);
+    expect(stored).toHaveLength(active.length);
+
+    for (const row of active) {
+      expect(objects.get(`${tenant}/${row.id}`)?.byteLength).toBe(row.size);
+    }
+
+    expect(active.reduce((sum, row) => sum + row.size, 0))
+      .toBe(stored.reduce((sum, [, body]) => sum + body.byteLength, 0));
+  }
   const publish = (expected: string | null) => publishServiceImage(id, expected, data);
   const read = async () => {
     const result = await loadServiceImage(id);
@@ -76,14 +106,28 @@ it.runIf(isolated)('publishes only current tenant images and reconciles replacem
   expect((await publish(null)).success).toBe(false);
   expect(upload).toHaveBeenCalledTimes(1);
 
+  await reconcile(organizationId, 1);
+  organization.mockResolvedValue({ userId, orgId: other!.clerkOrgId });
+  const [second] = await db.insert(catalogItemsSchema).values({
+    name: 'Portrait',
+    type: 'service',
+    organizationId: other!.id,
+  }).returning();
+
+  expect((await publishServiceImage(second!.id, null, data)).success).toBe(true);
+
+  await reconcile(other!.id, 1);
+  organization.mockResolvedValue({ userId, orgId: org!.clerkOrgId });
   upload.mockRejectedValueOnce(new Error('lost PUT'));
   remove.mockRejectedValueOnce(new Error('unavailable'));
 
   expect((await publish(first.id)).success).toBe(false);
   expect(await read()).toEqual(first);
 
+  await reconcile(organizationId, 1, 1);
   const failed = remove.mock.calls[0]![1];
   await cleanImages(organizationId);
+  await reconcile(organizationId, 1);
 
   expect(remove).toHaveBeenLastCalledWith(organizationId, failed);
 
@@ -94,8 +138,11 @@ it.runIf(isolated)('publishes only current tenant images and reconciles replacem
   try {
     await db.transaction(async (tx) => {
       const locked = await currentImage(tx, organizationId, id, { userId, orgId: org!.clerkOrgId });
+
       expect(locked.image).toEqual(first);
-      await admin.query("SET lock_timeout = '250ms'");
+
+      await admin.query('SET lock_timeout = \'250ms\'');
+
       await expect(admin.query('DELETE FROM organization_members WHERE organization_id = $1 AND clerk_user_id = $2', [organizationId, userId]))
         .rejects.toMatchObject({ code: '55P03' });
     });
@@ -116,6 +163,7 @@ it.runIf(isolated)('publishes only current tenant images and reconciles replacem
 
   expect(results.filter(r => r.success)).toHaveLength(1);
 
+  await reconcile(organizationId, 1);
   const next = (await read())!;
 
   expect(next.id).not.toBe(first.id);
@@ -124,6 +172,8 @@ it.runIf(isolated)('publishes only current tenant images and reconciles replacem
   expect((await publishServiceImage(id, next.id, null)).success).toBe(true);
   expect(await read()).toBeNull();
 
+  await reconcile(organizationId, 0);
+  await reconcile(other!.id, 1);
   const revision = async () => {
     const result = await loadServiceImage(id);
     if (!result.success) {
@@ -208,6 +258,8 @@ it.runIf(isolated)('publishes only current tenant images and reconciles replacem
 
   expect(await read()).toBeNull();
 
+  await reconcile(organizationId, 1);
+  await reconcile(other!.id, 1);
   const rows = await db.select().from(serviceImagesSchema).where(eq(serviceImagesSchema.serviceId, id));
 
   expect(rows.every(row => row.status === 'deleted')).toBe(true);
