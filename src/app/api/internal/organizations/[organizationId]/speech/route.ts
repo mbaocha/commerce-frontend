@@ -14,7 +14,7 @@ export async function GET(request: Request, context: { params: Promise<{ organiz
   }
   try {
     const settings = await speechSettings(id);
-    const response = ok({ ...settings, language: 'en' });
+    const response = ok(settings);
     response.headers.set('Cache-Control', 'private, no-store');
     return response;
   } catch {

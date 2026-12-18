@@ -12,7 +12,11 @@ const policy = z.object({
   organizationId: z.number().int().positive(),
   revision: z.string().uuid().nullable(),
   incoming: z.boolean(),
-}).strict();
+  outgoing: z.boolean(),
+  defaultAudio: z.boolean(),
+  language: z.literal('en'),
+  voice: z.enum(['british-1', 'british-2']),
+}).strict().refine(value => value.outgoing || !value.defaultAudio);
 
 async function ownerSettings(change?: z.infer<typeof policy>) {
   try {
@@ -39,7 +43,7 @@ async function ownerSettings(change?: z.infer<typeof policy>) {
       if (current.revision !== change.revision) {
         return null;
       }
-      const values = { organizationId: owner.id, incoming: change.incoming, revision: crypto.randomUUID() };
+      const values = { ...change, revision: crypto.randomUUID() };
       await tx.insert(speechSettingsSchema).values(values)
         .onConflictDoUpdate({ target: speechSettingsSchema.organizationId, set: values });
       return values;

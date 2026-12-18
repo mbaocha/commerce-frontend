@@ -43,7 +43,7 @@ it.skipIf(!isolated)('serializes owner settings and returns only current tenant 
     auth.mockResolvedValue({ userId, orgId });
     const original = await loadSpeechSettings();
 
-    expect(original).toEqual({ organizationId: id, incoming: false, revision: null });
+    expect(original).toEqual({ organizationId: id, incoming: false, outgoing: false, defaultAudio: false, language: 'en', voice: 'british-1', revision: null });
 
     const change = { ...original, incoming: true };
 
@@ -68,7 +68,20 @@ it.skipIf(!isolated)('serializes owner settings and returns only current tenant 
     expect(await saveSpeechSettings({ ...saved, incoming: false })).toMatchObject({ incoming: false });
     expect(await saveSpeechSettings(saved)).toBeNull();
 
-    const disabled = await loadSpeechSettings();
+    const off = await loadSpeechSettings();
+    for (const invalid of [{ defaultAudio: true }, { voice: 'external' }, { language: 'fr' }]) {
+      expect(await saveSpeechSettings({ ...off, ...invalid })).toBeNull();
+    }
+    const output = await saveSpeechSettings({ ...off, outgoing: true, defaultAudio: true, voice: 'british-2' });
+
+    expect(output).toMatchObject({ incoming: false, outgoing: true, defaultAudio: true, voice: 'british-2' });
+    expect((await (await read(id)).json()).data).toEqual(output);
+    expect(await saveSpeechSettings(off)).toBeNull();
+
+    const disabled = await saveSpeechSettings({ ...output, outgoing: false, defaultAudio: false });
+
+    expect(disabled).toMatchObject({ outgoing: false, defaultAudio: false });
+
     await admin.query('UPDATE organization_members SET role=\'member\' WHERE organization_id=$1', [id]);
 
     expect(await loadSpeechSettings()).toBeNull();

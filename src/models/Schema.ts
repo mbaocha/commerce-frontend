@@ -705,6 +705,10 @@ export const dashboardRefundRecords = pgView('dashboard_refund_records', {
 export const speechSettingsSchema = pgTable('organization_speech_settings', {
   organizationId: integer('organization_id').primaryKey().references(() => organizationsSchema.id, { onDelete: 'cascade' }),
   incoming: boolean('incoming').notNull().default(false),
+  outgoing: boolean('outgoing').notNull().default(false),
+  defaultAudio: boolean('default_audio').notNull().default(false),
+  language: text('language').notNull().default('en'),
+  voice: text('voice').notNull().default('british-1'),
   revision: uuid('revision').notNull().defaultRandom(),
 });
 

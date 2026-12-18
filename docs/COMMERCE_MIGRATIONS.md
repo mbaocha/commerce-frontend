@@ -202,3 +202,10 @@ Apply before installing the owner settings panel and internal policy reader.
 No row means incoming speech is off. Owner consent alone cannot qualify a
 language or activate a provider. For rollback disable platform input first,
 then revert readers and writers together. Preserve settings and ledger.
+
+### 0009 optional speech output
+
+Apply before the updated settings panel. Existing consent remains unchanged.
+Output and default audio are off. To roll back, disable platform synthesis,
+turn off output preferences, then revert readers and writers together.
+Retain the columns and ledger.

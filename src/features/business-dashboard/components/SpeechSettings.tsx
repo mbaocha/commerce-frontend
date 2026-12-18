@@ -22,12 +22,13 @@ export default function SpeechSettings() {
   if (!settings) {
     return null;
   }
-  async function toggle() {
+  async function update(change: Partial<NonNullable<typeof settings>>) {
     if (!settings || saving) {
       return;
     }
+    setStatus('');
     setSaving(true);
-    const result = await saveSpeechSettings({ ...settings, incoming: !settings.incoming }).catch(() => null);
+    const result = await saveSpeechSettings({ ...settings, ...change }).catch(() => null);
     setSaving(false);
     if (result) {
       setSettings(result);
@@ -39,9 +40,41 @@ export default function SpeechSettings() {
       <h3 className="font-semibold">Voice messages</h3>
       <p>Allow English recordings to be sent for transcription on supported channels once speech is qualified. Customers must confirm transactions in writing or with an approved action.</p>
       <label className="flex items-center gap-2">
-        <input type="checkbox" checked={settings.incoming} onChange={toggle} disabled={saving} />
+        <input type="checkbox" checked={settings.incoming} onChange={() => update({ incoming: !settings.incoming })} disabled={saving} />
         Allow incoming voice messages
       </label>
+      <p>Optional audio accompanies eligible text replies on supported channels once the voice is qualified. Customers can opt out.</p>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={settings.outgoing}
+          disabled={saving}
+          onChange={() => update({ outgoing: !settings.outgoing, defaultAudio: false })}
+        />
+        Allow spoken replies
+      </label>
+      <fieldset disabled={!settings.outgoing || saving} className="flex flex-wrap gap-4">
+        <label>
+          Default reply
+          <select value={settings.defaultAudio ? 'audio' : 'text'} onChange={e => update({ defaultAudio: e.target.value === 'audio' })}>
+            <option value="text">Text</option>
+            <option value="audio">Text and audio</option>
+          </select>
+        </label>
+        <label>
+          Language
+          <select value={settings.language} onChange={e => update({ language: e.target.value })}>
+            <option value="en">English</option>
+          </select>
+        </label>
+        <label>
+          Voice
+          <select value={settings.voice} onChange={e => update({ voice: e.target.value })}>
+            <option value="british-1">British English 1</option>
+            <option value="british-2">British English 2</option>
+          </select>
+        </label>
+      </fieldset>
       <p role="status">{status}</p>
     </section>
   );
