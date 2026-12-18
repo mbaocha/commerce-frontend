@@ -1,10 +1,11 @@
 import { Buffer } from 'node:buffer';
 
-import { and, eq, gt, or } from 'drizzle-orm';
+import { and, eq, gt, isNull, or } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { knowledgeChunksSchema, knowledgeDocumentsSchema } from '@/models/Schema';
+import { publishMedia } from '@/services/knowledgeMedia';
 import { canonicalId, knowledgeScope, validScope } from '@/services/knowledgeScope';
 import { chunkText } from '@/utils/chunking';
 import { embedBatch } from '@/utils/embeddings';
@@ -30,6 +31,9 @@ export async function POST(request: Request) {
     }
 
     const formData = await request.formData();
+    if (formData.get('operation') === 'media') {
+      return await publishMedia(organization, formData);
+    }
     const classify = formData.get('operation') === 'classify';
     const allowed = classify ? ['operation', 'document_id', 'scope'] : ['file', 'scope'];
     for (const key of formData.keys()) {
@@ -65,7 +69,7 @@ export async function POST(request: Request) {
         }
         const docs = knowledgeDocumentsSchema;
         const [document] = await tx.update(docs).set({ ...classification, status: 'indexed', updatedAt: new Date() })
-          .where(and(eq(docs.orgId, organization.id), eq(docs.id, id.data), or(eq(docs.status, 'indexed'), and(eq(docs.status, 'pending'), gt(docs.chunkCount, 0)))))
+          .where(and(isNull(docs.mediaRevision), eq(docs.orgId, organization.id), eq(docs.id, id.data), or(eq(docs.status, 'indexed'), and(eq(docs.status, 'pending'), gt(docs.chunkCount, 0)))))
           .returning();
         return document ? ok({ document }) : fail('Document unavailable', 404);
       });

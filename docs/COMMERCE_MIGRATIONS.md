@@ -184,3 +184,14 @@ eligible associations. Withdrawing a choice retires its images.
 Before reverting to a 0005 reader, stop option writes and issuance, retire all
 current option rows under the catalogue lock and reconcile storage. A 0005
 reader cannot distinguish an option image from the service image.
+
+### 0007 knowledge media
+
+Apply before deploying the new readers. Upgrade all document readers and
+deletion paths before accepting media writes. A null service ID identifies
+a knowledge image. Its document supplies the scope and stores the image UUID.
+Old readers cannot enforce the media revision or distinguish these documents.
+
+Before rolling readers back, stop media writes and delivery, withdraw media
+documents and chunks through the revision-aware deletion path and reconcile
+private image cleanup. Preserve the release ledger and legacy documents.

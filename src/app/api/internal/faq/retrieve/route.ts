@@ -190,7 +190,7 @@ export async function POST(request: Request) {
             END AS service_ids
           FROM knowledge_chunks c
           LEFT JOIN knowledge_documents d ON c.source_type = 'document'
-            AND d.org_id = c.org_id AND d.id = c.source_id AND d.status = 'indexed'
+            AND d.org_id = c.org_id AND d.id = c.source_id AND d.status = 'indexed' AND d.media_revision IS NULL
           WHERE c.org_id = ${organization_id} AND (
             (d.id IS NOT NULL AND (
               cardinality(d.service_ids) = 0

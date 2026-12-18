@@ -52,7 +52,7 @@ export async function reconcileOptionImages(tx: Transaction, organizationId: num
     return;
   }
   const config = publishedFields.safeParse(document);
-  const retained = active.filter(row => config.success && includesOption(config.data, row.serviceId, row.fieldName!, row.optionValue!));
+  const retained = active.filter(row => row.serviceId !== null && config.success && includesOption(config.data, row.serviceId, row.fieldName!, row.optionValue!));
   const keep = new Set(retained.map(row => row.id));
   for (const status of ['current', 'retired'] as const) {
     const ids = active.filter(row => keep.has(row.id) === (status === 'current')).map(row => row.id);
@@ -63,7 +63,7 @@ export async function reconcileOptionImages(tx: Transaction, organizationId: num
   }
 }
 
-export async function currentImage(tx: Transaction, organizationId: number, serviceId: number, actor: { userId: string | null; orgId?: string | null }, option?: OptionTarget) {
+export async function lockImagePublisher(tx: Transaction, organizationId: number, actor: { userId: string | null; orgId?: string | null }) {
   const organization = await lockServiceCatalogue(tx, organizationId);
   // getOrganization is request-cached. Recheck the admitted actor against
   // the locked catalogue after storage I/O, including the legacy owner path.
@@ -85,6 +85,11 @@ export async function currentImage(tx: Transaction, organizationId: number, serv
       throw new Error('Unavailable membership');
     }
   }
+  return organization;
+}
+
+export async function currentImage(tx: Transaction, organizationId: number, serviceId: number, actor: { userId: string | null; orgId?: string | null }, option?: OptionTarget) {
+  const organization = await lockImagePublisher(tx, organizationId, actor);
   if (option) {
     if (!actor.orgId) {
       throw new Error('Active owner required');

@@ -14,8 +14,15 @@ import { POST } from './route';
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
+  put: vi.fn(),
+  remove: vi.fn(),
   embed: vi.fn(async () => [1, ...Array<number>(511).fill(0)]),
   embedBatch: vi.fn(async (texts: string[]) => texts.map(() => [1, ...Array<number>(511).fill(0)])),
+}));
+vi.mock('@/utils/storage', async importOriginal => ({
+  ...await importOriginal<typeof import('@/utils/storage')>(),
+  prepareImage: async () => ({ asset: { id: crypto.randomUUID(), size: 7, contentType: 'image/png' }, upload: mocks.put }),
+  deleteImage: mocks.remove,
 }));
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }));
 vi.mock('@/utils/embeddings', () => ({ embed: mocks.embed, embedBatch: mocks.embedBatch }));
@@ -54,6 +61,133 @@ function faqPdf() {
 }
 
 describe.skipIf(!isolated)('knowledge document publication against PostgreSQL', () => {
+  it('publishes scoped authored media, rechecks after I/O and retires only the matched revision', async () => {
+    const [tenant] = await db.insert(organizationsSchema).values({
+      userId: crypto.randomUUID(),
+      businessName: 'Synthetic knowledge',
+      businessCategoryId: 'photography',
+    }).returning();
+    const org = tenant!.id;
+    mocks.auth.mockResolvedValue({ userId: tenant!.userId });
+    const [foreign] = await db.insert(organizationsSchema).values({
+      userId: crypto.randomUUID(),
+      businessName: 'Foreign',
+      businessCategoryId: 'dental',
+    }).returning();
+    const [local, other] = await db.insert(catalogItemsSchema).values([org, foreign!.id].map(organizationId => ({
+      organizationId,
+      type: 'service' as const,
+      name: 'Synthetic',
+    }))).returning();
+    const scoped = (id: number) => ({ type: 'services', service_ids: [id] });
+    const media = (metadata: unknown, image = false) => {
+      const body = new FormData();
+      body.set('operation', 'media');
+      body.set('metadata', JSON.stringify(metadata));
+      if (image) {
+        body.set('file', new File(['fixture'], 'synthetic.png', { type: 'image/png' }));
+      }
+      return POST(new Request('http://localhost/api/knowledge/upload', { method: 'POST', body }));
+    };
+    const common = { title: 'Preparing', description: 'Wear plain colours', scope: { type: 'tenant' } };
+    const video = { ...common, scope: scoped(local!.id), kind: 'video', url: 'https://www.youtube.com/watch?v=1234567890_', transcript: 'Avoid stripes' };
+    const image = { ...common, kind: 'image', alt: 'Plain shirt' };
+    const key = 'isolated-media-read';
+    setInternalAuthSecretForTests(key);
+    try {
+      for (const url of ['http://localhost/', `${video.url}&next=1`, 'https://vimeo.com@invalid.test/1', 'https://vimeo.com/0']) {
+        expect((await media({ ...video, url })).status).toBe(422);
+      }
+
+      expect((await media({ ...video, scope: { type: 'services', service_ids: [2147483647] } })).status).toBe(409);
+
+      expect((await media({ ...video, scope: scoped(other!.id) })).status).toBe(409);
+
+      const clip = (await (await media(video)).json()).data.document;
+      const query = await retrieve(new Request('http://localhost/api/internal/faq/retrieve', {
+        method: 'POST',
+        headers: { 'x-internal-service-key': key },
+        body: JSON.stringify({ organization_id: org, query: 'Preparing', service_ids: [local!.id], booking_domains: ['service'] }),
+      }));
+
+      expect((await query.json()).data.chunks).toEqual([]);
+      expect(mocks.embedBatch.mock.lastCall?.[0].join(' ')).toContain(video.transcript);
+      expect(mocks.embedBatch.mock.lastCall?.[0].join(' ')).not.toContain(video.url);
+
+      const previous = { id: clip.id, revision: clip.mediaRevision };
+      const edit = { ...video, previous, url: 'https://vimeo.com/123', transcript: 'Updated' };
+      mocks.auth.mockResolvedValue({ userId: foreign!.userId });
+
+      expect((await media({ ...edit, scope: scoped(other!.id) })).status).toBe(409);
+      expect(await deleteDocument(clip.id, clip.mediaRevision)).toMatchObject({ success: false });
+
+      mocks.auth.mockResolvedValue({ userId: tenant!.userId });
+      const indexed = () => db.select().from(knowledgeChunksSchema).where(eq(knowledgeChunksSchema.orgId, org));
+      const original = await indexed();
+      mocks.embedBatch.mockImplementationOnce(async (texts) => {
+        await db.update(catalogItemsSchema).set({ isActive: false }).where(eq(catalogItemsSchema.id, local!.id));
+        return texts.map(() => [1, ...Array<number>(511).fill(0)]);
+      });
+
+      expect((await media(edit)).status).toBe(409);
+      expect(await indexed()).toEqual(original);
+      expect((await loadDocuments()).data?.[0]?.mediaRevision).toBe(clip.mediaRevision);
+
+      await db.update(catalogItemsSchema).set({ isActive: true }).where(eq(catalogItemsSchema.id, local!.id));
+      mocks.embedBatch.mockResolvedValueOnce([]);
+
+      expect((await media(edit)).status).toBe(409);
+
+      const edits = await Promise.all([media(edit), media(edit)]);
+
+      expect(edits.filter(res => res.ok)).toHaveLength(1);
+      expect(edits.filter(res => res.status === 409)).toHaveLength(1);
+      expect(await deleteDocument(clip.id, previous.revision)).toMatchObject({ success: false });
+
+      const updated = (await edits.find(res => res.ok)!.json()).data.document;
+
+      expect(await deleteDocument(clip.id, updated.mediaRevision)).toEqual({ success: true });
+
+      mocks.put.mockRejectedValueOnce(new Error('Lost response'));
+
+      expect((await media(image, true)).status).toBe(409);
+      expect(mocks.remove).toHaveBeenCalledTimes(1);
+
+      const photo = (await (await media(image, true)).json()).data.document;
+      const change = { ...image, previous: { id: photo.id, revision: photo.mediaRevision } };
+      const replacement = (await (await media(change, true)).json()).data.document;
+
+      expect(mocks.remove).toHaveBeenCalledWith(org, photo.fileUrl);
+      expect(replacement.fileUrl).not.toEqual(photo.fileUrl);
+      expect(await deleteDocument(photo.id)).toMatchObject({ success: false });
+
+      mocks.put.mockImplementationOnce(async () => {
+        await db.update(organizationsSchema).set({ userId: crypto.randomUUID() }).where(eq(organizationsSchema.id, org));
+      });
+
+      expect((await media(image, true)).status).toBe(409);
+
+      await db.update(organizationsSchema).set({ userId: tenant!.userId }).where(eq(organizationsSchema.id, org));
+
+      expect(await deleteDocument(photo.id, replacement.mediaRevision)).toEqual({ success: true });
+      expect(mocks.remove).toHaveBeenCalledWith(org, replacement.fileUrl);
+      expect(await db.select().from(knowledgeChunksSchema).where(eq(knowledgeChunksSchema.orgId, org))).toEqual([]);
+    } finally {
+      resetInternalAuthForTests();
+      // Only fixture teardown requires privileges beyond the application role.
+      const { Client } = await import('pg');
+      const admin = new Client({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: 'postgres', database: process.env.DB_NAME });
+      await admin.connect();
+      try {
+        await admin.query('DELETE FROM service_images WHERE organization_id = $1', [org]);
+        await admin.query('DELETE FROM catalog_items WHERE organization_id IN ($1, $2)', [org, foreign!.id]);
+        await admin.query('DELETE FROM organizations WHERE id IN ($1, $2)', [org, foreign!.id]);
+      } finally {
+        await admin.end();
+      }
+    }
+  });
+
   it('indexes PDF and short TXT, keeps same-name uploads distinct, and reconciles failure and deletion', async () => {
     const [tenant, foreign] = await db.insert(organizationsSchema).values([
       { userId: crypto.randomUUID(), businessName: 'Synthetic Knowledge Tenant' },
