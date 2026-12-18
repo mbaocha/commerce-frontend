@@ -142,7 +142,7 @@ async function verifyRuntimePermissions(client) {
       ('idempotency_records', 'arwd'), ('knowledge_chunks', 'ard'), ('knowledge_documents', 'arwd'),
       ('organization_entity_publications', 'r'), ('organization_members', 'ar'),
       ('organizations', 'arw'), ('payment_options_settings', 'arw'), ('payments', 'arw'),
-      ('service_images', 'arw'), ('service_refund_operations', 'arw'), ('staff', 'arwd'), ('staff_leave', 'r'),
+      ('organization_speech_settings', 'arw'), ('service_images', 'arw'), ('service_refund_operations', 'arw'), ('staff', 'arwd'), ('staff_leave', 'r'),
       ('staff_services', 'ard'), ('subscription_cancellations', 'arw'),
       ('webhook_events', 'ar'), ('whatsapp_integrations', 'arw')
     ), public_objects AS (
@@ -232,10 +232,10 @@ const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f
 
 // 0002 changes privileges only. Reapply those grants when adopting an untracked schema.
 function matchesRelease(fingerprint, applied) {
-  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, beforeOptionImages, beforeKnowledgeMedia, release } = JSON.parse(read('schema-fingerprints.json'));
+  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, beforeOptionImages, beforeKnowledgeMedia, beforeSpeechSettings, release } = JSON.parse(read('schema-fingerprints.json'));
   return (applied === 2 || applied === 3)
     ? fingerprint === beforeTypedPublications
-    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 ? fingerprint === beforeOptionImages : applied === 7 ? fingerprint === beforeKnowledgeMedia : applied === 8 && fingerprint === release;
+    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 ? fingerprint === beforeOptionImages : applied === 7 ? fingerprint === beforeKnowledgeMedia : applied === 8 ? fingerprint === beforeSpeechSettings : applied === 9 && fingerprint === release;
 }
 
 async function adoptOperational(client, settings, migrations, rows) {
@@ -334,6 +334,8 @@ async function main() {
           throw new Error('Nonempty Commerce schema requires explicit adoption');
         }
       } else if (fingerprint === fingerprints.release) {
+        applied = 9;
+      } else if (fingerprint === fingerprints.beforeSpeechSettings) {
         applied = 8;
       } else if (fingerprint === fingerprints.beforeKnowledgeMedia) {
         applied = 7;

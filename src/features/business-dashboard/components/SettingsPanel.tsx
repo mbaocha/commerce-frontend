@@ -18,6 +18,7 @@ import { getBusinessTypeForOrg } from '@/utils/businessType';
 
 import type { SettingsTab } from '../business-dashboard.types';
 import BookingRequirementsEditor from './BookingRequirementsEditor';
+import SpeechSettings from './SpeechSettings';
 
 type SettingsPanelProps = {
   className?: string;
@@ -163,6 +164,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
                 {activeTab === 'profile' && (
                   <div className="space-y-6">
                     <ProfileForm key={JSON.stringify([userId, orgId])} mode="settings" />
+                    <SpeechSettings key={JSON.stringify(["speech", userId, orgId])} />
                   </div>
                 )}
                 {bookingInformation && visible && (

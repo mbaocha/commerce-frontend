@@ -195,3 +195,10 @@ Old readers cannot enforce the media revision or distinguish these documents.
 Before rolling readers back, stop media writes and delivery, withdraw media
 documents and chunks through the revision-aware deletion path and reconcile
 private image cleanup. Preserve the release ledger and legacy documents.
+
+### 0008 speech settings
+
+Apply before installing the owner settings panel and internal policy reader.
+No row means incoming speech is off. Owner consent alone cannot qualify a
+language or activate a provider. For rollback disable platform input first,
+then revert readers and writers together. Preserve settings and ledger.

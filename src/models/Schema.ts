@@ -702,6 +702,12 @@ export const dashboardRefundRecords = pgView('dashboard_refund_records', {
   transactionAt: timestamp('transaction_at', { mode: 'date' }),
 }).existing();
 
+export const speechSettingsSchema = pgTable('organization_speech_settings', {
+  organizationId: integer('organization_id').primaryKey().references(() => organizationsSchema.id, { onDelete: 'cascade' }),
+  incoming: boolean('incoming').notNull().default(false),
+  revision: uuid('revision').notNull().defaultRandom(),
+});
+
 export const serviceImagesSchema = pgTable('service_images', {
   id: uuid('id').primaryKey(),
   organizationId: integer('organization_id').notNull().references(() => organizationsSchema.id),

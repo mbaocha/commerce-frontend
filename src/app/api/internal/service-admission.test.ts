@@ -36,10 +36,12 @@ const grants = [
   ['POST', 'customers'],
   ['GET', 'customers/[customerId]/financial-summary'],
   ['POST', 'faq/retrieve'],
+  ['POST', 'faq/media'],
   ['GET', 'organizations/[organizationId]/bookings/search'],
   ['GET', 'organizations/[organizationId]/customers'],
   ['PATCH', 'organizations/[organizationId]/customers/[customerId]'],
   ['GET', 'organizations/[organizationId]/details'],
+  ['GET', 'organizations/[organizationId]/speech'],
 
   ['GET', 'organizations/[organizationId]/services'],
   ['GET', 'organizations/[organizationId]/staff'],
