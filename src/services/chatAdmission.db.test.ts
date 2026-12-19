@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, controlVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory } from '@/services/chatAdmission';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
@@ -274,6 +274,55 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
       SELECT coalesce(sum(consumed),0)::int AS total FROM chat_usage
       WHERE installation_id=$1 AND capability='inference'`, [installation])).rows[0].total;
   }
+
+  it('locks authority until uncertain control settlement and never charges inference', async () => {
+    const visitor = await participant();
+    configure();
+    const control = { action: 'takeover' as const, revision: 1, seen: 2, retry: randomUUID() };
+    const send = vi.fn(async (_url: string, _request: RequestInit) => Response.json({ revision: 2, ordinal: 3 }));
+    vi.stubGlobal('fetch', send);
+    vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '2');
+
+    expect(await controlVisitor(visitor, control)).toBeNull();
+
+    vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+
+    expect(await controlVisitor(visitor, { ...control, seen: 0 })).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    expect(await controlVisitor(visitor, control)).toEqual({ revision: 2, ordinal: 3 });
+
+    const [url, options] = send.mock.calls[0]!;
+
+    expect(url).toBe('http://127.0.0.1:8312/api/conversations/history');
+
+    const payload = JSON.parse(String(options.body));
+
+    expect(payload.control.retry).toBe(control.retry);
+    expect(payload.deadline - payload.issued).toBe(2000);
+    expect(payload.control.expires).toBeGreaterThan(payload.deadline);
+
+    let denied = false;
+    send.mockImplementationOnce(async () => {
+      const other = await connection.connect();
+      try {
+        await other.query('BEGIN');
+        await other.query('SELECT 1 FROM chat_visitor_grants WHERE installation_id=$1 FOR UPDATE NOWAIT', [visitor.installation]);
+      } catch (error) {
+        denied = (error as { code: string }).code === '55P03';
+      } finally {
+        await other.query('ROLLBACK');
+        other.release();
+      }
+      throw new Error('lost');
+    });
+    const before = Date.now();
+
+    await expect(controlVisitor(visitor, control)).rejects.toThrow('Visitor admission unavailable');
+    expect(denied).toBe(true);
+    expect(Date.now() - before).toBeGreaterThanOrEqual(1900);
+    expect(await usage(visitor.installation)).toBe(0);
+    expect((await connection.query('SELECT sum(consumed)::int AS n FROM chat_usage WHERE installation_id=$1 AND capability=\'referral\'', [visitor.installation])).rows[0].n).toBe(2);
+  });
 
   it('requires consent and charges no inference on local denial', async () => {
     const site = await install();

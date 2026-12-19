@@ -7,8 +7,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 type Site = { installation: string; origin: string };
 type Row = { ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string };
-type Page = { messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean };
-type Submission = { slot: string; text: string; revision: number | null; retry: string; accepted?: number };
+type Page = { control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean };
+type Submission = { control?: 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
 const labels = { visitor: 'You', customer: 'You', ai: 'DialogCart assistant', staff: 'Staff', system: 'Conversation update' };
 const empty: Row[] = [];
 
@@ -23,6 +23,7 @@ function convertMessage(row: Row): ThreadMessageLike {
 class Throttled extends Error {}
 
 class AccessDenied extends Error {}
+class ControlChanged extends Error {}
 
 async function request(site: Site, data: object) {
   const response = await fetch('/api/chat', {
@@ -33,6 +34,9 @@ async function request(site: Site, data: object) {
     body: JSON.stringify({ ...site, ...data }),
     signal: AbortSignal.timeout(68000),
   });
+  if (response.status === 409 && 'action' in data && data.action === 'control') {
+    throw new ControlChanged();
+  }
   if (response.status === 429) {
     throw new Throttled();
   }
@@ -101,6 +105,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       void run('connect');
     }
     if (!value) {
+      setDraft('');
       setPage(undefined);
     }
   }
@@ -185,7 +190,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           localStorage.setItem(key, next);
           setSlot(next);
           setDenied(false);
-          setPage(undefined);
+          setPage({ revision: null, messages: [], read: 0, unread: false });
           setStatus('Chat ready. How can we help?');
           return;
         }
@@ -201,16 +206,48 @@ function Widget({ site, name }: { site: Site; name: string }) {
           if (command.slot !== active) {
             throw new AccessDenied();
           }
+          if (command.control) {
+            if (!pending) {
+              const fresh = await history(active);
+              setPage(fresh);
+              if (fresh.revision !== command.revision || fresh.messages.at(-1)?.ordinal !== command.seen || !fresh.control || fresh.pending) {
+                setDraft('');
+                setStatus('The conversation changed. Review it before continuing.');
+                return;
+              }
+              setPending(command);
+              setDraft('');
+            }
+            dispatched = true;
+            const result = await request(site, { action: 'control', slot: active, command: { action: command.control, retry: command.retry, revision: command.revision, seen: command.seen, ...(command.control === 'message' ? { text: command.text } : {}) } });
+            if (result?.blocked === true && command.control === 'return') {
+              setPending(undefined);
+              unresolved = undefined;
+              setPage(await history(active));
+              setStatus('AI can’t resume this chat right now. You can keep messaging here.');
+              return;
+            }
+            if (!command.seen || !command.revision || result?.ordinal !== command.seen + 1 || result?.revision !== command.revision + (command.control === 'message' ? 0 : 1)) {
+              throw new Error('Unknown outcome');
+            }
+            setPending(undefined);
+            unresolved = undefined;
+            confirmed = true;
+            setPage(await history(active));
+            setStatus('');
+            return;
+          }
           let next = command;
           if (!pending) {
             const latest = await history(active);
             setPage(latest);
-            if (recover(active, latest)) {
-              return;
-            }
             if (command.revision !== latest.revision
               && !(command.revision === null && latest.revision === 1)) {
+              setDraft('');
               setStatus('The conversation changed. Review it before sending.');
+              return;
+            }
+            if (recover(active, latest)) {
               return;
             }
             next = { ...command, revision: latest.revision };
@@ -224,6 +261,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
           setPending(unresolved);
         }
         const latest = await history(active, action === 'read' ? rows.at(-1)?.ordinal ?? null : null);
+        if (page && page.revision !== latest.revision && !(page.revision === null && latest.revision === 1)) {
+          setDraft('');
+        }
         setPage(latest);
         setDenied(false);
         // An acknowledged turn can finish in another tab. Never infer delivery
@@ -241,14 +281,23 @@ function Widget({ site, name }: { site: Site; name: string }) {
         }
       });
     } catch (error) {
-      setPage(undefined);
-      if (error instanceof Throttled) {
+      // Keep only the original owner revision for an undispatched AI draft.
+      if (page && command && !command.control && !pending && !dispatched
+        && !(error instanceof AccessDenied) && !(error instanceof ControlChanged)) {
+        setPage({ revision: page.revision, messages: [], read: 0, unread: false });
+      } else {
+        setPage(undefined);
+        setDraft('');
+      }
+      if (error instanceof ControlChanged) {
+        setPending(undefined);
+        setStatus('Chat changed or unavailable. Refresh messages and review before continuing.');
+      } else if (error instanceof Throttled) {
         setStatus(confirmed
           ? 'Message saved. Please wait a minute before refreshing replies.'
           : 'Chat limit reached. Please wait a minute and try again.');
       } else if (error instanceof AccessDenied) {
         setDenied(true);
-        setDraft('');
         setPending(undefined);
         setStatus('Chat access unavailable. Check the site or start a new chat.');
       } else {
@@ -274,6 +323,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       if (event.key === 'Escape') {
         parent.postMessage('dc-close', site.origin);
         setPage(undefined);
+        setDraft('');
         setOpen(false);
       }
     }
@@ -285,11 +335,15 @@ function Widget({ site, name }: { site: Site; name: string }) {
     messages: rows,
     convertMessage,
     isRunning: false,
-    isDisabled: !open || !slot || busy || denied || !!pending,
+    isDisabled: !page || !open || !slot || busy || denied || !!pending,
     async onNew(message) {
       const part = message.content[0];
-      if (!slot || denied || pending || running.current || message.role !== 'user'
+      if (!page || !slot || denied || pending || running.current || message.role !== 'user'
         || message.content.length !== 1 || part?.type !== 'text' || !part.text.trim()) {
+        return;
+      }
+      if (page?.control && page.control !== 'ai') {
+        await run('send', { slot, retry: crypto.randomUUID(), text: part.text, revision: page.revision, seen: rows.at(-1)?.ordinal, control: 'message' });
         return;
       }
       const command = { slot, retry: crypto.randomUUID(), text: part.text, revision: page?.revision ?? null };
@@ -336,13 +390,18 @@ function Widget({ site, name }: { site: Site; name: string }) {
         <span aria-hidden="true">{Array.from(name)[0]}</span>
         <div>
           <strong>{name}</strong>
-          <small>Customer chat</small>
+          <small>{page?.control === 'waiting' ? 'Waiting for a team member' : page?.control === 'joined' ? 'Chatting with the team' : 'Customer chat'}</small>
         </div>
         <button type="button" aria-label="Close chat" onClick={() => toggle(false)}>×</button>
       </header>
       {slot && !denied && (
         <div>
           <button type="button" disabled={busy} onClick={() => run('refresh')}>Refresh messages</button>
+          {page?.control && rows.length > 0 && !pending && (
+            <button type="button" disabled={busy || !synced || !!draft} onClick={() => run('send', { slot, text: '', retry: crypto.randomUUID(), revision: page.revision, seen: rows.at(-1)?.ordinal, control: page.control === 'ai' ? 'takeover' : 'return' })}>
+              {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
+            </button>
+          )}
           {page?.unread && <button type="button" disabled={busy || !synced} onClick={() => run('read')}>Mark replies as read</button>}
         </div>
       )}
@@ -368,10 +427,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
           )
         : (
             <>
-              {pending && <button type="button" disabled={busy} ref={retry} onClick={() => run('send', pending)}>Retry same message</button>}
+              {pending && <button type="button" disabled={busy} ref={retry} onClick={() => run('send', pending)}>{pending.control ? 'Retry same action' : 'Retry same message'}</button>}
               <form onSubmit={(event) => {
                 event.preventDefault();
-                if (!busy && !pending && !invalid && draft.trim()) {
+                if (page && !busy && !pending && !invalid && draft.trim()) {
                   thread.append(draft);
                 }
               }}
@@ -383,10 +442,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
                   placeholder="Write a message…"
                   maxLength={4096}
                   value={draft}
-                  readOnly={busy || !!pending}
+                  readOnly={!page || busy || !!pending}
                   onChange={event => setDraft(event.target.value)}
                 />
-                <button type="submit" disabled={busy || !!pending || invalid || !draft.trim()}>Send</button>
+                <button type="submit" disabled={!page || busy || !!pending || invalid || !draft.trim()}>Send</button>
               </form>
             </>
           )}

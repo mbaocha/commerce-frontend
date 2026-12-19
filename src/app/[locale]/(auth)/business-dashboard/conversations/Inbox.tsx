@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { Entry, InboxInput, Summary } from '@/services/chatInbox';
+import type { Entry, InboxInput, StaffControl, Summary } from '@/services/chatInbox';
 
 import { browseInbox, chatAlerts } from './actions';
 
@@ -18,6 +18,9 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
   const [rows, setRows] = useState<Summary[]>([]);
   const [grant, setGrant] = useState('');
   const [triage, setTriage] = useState(false);
+  const [reply, setReply] = useState(false);
+  const [control, setControl] = useState<'ai' | 'waiting' | 'joined' | 'mine'>();
+  const [uncertain, setUncertain] = useState<StaffControl>();
   const [more, setMore] = useState(false);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Summary>();
@@ -43,6 +46,8 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
   const [notice, setNotice] = useState('');
   function clearAccess() {
     setGrant('');
+    setControl(undefined);
+    setReply(false);
     setRows([]);
     setSelected(undefined);
     setEntries([]);
@@ -78,6 +83,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
     }
     setBusy(true);
     setStatus('Checking access…');
+    const changing = cmd.action === 'claim' || cmd.action === 'takeover' || cmd.action === 'return' || cmd.action === 'reply';
     try {
       const page = await browseInbox(cmd);
       if (!page) {
@@ -85,11 +91,28 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
       }
       const { result } = page;
       setTriage(page.triage);
+      setReply(page.reply);
       if (alerts && alerts.grant !== page.grant) {
         clearAccess();
       }
       setGrant(page.grant);
-      if ('rows' in result) {
+      if (changing && 'blocked' in result) {
+        setUncertain(undefined);
+        setStatus(control === 'mine' && page.reply ? 'AI can’t resume this chat right now. You can keep messaging here.' : 'AI can’t resume this chat right now. The team remains in control.');
+      } else if (changing && 'ordinal' in result) {
+        setUncertain(undefined);
+        clearAccess();
+        const fresh = await browseInbox({ action: 'open', user, org });
+        if (!fresh || fresh.grant !== cmd.grant || !('rows' in fresh.result)) {
+          setStatus('Action saved. Reopen the inbox to check current status.');
+          return;
+        }
+        setGrant(fresh.grant);
+        setRows(fresh.result.rows);
+        setMore(fresh.result.more);
+        setStatus('Action saved. Select a conversation to see the update.');
+      } else if ('rows' in result) {
+        setUncertain(undefined);
         if (cmd.action === 'open') {
           setSelected(undefined);
           setEntries([]);
@@ -99,6 +122,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
         setMore(result.more);
         setStatus(result.rows.length ? 'Inbox updated.' : 'No more conversations.');
       } else if ('messages' in result && cmd.action === 'detail' && row) {
+        setControl(result.control);
         setSelected({ ...row, owner: result.owner, archive: result.archive });
         setEntries(cmd.after ? [...entries, ...result.messages] : result.messages);
         setOlder(result.more);
@@ -132,7 +156,12 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
       }
     } catch {
       clearAccess();
-      setStatus('Unable to confirm access or changes. Reopen the inbox to check current status.');
+      if (changing) {
+        setUncertain(cmd);
+        setStatus('Access or outcome unknown. Retry the same action or reopen the inbox to review.');
+      } else {
+        setStatus('Unable to confirm access or changes. Reopen the inbox to check current status.');
+      }
     } finally {
       setBusy(false);
     }
@@ -140,11 +169,27 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
   function detail(row: Summary, after = 0) {
     return load({ action: 'detail', user, org, grant, after, revision: row.revision, conversation: row.conversation }, row);
   }
-  const last = rows.at(-1);
   const end = entries.at(-1);
+  function act(action: 'claim' | 'takeover' | 'reply' | 'return', text?: string) {
+    if (!selected || !end || older || busy) {
+      return;
+    }
+    const base = { user, org, grant, conversation: selected.conversation, revision: selected.revision, seen: end.ordinal, retry: crypto.randomUUID() };
+    if (action === 'reply') {
+      if (!text?.trim() || new TextEncoder().encode(text).length > 4096) {
+        setStatus('Enter a reply of up to 4,096 bytes.');
+        return;
+      }
+      void load({ ...base, action, text });
+    } else {
+      void load({ ...base, action });
+    }
+  }
+  const last = rows.at(-1);
   return (
     <section aria-label="Staff inbox" className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
+        {uncertain && <Button disabled={busy} onClick={() => load(uncertain)}>Retry same action</Button>}
         <Button disabled={busy} onClick={() => load({ action: 'open', user, org })}>{grant ? 'Refresh inbox' : 'Open inbox'}</Button>
         <p role="status" className="text-sm text-slate-700">{status}</p>
       </div>
@@ -198,7 +243,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                         {' '}
                         ·
                         {' '}
-                        {selected.archive?.closed ? 'Closed' : 'Monitoring'}
+                        {selected.archive?.closed ? 'Closed' : control === 'mine' ? 'Assigned to you' : control === 'waiting' ? 'Waiting for a team member' : 'Monitoring'}
                       </p>
                     </div>
                     <Button variant="outline" disabled={busy} onClick={back}>Back to list</Button>
@@ -220,6 +265,26 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                     })}
                   </ol>
                   <footer className="flex flex-wrap gap-2 border-t p-3">
+                    {!older && control && (
+                      <>
+                        {control === 'joined' && <span>With a team member</span>}
+                        {triage && reply && (control === 'ai' || control === 'waiting') && <Button disabled={busy} onClick={() => act(control === 'ai' ? 'takeover' : 'claim')}>{control === 'ai' ? 'Take over' : 'Join chat'}</Button>}
+                        {triage && control !== 'ai' && <Button disabled={busy} onClick={() => act('return')}>Return to AI</Button>}
+                        {reply && control === 'mine' && (
+                          <form
+                            className="flex w-full flex-wrap gap-2"
+                            key={selected.conversation + selected.revision}
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              act('reply', String(new FormData(event.currentTarget).get('text') ?? ''));
+                            }}
+                          >
+                            <textarea required name="text" aria-label="Message customer" className="w-full rounded-md border p-2" maxLength={4096} disabled={busy} />
+                            <Button type="submit" disabled={busy}>Send message</Button>
+                          </form>
+                        )}
+                      </>
+                    )}
                     {triage && selected.archive && selected.owner === 'ai' && !older && (
                       <>
                         <Button

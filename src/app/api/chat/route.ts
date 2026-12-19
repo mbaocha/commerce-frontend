@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, ChatLimit, issueVisitor, sendVisitor, widgetHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, ChatLimit, controlVisitor, issueVisitor, sendVisitor, visitorControl, widgetHistory } from '@/services/chatAdmission';
 import { allowedSite, boundedText, commerceOrigin } from '@/services/chatEmbed';
 
 const site = z.object({ installation: z.string().uuid(), origin: z.string().max(512) });
@@ -13,6 +13,7 @@ const command = z.discriminatedUnion('action', [
   site.extend({ action: z.literal('site') }).strict(),
   scoped.extend({ action: z.literal('issue'), consent: z.literal(true) }).strict(),
   scoped.extend({ action: z.literal('check') }).strict(),
+  scoped.extend({ action: z.literal('control'), command: visitorControl }).strict(),
   scoped.extend({ action: z.literal('send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096) }).strict(),
   scoped.extend({ action: z.literal('history'), revision: position.nullable(), after: position, read: position.nullable() }).strict(),
 ]);
@@ -69,9 +70,11 @@ export async function POST(request: NextRequest) {
     if (body.action === 'check') {
       return await authorizeVisitor(visitor, 'read', true) ? reply(true) : deny();
     }
-    const result = body.action === 'send'
-      ? await sendVisitor(visitor, { retry: body.retry, text: body.text, revision: body.revision }, true)
-      : await widgetHistory(visitor, { revision: body.revision, read: body.read, after: body.after });
+    const result = body.action === 'control'
+      ? await controlVisitor(visitor, body.command)
+      : body.action === 'send'
+        ? await sendVisitor(visitor, { retry: body.retry, text: body.text, revision: body.revision }, true)
+        : await widgetHistory(visitor, { revision: body.revision, read: body.read, after: body.after });
     if (result) {
       return reply(result);
     }

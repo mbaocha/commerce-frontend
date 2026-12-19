@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { connection } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
-import { installed } from './chatEmbed';
+import { boundedText, installed } from './chatEmbed';
 
 const position = z.number().int().safe().nonnegative();
 const cursor = z.object({
@@ -27,7 +27,7 @@ const page = z.object({
 }).strict();
 
 const recoveryPage = z.union([
-  page.extend({ pending: z.object({ retry: z.string().uuid(), input: position.positive() }).strict().optional() }),
+  page.extend({ control: z.enum(['ai', 'waiting', 'joined']).optional(), pending: z.object({ retry: z.string().uuid(), input: position.positive() }).strict().optional() }),
   z.object({ revision: z.null(), read: z.literal(0), unread: z.literal(false), messages: z.tuple([]) }).strict(),
 ]);
 
@@ -36,6 +36,15 @@ const send = z.object({
   retry: z.string().uuid().regex(/^[a-f0-9-]+$/),
   text: z.string().min(1).max(4096).refine(value => !!value.trim() && !value.includes('\0') && Buffer.byteLength(value) <= 4096),
 }).strict();
+const human = z.object({ revision: position.positive(), seen: position.positive(), retry: send.shape.retry });
+export const visitorControl = z.discriminatedUnion('action', [
+  human.extend({ action: z.literal('takeover') }).strict(),
+  human.extend({ action: z.literal('return') }).strict(),
+  human.extend({ action: z.literal('message'), text: send.shape.text }).strict(),
+]);
+type Human = z.infer<typeof visitorControl>;
+const controlResult = z.union([z.object({ blocked: z.literal(true) }).strict(), z.object({ revision: position.positive(), ordinal: position.positive() }).strict()]);
+
 const receipt = z.object({
   revision: position.positive(),
   input: position.positive(),
@@ -217,6 +226,22 @@ export async function sendVisitor(visitor: Visitor, input: z.infer<typeof send>,
   }
 }
 
+export async function controlVisitor(visitor: Visitor, input: Human) {
+  const parsed = visitorControl.safeParse(input);
+  if (!parsed.success || typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)
+    || process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1' || process.env.NODE_ENV === 'production' || activeSends >= 4) {
+    return null;
+  }
+  activeSends++;
+  try {
+    const { revision, ...control } = parsed.data;
+    const result = await admit(visitor, control.action === 'takeover' ? 'referral' : 'read', visitor.token, { revision, control }, undefined, undefined, true);
+    return result && 'control' in result ? result.control : null;
+  } finally {
+    activeSends--;
+  }
+}
+
 async function reserve(client: import('pg').PoolClient, organizationId: number, installation: string, command: Command | 'issue') {
   const capabilities: (keyof typeof limits)[] = ['input'];
   if (command !== 'issue' && command !== 'read' && command !== 'revoke') {
@@ -244,8 +269,9 @@ const grantTarget = `
 const auditTime = 'clock_timestamp() AT TIME ZONE \'UTC\' FROM changed';
 
 // Commerce admission is a point-in-time check. It grants no customer or business authority.
-async function admit(site: Site, command: Command | 'issue', token: string, request?: (z.infer<typeof cursor> & { recover?: true }) | z.infer<typeof send>, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }, proof?: Assurance, reportLimit = false) {
+async function admit(site: Site, command: Command | 'issue', token: string, request?: (z.infer<typeof cursor> & { recover?: true }) | z.infer<typeof send> | { revision: number;control: Omit<Human, 'revision'> }, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }, proof?: Assurance, reportLimit = false) {
   const sending = request && 'retry' in request;
+  const controlling = request && 'control' in request;
   if (!canonicalSite(site)) {
     return null;
   }
@@ -254,7 +280,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
   const client = await connection.connect();
   try {
     await client.query('BEGIN');
-    await client.query(sending ? 'SET LOCAL lock_timeout = \'1s\'' : 'SET LOCAL lock_timeout = \'4s\'');
+    await client.query(sending || controlling ? 'SET LOCAL lock_timeout = \'1s\'' : 'SET LOCAL lock_timeout = \'4s\'');
     const deny = async () => {
       await client.query('ROLLBACK');
       return null;
@@ -270,7 +296,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     const { organization_id: organizationId, revision } = row;
     const scope = [organizationId, installation, revision, digest];
 
-    if (!sending && command !== 'revoke' && !await reserve(client, organizationId, installation, command)) {
+    if (!sending && !controlling && command !== 'revoke' && !await reserve(client, organizationId, installation, command)) {
       if (reportLimit) {
         throw new ChatLimit();
       }
@@ -364,7 +390,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           && process.env.NODE_ENV !== 'production' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(base ?? '')))) {
         return await deny();
       }
-      if (sending) {
+      if (sending || controlling) {
         if (String(organizationId) !== process.env.DIALOGCART_LOCAL_CHAT_ORG) {
           return await deny();
         }
@@ -372,7 +398,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         try {
           await debit.query('BEGIN');
           await debit.query('SET LOCAL lock_timeout = \'1s\'');
-          const charged = await reserve(debit, organizationId, installation, 'inference');
+          const charged = await reserve(debit, organizationId, installation, controlling ? command : 'inference');
           if (!charged && reportLimit) {
             throw new ChatLimit();
           }
@@ -408,6 +434,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         deadline,
         ...(sending ? { expires: expiry, purpose: 'ordinary-v1' } : {}),
         ...request,
+        ...(controlling ? { control: { ...request.control, expires: expiry } } : {}),
       };
       let result;
       try {
@@ -419,6 +446,25 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           cache: 'no-store',
           signal: AbortSignal.timeout(sending ? 65000 : 3000),
         });
+        if (controlling) {
+          if (response.status === 403) {
+            return await deny();
+          }
+          if (!response.ok) {
+            throw new Error('Control unavailable');
+          }
+          const outcome = controlResult.parse(JSON.parse(await boundedText(response, 1024)));
+          if ('blocked' in outcome
+            ? request.control.action !== 'return'
+            : outcome.ordinal !== request.control.seen + 1 || outcome.revision !== request.revision + (request.control.action === 'message' ? 0 : 1)) {
+            throw new Error('Invalid control receipt');
+          }
+          if (!(await client.query('SELECT 1 WHERE clock_timestamp() < to_timestamp($1::double precision/1000)', [deadline])).rowCount) {
+            return await deny();
+          }
+          await client.query('COMMIT');
+          return Date.now() < deadline ? { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, control: outcome } : null;
+        }
         if (!response.ok) {
           return await deny();
         }
@@ -426,6 +472,9 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       } catch {
         // Core may still have the cursor write in flight. Keep the locks until its authority ends.
         await client.query('SELECT pg_sleep(greatest(0, $1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
+        if (controlling) {
+          throw new Error('Control uncertain');
+        }
         return await deny();
       }
       const timely = await client.query('SELECT 1 WHERE clock_timestamp() < to_timestamp($1::double precision/1000)', [deadline]);

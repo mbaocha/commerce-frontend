@@ -158,10 +158,10 @@ export async function staffInbox(input: InboxInput) {
   const page = await authorized('history', async ({ client, id, actor, orgId }, grant) => {
     required(cmd.user === actor && cmd.org === orgId && (cmd.action === 'open' || cmd.grant === grant.revision));
     required(cmd.action !== 'archive' || grant.triage);
-    const { result, deadline } = await fetchInbox(client, id, grant.membership_id, cmd);
-    return { grant: grant.revision, result, deadline, triage: grant.triage };
+    const { result, deadline } = await fetchInbox(client, id, grant.membership_id, cmd, grant);
+    return { grant: grant.revision, result, deadline, reply: grant.reply, triage: grant.triage };
   });
-  return page && Date.now() < page.deadline ? { grant: page.grant, result: page.result, triage: page.triage } : null;
+  return page && Date.now() < page.deadline ? { grant: page.grant, result: page.result, reply: page.reply, triage: page.triage } : null;
 }
 
 const categoryText = (max: number) => z.string().max(max).regex(/^[^\p{Cc}\p{Cf}]+$/u).trim().min(1);
