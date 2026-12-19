@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
+import { auth } from '@clerk/nextjs/server';
 import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
@@ -42,7 +43,14 @@ type Command = 'read' | 'revoke' | Exclude<keyof typeof limits, 'input'>;
 
 function canonicalSite({ installation, origin }: Site) {
   if (typeof installation !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(installation)
-    || typeof origin !== 'string' || origin.length > 512 || origin.includes(',')) {
+    || !canonicalOrigin(origin)) {
+    return false;
+  }
+  return true;
+}
+
+function canonicalOrigin(origin: string) {
+  if (typeof origin !== 'string' || origin.length > 512 || origin.includes(',')) {
     return false;
   }
   try {
@@ -254,6 +262,84 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
   } catch {
     await client.query('ROLLBACK');
     throw new Error('Visitor admission unavailable');
+  } finally {
+    client.release();
+  }
+}
+
+const installationCommand = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('preview'), origin: z.string().refine(canonicalOrigin) }).strict(),
+  z.object({
+    action: z.literal('disable'),
+    origin: z.string().refine(canonicalOrigin),
+    installation: z.string().uuid(),
+    revision: z.string().uuid(),
+  }).strict(),
+]);
+
+type Installation = {
+  installation: string;
+  origin: string;
+  revision: string;
+  enabled: boolean;
+  verified: boolean;
+};
+
+// Server-only. Browser verification and activation are separate operations.
+export async function manageInstallation(input: z.infer<typeof installationCommand>): Promise<Installation | null> {
+  const command = installationCommand.safeParse(input);
+  if (!command.success) {
+    return null;
+  }
+  const { userId, orgId, orgRole } = await auth();
+  if (!userId || !orgId || orgRole !== 'org:admin') {
+    return null;
+  }
+  const client = await connection.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL lock_timeout = \'1s\'');
+    const deny = async () => {
+      await client.query('ROLLBACK');
+      return null;
+    };
+    const org = await client.query<{ id: number }>('SELECT id FROM organizations WHERE clerk_org_id=$1 FOR SHARE', [orgId]);
+    const id = org.rows[0]?.id;
+    if (!id || org.rowCount !== 1) {
+      return await deny();
+    }
+    // Migration 0005 locks membership without granting UPDATE to the app role.
+    const member = await client.query('SELECT public.lock_service_image_member($1,$2) AS locked', [id, userId]);
+    if (!member.rows[0]?.locked || !(await client.query(`
+      SELECT 1 FROM organization_members WHERE organization_id=$1 AND clerk_user_id=$2
+        AND role IN ('owner','admin')`, [id, userId])).rowCount) {
+      return await deny();
+    }
+    const request = command.data;
+    const scope = [id, request.origin];
+    if (request.action === 'preview') {
+      await client.query(`
+        INSERT INTO chat_installations (organization_id,origin)
+        VALUES ($1,$2) ON CONFLICT (organization_id,origin) DO NOTHING`, scope);
+    } else {
+      const updated = await client.query(`
+        UPDATE chat_installations SET enabled=false, verified_at=NULL, revision=gen_random_uuid()
+        WHERE organization_id=$1 AND origin=$2 AND id=$3 AND revision=$4`, [...scope, request.installation, request.revision]);
+      if (updated.rowCount !== 1) {
+        return await deny();
+      }
+      await client.query(`
+        UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()
+        WHERE organization_id=$1 AND installation_id=$2 AND revoked_at IS NULL`, [id, request.installation]);
+    }
+    const result = await client.query<Installation>(`
+      SELECT id AS installation, origin, revision, enabled, verified_at IS NOT NULL AS verified
+      FROM chat_installations WHERE organization_id=$1 AND origin=$2 FOR SHARE`, scope);
+    await client.query('COMMIT');
+    return result.rows[0] ?? null;
+  } catch {
+    await client.query('ROLLBACK');
+    throw new Error('Installation unavailable');
   } finally {
     client.release();
   }

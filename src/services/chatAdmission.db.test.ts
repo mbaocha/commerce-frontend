@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, issueVisitor, sendVisitor, visitorHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, issueVisitor, manageInstallation, sendVisitor, visitorHistory } from '@/services/chatAdmission';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
@@ -397,5 +397,146 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
 
     expect(await sendVisitor(visitor, cmd)).toBeNull();
     expect(fetcher).toHaveBeenCalledOnce();
+  });
+});
+
+const auth = vi.hoisted(() => vi.fn());
+vi.mock('@clerk/nextjs/server', () => ({ auth }));
+
+async function administrator() {
+  const userId = randomUUID();
+  const orgId = randomUUID();
+  await connection.query('UPDATE organizations SET clerk_org_id=$1 WHERE id=1', [orgId]);
+  await connection.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,$1,\'owner\')', [userId]);
+  const actor = { userId, orgId, orgRole: 'org:admin' };
+  auth.mockResolvedValue(actor);
+  return actor;
+}
+
+describe.skipIf(!isolated)('installation administration', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    auth.mockReset();
+  });
+
+  it('requires active Clerk and local administrator membership even for preview', async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    const actor = await administrator();
+    const member = randomUUID();
+    await connection.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,$1,\'member\')', [member]);
+    const preview = { action: 'preview' as const, origin: `https://${randomUUID()}.example.org` };
+    for (const claims of [{ userId: null }, { orgId: null }, { orgRole: 'org:member' }, { userId: member }, { userId: randomUUID() }, { orgId: randomUUID() }]) {
+      auth.mockResolvedValueOnce({ ...actor, ...claims });
+
+      expect(await manageInstallation(preview)).toBeNull();
+    }
+
+    expect((await connection.query('SELECT 1 FROM chat_installations WHERE origin=$1', [preview.origin])).rowCount).toBe(0);
+    expect(await manageInstallation({ ...preview, origin: `${preview.origin}/` })).toBeNull();
+
+    const forged = { ...preview, enabled: true, organizationId: 2 };
+
+    expect(await manageInstallation(forged)).toBeNull();
+
+    const [first, second] = await Promise.all([manageInstallation(preview), manageInstallation(preview)]);
+
+    expect(first).toEqual(second);
+    expect(first).toMatchObject({ enabled: false, verified: false });
+    expect(await issueVisitor(first!, true)).toBeNull();
+    expect((await connection.query('SELECT 1 FROM chat_usage WHERE installation_id=$1', [first!.installation])).rowCount).toBe(0);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('rolls back blocked revocation and disables exactly one generation across racing grants', async () => {
+    const actor = await administrator();
+    const visitor = await participant();
+    const { origin, installation } = visitor;
+    const existing = await manageInstallation({ action: 'preview', origin });
+
+    expect(existing).toMatchObject({ enabled: true, verified: true, installation });
+
+    const command = { action: 'disable' as const, origin, installation, revision: existing!.revision };
+    const other = randomUUID();
+    await connection.query('UPDATE organizations SET clerk_org_id=$1 WHERE id=2', [other]);
+    await connection.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(2,$1,\'admin\')', [actor.userId]);
+    auth.mockResolvedValueOnce({ ...actor, orgId: other });
+    const foreign = await manageInstallation({ action: 'preview', origin });
+
+    expect(foreign?.installation).not.toEqual(installation);
+
+    auth.mockResolvedValueOnce({ ...actor, orgId: other });
+
+    expect(await manageInstallation(command)).toBeNull();
+
+    const snapshot = async () => (await connection.query(`
+      SELECT i.revision,i.enabled,i.verified_at,g.revoked_at,u.consumed
+      FROM chat_installations i JOIN chat_visitor_grants g ON i.id=g.installation_id AND i.organization_id=g.organization_id
+      JOIN chat_usage u ON i.id=u.installation_id AND i.organization_id=u.organization_id WHERE i.organization_id=1 AND i.id=$1`, [installation])).rows;
+    const original = await snapshot();
+
+    expect(original).toHaveLength(1);
+
+    const blocker = await connection.connect();
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT 1 FROM chat_visitor_grants WHERE installation_id=$1 FOR UPDATE', [installation]);
+
+      await expect(manageInstallation(command)).rejects.toThrow('Installation unavailable');
+      expect(await snapshot()).toEqual(original);
+    } finally {
+      await blocker.query('ROLLBACK');
+      blocker.release();
+    }
+    const [disabled] = await Promise.all([manageInstallation(command), issueVisitor(visitor, true)]);
+
+    expect(disabled).toMatchObject({ enabled: false, verified: false });
+    expect(disabled!.revision).not.toEqual(command.revision);
+    expect(await manageInstallation(command)).toBeNull();
+    expect(await authorizeVisitor(visitor, 'read')).toBeNull();
+    expect(await issueVisitor(visitor, true)).toBeNull();
+    expect(await manageInstallation({ action: 'preview', origin })).toEqual(disabled);
+
+    auth.mockResolvedValueOnce({ ...actor, orgId: other });
+
+    expect(await manageInstallation({ action: 'preview', origin })).toEqual(foreign);
+
+    const records = await snapshot();
+
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.every(row => row.revoked_at && row.consumed >= 1)).toBe(true);
+  });
+});
+
+describe.skipIf(!isolated)('installation revocation scope', () => {
+  it('retires prior and current grants without affecting another tenant sharing the site UUID or resetting quotas', async () => {
+    await administrator();
+    const old = await participant();
+    const { installation, origin } = old;
+    await connection.query('UPDATE chat_installations SET revision=gen_random_uuid() WHERE organization_id=1 AND id=$1', [installation]);
+    const current = await issueVisitor(old, true);
+    const foreign = { installation, origin: `https://${randomUUID()}.example.org` };
+    await connection.query(`
+      INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at)
+      VALUES (2,$1,$2,true,now())`, [installation, foreign.origin]);
+    const active = await issueVisitor(foreign, true);
+
+    expect(current?.organizationId).toBe(1);
+    expect(active?.organizationId).toBe(2);
+
+    const usage = async () => (await connection.query('SELECT * FROM chat_usage WHERE installation_id=$1 ORDER BY organization_id,window_start', [installation])).rows;
+    const before = await usage();
+    const site = await manageInstallation({ action: 'preview', origin });
+
+    expect(await manageInstallation({ action: 'disable', installation, origin, revision: site!.revision })).toMatchObject({ enabled: false });
+    expect(await usage()).toEqual(before);
+    expect((await connection.query(`
+      SELECT organization_id, revoked_at IS NOT NULL AS revoked FROM chat_visitor_grants
+      WHERE installation_id=$1 ORDER BY organization_id`, [installation])).rows).toEqual([
+      { organization_id: 1, revoked: true },
+      { organization_id: 1, revoked: true },
+      { organization_id: 2, revoked: false },
+    ]);
+    expect(await authorizeVisitor({ ...foreign, token: active!.token }, 'read')).toMatchObject({ organizationId: 2 });
   });
 });
