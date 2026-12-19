@@ -20,7 +20,7 @@ function resolveConfiguredSecret(): string | null {
     return testSecretOverride;
   }
   const fromEnv = process.env.INTERNAL_API_SECRET;
-  if (typeof fromEnv === 'string' && /^[\x21-\x2B\x2D-\x7E]+$/.test(fromEnv)) {
+  if (typeof fromEnv === 'string' && fromEnv !== process.env.COMMERCE_TO_CORE_CHAT_KEY && /^[\x21-\x2B\x2D-\x7E]+$/.test(fromEnv)) {
     return fromEnv;
   }
   return null;

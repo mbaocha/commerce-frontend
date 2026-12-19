@@ -1,6 +1,26 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
+import { z } from 'zod';
+
 import { connection } from '@/libs/DB';
+import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
+
+const position = z.number().int().safe().nonnegative();
+const cursor = z.object({
+  revision: position.positive().nullable(),
+  after: position,
+  read: position.positive().nullable(),
+}).strict();
+const page = z.object({
+  revision: position.positive(),
+  read: position,
+  unread: z.boolean(),
+  messages: z.array(z.object({
+    ordinal: position.positive(),
+    kind: z.enum(['visitor', 'customer', 'ai', 'staff', 'system']),
+    body: z.string().min(1).max(65536),
+  }).strict()).max(50),
+}).strict();
 
 const limits = { input: 120, inference: 30, referral: 10, email: 5 } as const;
 
@@ -34,8 +54,18 @@ export function authorizeVisitor(visitor: Visitor, command: Command) {
   return admit(visitor, command, visitor.token);
 }
 
+export async function visitorHistory(visitor: Visitor, input: z.infer<typeof cursor>) {
+  const parsed = cursor.safeParse(input);
+  if (typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)
+    || !parsed.success || (parsed.data.read !== null && parsed.data.revision === null)) {
+    return null;
+  }
+  const result = await admit(visitor, 'read', visitor.token, parsed.data);
+  return result && 'page' in result ? result.page : null;
+}
+
 // Commerce admission is a point-in-time check. It grants no customer or business authority.
-async function admit(site: Site, command: Command | 'issue', token: string) {
+async function admit(site: Site, command: Command | 'issue', token: string, request?: z.infer<typeof cursor>) {
   if (!canonicalSite(site)) {
     return null;
   }
@@ -101,6 +131,57 @@ async function admit(site: Site, command: Command | 'issue', token: string) {
         AND revoked_at IS NULL AND issued_at <= clock_timestamp() AND expires_at > clock_timestamp()`, scope);
     if (!current.rowCount) {
       return await deny();
+    }
+    if (request) {
+      const key = process.env.COMMERCE_TO_CORE_CHAT_KEY;
+      const base = process.env.CORE_BASE_URL;
+      if (!key || !/^[a-f0-9]{64}$/.test(key) || key === process.env.INTERNAL_API_SECRET
+        || (base !== 'https://core:8000' && !(process.env.DIALOGCART_LOCAL_DEVELOPMENT === '1'
+          && process.env.NODE_ENV !== 'production' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(base ?? '')))) {
+        return await deny();
+      }
+      const clock = await client.query(`
+        SELECT floor(extract(epoch FROM clock_timestamp())*1000)::float8 AS issued,
+               floor(extract(epoch FROM expires_at)*1000)::float8 AS expiry
+        FROM chat_visitor_grants WHERE token_digest=$1`, [digest]);
+      const { issued, expiry } = clock.rows[0];
+      const deadline = Math.min(issued + 2000, expiry);
+      if (deadline <= issued) {
+        return await deny();
+      }
+      const payload = {
+        organization: organizationId,
+        conversation: actor.conversation_id,
+        actor: actor.actor_id,
+        issued,
+        deadline,
+        ...request,
+      };
+      let result;
+      try {
+        const response = await fetch(`${base}/api/conversations/history`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key },
+          body: JSON.stringify(payload),
+          redirect: 'error',
+          cache: 'no-store',
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!response.ok) {
+          return await deny();
+        }
+        result = page.parse(await response.json());
+      } catch {
+        // Core may still have the cursor write in flight. Keep the locks until its authority ends.
+        await client.query('SELECT pg_sleep(greatest(0, $1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
+        return await deny();
+      }
+      const timely = await client.query('SELECT 1 WHERE clock_timestamp() < to_timestamp($1::double precision/1000)', [deadline]);
+      if (!timely.rowCount || (request.revision !== null && result.revision !== request.revision)) {
+        return await deny();
+      }
+      await client.query('COMMIT');
+      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, page: result };
     }
     await client.query('COMMIT');
     return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id };

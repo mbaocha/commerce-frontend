@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, issueVisitor } from '@/services/chatAdmission';
+import { authorizeVisitor, issueVisitor, visitorHistory } from '@/services/chatAdmission';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
@@ -128,4 +128,100 @@ describe.skipIf(!isolated)('visitor admission on isolated Commerce PostgreSQL', 
       expect((await connection.query('SELECT 1 FROM chat_visitor_grants WHERE installation_id=$1 AND revoked_at IS NOT NULL', [visitor.installation])).rowCount).toBe(1);
     },
   );
+});
+
+describe.skipIf(!isolated)('private history sender', () => {
+  const cursor = { revision: null, read: null, after: 0 };
+  const page = { revision: 3, messages: [], read: 0, unread: false };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('forwards only server-scoped claims and current ownership expectations', async () => {
+    const visitor = await participant();
+    const fetcher = vi.fn(async (_url: string, _config: RequestInit) => Response.json(page));
+    vi.stubGlobal('fetch', fetcher);
+    vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', '');
+
+    expect(await visitorHistory(visitor, cursor)).toBeNull();
+
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+    vi.stubEnv('INTERNAL_API_SECRET', 'a'.repeat(64));
+
+    expect(await visitorHistory(visitor, cursor)).toBeNull();
+
+    vi.stubEnv('INTERNAL_API_SECRET', 'b'.repeat(64));
+    vi.stubEnv('CORE_BASE_URL', 'https://other.example.org');
+
+    expect(await visitorHistory(visitor, cursor)).toBeNull();
+
+    vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+
+    expect(await visitorHistory(visitor, { ...cursor, read: 1 })).toBeNull();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await visitorHistory(visitor, cursor)).toEqual(page);
+
+    const [url, config] = fetcher.mock.calls[0]!;
+
+    expect(url).toBe('https://core:8000/api/conversations/history');
+    expect(config.redirect).toBe('error');
+    expect(config.cache).toBe('no-store');
+    expect(config.signal).toBeInstanceOf(AbortSignal);
+
+    const payload = JSON.parse(String(config.body));
+
+    expect(Object.keys(payload).sort()).toEqual(['actor', 'after', 'conversation', 'deadline', 'issued', 'organization', 'read', 'revision']);
+    expect(payload.organization).toBe(1);
+    expect(payload.revision).toBeNull();
+    expect(payload.deadline - payload.issued).toBe(2000);
+    expect(JSON.stringify(config).includes(visitor.token)).toBe(false);
+    expect(await visitorHistory(visitor, { ...cursor, revision: 2 })).toBeNull();
+
+    await connection.query('UPDATE chat_installations SET revision=gen_random_uuid() WHERE id=$1', [visitor.installation]);
+
+    expect(await visitorHistory(visitor, cursor)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds authorization through a lost response and suppresses delayed disclosure', async () => {
+    const visitor = await participant();
+    vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      started();
+      throw new Error('lost');
+    }));
+    const pending = visitorHistory(visitor, cursor);
+    await waiting;
+    const revoke = authorizeVisitor(visitor, 'revoke');
+
+    expect(await Promise.race([revoke, new Promise(resolve => setTimeout(resolve, 50, 'waiting'))])).toBe('waiting');
+    expect(await pending).toBeNull();
+    expect(await revoke).toBeTruthy();
+    expect(await visitorHistory(visitor, cursor)).toBeNull();
+  });
+
+  it('suppresses late or malformed pages', async () => {
+    const visitor = await participant();
+    await connection.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+interval \'200 ms\' WHERE installation_id=$1', [visitor.installation]);
+    vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      return Response.json(page);
+    }));
+
+    expect(await visitorHistory(visitor, cursor)).toBeNull();
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...page, private: true })));
+
+    expect(await visitorHistory(await participant(), cursor)).toBeNull();
+  });
 });
