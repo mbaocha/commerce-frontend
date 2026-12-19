@@ -267,7 +267,8 @@ it.skipIf(!isolated)('limits counted summaries to history with active triage and
   expect(await browseInbox(open)).toBeTruthy();
   expect(JSON.parse(String(send.mock.calls[0]![1].body))).not.toHaveProperty('attention');
 
-  counts = { open: 2, unassigned: 1 };
+  const alerts = { unknown: true, pending: true, failed: false, skipped: false };
+  counts = { open: 2, unassigned: 1, alerts };
 
   expect(await browseInbox(open)).toBeNull();
 
@@ -277,7 +278,7 @@ it.skipIf(!isolated)('limits counted summaries to history with active triage and
   expect(await browseInbox(next)).toMatchObject({ result: { rows: [{ attention: counts }] } });
   expect(JSON.parse(String(send.mock.calls.at(-1)![1].body))).toMatchObject({ attention: true, before: 10, cursor: conversation });
 
-  for (counts of [undefined, { open: 0, unassigned: 1 }, { open: -1, unassigned: 0 }, { open: 2, unassigned: 1, actor: 'private' }]) {
+  for (counts of [undefined, { open: 2, unassigned: 1 }, { open: 2, unassigned: 1, alerts: { ...alerts, pending: 1 } }, { open: 2, unassigned: 1, alerts: { ...alerts, recipient: user } }, { open: 0, unassigned: 1, alerts }, { open: -1, unassigned: 0, alerts }, { open: 2, unassigned: 1, alerts, actor: 'private' }]) {
     expect(await browseInbox(open)).toBeNull();
   }
   await connection.query('UPDATE chat_operator_access SET triage=false, revision=gen_random_uuid() WHERE user_id=$1', [user]);

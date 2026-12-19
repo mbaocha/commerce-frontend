@@ -9,6 +9,10 @@ import type { Entry, InboxInput, StaffControl, Summary } from '@/services/chatIn
 import { browseInbox, chatAlerts } from './actions';
 
 const authors = { ai: 'DialogCart assistant', visitor: 'Visitor', customer: 'Customer', staff: 'Staff', system: 'System' };
+function issues(row: Summary) {
+  const alerts = row.attention?.alerts;
+  return [alerts?.failed && 'Email failed', alerts?.unknown && 'Email outcome unknown', alerts?.pending && 'Email delivery unconfirmed', alerts?.skipped && 'Email not sent'].filter(Boolean);
+}
 const title = (row: Summary) => `Chat ${row.conversation.slice(0, 8)}`;
 function time(stamp: number) {
   return new Date(stamp / 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
@@ -48,12 +52,13 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
     }
   }, [entries, older]);
   const counted = rows.some(row => row.attention);
-  const filters = ['All', 'Active', ...(counted ? ['Enquiries'] : []), 'Takeover', ...(rows.some(row => row.control) ? ['Mine'] : []), 'Closed'];
+  const filters = ['All', 'Active', ...(counted ? ['Enquiries', 'Email issues'] : []), 'Takeover', ...(rows.some(row => row.control) ? ['Mine'] : []), 'Closed'];
   const matches = rows.filter(row => (`${title(row)} ${row.preview}`).toLowerCase().includes(query.trim().toLowerCase()));
   function subset(name: string) {
     switch (name) {
       case 'Active': return matches.filter(row => !row.archive?.closed);
       case 'Closed': return matches.filter(row => row.archive?.closed);
+      case 'Email issues': return matches.filter(row => issues(row).length);
       case 'Enquiries': return matches.filter(row => row.attention?.open);
       case 'Takeover': return matches.filter(row => row.owner === 'human');
       case 'Mine': return matches.filter(row => row.control === 'mine');
@@ -268,7 +273,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                   ))}
                 </fieldset>
               )}
-              {counted && <p className="text-xs text-slate-700">Counts show matching loaded chats. Use Enquiries above to check current assignments and reply.</p>}
+              {counted && <p className="text-xs text-slate-700">Counts show matching loaded chats. Email status is separate from chat and read receipts. Use Enquiries above to check current assignments and reply.</p>}
               <Input ref={search} aria-label="Search loaded chats" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search loaded chats and previews" className="bg-white" />
             </div>
             <div className="max-h-[60vh] overflow-auto">
@@ -293,6 +298,11 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                       {' · '}
                       {row.attention.unassigned}
                       {' unassigned'}
+                    </span>
+                  )}
+                  {issues(row).length > 0 && (
+                    <span className="mt-2 block w-fit rounded-md bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-950">
+                      {issues(row).join(' · ')}
                     </span>
                   )}
                   {row.unread && <strong className="ml-2 text-xs text-blue-700">● Unread</strong>}
