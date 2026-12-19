@@ -1,48 +1,233 @@
-.dc-widget { margin:0; font: 15px/1.45 Arial,sans-serif; color:#13243e; background:white }
-.dc-widget :is(button, input) { font:inherit; min-height:44px; border-radius:12px; padding:8px 14px }
-.dc-widget :is(button) { font-weight:bold; background:#984362; color:white }
-.dc-widget :is(button:disabled) { opacity:.65 }
-.dc-widget :is(button:focus-visible, input:focus-visible) { outline:3px solid #2563eb; outline-offset:2px }
-.dc-widget :is(header) { background:#9f4869; color:white; padding:12px 16px }
-.dc-widget :is(header span) { background:#ffffff30; border-radius:10px; padding:7px 12px; font-weight:bold }
-.dc-widget :is(header button) { font-size:24px; background:transparent }
-.dc-widget :is(header button:focus-visible) { outline-color:white }
-.dc-widget :is(small) { display:block }
-.dc-widget :is(ol) { padding:0 14px }
-.dc-widget :is(li) { margin:14px 0; list-style:none }
-.dc-widget :is(li div) { font-size:13px; font-weight:600; margin-bottom:4px }
-.dc-widget :is(b) { margin-left:8px; color:#284057; background:#e2eaf3; padding:2px 5px; border-radius:4px; font-size:11px }
-.dc-widget :is(li p) { width:fit-content; max-width:88%; padding:10px 14px; border-radius:5px 18px 18px; background:#f1f5f9; overflow-wrap:anywhere; white-space:pre-wrap }
-.dc-widget :is(li[data-kind=staff] b) { background:#cceee6; color:#12534b }
-.dc-widget :is(li[data-kind=system]) { color:#475569; text-align:center }
-.dc-widget :is(li[data-kind=system] p) { margin:auto; background:transparent; font-size:13px; padding:0 }
-.dc-widget :is(li:is([data-kind=visitor],[data-kind=customer])) { text-align:right }
-.dc-widget :is(li:is([data-kind=visitor],[data-kind=customer]) p) { margin-left:auto; background:#984362; color:white; border-radius:18px 5px 18px 18px; text-align:left }
-.dc-widget :is(.control) { background:white; color:inherit; text-align:left; border:1px solid #bccbdc; margin:6px 14px; width:calc(100% - 28px) }
-.dc-widget :is(form) { padding:12px 14px; border-top:1px solid #e3eaf2 }
-.dc-widget :is(input) { border:1px solid #b6c4d6; font-size:16px }
-.dc-widget :is(input::placeholder) { color:#56657c }
-.dc-widget :is(footer, [role=status]) { text-align:center; font-size:13px; color:#475569; padding:0 10px 10px }
-.launcher { position:fixed; bottom:14px; right:14px }
-html:has(.dc-widget), body:has(.launcher), body:has(.dc-widget) {background:transparent}
-.launcher {background:#984362;color:white;padding:12px 18px;border-radius:30px;font:bold 16px Arial}
-.dc-widget {display:flex;height:100dvh;flex-direction:column;border-radius:20px 20px 0 0;overflow:hidden}
-.dc-widget :is(header,form) {display:flex;align-items:center;justify-content:space-between;gap:8px}
-.dc-widget :is(ol,input) {flex:1;min-width:0;min-height:0}
-.dc-widget ol {overflow:auto}
-.dc-widget section {padding:16px}
-.dc-widget section p {margin-bottom:12px}
-.dc-widget>div button {background:white;color:#984362;font-size:13px;padding:4px 8px}
-.dc-widget header div {flex:1;min-width:0}
-.dc-widget header strong {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.dc-widget button {border:0;cursor:pointer}
-.dc-widget button:disabled {cursor:default}
-.dc-widget header button {padding:4px 12px}
-.dc-widget :is(header button,header span) {border:0;border-radius:10px}
-.dc-widget header button {background:transparent}
-.dc-widget li p {margin-top:4px}
-.dc-widget input {min-height:44px;box-sizing:border-box}
-.dc-widget ol {margin:0}
-.dc-widget li section {display:grid;gap:10px;padding:8px 0}
-.dc-widget li section p {margin-bottom:0}
-.dc-widget li section button:first-of-type {background:white;color:#753248;border:1px solid #984362}
+.dc-widget {
+  margin: 0;
+  font:
+    15px/1.45 Arial,
+    sans-serif;
+  color: #13243e;
+  background: white;
+}
+.dc-widget :is(button, input) {
+  font: inherit;
+  min-height: 44px;
+  border-radius: 12px;
+  padding: 8px 14px;
+}
+.dc-widget :is(button) {
+  font-weight: bold;
+  background: #984362;
+  color: white;
+}
+.dc-widget :is(button:disabled) {
+  opacity: 0.65;
+}
+.dc-widget :is(button:focus-visible, input:focus-visible) {
+  outline: 3px solid #2563eb;
+  outline-offset: 2px;
+}
+.dc-widget :is(header) {
+  background: #9f4869;
+  color: white;
+  padding: 12px 16px;
+}
+.dc-widget :is(header span) {
+  background: #ffffff30;
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-weight: bold;
+}
+.dc-widget :is(header button) {
+  font-size: 24px;
+  background: transparent;
+}
+.dc-widget :is(header button:focus-visible) {
+  outline-color: white;
+}
+.dc-widget :is(small) {
+  display: block;
+}
+.dc-widget :is(ol) {
+  padding: 0 14px;
+}
+.dc-widget :is(li) {
+  margin: 14px 0;
+  list-style: none;
+}
+.dc-widget :is(li div) {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.dc-widget :is(b) {
+  margin-left: 8px;
+  color: #284057;
+  background: #e2eaf3;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+.dc-widget :is(li p) {
+  width: fit-content;
+  max-width: 88%;
+  padding: 10px 14px;
+  border-radius: 5px 18px 18px;
+  background: #f1f5f9;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.dc-widget :is(li[data-kind='staff'] b) {
+  background: #cceee6;
+  color: #12534b;
+}
+.dc-widget :is(li[data-kind='system']) {
+  color: #475569;
+  text-align: center;
+}
+.dc-widget :is(li[data-kind='system'] p) {
+  margin: auto;
+  background: transparent;
+  font-size: 13px;
+  padding: 0;
+}
+.dc-widget :is(li:is([data-kind='visitor'], [data-kind='customer'])) {
+  text-align: right;
+}
+.dc-widget :is(li:is([data-kind='visitor'], [data-kind='customer']) p) {
+  margin-left: auto;
+  background: #984362;
+  color: white;
+  border-radius: 18px 5px 18px 18px;
+  text-align: left;
+}
+.dc-widget :is(.control) {
+  background: white;
+  color: inherit;
+  text-align: left;
+  border: 1px solid #bccbdc;
+  margin: 6px 14px;
+  width: calc(100% - 28px);
+}
+.dc-widget :is(form) {
+  padding: 12px 14px;
+  border-top: 1px solid #e3eaf2;
+}
+.dc-widget :is(input) {
+  border: 1px solid #b6c4d6;
+  font-size: 16px;
+}
+.dc-widget :is(input::placeholder) {
+  color: #56657c;
+}
+.dc-widget :is(footer, [role='status']) {
+  text-align: center;
+  font-size: 13px;
+  color: #475569;
+  padding: 0 10px 10px;
+}
+.launcher {
+  position: fixed;
+  bottom: 14px;
+  right: 14px;
+}
+html:has(.dc-widget),
+body:has(.launcher),
+body:has(.dc-widget) {
+  background: transparent;
+}
+.launcher {
+  background: #984362;
+  color: white;
+  padding: 12px 18px;
+  border-radius: 30px;
+  font: bold 16px Arial;
+}
+.dc-widget {
+  display: flex;
+  height: 100dvh;
+  flex-direction: column;
+  border-radius: 20px 20px 0 0;
+  overflow: hidden;
+}
+.dc-widget :is(header, form) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dc-widget :is(ol, input) {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.dc-widget ol {
+  overflow: auto;
+}
+.dc-widget section {
+  padding: 16px;
+}
+.dc-widget section p {
+  margin-bottom: 12px;
+}
+.dc-widget > div button {
+  background: white;
+  color: #984362;
+  font-size: 13px;
+  padding: 4px 8px;
+}
+.dc-widget header div {
+  flex: 1;
+  min-width: 0;
+}
+.dc-widget header strong {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dc-widget button {
+  border: 0;
+  cursor: pointer;
+}
+.dc-widget button:disabled {
+  cursor: default;
+}
+.dc-widget header button {
+  padding: 4px 12px;
+}
+.dc-widget :is(header button, header span) {
+  border: 0;
+  border-radius: 10px;
+}
+.dc-widget header button {
+  background: transparent;
+}
+.dc-widget li p {
+  margin-top: 4px;
+}
+.dc-widget input {
+  min-height: 44px;
+  box-sizing: border-box;
+}
+.dc-widget ol {
+  margin: 0;
+}
+.dc-widget li section {
+  display: grid;
+  gap: 10px;
+  padding: 8px 0;
+}
+.dc-widget li section p {
+  margin-bottom: 0;
+}
+.dc-widget li section button:first-of-type {
+  background: white;
+  color: #753248;
+  border: 1px solid #984362;
+}
+.dc-widget blockquote {
+  margin: 8px 0;
+  padding: 2px 10px;
+  border-left: 3px solid #984362;
+  color: #475569;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}

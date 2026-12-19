@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { boundedText } from './chatEmbed';
+import { linkedAnswer, question } from './chatReply';
 import { staffTranscript, voiceStatus } from './chatVoice';
 
 const uuid = z.string().uuid();
@@ -18,7 +19,7 @@ const status = z.enum(['ai', 'waiting', 'joined', 'mine']).optional();
 const alerts = z.object({ unknown: z.boolean(), pending: z.boolean(), failed: z.boolean(), skipped: z.boolean() }).strict();
 const attention = z.object({ alerts, open: version, unassigned: version }).strict().refine(v => v.unassigned <= v.open);
 const row = z.object({ attention: attention.optional(), control: status, archive: archive.optional(), conversation: uuid, owner, revision: positive, stamp: positive, preview: z.string().max(240), unread: z.boolean(), kind }).strict();
-const message = z.object({ voice: voiceStatus.optional(), ordinal: positive, kind, body: z.string().min(1).max(65536), stamp: positive }).strict().refine(staffTranscript);
+const message = z.object({ question: question.optional(), voice: voiceStatus.optional(), ordinal: positive, kind, body: z.string().min(1).max(65536), stamp: positive }).strict().refine(staffTranscript).refine(linkedAnswer);
 const summaries = z.object({ rows: z.array(row).max(20), more: z.boolean() }).strict();
 const thread = z.object({ control: status, exclude: z.string().regex(/^[a-f0-9]{64}$/).optional(), archive: archive.optional(), owner, revision: positive, messages: z.array(message).min(1).max(20), more: z.boolean() }).strict();
 const ack = z.object({ read: positive }).strict();

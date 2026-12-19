@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import type { WorkInput } from '@/services/chatOperators';
@@ -14,6 +14,24 @@ type Choice = { action: 'claim' | 'resolve' } | { action: 'reply';text: string }
 
 export default function Enquiries({ user, org }: { user: string;org: string }) {
   const [page, setPage] = useState<Page>();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!page?.rows.length) {
+      return;
+    }
+    function update() {
+      if (!document.hidden) {
+        setNow(Date.now());
+      }
+    }
+    update();
+    const timer = setInterval(update, 15000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [page]);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Mutation>();
   const [status, setStatus] = useState('');
@@ -75,9 +93,9 @@ export default function Enquiries({ user, org }: { user: string;org: string }) {
             {' '}
             {row.mine ? 'Assigned to you' : row.assigned ? 'Assigned' : 'Unassigned'}
             {' '}
-            · Open
+            · Open for
             {' '}
-            {Math.max(0, Math.floor((Date.now() - row.stamp / 1000) / 60000))}
+            {Math.max(0, Math.floor((now - row.stamp / 1000) / 60000))}
             {' '}
             min
           </p>

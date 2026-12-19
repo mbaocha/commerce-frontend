@@ -5,10 +5,11 @@ import './widget.css';
 import { type ThreadMessageLike, useExternalStoreRuntime } from '@assistant-ui/react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
+import { ReplyContext } from '@/components/ReplyContext';
 import { VoiceTranscript } from '@/components/VoiceTranscript';
 
 type Site = { installation: string; origin: string };
-type Row = { voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string };
+type Row = { question?: import('@/services/chatReply').Question; voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string };
 type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean };
 type Submission = { marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
 const labels = { visitor: 'You', customer: 'You', ai: 'DialogCart assistant', staff: 'Staff', system: 'Conversation update' };
@@ -426,6 +427,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
               {row.kind === 'ai' && <b>AI</b>}
               {row.kind === 'staff' && <b>Human</b>}
             </div>
+            {row.question && <ReplyContext question={row.question} />}
             {row.voice && <VoiceTranscript voice={row.voice} />}
             <p>{row.body}</p>
             {slot && page?.discard && page.discard.seen === row.ordinal && !pending && !busy && !draft && (

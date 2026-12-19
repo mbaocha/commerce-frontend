@@ -9,6 +9,7 @@ import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { boundedText, installed } from './chatEmbed';
 import { lockedChatCategories } from './chatOperators';
+import { linkedAnswer, question } from './chatReply';
 import { staffTranscript, voiceStatus } from './chatVoice';
 
 const position = z.number().int().safe().nonnegative();
@@ -22,11 +23,12 @@ const page = z.object({
   read: position,
   unread: z.boolean(),
   messages: z.array(z.object({
+    question: question.optional(),
     voice: voiceStatus.optional(),
     ordinal: position.positive(),
     kind: z.enum(['visitor', 'customer', 'ai', 'staff', 'system']),
     body: z.string().min(1).max(65536),
-  }).strict().refine(staffTranscript)).max(50),
+  }).strict().refine(staffTranscript).refine(linkedAnswer)).max(50),
 }).strict();
 
 const marker = z.string().regex(/^[0-9a-f]{64}$/);
