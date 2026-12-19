@@ -181,6 +181,9 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         return await deny();
       }
       await client.query('COMMIT');
+      if (Date.now() >= deadline) {
+        return null;
+      }
       return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, page: result };
     }
     await client.query('COMMIT');

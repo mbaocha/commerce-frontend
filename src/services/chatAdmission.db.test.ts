@@ -208,6 +208,35 @@ describe.skipIf(!isolated)('private history sender', () => {
     expect(await visitorHistory(visitor, cursor)).toBeNull();
   });
 
+  it('withholds history when commit acknowledgement outlives authorization', async () => {
+    const visitor = await participant();
+    vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(page)));
+    let delayed = false;
+    connection.once('acquire', (client) => {
+      const original = client.query;
+      client.query = new Proxy(original, {
+        apply(target, context, args) {
+          const result = Reflect.apply(target, context, args);
+          if (args[0] !== 'COMMIT') {
+            return result;
+          }
+          client.query = original;
+          return Promise.resolve(result).then(async (ack) => {
+            delayed = true;
+            await new Promise(resolve => setTimeout(resolve, 2100));
+            return ack;
+          });
+        },
+      });
+    });
+
+    expect(await visitorHistory(visitor, cursor)).toBeNull();
+    expect(delayed).toBe(true);
+    expect(await visitorHistory(visitor, cursor)).toEqual(page);
+  });
+
   it('suppresses late or malformed pages', async () => {
     const visitor = await participant();
     await connection.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+interval \'200 ms\' WHERE installation_id=$1', [visitor.installation]);
