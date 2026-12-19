@@ -237,12 +237,14 @@ body:has(.dc-widget) {
   padding-top: 8px;
 }
 
+.dc-widget .earlier,
 .dc-widget .email-options {
   max-width: min(330px, calc(100% - 64px));
   border: none;
   border-radius: 16px;
   color: inherit;
 }
+.dc-widget .earlier::backdrop,
 .dc-widget .email-options::backdrop {
   background: #13243e70;
 }
@@ -264,4 +266,18 @@ body:has(.dc-widget) {
 .dc-widget .email-options button:first-of-type {
   background: #984362;
   color: white;
+}
+.dc-widget .earlier[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-height: calc(100dvh - 80px);
+}
+.dc-widget .earlier ol {
+  flex: 1 1 auto;
+  padding: 0 6px;
+}
+.dc-widget .earlier p {
+  margin: 0;
 }

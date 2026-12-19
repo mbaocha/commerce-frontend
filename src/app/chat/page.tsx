@@ -5,6 +5,7 @@ import './widget.css';
 import { type ThreadMessageLike, useExternalStoreRuntime } from '@assistant-ui/react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
+import { RecoveryView } from '@/components/RecoveryView';
 import { ReplyContext } from '@/components/ReplyContext';
 import { VisitorOptions } from '@/components/VisitorOptions';
 import { VoiceTranscript } from '@/components/VoiceTranscript';
@@ -453,6 +454,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
         ? (
             <section>
               <p>We save ordinary chat messages for up to seven days. Please leave out private account or payment details.</p>
+              {!busy && !pending && <RecoveryView key={slot} site={site} labels={labels} />}
               <button type="button" disabled={busy} onClick={() => run('issue')}>{denied ? 'Start new chat' : 'Agree and start chat'}</button>
             </section>
           )

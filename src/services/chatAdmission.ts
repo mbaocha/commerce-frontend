@@ -9,8 +9,7 @@ import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { boundedText, installed } from './chatEmbed';
 import { lockedChatCategories } from './chatOperators';
-import { linkedAnswer, question } from './chatReply';
-import { staffTranscript, voiceStatus } from './chatVoice';
+import { page, verifiedPage } from './chatPage';
 
 const position = z.number().int().safe().nonnegative();
 const cursor = z.object({
@@ -18,19 +17,6 @@ const cursor = z.object({
   after: position,
   read: position.positive().nullable(),
 }).strict();
-const page = z.object({
-  revision: position.positive(),
-  read: position,
-  unread: z.boolean(),
-  messages: z.array(z.object({
-    question: question.optional(),
-    voice: voiceStatus.optional(),
-    ordinal: position.positive(),
-    kind: z.enum(['visitor', 'customer', 'ai', 'staff', 'system']),
-    body: z.string().min(1).max(65536),
-  }).strict().refine(staffTranscript).refine(linkedAnswer)).max(50),
-}).strict();
-
 const marker = z.string().regex(/^[0-9a-f]{64}$/);
 export const recoveryPage = (after: number) => z.union([
   page.extend({ discard: z.object({ marker, seen: position.positive() }).strict().optional(), control: z.enum(['ai', 'waiting', 'joined']).optional(), pending: z.object({ retry: z.string().uuid(), input: position.positive() }).strict().optional() }).refine((value) => {
@@ -838,13 +824,11 @@ async function changeBinding(site: Site, input: unknown, verify?: () => unknown,
       const target = { organizationId, conversationId: proof.conversationId, actorId: proof.actorId, deadline };
       const view = await host.open({ ...target });
       try {
-        const history = page.parse(view.history);
+        const history = verifiedPage.parse(view.history);
         if (view.target.organizationId !== organizationId || view.target.conversationId !== target.conversationId
           || view.target.actorId !== target.actorId || view.target.deadline !== deadline
-          || !history.messages.length || history.messages.some((m, i, rows) => m.kind === 'customer'
-            || !m.body.trim() || (i > 0 && m.ordinal <= rows[i - 1]!.ordinal))
-            || !await lockedSuccessor() || await view.confirm() !== true || !current() || Date.now() >= deadline
-            || host.receive(history) !== true) {
+          || !await lockedSuccessor() || await view.confirm() !== true || !current() || Date.now() >= deadline
+          || host.receive(history) !== true) {
           return null;
         }
       } finally {
