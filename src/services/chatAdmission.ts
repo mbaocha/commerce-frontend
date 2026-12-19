@@ -675,6 +675,24 @@ const bindingProof = visitorScope.extend({
 
 // Isolated server fixture only. Pending material has no credential consumer.
 export async function changeVisitorBinding(site: Site, input: unknown, verify?: () => unknown) {
+  return changeBinding(site, input, verify);
+}
+
+const continuation = bindingProof.extend({ purpose: z.literal('confirm-view') });
+type BindingEvidence = z.infer<typeof continuation>;
+type Target = Pick<BindingEvidence, 'organizationId' | 'conversationId' | 'actorId'> & { deadline: number };
+type ViewHost = {
+  current: (successor: BindingEvidence) => unknown;
+  open: (target: Target) => Promise<{ target: Target; history: unknown; confirm: () => Promise<boolean>; close: () => Promise<void> }>;
+  receive: (history: z.infer<typeof page>) => boolean;
+};
+
+// Controlled host only. Never return a credential or a reusable snapshot.
+export async function verifiedVisitorView(site: Site, input: unknown, verify: () => unknown, host: ViewHost) {
+  return !!host && !!await changeBinding(site, input, verify, host);
+}
+
+async function changeBinding(site: Site, input: unknown, verify?: () => unknown, host?: ViewHost) {
   // Only a trusted synchronous authority can supply proof.
   const parsed = bindingCommand.safeParse(input);
   if (process.env.NODE_ENV === 'production' || process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1'
@@ -682,6 +700,9 @@ export async function changeVisitorBinding(site: Site, input: unknown, verify?: 
     return null;
   }
   const cmd = parsed.data;
+  if (host && cmd.action !== 'recover') {
+    return null;
+  }
   const { installation, origin } = site;
   const client = await connection.connect();
   let committed = false;
@@ -711,6 +732,7 @@ export async function changeVisitorBinding(site: Site, input: unknown, verify?: 
     const recovering = cmd.action === 'recover';
     const grant = await client.query(`
       SELECT actor_id,conversation_id,token_digest,binding_revision,email_alerts,allow_recovery,
+        floor(extract(epoch FROM binding_verified_at)*1000)::float8 AS consumed,
         floor(extract(epoch FROM binding_until)*1000)::float8 AS deadline
       FROM chat_visitor_grants WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3
         AND revoked_at IS NULL AND ${recovering
@@ -731,6 +753,7 @@ export async function changeVisitorBinding(site: Site, input: unknown, verify?: 
     let update = clear;
     const params = [...expected, generation];
     let pending: string | undefined;
+    let successor: BindingEvidence | undefined;
     if (cmd.action !== 'disable') {
       if (!verify || cmd.generation !== row.binding_revision) {
         return null;
@@ -738,7 +761,8 @@ export async function changeVisitorBinding(site: Site, input: unknown, verify?: 
       const proof = bindingProof.parse(verify());
       const alerts = recovering ? row.email_alerts : cmd.alerts;
       const recovery = recovering ? row.allow_recovery : cmd.recovery;
-      if (!(alerts || recovery) || proof.organizationId !== organizationId || proof.revision !== revision
+      if ((recovering && (!Number.isSafeInteger(row.consumed) || proof.verified <= row.consumed))
+        || !(alerts || recovery) || proof.organizationId !== organizationId || proof.revision !== revision
         || proof.installation !== installation || proof.origin !== origin || proof.conversationId !== row.conversation_id
         || proof.actorId !== row.actor_id || proof.digest !== row.token_digest || proof.generation !== cmd.generation
         || proof.purpose !== cmd.action || proof.mailbox !== cmd.mailbox || proof.alerts !== alerts || proof.recovery !== recovery
@@ -750,7 +774,15 @@ export async function changeVisitorBinding(site: Site, input: unknown, verify?: 
       if (recovering) {
         pending = randomBytes(32).toString('hex');
         update += ',token_digest=$5,expires_at=least(clock_timestamp()+interval \'1 hour\',to_timestamp($6::float8/1000))';
-        params.push(createHash('sha256').update('pending-recovery-v1:').update(pending).digest('hex'), deadline);
+        const digest = createHash('sha256').update('pending-recovery-v1:').update(pending).digest('hex');
+        if (host) {
+          update = 'token_digest=$5,binding_digest=$5,email_alerts=false,binding_until=to_timestamp($6::float8/1000),binding_verified_at=to_timestamp($7::float8/1000)';
+          successor = { ...proof, purpose: 'confirm-view', digest, generation, alerts: false, until: deadline };
+        }
+        params.push(digest, deadline);
+        if (host) {
+          params.push(proof.verified);
+        }
       } else {
         update = 'mailbox_id=$5,binding_digest=token_digest,binding_verified_at=to_timestamp($6::float8/1000),binding_until=to_timestamp($7::float8/1000),email_alerts=$8,allow_recovery=$9';
         params.push(cmd.mailbox, proof.verified, deadline, alerts, recovery);
@@ -777,6 +809,49 @@ export async function changeVisitorBinding(site: Site, input: unknown, verify?: 
     }
     await client.query('COMMIT');
     committed = true;
+    if (host) {
+      if (!successor) {
+        return null;
+      }
+      const proof = successor;
+      const current = () => Date.now() < deadline && Date.now() >= proof.verified
+        && JSON.stringify(continuation.parse(host.current({ ...proof }))) === JSON.stringify(proof);
+      deadline = Math.min(deadline, Date.now() + 2000);
+      if (!current()) {
+        return null;
+      }
+      committed = false;
+      const active = await lockSite();
+      if (active?.organization_id !== organizationId || active.revision !== revision) {
+        return null;
+      }
+      const lockedSuccessor = async () => (await client.query(`
+        SELECT 1 FROM chat_visitor_grants WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3
+          AND installation_id=$4 AND installation_revision=$5 AND binding_revision=$6 AND mailbox_id=$7
+          AND token_digest=$8 AND binding_digest=$8 AND NOT email_alerts AND allow_recovery
+          AND revoked_at IS NULL AND issued_at<=clock_timestamp() AND binding_verified_at<=clock_timestamp()
+          AND binding_verified_at=to_timestamp($11::float8/1000) AND binding_until=to_timestamp($9::float8/1000) AND binding_until>clock_timestamp()
+          AND extract(epoch FROM clock_timestamp())*1000<$10 FOR UPDATE`, [...expected, installation, revision, generation, proof.mailbox, proof.digest, proof.until, deadline, proof.verified])).rowCount === 1;
+      if (!await lockedSuccessor() || !current()) {
+        return null;
+      }
+      const target = { organizationId, conversationId: proof.conversationId, actorId: proof.actorId, deadline };
+      const view = await host.open({ ...target });
+      try {
+        const history = page.parse(view.history);
+        if (view.target.organizationId !== organizationId || view.target.conversationId !== target.conversationId
+          || view.target.actorId !== target.actorId || view.target.deadline !== deadline
+          || !history.messages.length || history.messages.some((m, i, rows) => m.kind === 'customer'
+            || !m.body.trim() || (i > 0 && m.ordinal <= rows[i - 1]!.ordinal))
+            || !await lockedSuccessor() || await view.confirm() !== true || !current() || Date.now() >= deadline
+            || host.receive(history) !== true) {
+          return null;
+        }
+      } finally {
+        await view.close();
+      }
+      return { generation, pending: undefined };
+    }
     if (cmd.action === 'enroll' && cmd.alerts) {
       await client.query(`UPDATE chat_visitor_grants SET alert_observed_at=clock_timestamp()
         WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND binding_revision=$4

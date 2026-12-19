@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, changeVisitorBinding, controlVisitor, issueVisitor, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory, widgetHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, changeVisitorBinding, controlVisitor, issueVisitor, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, verifiedVisitorView, visitorHistory, widgetHistory } from '@/services/chatAdmission';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
@@ -55,7 +55,7 @@ async function setup(alerts = true, recovery = true) {
       throw new Error('Enrollment failed');
     }
     const recover = { action: 'recover', generation: result.generation, mailbox };
-    const fresh = { ...proof, generation: result.generation, purpose: 'recover' };
+    const fresh = { ...proof, verified: Date.now() - 50, generation: result.generation, purpose: 'recover' };
     return { recover, fresh, run: () => changeVisitorBinding({ installation, origin }, recover, () => fresh) };
   };
   return { visitor, scope, state, enroll, proof, bind, disable, history };
@@ -182,5 +182,107 @@ describe.skipIf(!isolated)('isolated mailbox consent', () => {
     expect(await changeVisitorBinding(visitor, enroll, verify)).toBeNull();
     expect(verify).not.toHaveBeenCalled();
     expect((await state()).binding_revision).toBe(enroll.generation);
+  });
+
+  it.each(['live', 'expired', 'scope', 'stale', 'malformed', 'lost', 'denied', 'timeout', 'foreign', 'protected', 'disabled'])('fences fresh views under current proof %s', async (mode) => {
+    const { visitor, bind, state } = await setup();
+    const { recover, fresh } = await bind();
+    if (mode === 'expired') {
+      await connection.query('UPDATE chat_visitor_grants SET issued_at=now()-interval \'2 hours\',expires_at=now()-interval \'1 hour\' WHERE installation_id=$1', [visitor.installation]);
+    }
+    const before = await state();
+    const receive = vi.fn(() => true);
+    const close = vi.fn(async () => {});
+    const open = vi.fn<Parameters<typeof verifiedVisitorView>[3]['open']>(async target => ({
+      target: mode === 'scope' ? { ...target, actorId: randomUUID() } : target,
+      history: { revision: 1, read: 0, unread: true, messages: [{ ordinal: 2, kind: 'staff', body: 'Reply' }], ...(mode === 'malformed' ? { pending: {} } : {}) },
+      close,
+      confirm: async () => {
+        if (mode === 'timeout') {
+          await new Promise(resolve => setTimeout(resolve, 2100));
+        }
+        if (mode === 'lost') {
+          throw new Error('Interrupted');
+        }
+        return mode !== 'denied';
+      },
+    }));
+    const host: Parameters<typeof verifiedVisitorView>[3] = {
+      receive,
+      open,
+      current: proof => mode === 'stale' ? fresh : mode === 'protected' ? { ...proof, protected: true } : proof,
+    };
+    const run = () => verifiedVisitorView(visitor, recover, () => mode === 'foreign' ? { ...fresh, actorId: randomUUID() } : fresh, host);
+    if (mode === 'disabled') {
+      await connection.query('UPDATE chat_installations SET enabled=false WHERE id=$1', [visitor.installation]);
+    }
+    const success = mode === 'live' || mode === 'expired';
+
+    expect((await Promise.all([run(), run()])).filter(Boolean)).toHaveLength(success ? 1 : 0);
+    expect(await run()).toBe(false);
+    expect(receive).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect(close).toHaveBeenCalledTimes(open.mock.calls.length);
+
+    const after = await state();
+
+    expect(after.expires_at).toEqual(before.expires_at);
+    expect(after.binding_until.getTime()).toBeLessThanOrEqual(before.binding_until.getTime());
+    expect(after.allow_recovery).toBe(true);
+
+    if (!['foreign', 'disabled'].includes(mode)) {
+      expect(after.token_digest).not.toBe(before.token_digest);
+      expect(after.binding_digest).toBe(after.token_digest);
+      expect(after.email_alerts).toBe(false);
+      expect(await authorizeVisitor(visitor, 'read')).toBeNull();
+    } else {
+      expect(after).toEqual(before);
+    }
+
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('requires fresh verification after handoff, lost=%s', async (lost) => {
+    const { visitor, bind, state } = await setup();
+    const { recover, fresh } = await bind();
+    const before = await state();
+    type Host = Parameters<typeof verifiedVisitorView>[3];
+    let next: Parameters<Host['current']>[0] | undefined;
+    let available = !lost;
+    const receive = vi.fn(() => true);
+    const open = vi.fn<Host['open']>(async target => ({
+      target,
+      history: { revision: 1, read: 0, unread: true, messages: [{ ordinal: 2, kind: 'staff', body: 'Reply' }] },
+      close: async () => {},
+      confirm: async () => available,
+    }));
+    const host: Host = { receive, open, current: (proof) => {
+      next = proof;
+      return proof;
+    } };
+
+    expect(await verifiedVisitorView(visitor, recover, () => fresh, host)).toBe(!lost);
+
+    if (!next) {
+      throw new Error('No continuation');
+    }
+    const command = { ...recover, generation: next.generation };
+    const relabeled = { ...next, purpose: 'recover' };
+    available = true;
+
+    expect(await verifiedVisitorView(visitor, command, () => next, host)).toBe(false);
+    expect(await verifiedVisitorView(visitor, command, () => relabeled, host)).toBe(false);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(receive).toHaveBeenCalledTimes(lost ? 0 : 1);
+
+    const renewed = { ...relabeled, verified: Date.now() };
+
+    expect(await verifiedVisitorView(visitor, command, () => renewed, host)).toBe(true);
+    expect(receive).toHaveBeenCalledTimes(lost ? 1 : 2);
+
+    const after = await state();
+
+    expect(after.binding_verified_at.getTime()).toBe(renewed.verified);
+    expect(after.binding_until.getTime()).toBeLessThanOrEqual(before.binding_until.getTime());
+    expect(after.expires_at).toEqual(before.expires_at);
   });
 });
