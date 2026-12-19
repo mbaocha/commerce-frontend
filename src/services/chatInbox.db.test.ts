@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { browseInbox } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
+import { browseInbox, chatAlerts } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
 import { connection } from '@/libs/DB';
 
 const { auth, list } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn() }));
@@ -86,6 +86,12 @@ it.skipIf(!isolated)('bounds operator disclosure and independent read dispatch',
 
   expect(await browseInbox(open)).toMatchObject({ grant, result: { rows: [{ unread: true }] } });
   expect(await browseInbox(detail)).toMatchObject({ result: { messages: [{ body: 'hello' }] } });
+
+  const setting = await chatAlerts({ user, org });
+
+  expect(setting).toMatchObject({ grant, enabled: false });
+  expect(await chatAlerts({ user, org, ...setting!, enabled: true })).toMatchObject({ grant, enabled: true });
+  expect(await browseInbox(detail)).toMatchObject({ grant, result: { messages: [{ body: 'hello' }] } });
 
   mode = 'invalid';
 

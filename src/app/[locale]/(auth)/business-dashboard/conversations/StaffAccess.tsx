@@ -12,7 +12,7 @@ import { loadStaff, saveStaff } from './actions';
 const labels = { reply: 'Reply', triage: 'Triage', history: 'Wider history', reassign: 'Reassign' };
 const none = { reply: false, triage: false, history: false, reassign: false };
 type Row = NonNullable<Awaited<ReturnType<typeof loadStaff>>>[number];
-export default function StaffAccess() {
+export default function StaffAccess({ resetSelf }: { resetSelf: () => void }) {
   const { locale } = useParams<{ locale: string }>();
   const [rows, setRows] = useState<Row[]>();
   const [status, setStatus] = useState('');
@@ -26,6 +26,9 @@ export default function StaffAccess() {
     setEditing(undefined);
     setStatus(command ? 'Checking changes…' : 'Checking membership…');
     try {
+      if (command && command.actor === command.user) {
+        resetSelf();
+      }
       const saved = command ? await saveStaff(command) : null;
       const latest = await loadStaff();
       setRows(latest ?? undefined);
@@ -43,13 +46,16 @@ export default function StaffAccess() {
       setRows(undefined);
       setStatus('Status unknown. Refresh before making changes.');
     } finally {
+      if (command && command.actor === command.user) {
+        resetSelf();
+      }
       setBusy(false);
     }
   }
   return (
     <section className="space-y-4 rounded-xl border p-5" aria-labelledby="staff-title">
       <h2 id="staff-title" className="font-semibold">Staff access</h2>
-      <p className="text-sm">Administrators can grant conversation permissions after a member accepts an invitation. Scheduling access alone grants none.</p>
+      <p className="text-sm">Administrators can grant conversation permissions after a member accepts an invitation. Scheduling access alone grants none. Saving permissions turns off email alerts for that member.</p>
       <Button disabled={busy} onClick={() => refresh()}>{rows ? 'Refresh members' : 'Load members'}</Button>
       <p role="status">{status}</p>
       {rows && (

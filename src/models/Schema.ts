@@ -787,6 +787,8 @@ export const serviceImagesSchema = pgTable('service_images', {
 }));
 
 export const chatOperatorAccess = pgTable('chat_operator_access', {
+  emailAlertGrant: uuid('email_alert_grant'),
+  alertRevision: uuid('alert_revision').defaultRandom().notNull(),
   organizationId: integer('organization_id').notNull().references(() => organizationsSchema.id),
   userId: varchar('user_id', { length: 255 }).notNull(),
   membershipId: varchar('membership_id', { length: 255 }).notNull(),

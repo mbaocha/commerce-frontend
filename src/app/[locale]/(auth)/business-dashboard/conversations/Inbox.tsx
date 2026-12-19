@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { Entry, InboxInput, Summary } from '@/services/chatInbox';
 
-import { browseInbox } from './actions';
+import { browseInbox, chatAlerts } from './actions';
 
 const authors = { ai: 'DialogCart assistant', visitor: 'Visitor', customer: 'Customer', staff: 'Staff', system: 'System' };
 const title = (row: Summary) => `Chat ${row.conversation.slice(0, 8)}`;
@@ -38,6 +38,39 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
     setSelected(undefined);
     setEntries([]);
   }
+  const [alerts, setAlerts] = useState<Awaited<ReturnType<typeof chatAlerts>>>();
+  const [notice, setNotice] = useState('');
+  function clearAccess() {
+    setGrant('');
+    setRows([]);
+    setSelected(undefined);
+    setEntries([]);
+    setQuery('');
+    setAlerts(null);
+    setNotice('');
+  }
+  async function preferences(save: boolean) {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await chatAlerts(save && alerts
+        ? { user, org, ...alerts, enabled: !alerts.enabled }
+        : { user, org });
+      if (!result || (grant && result.grant !== grant)) {
+        throw new Error('Check access');
+      }
+      setAlerts(result);
+      setNotice(result.enabled ? 'Email preference on. Delivery is not active yet.' : 'Email preference off.');
+    } catch {
+      clearAccess();
+      setStatus('Reopen the inbox to check access.');
+      setNotice('Unable to confirm preferences. Check reply or triage access and reload settings.');
+    } finally {
+      setBusy(false);
+    }
+  }
   async function load(cmd: InboxInput, row?: Summary) {
     if (busy) {
       return;
@@ -50,6 +83,9 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
         throw new Error('Inbox unavailable');
       }
       const { result } = page;
+      if (alerts && alerts.grant !== page.grant) {
+        clearAccess();
+      }
       setGrant(page.grant);
       if ('rows' in result) {
         if (cmd.action === 'open') {
@@ -67,7 +103,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
         setStatus(result.more ? 'More messages available.' : 'Showing the latest available message.');
       } else if ('read' in result) {
         const latest = await browseInbox({ action: 'open', user, org });
-        if (!latest || !('rows' in latest.result)) {
+        if (!latest || latest.grant !== grant || !('rows' in latest.result)) {
           throw new Error('Inbox unavailable');
         }
         setRows(latest.result.rows);
@@ -80,11 +116,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
         throw new Error('Inbox unavailable');
       }
     } catch {
-      setGrant('');
-      setRows([]);
-      setSelected(undefined);
-      setEntries([]);
-      setQuery('');
+      clearAccess();
       setStatus('Unable to confirm access or changes. Reopen the inbox to check current status.');
     } finally {
       setBusy(false);
@@ -100,6 +132,11 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
       <div className="flex flex-wrap items-center gap-3">
         <Button disabled={busy} onClick={() => load({ action: 'open', user, org })}>{grant ? 'Refresh inbox' : 'Open inbox'}</Button>
         <p role="status" className="text-sm text-slate-700">{status}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="outline" disabled={busy} onClick={() => preferences(false)}>Load email settings</Button>
+        {alerts && <Button disabled={busy} onClick={() => preferences(true)}>{alerts.enabled ? 'Turn off email alerts' : 'Opt in to email alerts'}</Button>}
+        <p role="status">{notice}</p>
       </div>
       {grant && (
         <div className="grid overflow-hidden rounded-xl border bg-slate-50 text-slate-950 md:grid-cols-[20rem_minmax(0,1fr)]">

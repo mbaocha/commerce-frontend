@@ -12,7 +12,7 @@ const key = z.string().trim().min(1).max(255);
 const rights = z.object({ reply: z.boolean(), triage: z.boolean(), history: z.boolean(), reassign: z.boolean() }).strict();
 const change = z.object({ orgId: key, actor: key, user: key, membership: key, revision: z.string().uuid().nullable(), rights }).strict();
 export type Change = z.infer<typeof change>;
-type Grant = Change['rights'] & { user_id: string;membership_id: string;revision: string };
+type Grant = Change['rights'] & { user_id: string;membership_id: string;revision: string;email_alert_grant: string | null;alert_revision: string };
 type Member = { membership: string; name: string; role: string };
 type Scope = { client: PoolClient;id: number;actor: string;orgId: string };
 const none = { reply: false, triage: false, history: false, reassign: false };
@@ -118,12 +118,12 @@ export async function setOperator(input: Change) {
     await check();
     const values = [id, user, membership, next.reply, next.triage, next.history, next.reassign];
     const saved = await client.query<{ revision: string }>(prior
-      ? 'UPDATE chat_operator_access SET membership_id=$3,reply=$4,triage=$5,history=$6,reassign=$7,revision=gen_random_uuid() WHERE organization_id=$1 AND user_id=$2 RETURNING revision'
+      ? 'UPDATE chat_operator_access SET membership_id=$3,reply=$4,triage=$5,history=$6,reassign=$7,email_alert_grant=NULL,revision=gen_random_uuid() WHERE organization_id=$1 AND user_id=$2 RETURNING revision'
       : 'INSERT INTO chat_operator_access(organization_id,user_id,membership_id,reply,triage,history,reassign) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING revision', values);
     const updated = saved.rows[0]?.revision;
     required(updated);
     await client.query(`INSERT INTO audit_logs(organization_id,entity_type,entity_id,action,user_id,metadata,created_at)
-      VALUES($1,'organization',$1,'chat_access_changed',$2,$3,clock_timestamp() AT TIME ZONE 'UTC')`, [id, actor, { target: user, membership, revision: updated, before: prior ? rights.strip().parse(prior) : none, after: next }]);
+      VALUES($1,'organization',$1,'chat_access_changed',$2,$3,clock_timestamp() AT TIME ZONE 'UTC')`, [id, actor, { target: user, membership, revision: updated, resetEmailAlerts: prior ? optedIn(prior) : false, before: prior ? rights.strip().parse(prior) : none, after: next }]);
     await check();
     return updated;
   });
@@ -134,11 +134,11 @@ export function withOperator<T>(permission: keyof Change['rights'], run: (scope:
   return authorized(permission, run);
 }
 
-function authorized<T>(permission: keyof Change['rights'], run: (scope: Scope, grant: Grant) => Promise<T>) {
+function authorized<T>(permission: keyof Change['rights'] | 'alerts', run: (scope: Scope, grant: Grant) => Promise<T>) {
   return transaction(false, async (scope) => {
     const { client, id, actor, orgId } = scope;
-    const grant = (await client.query<Grant>('SELECT * FROM chat_operator_access WHERE organization_id=$1 AND user_id=$2 FOR SHARE', [id, actor])).rows[0];
-    required(grant?.[permission] === true);
+    const grant = (await client.query<Grant>(`SELECT * FROM chat_operator_access WHERE organization_id=$1 AND user_id=$2 FOR ${permission === 'alerts' ? 'UPDATE' : 'SHARE'}`, [id, actor])).rows[0];
+    required(grant && (permission === 'alerts' ? grant.reply || grant.triage : grant[permission]));
     const check = async () => required((await directory(orgId, [actor])).get(actor)?.membership === grant.membership_id);
     await check();
     const result = await run(scope, grant);
@@ -234,5 +234,39 @@ export async function editCategory(input: CategoryEdit) {
    VALUES($1,'organization',$1,'chat_category_changed',$2,$3,clock_timestamp() AT TIME ZONE 'UTC')`, [id, actor, { target: categoryId, action: cmd.action, prior: cmd.revision, revision, added: selected.filter(m => !previous.includes(m)), removed: previous.filter(m => !selected.includes(m)) }]);
     await check();
     return revision;
+  });
+}
+
+function optedIn(grant: Grant) {
+  return grant.email_alert_grant === grant.revision && (grant.reply || grant.triage);
+}
+
+const self = z.object({ user: key, org: key }).strict();
+const preference = z.union([
+  self,
+  self.extend({ grant: z.string().uuid(), version: z.string().uuid(), enabled: z.boolean() }),
+]);
+
+export async function emailPreference(input: z.infer<typeof preference>) {
+  const parsed = preference.safeParse(input);
+  if (!parsed.success) {
+    return null;
+  }
+  const cmd = parsed.data;
+  return authorized('alerts', async ({ client, actor, id, orgId }, grant) => {
+    required(cmd.user === actor && cmd.org === orgId);
+    const before = optedIn(grant);
+    if (!('enabled' in cmd)) {
+      return { grant: grant.revision, version: grant.alert_revision, enabled: before };
+    }
+    required(cmd.grant === grant.revision && cmd.version === grant.alert_revision);
+    const version = randomUUID();
+    const updated = await client.query(`UPDATE chat_operator_access
+      SET email_alert_grant=CASE WHEN $3 THEN revision ELSE NULL END,alert_revision=$4
+      WHERE organization_id=$1 AND user_id=$2`, [id, actor, cmd.enabled, version]);
+    required(updated.rowCount === 1);
+    await client.query(`INSERT INTO audit_logs(organization_id,entity_type,entity_id,action,user_id,metadata,created_at)
+      VALUES($1,'organization',$1,'chat_preference_changed',$2,$3,clock_timestamp() AT TIME ZONE 'UTC')`, [id, actor, { membership: grant.membership_id, grant: grant.revision, version, before, after: cmd.enabled }]);
+    return { grant: grant.revision, version, enabled: cmd.enabled };
   });
 }

@@ -17,6 +17,7 @@ export default function Conversations() {
 }
 
 function Workspace({ user, org }: { user: string;org: string }) {
+  const [generation, reset] = useState(0);
   const [origin, setOrigin] = useState('');
   const [site, setSite] = useState<Awaited<ReturnType<typeof configureChat>>>();
   const [busy, setBusy] = useState(false);
@@ -44,10 +45,10 @@ function Workspace({ user, org }: { user: string;org: string }) {
   return (
     <main className="mx-auto max-w-6xl space-y-5 p-3 md:p-6">
       <h1 className="text-2xl font-semibold">Conversations</h1>
-      <Inbox user={user} org={org} />
+      <Inbox key={generation} user={user} org={org} />
       <details className="space-y-4">
         <summary className="cursor-pointer font-semibold">Administration</summary>
-        <StaffAccess />
+        <StaffAccess resetSelf={() => reset(value => value + 1)} />
         <Categories />
         <section className="space-y-4 rounded-xl border p-5">
           <h2 className="font-semibold">Customer chat installation</h2>
