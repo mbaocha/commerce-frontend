@@ -11,10 +11,12 @@ const uuid = z.string().uuid();
 const positive = z.number().int().positive().safe();
 const owner = z.enum(['ai', 'human']);
 const kind = z.enum(['visitor', 'customer', 'staff', 'system', 'ai']);
-const row = z.object({ conversation: uuid, owner, revision: positive, stamp: positive, preview: z.string().max(240), unread: z.boolean(), kind }).strict();
+const version = z.number().int().nonnegative().safe();
+const archive = z.object({ closed: z.boolean(), version }).strict();
+const row = z.object({ archive: archive.optional(), conversation: uuid, owner, revision: positive, stamp: positive, preview: z.string().max(240), unread: z.boolean(), kind }).strict();
 const message = z.object({ ordinal: positive, kind, body: z.string().min(1).max(65536), stamp: positive }).strict();
 const summaries = z.object({ rows: z.array(row).max(20), more: z.boolean() }).strict();
-const thread = z.object({ owner, revision: positive, messages: z.array(message).min(1).max(20), more: z.boolean() }).strict();
+const thread = z.object({ archive: archive.optional(), owner, revision: positive, messages: z.array(message).min(1).max(20), more: z.boolean() }).strict();
 const ack = z.object({ read: positive }).strict();
 const open = z.object({ user: z.string().min(1).max(255), org: z.string().min(1).max(255), grant: uuid });
 const detail = open.extend({ conversation: uuid, revision: positive });
@@ -22,6 +24,7 @@ export const inboxInput = z.discriminatedUnion('action', [
   open.omit({ grant: true }).extend({ action: z.literal('open') }).strict(),
   open.extend({ action: z.literal('next'), before: positive, cursor: uuid }).strict(),
   detail.extend({ action: z.literal('detail'), after: z.number().int().nonnegative().safe() }).strict(),
+  detail.extend({ action: z.literal('archive'), version, closed: z.boolean(), ordinal: positive, retry: uuid }).strict(),
   detail.extend({ action: z.literal('read'), read: positive }).strict(),
 ]);
 export type InboxInput = z.infer<typeof inboxInput>;
@@ -37,19 +40,33 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
   }
   const bytes = createHash('sha256').update(JSON.stringify(['chat-staff-v1', input.org, input.user, membership])).digest('hex');
   const actor = [bytes.slice(0, 8), bytes.slice(8, 12), `8${bytes.slice(13, 16)}`, `a${bytes.slice(17, 20)}`, bytes.slice(20, 32)].join('-');
-  const query = input.action === 'open'
-    ? { before: Number.MAX_SAFE_INTEGER, cursor: 'ffffffff-ffff-ffff-ffff-ffffffffffff' }
-    : input.action === 'next'
-      ? { before: input.before, cursor: input.cursor }
-      : { conversation: input.conversation, revision: input.revision, read: input.action === 'read' ? input.read : null, after: input.action === 'detail' ? input.after : 0 };
+  const local = process.env.DIALOGCART_LOCAL_DEVELOPMENT === '1' && process.env.NODE_ENV !== 'production'
+    && process.env.DIALOGCART_LOCAL_CHAT_ORG === String(organization);
+  if (input.action === 'archive' && !local) {
+    throw new Error('Archive unavailable');
+  }
+  const query = input.action === 'archive'
+    ? { conversation: input.conversation, revision: input.revision, retry: input.retry, closed: input.closed, version: input.version, ordinal: input.ordinal }
+    : input.action === 'open'
+      ? { before: Number.MAX_SAFE_INTEGER, cursor: 'ffffffff-ffff-ffff-ffff-ffffffffffff' }
+      : input.action === 'next'
+        ? { before: input.before, cursor: input.cursor }
+        : { conversation: input.conversation, revision: input.revision, read: input.action === 'read' ? input.read : null, after: input.action === 'detail' ? input.after : 0 };
   const issued = Date.now();
   const deadline = issued + 2000;
   try {
-    const response = await fetch(`${base}/api/conversations/inbox`, { method: 'POST', headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key }, body: JSON.stringify({ organization, actor, issued, deadline, ...query }), redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(2500) });
+    const response = await fetch(`${base}/api/conversations/inbox`, { method: 'POST', headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key }, body: JSON.stringify({ organization, actor, issued, deadline, ...(local && input.action !== 'read' ? { archive: true } : {}), ...query }), redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(2500) });
     if (!response.ok) {
       throw new Error('Inbox unavailable');
     }
     const data = JSON.parse(await boundedText(response, 8 * 1024 * 1024));
+    if (input.action === 'archive') {
+      const result = archive.parse(data);
+      if (result.closed !== input.closed || result.version !== input.version + 1) {
+        throw new Error('Invalid transition');
+      }
+      return { result, deadline };
+    }
     if (input.action === 'read') {
       const result = ack.parse(data);
       if (result.read < input.read) {
@@ -59,18 +76,18 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
     }
     if (input.action === 'detail') {
       const result = thread.parse(data);
-      if (result.revision !== input.revision || result.messages.some((m, i, items) => m.ordinal <= (items[i - 1]?.ordinal ?? input.after))) {
+      if (!!result.archive !== local || result.revision !== input.revision || result.messages.some((m, i, items) => m.ordinal <= (items[i - 1]?.ordinal ?? input.after))) {
         throw new Error('Invalid page');
       }
       return { result, deadline };
     }
     const result = summaries.parse(data);
-    if (result.more && result.rows.length !== 20) {
+    if (result.rows.some(item => !!item.archive !== local) || (result.more && result.rows.length !== 20)) {
       throw new Error('Invalid page');
     }
     return { result, deadline };
   } catch {
-    if (input.action === 'read') {
+    if (input.action === 'read' || input.action === 'archive') {
       await client.query('SELECT pg_sleep(greatest(0,$1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
     }
     throw new Error('Inbox unavailable');

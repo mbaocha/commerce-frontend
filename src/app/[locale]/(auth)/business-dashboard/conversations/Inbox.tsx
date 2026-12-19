@@ -17,6 +17,7 @@ function time(stamp: number) {
 export default function Inbox({ user, org }: { user: string;org: string }) {
   const [rows, setRows] = useState<Summary[]>([]);
   const [grant, setGrant] = useState('');
+  const [triage, setTriage] = useState(false);
   const [more, setMore] = useState(false);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Summary>();
@@ -83,6 +84,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
         throw new Error('Inbox unavailable');
       }
       const { result } = page;
+      setTriage(page.triage);
       if (alerts && alerts.grant !== page.grant) {
         clearAccess();
       }
@@ -97,10 +99,23 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
         setMore(result.more);
         setStatus(result.rows.length ? 'Inbox updated.' : 'No more conversations.');
       } else if ('messages' in result && cmd.action === 'detail' && row) {
-        setSelected({ ...row, owner: result.owner });
+        setSelected({ ...row, owner: result.owner, archive: result.archive });
         setEntries(cmd.after ? [...entries, ...result.messages] : result.messages);
         setOlder(result.more);
         setStatus(result.more ? 'More messages available.' : 'Showing the latest available message.');
+      } else if ('closed' in result && cmd.action === 'archive' && row) {
+        const fresh = await browseInbox({ action: 'detail', user, org, grant, conversation: cmd.conversation, revision: cmd.revision, after: 0 });
+        if (!fresh || fresh.grant !== grant || !('messages' in fresh.result) || !fresh.result.archive) {
+          throw new Error('Refresh unavailable');
+        }
+        const detailPage = fresh.result;
+        const updated = { ...row, owner: detailPage.owner, archive: detailPage.archive };
+        setTriage(fresh.triage);
+        setSelected(updated);
+        setRows(previous => previous.map(item => item.conversation === row.conversation ? updated : item));
+        setEntries(detailPage.messages);
+        setOlder(detailPage.more);
+        setStatus(fresh.result.archive.closed ? 'Conversation closed. Outstanding work stays open.' : 'Conversation open.');
       } else if ('read' in result) {
         const latest = await browseInbox({ action: 'open', user, org });
         if (!latest || latest.grant !== grant || !('rows' in latest.result)) {
@@ -164,6 +179,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                     {row.preview}
                   </span>
                   <span className="rounded bg-slate-100 px-1 text-xs">{row.owner === 'ai' ? 'AI' : 'Human'}</span>
+                  {row.archive?.closed && <span className="ml-2 text-xs">Closed</span>}
                   {row.unread && <strong className="ml-2 text-xs text-blue-700">● Unread</strong>}
                 </button>
               ))}
@@ -180,7 +196,9 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                       <p className="text-sm">
                         {selected.owner === 'ai' ? 'AI-managed' : 'Human control'}
                         {' '}
-                        · Monitoring
+                        ·
+                        {' '}
+                        {selected.archive?.closed ? 'Closed' : 'Monitoring'}
                       </p>
                     </div>
                     <Button variant="outline" disabled={busy} onClick={back}>Back to list</Button>
@@ -202,6 +220,18 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                     })}
                   </ol>
                   <footer className="flex flex-wrap gap-2 border-t p-3">
+                    {triage && selected.archive && selected.owner === 'ai' && !older && (
+                      <>
+                        <Button
+                          disabled={busy}
+                          variant="outline"
+                          onClick={() => load({ action: 'archive', user, org, grant, conversation: selected.conversation, revision: selected.revision, ordinal: end.ordinal, closed: !selected.archive!.closed, version: selected.archive!.version, retry: crypto.randomUUID() }, selected)}
+                        >
+                          {selected.archive.closed ? 'Reopen conversation' : 'Close conversation'}
+                        </Button>
+                        <span className="text-xs">Closing keeps unread messages and outstanding work open.</span>
+                      </>
+                    )}
                     {older ? <Button disabled={busy} onClick={() => detail(selected, end.ordinal)}>Load next messages</Button> : <Button disabled={busy} onClick={() => load({ action: 'read', user, org, grant, conversation: selected.conversation, revision: selected.revision, read: end.ordinal })}>Mark through here as read</Button>}
                   </footer>
                 </article>

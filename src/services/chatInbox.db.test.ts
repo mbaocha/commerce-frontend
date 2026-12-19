@@ -139,3 +139,57 @@ it.skipIf(!isolated)('bounds operator disclosure and independent read dispatch',
   expect(await browseInbox(open)).toBeTruthy();
   expect(actors.size).toBe(2);
 }, 12000);
+
+it.skipIf(!isolated)('checks current triage and holds revocation through an uncertain archive write', async () => {
+  const org = 'local';
+  const user = 'triage';
+  const grant = randomUUID();
+  auth.mockResolvedValue({ orgId: org, userId: user, orgRole: 'org:member' });
+  list.mockResolvedValue({ totalCount: 1, data: [{ id: 'membership', role: 'org:member', organization: { id: org }, publicUserData: { userId: user } }] });
+  await connection.query('UPDATE organizations SET clerk_org_id=\'local\' WHERE id=1');
+  await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,history) VALUES(1,\'triage\',\'membership\',$1,true)', [grant]);
+  const cmd = { action: 'archive' as const, org, user, grant, conversation: randomUUID(), ordinal: 2, revision: 1, version: 0, closed: true, retry: randomUUID() };
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+  const send = vi.fn(async () => Response.json({ version: 1, closed: true }));
+  vi.stubGlobal('fetch', send);
+  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+
+  expect(await browseInbox(cmd)).toBeNull();
+
+  await connection.query('UPDATE chat_operator_access SET triage=true WHERE user_id=\'triage\'');
+  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '2');
+
+  expect(await browseInbox(cmd)).toBeNull();
+
+  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '0');
+
+  expect(await browseInbox(cmd)).toBeNull();
+
+  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+
+  expect(await browseInbox({ ...cmd, grant: randomUUID() })).toBeNull();
+  expect(await browseInbox({ ...cmd, version: -1 })).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(await browseInbox(cmd)).toMatchObject({ triage: true, result: { version: 1, closed: true } });
+
+  let released = 0;
+  let revoke: Promise<void> | undefined;
+  send.mockImplementationOnce(async () => {
+    revoke = connection.query('UPDATE chat_operator_access SET triage=false, revision=gen_random_uuid() WHERE user_id=\'triage\'').then(() => {
+      released = Date.now();
+    });
+    return Response.json({ closed: false, version: 1 });
+  });
+  const started = Date.now();
+
+  expect(await browseInbox(cmd)).toBeNull();
+
+  await revoke;
+
+  expect(released - started).toBeGreaterThanOrEqual(1900);
+  expect(await browseInbox(cmd)).toBeNull();
+  expect(send).toHaveBeenCalledTimes(2);
+}, 10000);
