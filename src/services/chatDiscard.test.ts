@@ -15,6 +15,7 @@ it('binds a final empty recovery page to the preceding 50 messages', () => {
   const last = { ...page, discard, messages: [] };
 
   expect(recoveryPage(50).parse(last)).toEqual(last);
+  expect(recoveryPage(50).parse({ ...last, revision: 3 }).revision).toBe(3);
   expect(recoveryPage(49).safeParse(last).success).toBe(false);
 
   for (const change of [{ messages: [{ ordinal: 51, kind: 'visitor', body: 'Newer' }] }, { revision: 2 }, { control: 'waiting' }]) {
@@ -26,6 +27,7 @@ it('keeps control receipts distinct and requires deliberate withdrawal', () => {
   const command = { action: 'discard', seen: 4, marker: 'b'.repeat(64), retry: 'cfc204cd-eaaa-4c63-81cc-d135d18491ca', revision: 1, confirmed: true };
 
   expect(visitorControl.parse(command)).toEqual(command);
+  expect(visitorControl.parse({ ...command, revision: 4 }).revision).toBe(4);
 
   for (const change of [{ confirmed: false }, { actor: 'other' }, { marker: 'x' }, { revision: 2 }]) {
     expect(visitorControl.safeParse({ ...command, ...change }).success).toBe(false);

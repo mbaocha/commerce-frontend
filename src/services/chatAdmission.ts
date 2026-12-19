@@ -35,7 +35,7 @@ const marker = z.string().regex(/^[0-9a-f]{64}$/);
 export const recoveryPage = (after: number) => z.union([
   page.extend({ discard: z.object({ marker, seen: position.positive() }).strict().optional(), control: z.enum(['ai', 'waiting', 'joined']).optional(), pending: z.object({ retry: z.string().uuid(), input: position.positive() }).strict().optional() }).refine((value) => {
     const last = value.messages.at(-1);
-    return !value.discard || (value.control === 'ai' && value.revision === 1 && !value.pending && value.messages.length < 50
+    return !value.discard || (value.control === 'ai' && value.revision !== 2 && !value.pending && value.messages.length < 50
       && (last ? last.kind === 'ai' && last.ordinal === value.discard.seen : value.discard.seen === after));
   }),
   z.object({ revision: z.null(), read: z.literal(0), unread: z.literal(false), messages: z.tuple([]) }).strict(),
@@ -48,7 +48,7 @@ const send = z.object({
 }).strict();
 const human = z.object({ revision: position.positive(), seen: position.positive(), retry: send.shape.retry });
 export const visitorControl = z.discriminatedUnion('action', [
-  human.extend({ action: z.literal('discard'), revision: z.literal(1), marker, confirmed: z.literal(true) }).strict(),
+  human.extend({ action: z.literal('discard'), revision: position.positive().refine(value => value !== 2), marker, confirmed: z.literal(true) }).strict(),
   human.extend({ action: z.literal('takeover') }).strict(),
   human.extend({ action: z.literal('return') }).strict(),
   human.extend({ action: z.literal('message'), text: send.shape.text }).strict(),
