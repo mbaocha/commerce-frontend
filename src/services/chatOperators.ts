@@ -364,6 +364,7 @@ const projection = z.object({ more: z.boolean(), rows: z.array(z.object({
   assigned: z.boolean(),
   mine: z.boolean(),
   claimable: z.boolean(),
+  restricted: z.literal(true).optional(),
   receipt: positive.nullable(),
   exclude: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict()).max(20) }).strict();
@@ -411,8 +412,9 @@ export async function staffWork(input: WorkInput) {
         required(!row.mine || (row.assigned && eligible));
         required(!row.claimable || (!row.assigned && eligible && !!item));
         required(!row.receipt || row.mine);
+        required(!row.restricted || (grant.triage && !row.category && !row.assigned && !row.claimable));
         const candidates = current.filter((g) => {
-          if (!(item?.members.includes(g.membership_id) || (!row.category && !items.length))) {
+          if (row.restricted || !(item?.members.includes(g.membership_id) || (!row.category && !items.length))) {
             return false;
           }
           return !exclude || createHash('sha256').update([scope(g).actor, g.revision].join(':')).digest('hex') !== exclude;
