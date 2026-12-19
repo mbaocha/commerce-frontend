@@ -1,0 +1,78 @@
+import { createHash } from 'node:crypto';
+
+import type { PoolClient } from 'pg';
+import { z } from 'zod';
+
+import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
+
+import { boundedText } from './chatEmbed';
+
+const uuid = z.string().uuid();
+const positive = z.number().int().positive().safe();
+const owner = z.enum(['ai', 'human']);
+const kind = z.enum(['visitor', 'customer', 'staff', 'system', 'ai']);
+const row = z.object({ conversation: uuid, owner, revision: positive, stamp: positive, preview: z.string().max(240), unread: z.boolean(), kind }).strict();
+const message = z.object({ ordinal: positive, kind, body: z.string().min(1).max(65536), stamp: positive }).strict();
+const summaries = z.object({ rows: z.array(row).max(20), more: z.boolean() }).strict();
+const thread = z.object({ owner, revision: positive, messages: z.array(message).min(1).max(20), more: z.boolean() }).strict();
+const ack = z.object({ read: positive }).strict();
+const open = z.object({ user: z.string().min(1).max(255), org: z.string().min(1).max(255), grant: uuid });
+const detail = open.extend({ conversation: uuid, revision: positive });
+export const inboxInput = z.discriminatedUnion('action', [
+  open.omit({ grant: true }).extend({ action: z.literal('open') }).strict(),
+  open.extend({ action: z.literal('next'), before: positive, cursor: uuid }).strict(),
+  detail.extend({ action: z.literal('detail'), after: z.number().int().nonnegative().safe() }).strict(),
+  detail.extend({ action: z.literal('read'), read: positive }).strict(),
+]);
+export type InboxInput = z.infer<typeof inboxInput>;
+export type Summary = z.infer<typeof row>;
+export type Entry = z.infer<typeof message>;
+
+export async function fetchInbox(client: PoolClient, organization: number, membership: string, input: InboxInput) {
+  const key = process.env.COMMERCE_TO_CORE_CHAT_KEY;
+  const base = process.env.CORE_BASE_URL;
+  if (!key || !/^[a-f0-9]{64}$/.test(key) || key === process.env.INTERNAL_API_SECRET
+    || (base !== 'https://core:8000' && !(process.env.DIALOGCART_LOCAL_DEVELOPMENT === '1' && process.env.NODE_ENV !== 'production' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(base ?? '')))) {
+    throw new Error('Inbox unavailable');
+  }
+  const bytes = createHash('sha256').update(JSON.stringify(['chat-staff-v1', input.org, input.user, membership])).digest('hex');
+  const actor = [bytes.slice(0, 8), bytes.slice(8, 12), `8${bytes.slice(13, 16)}`, `a${bytes.slice(17, 20)}`, bytes.slice(20, 32)].join('-');
+  const query = input.action === 'open'
+    ? { before: Number.MAX_SAFE_INTEGER, cursor: 'ffffffff-ffff-ffff-ffff-ffffffffffff' }
+    : input.action === 'next'
+      ? { before: input.before, cursor: input.cursor }
+      : { conversation: input.conversation, revision: input.revision, read: input.action === 'read' ? input.read : null, after: input.action === 'detail' ? input.after : 0 };
+  const issued = Date.now();
+  const deadline = issued + 2000;
+  try {
+    const response = await fetch(`${base}/api/conversations/inbox`, { method: 'POST', headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key }, body: JSON.stringify({ organization, actor, issued, deadline, ...query }), redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(2500) });
+    if (!response.ok) {
+      throw new Error('Inbox unavailable');
+    }
+    const data = JSON.parse(await boundedText(response, 8 * 1024 * 1024));
+    if (input.action === 'read') {
+      const result = ack.parse(data);
+      if (result.read < input.read) {
+        throw new Error('Invalid progress');
+      }
+      return { result, deadline };
+    }
+    if (input.action === 'detail') {
+      const result = thread.parse(data);
+      if (result.revision !== input.revision || result.messages.some((m, i, items) => m.ordinal <= (items[i - 1]?.ordinal ?? input.after))) {
+        throw new Error('Invalid page');
+      }
+      return { result, deadline };
+    }
+    const result = summaries.parse(data);
+    if (result.more && result.rows.length !== 20) {
+      throw new Error('Invalid page');
+    }
+    return { result, deadline };
+  } catch {
+    if (input.action === 'read') {
+      await client.query('SELECT pg_sleep(greatest(0,$1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
+    }
+    throw new Error('Inbox unavailable');
+  }
+}

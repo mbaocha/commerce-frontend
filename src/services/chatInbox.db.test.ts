@@ -1,0 +1,135 @@
+import { randomUUID } from 'node:crypto';
+
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { browseInbox } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
+import { connection } from '@/libs/DB';
+
+const { auth, list } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn() }));
+vi.mock('@clerk/nextjs/server', () => ({ auth, clerkClient: async () => ({ organizations: { getOrganizationMembershipList: list } }) }));
+const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+it.skipIf(!isolated)('bounds operator disclosure and independent read dispatch', async () => {
+  const org = 'shop';
+  const user = 'reader';
+  const conversation = randomUUID();
+  const grant = randomUUID();
+  const open = { action: 'open' as const, user, org };
+  const detail = { ...open, action: 'detail' as const, conversation, grant, revision: 1, after: 0 };
+  const read = { ...open, action: 'read' as const, conversation, grant, revision: 1, read: 1 };
+  auth.mockResolvedValue({ orgId: org, userId: user, orgRole: 'org:member' });
+  let membership = 'one';
+  list.mockImplementation(async () => membership ? { totalCount: 1, data: [{ id: membership, role: 'org:member', organization: { id: org }, publicUserData: { userId: user } }] } : { totalCount: 0, data: [] });
+  await connection.query('UPDATE organizations SET clerk_org_id=\'shop\' WHERE id=1');
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+  const actors = new Set<string>();
+  let mode = 'ok';
+  let marked = 0;
+  const send = vi.fn(async (url: string, options: RequestInit) => {
+    const data = JSON.parse(String(options.body));
+
+    expect(url).toBe('https://core:8000/api/conversations/inbox');
+    expect(options.redirect).toBe('error');
+    expect(options.cache).toBe('no-store');
+    expect(data.organization).toBe(1);
+    expect(data.deadline - data.issued).toBe(2000);
+    expect(data.actor).not.toBe(user);
+
+    actors.add(data.actor);
+    if (mode === 'removed') {
+      membership = '';
+    }
+    if (data.read) {
+      marked = Math.max(marked, data.read);
+      if (mode === 'lost') {
+        throw new Error('timeout');
+      }
+      return Response.json({ read: marked });
+    }
+    if (mode === 'invalid') {
+      return Response.json({ rows: [], more: false, token: 'never' });
+    }
+    return Response.json(data.conversation ? { revision: 1, owner: 'ai', more: false, messages: [{ ordinal: 1, stamp: 1, body: 'hello', kind: 'visitor' }] } : { rows: [{ revision: 1, owner: 'ai', stamp: 1, preview: 'hello', kind: 'visitor', unread: marked === 0, conversation }], more: false });
+  });
+  vi.stubGlobal('fetch', send);
+
+  expect(await browseInbox(open)).toBeNull();
+
+  await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,reply,triage) VALUES(1,\'reader\',\'one\',$1,true,true)', [grant]);
+
+  expect(await browseInbox(open)).toBeNull();
+
+  await connection.query('UPDATE chat_operator_access SET history=true');
+
+  expect(await browseInbox({ ...open, org: 'other' })).toBeNull();
+  expect(await browseInbox({ ...open, user: 'other' })).toBeNull();
+  expect(await browseInbox({ ...read, grant: randomUUID() })).toBeNull();
+  expect(await browseInbox({ ...read, read: -1 })).toBeNull();
+
+  vi.stubEnv('CORE_BASE_URL', 'https://untrusted.invalid');
+
+  expect(await browseInbox(open)).toBeNull();
+
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  membership = '';
+
+  expect(await browseInbox(read)).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+
+  membership = 'one';
+
+  expect(await browseInbox(open)).toMatchObject({ grant, result: { rows: [{ unread: true }] } });
+  expect(await browseInbox(detail)).toMatchObject({ result: { messages: [{ body: 'hello' }] } });
+
+  mode = 'invalid';
+
+  expect(await browseInbox(open)).toBeNull();
+
+  mode = 'removed';
+
+  expect(await browseInbox(detail)).toBeNull();
+
+  membership = 'one';
+
+  expect(await browseInbox(read)).toBeNull();
+  expect(marked).toBe(1);
+
+  membership = 'one';
+  mode = 'lost';
+
+  expect(await browseInbox(read)).toBeNull();
+
+  mode = 'ok';
+
+  expect(await browseInbox(read)).toMatchObject({ result: { read: 1 } });
+  expect(await browseInbox(open)).toMatchObject({ result: { rows: [{ unread: false }] } });
+
+  await connection.query('UPDATE chat_operator_access SET reply=false,revision=gen_random_uuid()');
+
+  expect(await browseInbox(detail)).toBeNull();
+  expect(await browseInbox(open)).toBeTruthy();
+
+  await connection.query('UPDATE chat_operator_access SET history=false,revision=gen_random_uuid()');
+
+  expect(await browseInbox(open)).toBeNull();
+
+  await connection.query('UPDATE chat_operator_access SET history=true,revision=gen_random_uuid()');
+
+  expect(await browseInbox(open)).toBeTruthy();
+  expect(actors.size).toBe(1);
+
+  membership = 'two';
+
+  expect(await browseInbox(open)).toBeNull();
+
+  await connection.query('UPDATE chat_operator_access SET membership_id=\'two\',revision=gen_random_uuid()');
+
+  expect(await browseInbox(open)).toBeTruthy();
+  expect(actors.size).toBe(2);
+}, 12000);

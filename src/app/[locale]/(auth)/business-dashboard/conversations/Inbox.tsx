@@ -1,0 +1,177 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import type { Entry, InboxInput, Summary } from '@/services/chatInbox';
+
+import { browseInbox } from './actions';
+
+const authors = { ai: 'DialogCart assistant', visitor: 'Visitor', customer: 'Customer', staff: 'Staff', system: 'System' };
+const title = (row: Summary) => `Chat ${row.conversation.slice(0, 8)}`;
+function time(stamp: number) {
+  return new Date(stamp / 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+}
+
+export default function Inbox({ user, org }: { user: string;org: string }) {
+  const [rows, setRows] = useState<Summary[]>([]);
+  const [grant, setGrant] = useState('');
+  const [more, setMore] = useState(false);
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<Summary>();
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [older, setOlder] = useState(false);
+  const [status, setStatus] = useState('Open the inbox to check your history access.');
+  const [busy, setBusy] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (selected) {
+      heading.current?.focus();
+    } else if (grant) {
+      search.current?.focus();
+    }
+  }, [selected, grant]);
+  const visible = rows.filter(row => (`${title(row)} ${row.preview}`).toLowerCase().includes(query.trim().toLowerCase()));
+  function back() {
+    setSelected(undefined);
+    setEntries([]);
+  }
+  async function load(cmd: InboxInput, row?: Summary) {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    setStatus('Checking access…');
+    try {
+      const page = await browseInbox(cmd);
+      if (!page) {
+        throw new Error('Inbox unavailable');
+      }
+      const { result } = page;
+      setGrant(page.grant);
+      if ('rows' in result) {
+        if (cmd.action === 'open') {
+          setSelected(undefined);
+          setEntries([]);
+          setQuery('');
+        }
+        setRows(cmd.action === 'open' ? result.rows : [...rows, ...result.rows.filter(item => !rows.some(prev => prev.conversation === item.conversation))]);
+        setMore(result.more);
+        setStatus(result.rows.length ? 'Inbox updated.' : 'No more conversations.');
+      } else if ('messages' in result && cmd.action === 'detail' && row) {
+        setSelected({ ...row, owner: result.owner });
+        setEntries(cmd.after ? [...entries, ...result.messages] : result.messages);
+        setOlder(result.more);
+        setStatus(result.more ? 'More messages available.' : 'Showing the latest available message.');
+      } else if ('read' in result) {
+        const latest = await browseInbox({ action: 'open', user, org });
+        if (!latest || !('rows' in latest.result)) {
+          throw new Error('Inbox unavailable');
+        }
+        setRows(latest.result.rows);
+        setGrant(latest.grant);
+        setMore(latest.result.more);
+        setQuery('');
+        back();
+        setStatus('Read progress saved. Inbox refreshed.');
+      } else {
+        throw new Error('Inbox unavailable');
+      }
+    } catch {
+      setGrant('');
+      setRows([]);
+      setSelected(undefined);
+      setEntries([]);
+      setQuery('');
+      setStatus('Unable to confirm access or changes. Reopen the inbox to check current status.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  function detail(row: Summary, after = 0) {
+    return load({ action: 'detail', user, org, grant, after, revision: row.revision, conversation: row.conversation }, row);
+  }
+  const last = rows.at(-1);
+  const end = entries.at(-1);
+  return (
+    <section aria-label="Staff inbox" className="space-y-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button disabled={busy} onClick={() => load({ action: 'open', user, org })}>{grant ? 'Refresh inbox' : 'Open inbox'}</Button>
+        <p role="status" className="text-sm text-slate-700">{status}</p>
+      </div>
+      {grant && (
+        <div className="grid overflow-hidden rounded-xl border bg-slate-50 text-slate-950 md:grid-cols-[20rem_minmax(0,1fr)]">
+          <div className={selected ? 'hidden min-w-0 border-r md:block' : 'min-w-0 border-r'}>
+            <div className="space-y-2 bg-slate-100 p-3">
+              <h2 className="font-semibold">
+                Conversations ·
+                {rows.length}
+                {' '}
+                loaded
+              </h2>
+              <Input ref={search} aria-label="Search loaded chats" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search loaded chats and previews" className="bg-white" />
+            </div>
+            <div className="max-h-[60vh] overflow-auto">
+              {visible.map(row => (
+                <button type="button" disabled={busy} key={row.conversation} aria-pressed={selected?.conversation === row.conversation} onClick={() => detail(row)} className="block w-full border-t bg-white p-3 text-left text-sm hover:bg-blue-50 focus-visible:outline-offset-[-3px] aria-pressed:bg-blue-50">
+                  <span className="flex flex-wrap items-center justify-between gap-1">
+                    <strong>{title(row)}</strong>
+                    <span className="text-xs">{time(row.stamp)}</span>
+                  </span>
+                  <span className="block truncate">
+                    {authors[row.kind]}
+                    :
+                    {' '}
+                    {row.preview}
+                  </span>
+                  <span className="rounded bg-slate-100 px-1 text-xs">{row.owner === 'ai' ? 'AI' : 'Human'}</span>
+                  {row.unread && <strong className="ml-2 text-xs text-blue-700">● Unread</strong>}
+                </button>
+              ))}
+              {!visible.length && <p className="p-4">{query ? 'No matches in loaded chats.' : 'No conversations to show.'}</p>}
+              {more && last && <Button disabled={busy} variant="outline" onClick={() => load({ action: 'next', user, org, grant, before: last.stamp, cursor: last.conversation })}>Load more chats</Button>}
+            </div>
+          </div>
+          {selected && end
+            ? (
+                <article className="min-w-0">
+                  <header className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
+                    <div>
+                      <h2 tabIndex={-1} ref={heading} className="font-semibold">{title(selected)}</h2>
+                      <p className="text-sm">
+                        {selected.owner === 'ai' ? 'AI-managed' : 'Human control'}
+                        {' '}
+                        · Monitoring
+                      </p>
+                    </div>
+                    <Button variant="outline" disabled={busy} onClick={back}>Back to list</Button>
+                  </header>
+                  {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard scrolling for the bounded transcript */}
+                  <ol aria-label="Conversation messages" tabIndex={0} className="max-h-[50vh] space-y-4 overflow-auto p-4">
+                    {entries.map((entry) => {
+                      const incoming = entry.kind === 'visitor' || entry.kind === 'customer';
+                      return (
+                        <li className={incoming ? '' : 'text-right'} key={entry.ordinal}>
+                          <div className="mb-1 text-xs">
+                            <strong>{authors[entry.kind]}</strong>
+                            {' '}
+                            {time(entry.stamp)}
+                          </div>
+                          <p className={`inline-block max-w-[90%] whitespace-pre-wrap rounded-2xl px-4 py-2 text-left text-sm [overflow-wrap:anywhere] ${incoming ? 'rounded-bl-sm bg-[#984260] text-white' : 'rounded-br-sm border bg-slate-100'}`}>{entry.body}</p>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                  <footer className="flex flex-wrap gap-2 border-t p-3">
+                    {older ? <Button disabled={busy} onClick={() => detail(selected, end.ordinal)}>Load next messages</Button> : <Button disabled={busy} onClick={() => load({ action: 'read', user, org, grant, conversation: selected.conversation, revision: selected.revision, read: end.ordinal })}>Mark through here as read</Button>}
+                  </footer>
+                </article>
+              )
+            : <p className="hidden self-center p-6 text-center text-slate-600 md:block">Select a conversation to view its history.</p>}
+        </div>
+      )}
+    </section>
+  );
+}

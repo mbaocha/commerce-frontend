@@ -4,6 +4,8 @@ import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 
+import { fetchInbox, type InboxInput, inboxInput } from './chatInbox';
+
 const key = z.string().trim().min(1).max(255);
 const rights = z.object({ reply: z.boolean(), triage: z.boolean(), history: z.boolean(), reassign: z.boolean() }).strict();
 const change = z.object({ orgId: key, actor: key, user: key, membership: key, revision: z.string().uuid().nullable(), rights }).strict();
@@ -127,14 +129,33 @@ export async function setOperator(input: Change) {
 
 // Only database work on this transaction. No irreversible effects in run.
 export function withOperator<T>(permission: keyof Change['rights'], run: (scope: Scope) => Promise<T>) {
+  return authorized(permission, run);
+}
+
+function authorized<T>(permission: keyof Change['rights'], run: (scope: Scope, grant: Grant) => Promise<T>) {
   return transaction(false, async (scope) => {
     const { client, id, actor, orgId } = scope;
     const grant = (await client.query<Grant>('SELECT * FROM chat_operator_access WHERE organization_id=$1 AND user_id=$2 FOR SHARE', [id, actor])).rows[0];
     required(grant?.[permission] === true);
     const check = async () => required((await directory(orgId, [actor])).get(actor)?.membership === grant.membership_id);
     await check();
-    const result = await run(scope);
+    const result = await run(scope, grant);
     await check();
     return result;
   });
+}
+
+// Only this scoped read marker can commit independently before confirmation.
+export async function staffInbox(input: InboxInput) {
+  const parsed = inboxInput.safeParse(input);
+  if (!parsed.success) {
+    return null;
+  }
+  const cmd = parsed.data;
+  const page = await authorized('history', async ({ client, id, actor, orgId }, grant) => {
+    required(cmd.user === actor && cmd.org === orgId && (cmd.action === 'open' || cmd.grant === grant.revision));
+    const { result, deadline } = await fetchInbox(client, id, grant.membership_id, cmd);
+    return { grant: grant.revision, result, deadline };
+  });
+  return page && Date.now() < page.deadline ? { grant: page.grant, result: page.result } : null;
 }

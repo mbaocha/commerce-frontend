@@ -1,14 +1,21 @@
 'use client';
 
+import { useAuth } from '@clerk/nextjs';
 import { useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
 import { configureChat } from './actions';
+import Inbox from './Inbox';
 import StaffAccess from './StaffAccess';
 
 export default function Conversations() {
+  const { isLoaded, userId, orgId } = useAuth();
+  return isLoaded && userId && orgId ? <Workspace key={JSON.stringify([userId, orgId])} user={userId} org={orgId} /> : <p role="status">Select an organization to view conversations.</p>;
+}
+
+function Workspace({ user, org }: { user: string;org: string }) {
   const [origin, setOrigin] = useState('');
   const [site, setSite] = useState<Awaited<ReturnType<typeof configureChat>>>();
   const [busy, setBusy] = useState(false);
@@ -34,41 +41,45 @@ export default function Conversations() {
     }
   }
   return (
-    <main className="mx-auto max-w-3xl space-y-5 p-6">
+    <main className="mx-auto max-w-6xl space-y-5 p-3 md:p-6">
       <h1 className="text-2xl font-semibold">Conversations</h1>
-      <StaffAccess />
-      <section className="space-y-4 rounded-xl border p-5">
-        <h2 className="font-semibold">Customer chat installation</h2>
-        <label htmlFor="site">Website origin</label>
-        <Input
-          id="site"
-          disabled={busy}
-          placeholder="https://www.example.org"
-          value={origin}
-          onChange={(event) => {
-            setOrigin(event.target.value);
-            setSite(null);
-            setStatus('');
-          }}
-        />
-        <Button disabled={busy || !origin} onClick={() => update('preview')}>Load preview</Button>
-        <p role="status">{status}</p>
-        {site && (site.enabled
-          ? <Button disabled={busy} onClick={() => update('disable')}>Disable chat and revoke access</Button>
-          : (
-              <div className="space-y-3 break-all">
-                <p>Publish this text at /.well-known/dialogcart-chat.txt</p>
-                <code>
-                  {site.installation}
-                  :
-                  {site.revision}
-                </code>
-                <p>Add this script to your homepage and every page with chat.</p>
-                <code>{`<script defer src="${site.service}/dialogcart-chat.js" data-installation="${site.installation}" data-revision="${site.revision}"></script>`}</code>
-                <Button disabled={busy} onClick={() => update('verify')}>Verify and activate</Button>
-              </div>
-            ))}
-      </section>
+      <Inbox user={user} org={org} />
+      <details className="space-y-4">
+        <summary className="cursor-pointer font-semibold">Administration</summary>
+        <StaffAccess />
+        <section className="space-y-4 rounded-xl border p-5">
+          <h2 className="font-semibold">Customer chat installation</h2>
+          <label htmlFor="site">Website origin</label>
+          <Input
+            id="site"
+            disabled={busy}
+            placeholder="https://www.example.org"
+            value={origin}
+            onChange={(event) => {
+              setOrigin(event.target.value);
+              setSite(null);
+              setStatus('');
+            }}
+          />
+          <Button disabled={busy || !origin} onClick={() => update('preview')}>Load preview</Button>
+          <p role="status">{status}</p>
+          {site && (site.enabled
+            ? <Button disabled={busy} onClick={() => update('disable')}>Disable chat and revoke access</Button>
+            : (
+                <div className="space-y-3 break-all">
+                  <p>Publish this text at /.well-known/dialogcart-chat.txt</p>
+                  <code>
+                    {site.installation}
+                    :
+                    {site.revision}
+                  </code>
+                  <p>Add this script to your homepage and every page with chat.</p>
+                  <code>{`<script defer src="${site.service}/dialogcart-chat.js" data-installation="${site.installation}" data-revision="${site.revision}"></script>`}</code>
+                  <Button disabled={busy} onClick={() => update('verify')}>Verify and activate</Button>
+                </div>
+              ))}
+        </section>
+      </details>
     </main>
   );
 }
