@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, issueVisitor, sendVisitor, widgetHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, ChatLimit, issueVisitor, sendVisitor, widgetHistory } from '@/services/chatAdmission';
 import { allowedSite, boundedText, commerceOrigin } from '@/services/chatEmbed';
 
 const site = z.object({ installation: z.string().uuid(), origin: z.string().max(512) });
@@ -47,7 +47,7 @@ export async function POST(request: NextRequest) {
       if (token) {
         return deny();
       }
-      const issued = await issueVisitor(target, body.consent);
+      const issued = await issueVisitor(target, body.consent, true);
       if (!issued) {
         return deny();
       }
@@ -67,16 +67,16 @@ export async function POST(request: NextRequest) {
     }
     const visitor = { ...target, token };
     if (body.action === 'check') {
-      return await authorizeVisitor(visitor, 'read') ? reply(true) : deny();
+      return await authorizeVisitor(visitor, 'read', true) ? reply(true) : deny();
     }
     const result = body.action === 'send'
-      ? await sendVisitor(visitor, { retry: body.retry, text: body.text, revision: body.revision })
+      ? await sendVisitor(visitor, { retry: body.retry, text: body.text, revision: body.revision }, true)
       : await widgetHistory(visitor, { revision: body.revision, read: body.read, after: body.after });
     if (result) {
       return reply(result);
     }
-    return await authorizeVisitor(visitor, 'read') ? reply(null, 409) : deny();
-  } catch {
-    return reply(null, 503);
+    return await authorizeVisitor(visitor, 'read', true) ? reply(null, 409) : deny();
+  } catch (error) {
+    return reply(null, error instanceof ChatLimit ? 429 : 503);
   }
 }

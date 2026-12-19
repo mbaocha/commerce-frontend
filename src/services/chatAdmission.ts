@@ -68,20 +68,22 @@ function canonicalOrigin(origin: string) {
   }
 }
 
-export function issueVisitor(site: Site, acceptedNotice: boolean) {
+export class ChatLimit extends Error {}
+
+export function issueVisitor(site: Site, acceptedNotice: boolean, reportLimit = false) {
   if (acceptedNotice !== true) {
     return Promise.resolve(null);
   }
   const token = randomBytes(32).toString('hex');
-  return admit(site, 'issue', token).then(scope => scope && { ...scope, token });
+  return admit(site, 'issue', token, undefined, undefined, undefined, reportLimit).then(scope => scope && { ...scope, token });
 }
 
-export function authorizeVisitor(visitor: Visitor, command: Command) {
+export function authorizeVisitor(visitor: Visitor, command: Command, reportLimit = false) {
   if (typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)
     || !['read', 'revoke', 'inference', 'referral', 'email'].includes(command)) {
     return Promise.resolve(null);
   }
-  return admit(visitor, command, visitor.token);
+  return admit(visitor, command, visitor.token, undefined, undefined, undefined, reportLimit);
 }
 
 const visitorScope = z.object({
@@ -192,14 +194,14 @@ export async function widgetHistory(visitor: Visitor, input: z.infer<typeof curs
     || (parsed.data.read !== null && parsed.data.revision === null)) {
     return null;
   }
-  const result = await admit(visitor, 'read', visitor.token, { ...parsed.data, recover: true });
+  const result = await admit(visitor, 'read', visitor.token, { ...parsed.data, recover: true }, undefined, undefined, true);
   return result && 'page' in result ? result.page : null;
 }
 
 // Leave pool capacity for the short independent debit while the grant is locked.
 let activeSends = 0;
 
-export async function sendVisitor(visitor: Visitor, input: z.infer<typeof send>) {
+export async function sendVisitor(visitor: Visitor, input: z.infer<typeof send>, reportLimit = false) {
   const parsed = send.safeParse(input);
   if (!parsed.success || typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)
     || process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1' || process.env.NODE_ENV === 'production'
@@ -208,7 +210,7 @@ export async function sendVisitor(visitor: Visitor, input: z.infer<typeof send>)
   }
   activeSends++;
   try {
-    const result = await admit(visitor, 'inference', visitor.token, parsed.data);
+    const result = await admit(visitor, 'inference', visitor.token, parsed.data, undefined, undefined, reportLimit);
     return result && 'receipt' in result ? result.receipt : null;
   } finally {
     activeSends--;
@@ -242,7 +244,7 @@ const grantTarget = `
 const auditTime = 'clock_timestamp() AT TIME ZONE \'UTC\' FROM changed';
 
 // Commerce admission is a point-in-time check. It grants no customer or business authority.
-async function admit(site: Site, command: Command | 'issue', token: string, request?: (z.infer<typeof cursor> & { recover?: true }) | z.infer<typeof send>, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }, proof?: Assurance) {
+async function admit(site: Site, command: Command | 'issue', token: string, request?: (z.infer<typeof cursor> & { recover?: true }) | z.infer<typeof send>, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }, proof?: Assurance, reportLimit = false) {
   const sending = request && 'retry' in request;
   if (!canonicalSite(site)) {
     return null;
@@ -269,6 +271,9 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     const scope = [organizationId, installation, revision, digest];
 
     if (!sending && command !== 'revoke' && !await reserve(client, organizationId, installation, command)) {
+      if (reportLimit) {
+        throw new ChatLimit();
+      }
       return await deny();
     }
     if (command === 'issue') {
@@ -367,14 +372,20 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         try {
           await debit.query('BEGIN');
           await debit.query('SET LOCAL lock_timeout = \'1s\'');
-          if (!await reserve(debit, organizationId, installation, 'inference')
-            || !(await client.query('SELECT 1 FROM chat_visitor_grants WHERE token_digest=$1 AND expires_at > clock_timestamp() AND revoked_at IS NULL', [digest])).rowCount) {
+          const charged = await reserve(debit, organizationId, installation, 'inference');
+          if (!charged && reportLimit) {
+            throw new ChatLimit();
+          }
+          if (!charged || !(await client.query('SELECT 1 FROM chat_visitor_grants WHERE token_digest=$1 AND expires_at > clock_timestamp() AND revoked_at IS NULL', [digest])).rowCount) {
             await debit.query('ROLLBACK');
             return await deny();
           }
           await debit.query('COMMIT');
-        } catch {
+        } catch (error) {
           await debit.query('ROLLBACK');
+          if (error instanceof ChatLimit) {
+            throw error;
+          }
           return await deny();
         } finally {
           debit.release();
@@ -429,8 +440,11 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     }
     await client.query('COMMIT');
     return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id };
-  } catch {
+  } catch (error) {
     await client.query('ROLLBACK');
+    if (error instanceof ChatLimit) {
+      throw error;
+    }
     throw new Error('Visitor admission unavailable');
   } finally {
     client.release();

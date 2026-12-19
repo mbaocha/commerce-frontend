@@ -20,6 +20,8 @@ function convertMessage(row: Row): ThreadMessageLike {
   };
 }
 
+class Throttled extends Error {}
+
 class AccessDenied extends Error {}
 
 async function request(site: Site, data: object) {
@@ -31,6 +33,9 @@ async function request(site: Site, data: object) {
     body: JSON.stringify({ ...site, ...data }),
     signal: AbortSignal.timeout(68000),
   });
+  if (response.status === 429) {
+    throw new Throttled();
+  }
   if (!response.ok) {
     throw response.status === 403 ? new AccessDenied() : new Error('Request unavailable');
   }
@@ -145,6 +150,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       return;
     }
     let dispatched = false;
+    let confirmed = false;
     let unresolved = pending;
     running.current = true;
     setBusy(true);
@@ -214,6 +220,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           dispatched = true;
           const receipt = await request(site, { action: 'send', slot: active, text: next.text, retry: next.retry, revision: next.revision });
           unresolved = receipt.reply === null ? { ...next, revision: receipt.revision, accepted: receipt.input } : undefined;
+          confirmed = !!receipt.reply;
           setPending(unresolved);
         }
         const latest = await history(active, action === 'read' ? rows.at(-1)?.ordinal ?? null : null);
@@ -235,17 +242,23 @@ function Widget({ site, name }: { site: Site; name: string }) {
       });
     } catch (error) {
       setPage(undefined);
-      if (error instanceof AccessDenied) {
+      if (error instanceof Throttled) {
+        setStatus(confirmed
+          ? 'Message saved. Please wait a minute before refreshing replies.'
+          : 'Chat limit reached. Please wait a minute and try again.');
+      } else if (error instanceof AccessDenied) {
         setDenied(true);
         setDraft('');
         setPending(undefined);
         setStatus('Chat access unavailable. Check the site or start a new chat.');
       } else {
-        setStatus(unresolved?.accepted
-          ? waiting
-          : dispatched
-            ? 'Delivery or history unknown. Check messages before continuing.'
-            : 'History unavailable. Refresh to check for replies.');
+        setStatus(confirmed
+          ? 'Message saved. Refresh to see replies.'
+          : unresolved?.accepted
+            ? waiting
+            : dispatched
+              ? 'Delivery or history unknown. Check messages before continuing.'
+              : 'History unavailable. Refresh to check for replies.');
       }
     } finally {
       running.current = false;
