@@ -14,7 +14,8 @@ const kind = z.enum(['visitor', 'customer', 'staff', 'system', 'ai']);
 const version = z.number().int().nonnegative().safe();
 const archive = z.object({ closed: z.boolean(), version }).strict();
 const status = z.enum(['ai', 'waiting', 'joined', 'mine']).optional();
-const row = z.object({ control: status, archive: archive.optional(), conversation: uuid, owner, revision: positive, stamp: positive, preview: z.string().max(240), unread: z.boolean(), kind }).strict();
+const attention = z.object({ open: version, unassigned: version }).strict().refine(v => v.unassigned <= v.open);
+const row = z.object({ attention: attention.optional(), control: status, archive: archive.optional(), conversation: uuid, owner, revision: positive, stamp: positive, preview: z.string().max(240), unread: z.boolean(), kind }).strict();
 const message = z.object({ ordinal: positive, kind, body: z.string().min(1).max(65536), stamp: positive }).strict();
 const summaries = z.object({ rows: z.array(row).max(20), more: z.boolean() }).strict();
 const thread = z.object({ control: status, exclude: z.string().regex(/^[a-f0-9]{64}$/).optional(), archive: archive.optional(), owner, revision: positive, messages: z.array(message).min(1).max(20), more: z.boolean() }).strict();
@@ -95,6 +96,7 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
   if (input.action === 'archive' && !local) {
     throw new Error('Archive unavailable');
   }
+  const counts = local && rights.triage && (input.action === 'open' || input.action === 'next');
   const query = input.action === 'archive'
     ? { conversation: input.conversation, revision: input.revision, retry: input.retry, closed: input.closed, version: input.version, ordinal: input.ordinal }
     : input.action === 'open'
@@ -102,7 +104,7 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
       : input.action === 'next'
         ? { before: input.before, cursor: input.cursor }
         : { conversation: input.conversation, revision: input.revision, read: input.action === 'read' ? input.read : null, after: input.action === 'detail' ? input.after : 0 };
-  return dispatchInbox(client, organization, actor, { ...(local && input.action === 'detail' && rights.triage && rights.reassign ? { routing: true } : {}), ...(local && input.action !== 'read' ? { archive: true, trial_grant: rights.revision } : {}), ...query }, input.action === 'read' || input.action === 'archive', (data) => {
+  return dispatchInbox(client, organization, actor, { ...(counts ? { attention: true } : {}), ...(local && input.action === 'detail' && rights.triage && rights.reassign ? { routing: true } : {}), ...(local && input.action !== 'read' ? { archive: true, trial_grant: rights.revision } : {}), ...query }, input.action === 'read' || input.action === 'archive', (data) => {
     if (input.action === 'archive') {
       const result = archive.parse(data);
       if (result.closed !== input.closed || result.version !== input.version + 1) {
@@ -125,7 +127,7 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
       return result;
     }
     const result = summaries.parse(data);
-    if (result.rows.some(item => !!item.archive !== local) || (result.more && result.rows.length !== 20)) {
+    if (result.rows.some(item => !!item.archive !== local || !!item.attention !== counts) || (result.more && result.rows.length !== 20)) {
       throw new Error('Invalid page');
     }
     return result;

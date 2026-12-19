@@ -241,3 +241,48 @@ it.skipIf(!isolated)('binds transfer to a locked current recipient and withholds
   expect(await browseInbox(cmd)).toBeNull();
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it.skipIf(!isolated)('limits counted summaries to history with active triage and validates both pages', async () => {
+  const user = 'counter';
+  const grant = randomUUID();
+  const conversation = randomUUID();
+  const org = 'shop';
+  const open = { action: 'open' as const, user, org };
+  const next = { ...open, action: 'next' as const, before: 10, cursor: conversation, grant };
+  auth.mockResolvedValue({ orgId: org, userId: user, orgRole: 'org:member' });
+  list.mockResolvedValue({ totalCount: 1, data: [{ id: user, role: 'org:member', organization: { id: org }, publicUserData: { userId: user } }] });
+  await connection.query('UPDATE organizations SET clerk_org_id=$1 WHERE id=1', [org]);
+  await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,history) VALUES(1,$1,$1,$2,true)', [user, grant]);
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+  let counts: unknown;
+  const send = vi.fn(async (_url: string, _options: RequestInit) => Response.json({
+    rows: [{ conversation, revision: 1, owner: 'ai', stamp: 1, preview: 'hello', kind: 'visitor', unread: true, attention: counts, archive: { closed: true, version: 1 } }],
+    more: false,
+  }));
+  vi.stubGlobal('fetch', send);
+
+  expect(await browseInbox(open)).toBeTruthy();
+  expect(JSON.parse(String(send.mock.calls[0]![1].body))).not.toHaveProperty('attention');
+
+  counts = { open: 2, unassigned: 1 };
+
+  expect(await browseInbox(open)).toBeNull();
+
+  await connection.query('UPDATE chat_operator_access SET triage=true WHERE user_id=$1', [user]);
+
+  expect(await browseInbox(open)).toMatchObject({ result: { rows: [{ attention: counts }] } });
+  expect(await browseInbox(next)).toMatchObject({ result: { rows: [{ attention: counts }] } });
+  expect(JSON.parse(String(send.mock.calls.at(-1)![1].body))).toMatchObject({ attention: true, before: 10, cursor: conversation });
+
+  for (counts of [undefined, { open: 0, unassigned: 1 }, { open: -1, unassigned: 0 }, { open: 2, unassigned: 1, actor: 'private' }]) {
+    expect(await browseInbox(open)).toBeNull();
+  }
+  await connection.query('UPDATE chat_operator_access SET triage=false, revision=gen_random_uuid() WHERE user_id=$1', [user]);
+  send.mockClear();
+
+  expect(await browseInbox(next)).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+});

@@ -15,7 +15,6 @@ function time(stamp: number) {
 }
 
 export default function Inbox({ user, org }: { user: string;org: string }) {
-  const filters = ['All', 'Active', 'Takeover', 'Mine', 'Closed'];
   const [filter, setFilter] = useState('All');
   const [withheld, setWithheld] = useState(false);
   const [recipients, setRecipients] = useState<{ name: string; revision: string }[]>([]);
@@ -48,15 +47,20 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
       list.scrollTop = list.scrollHeight;
     }
   }, [entries, older]);
-  const visible = rows.filter((row) => {
-    switch (filter) {
-      case 'Active': return !row.archive?.closed;
-      case 'Closed': return row.archive?.closed;
-      case 'Takeover': return row.owner === 'human' && !row.archive?.closed;
-      case 'Mine': return row.control === 'mine' && !row.archive?.closed;
-      default: return true;
+  const counted = rows.some(row => row.attention);
+  const filters = ['All', 'Active', ...(counted ? ['Enquiries'] : []), 'Takeover', ...(rows.some(row => row.control) ? ['Mine'] : []), 'Closed'];
+  const matches = rows.filter(row => (`${title(row)} ${row.preview}`).toLowerCase().includes(query.trim().toLowerCase()));
+  function subset(name: string) {
+    switch (name) {
+      case 'Active': return matches.filter(row => !row.archive?.closed);
+      case 'Closed': return matches.filter(row => row.archive?.closed);
+      case 'Enquiries': return matches.filter(row => row.attention?.open);
+      case 'Takeover': return matches.filter(row => row.owner === 'human');
+      case 'Mine': return matches.filter(row => row.control === 'mine');
+      default: return matches;
     }
-  }).filter(row => (`${title(row)} ${row.preview}`).toLowerCase().includes(query.trim().toLowerCase()));
+  }
+  const visible = subset(filter);
   function back() {
     setSelected(undefined);
     setEntries([]);
@@ -136,6 +140,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
       } else if ('rows' in result) {
         setUncertain(undefined);
         if (cmd.action === 'open') {
+          setFilter('All');
           setSelected(undefined);
           setEntries([]);
           setQuery('');
@@ -237,7 +242,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                 {' '}
                 loaded
               </h2>
-              {rows.some(row => row.control) && (
+              {rows.some(row => row.archive) && (
                 <fieldset className="flex flex-wrap gap-1 text-xs">
                   <legend className="sr-only">Filter loaded chats</legend>
                   {filters.map(name => (
@@ -254,11 +259,16 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                           setFilter(name);
                         }}
                       />
-                      <span className="block rounded-full bg-white p-2 peer-checked:bg-slate-900 peer-checked:text-white peer-focus-visible:ring">{name}</span>
+                      <span className="block rounded-full bg-white p-2 peer-checked:bg-slate-900 peer-checked:text-white peer-focus-visible:ring">
+                        {name}
+                        {' '}
+                        {subset(name).length}
+                      </span>
                     </label>
                   ))}
                 </fieldset>
               )}
+              {counted && <p className="text-xs text-slate-700">Counts show matching loaded chats. Use Enquiries above to check current assignments and reply.</p>}
               <Input ref={search} aria-label="Search loaded chats" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search loaded chats and previews" className="bg-white" />
             </div>
             <div className="max-h-[60vh] overflow-auto">
@@ -276,6 +286,15 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                   </span>
                   <span className="rounded bg-slate-100 px-1 text-xs">{row.owner === 'ai' ? 'AI' : row.control === 'mine' ? 'Assigned to you' : row.control === 'waiting' ? 'Waiting' : 'Human'}</span>
                   {row.archive?.closed && <span className="ml-2 text-xs">Closed</span>}
+                  {row.attention && row.attention.open > 0 && (
+                    <span className="mt-2 block w-fit rounded-md bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-950">
+                      {row.attention.open}
+                      {row.attention.open === 1 ? ' open enquiry' : ' open enquiries'}
+                      {' · '}
+                      {row.attention.unassigned}
+                      {' unassigned'}
+                    </span>
+                  )}
                   {row.unread && <strong className="ml-2 text-xs text-blue-700">● Unread</strong>}
                 </button>
               ))}
