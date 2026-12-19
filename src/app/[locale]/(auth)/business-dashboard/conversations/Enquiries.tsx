@@ -111,6 +111,7 @@ export default function Enquiries({ user, org }: { user: string;org: string }) {
               <Button variant="outline" onClick={() => act(row, { action: 'resolve' })}>Resolve enquiry</Button>
             </>
           )}
+          {row.withheld && <p className="text-sm">Some choices are hidden. Ask an administrator to check missing or duplicate team names.</p>}
           {row.recipients.length > 0 && (
             <form
               className="flex flex-wrap gap-2"

@@ -15,6 +15,11 @@ function time(stamp: number) {
 }
 
 export default function Inbox({ user, org }: { user: string;org: string }) {
+  const filters = ['All', 'Active', 'Takeover', 'Mine', 'Closed'];
+  const [filter, setFilter] = useState('All');
+  const [withheld, setWithheld] = useState(false);
+  const [recipients, setRecipients] = useState<{ name: string; revision: string }[]>([]);
+  const transcript = useRef<HTMLOListElement>(null);
   const [rows, setRows] = useState<Summary[]>([]);
   const [grant, setGrant] = useState('');
   const [triage, setTriage] = useState(false);
@@ -37,7 +42,21 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
       search.current?.focus();
     }
   }, [selected, grant]);
-  const visible = rows.filter(row => (`${title(row)} ${row.preview}`).toLowerCase().includes(query.trim().toLowerCase()));
+  useEffect(() => {
+    const list = transcript.current;
+    if (list && !older) {
+      list.scrollTop = list.scrollHeight;
+    }
+  }, [entries, older]);
+  const visible = rows.filter((row) => {
+    switch (filter) {
+      case 'Active': return !row.archive?.closed;
+      case 'Closed': return row.archive?.closed;
+      case 'Takeover': return row.owner === 'human' && !row.archive?.closed;
+      case 'Mine': return row.control === 'mine' && !row.archive?.closed;
+      default: return true;
+    }
+  }).filter(row => (`${title(row)} ${row.preview}`).toLowerCase().includes(query.trim().toLowerCase()));
   function back() {
     setSelected(undefined);
     setEntries([]);
@@ -46,6 +65,9 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
   const [notice, setNotice] = useState('');
   function clearAccess() {
     setGrant('');
+    setFilter('All');
+    setRecipients([]);
+    setWithheld(false);
     setControl(undefined);
     setReply(false);
     setRows([]);
@@ -83,7 +105,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
     }
     setBusy(true);
     setStatus('Checking access…');
-    const changing = cmd.action === 'claim' || cmd.action === 'takeover' || cmd.action === 'return' || cmd.action === 'reply';
+    const changing = cmd.action === 'transfer' || cmd.action === 'claim' || cmd.action === 'takeover' || cmd.action === 'return' || cmd.action === 'reply';
     try {
       const page = await browseInbox(cmd);
       if (!page) {
@@ -123,6 +145,8 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
         setStatus(result.rows.length ? 'Inbox updated.' : 'No more conversations.');
       } else if ('messages' in result && cmd.action === 'detail' && row) {
         setControl(result.control);
+        setRecipients(result.recipients);
+        setWithheld(result.withheld);
         setSelected({ ...row, owner: result.owner, archive: result.archive });
         setEntries(cmd.after ? [...entries, ...result.messages] : result.messages);
         setOlder(result.more);
@@ -135,6 +159,9 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
         const detailPage = fresh.result;
         const updated = { ...row, owner: detailPage.owner, archive: detailPage.archive };
         setTriage(fresh.triage);
+        setControl(detailPage.control);
+        setRecipients(detailPage.recipients);
+        setWithheld(detailPage.withheld);
         setSelected(updated);
         setRows(previous => previous.map(item => item.conversation === row.conversation ? updated : item));
         setEntries(detailPage.messages);
@@ -170,18 +197,20 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
     return load({ action: 'detail', user, org, grant, after, revision: row.revision, conversation: row.conversation }, row);
   }
   const end = entries.at(-1);
-  function act(action: 'claim' | 'takeover' | 'reply' | 'return', text?: string) {
+  function act(action: 'transfer' | 'claim' | 'takeover' | 'reply' | 'return', text?: string) {
     if (!selected || !end || older || busy) {
       return;
     }
     const base = { user, org, grant, conversation: selected.conversation, revision: selected.revision, seen: end.ordinal, retry: crypto.randomUUID() };
-    if (action === 'reply') {
+    if (action === 'transfer' && text) {
+      void load({ ...base, action, recipient: text });
+    } else if (action === 'reply') {
       if (!text?.trim() || new TextEncoder().encode(text).length > 4096) {
         setStatus('Enter a reply of up to 4,096 bytes.');
         return;
       }
       void load({ ...base, action, text });
-    } else {
+    } else if (action !== 'transfer') {
       void load({ ...base, action });
     }
   }
@@ -208,6 +237,28 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                 {' '}
                 loaded
               </h2>
+              {rows.some(row => row.control) && (
+                <fieldset className="flex flex-wrap gap-1 text-xs">
+                  <legend className="sr-only">Filter loaded chats</legend>
+                  {filters.map(name => (
+                    <label key={name} className="cursor-pointer">
+                      <input
+                        type="radio"
+                        className="peer sr-only"
+                        name="threadFilter"
+                        value={name}
+                        checked={filter === name}
+                        disabled={busy}
+                        onChange={() => {
+                          back();
+                          setFilter(name);
+                        }}
+                      />
+                      <span className="block rounded-full bg-white p-2 peer-checked:bg-slate-900 peer-checked:text-white peer-focus-visible:ring">{name}</span>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
               <Input ref={search} aria-label="Search loaded chats" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search loaded chats and previews" className="bg-white" />
             </div>
             <div className="max-h-[60vh] overflow-auto">
@@ -223,7 +274,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                     {' '}
                     {row.preview}
                   </span>
-                  <span className="rounded bg-slate-100 px-1 text-xs">{row.owner === 'ai' ? 'AI' : 'Human'}</span>
+                  <span className="rounded bg-slate-100 px-1 text-xs">{row.owner === 'ai' ? 'AI' : row.control === 'mine' ? 'Assigned to you' : row.control === 'waiting' ? 'Waiting' : 'Human'}</span>
                   {row.archive?.closed && <span className="ml-2 text-xs">Closed</span>}
                   {row.unread && <strong className="ml-2 text-xs text-blue-700">● Unread</strong>}
                 </button>
@@ -243,13 +294,18 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                         {' '}
                         ·
                         {' '}
-                        {selected.archive?.closed ? 'Closed' : control === 'mine' ? 'Assigned to you' : control === 'waiting' ? 'Waiting for a team member' : 'Monitoring'}
+                        {selected.archive?.closed ? 'Closed' : control === 'mine' ? 'Assigned to you' : control === 'waiting' ? 'Waiting for a team member' : control === 'joined' ? 'Assigned to team member' : 'Monitoring'}
                       </p>
+                      <small>
+                        Latest loaded message ·
+                        {' '}
+                        {time(end.stamp)}
+                      </small>
                     </div>
                     <Button variant="outline" disabled={busy} onClick={back}>Back to list</Button>
                   </header>
                   {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard scrolling for the bounded transcript */}
-                  <ol aria-label="Conversation messages" tabIndex={0} className="max-h-[50vh] space-y-4 overflow-auto p-4">
+                  <ol ref={transcript} aria-label="Conversation messages" tabIndex={0} className="max-h-[32vh] space-y-3 overflow-auto p-3">
                     {entries.map((entry) => {
                       const incoming = entry.kind === 'visitor' || entry.kind === 'customer';
                       return (
@@ -270,6 +326,23 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                         {control === 'joined' && <span>With a team member</span>}
                         {triage && reply && (control === 'ai' || control === 'waiting') && <Button disabled={busy} onClick={() => act(control === 'ai' ? 'takeover' : 'claim')}>{control === 'ai' ? 'Take over' : 'Join chat'}</Button>}
                         {triage && control !== 'ai' && <Button disabled={busy} onClick={() => act('return')}>Return to AI</Button>}
+                        {withheld && <p className="text-sm">Some choices are hidden. Ask an administrator to check missing or duplicate team names.</p>}
+                        {triage && control !== 'ai' && !!recipients.length && (
+                          <form
+                            key={`${selected.conversation + selected.revision}route`}
+                            className="flex min-w-0 flex-wrap items-center gap-2"
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              act('transfer', String(new FormData(event.currentTarget).get('recipient') ?? ''));
+                            }}
+                          >
+                            <select required disabled={busy} name="recipient" aria-label="Assign conversation to" defaultValue="" className="max-w-full rounded-md border bg-white p-2">
+                              <option disabled value="">Choose team member</option>
+                              {recipients.map(person => <option key={person.revision} value={person.revision}>{person.name}</option>)}
+                            </select>
+                            <Button variant="outline" type="submit" disabled={busy}>Assign chat</Button>
+                          </form>
+                        )}
                         {reply && control === 'mine' && (
                           <form
                             className="flex w-full flex-wrap gap-2"
@@ -285,7 +358,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                         )}
                       </>
                     )}
-                    {triage && selected.archive && selected.owner === 'ai' && !older && (
+                    {triage && selected.archive && (selected.owner === 'ai' || control) && !older && (
                       <>
                         <Button
                           disabled={busy}

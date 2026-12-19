@@ -52,6 +52,30 @@ async function readMembers(orgId: string, users?: string[]) {
   return members;
 }
 
+function recipientNames(targets: Grant[], members: Map<string, Member>) {
+  const names = new Map<Grant, string>();
+  const keys = new Map<string, Grant>();
+  for (const g of targets) {
+    const member = members.get(g.user_id);
+    if (member?.membership !== g.membership_id) {
+      continue;
+    }
+    const name = member.name.normalize('NFKC').trim().replace(/ +/gu, ' ');
+    const normalized = name.toUpperCase();
+    if (!name || normalized === 'MEMBER' || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)) {
+      continue;
+    }
+    const prior = keys.get(normalized);
+    if (prior) {
+      names.delete(prior);
+    } else {
+      keys.set(normalized, g);
+      names.set(g, name);
+    }
+  }
+  return names;
+}
+
 async function transaction<T>(admin: boolean, run: (scope: Scope) => Promise<T>) {
   const { userId: actor, orgId, orgRole } = await auth();
   if (!actor || !orgId || (admin && orgRole !== 'org:admin')) {
@@ -158,7 +182,36 @@ export async function staffInbox(input: InboxInput) {
   const page = await authorized('history', async ({ client, id, actor, orgId }, grant) => {
     required(cmd.user === actor && cmd.org === orgId && (cmd.action === 'open' || cmd.grant === grant.revision));
     required(cmd.action !== 'archive' || grant.triage);
-    const { result, deadline } = await fetchInbox(client, id, grant.membership_id, cmd, grant);
+    const routing = localInbox(id) && grant.triage && grant.reassign;
+    const transfer = cmd.action === 'transfer';
+    required(!transfer || routing);
+    const targets = routing && (transfer || cmd.action === 'detail')
+      ? (await client.query<Grant>('SELECT * FROM chat_operator_access WHERE organization_id=$1 AND reply AND history FOR SHARE', [id])).rows
+      : [];
+    const members = targets.length ? await directory(orgId) : new Map<string, Member>();
+    const current = targets.filter(g => members.get(g.user_id)?.membership === g.membership_id);
+    const names = recipientNames(targets, members);
+    const identity = (g: Grant) => staffActor(orgId, g.user_id, g.membership_id);
+    const target = transfer ? current.find(g => g.revision === cmd.recipient && names.has(g)) : undefined;
+    required(!transfer || target);
+    const { result, deadline } = await fetchInbox(client, id, grant.membership_id, cmd, grant, target && identity(target));
+    if (target) {
+      required(recipientNames(targets, await directory(orgId)).get(target) === names.get(target));
+    }
+    if ('messages' in result) {
+      const { exclude, ...thread } = result;
+      required(!!exclude === (routing && (thread.control === 'joined' || thread.control === 'mine')));
+      const eligible = thread.control && thread.control !== 'ai'
+        ? current.filter(g => !exclude || createHash('sha256').update([identity(g), g.revision].join(':')).digest('hex') !== exclude)
+        : [];
+      const visible = eligible.filter(g => names.has(g));
+      if (visible.length) {
+        const fresh = recipientNames(targets, await directory(orgId));
+        required(visible.every(g => fresh.get(g) === names.get(g)));
+      }
+      const recipients = visible.map(g => ({ revision: g.revision, name: names.get(g)! }));
+      return { grant: grant.revision, result: { ...thread, recipients, withheld: eligible.length !== visible.length }, deadline, reply: grant.reply, triage: grant.triage };
+    }
     return { grant: grant.revision, result, deadline, reply: grant.reply, triage: grant.triage };
   });
   return page && Date.now() < page.deadline ? { grant: page.grant, result: page.result, reply: page.reply, triage: page.triage } : null;
@@ -327,10 +380,12 @@ export async function staffWork(input: WorkInput) {
     const targets = assignment && (read || cmd.action === 'assign') ? (await client.query<Grant>('SELECT * FROM chat_operator_access WHERE organization_id=$1 AND reply FOR SHARE', [id])).rows : [];
     const members = targets.length ? await directory(orgId) : new Map<string, Member>();
     const current = targets.filter(g => members.get(g.user_id)?.membership === g.membership_id);
+    const names = recipientNames(targets, members);
     const check = async (rows: Grant[]) => {
       if (rows.length) {
         const fresh = await directory(orgId);
-        required(rows.every(g => fresh.get(g.user_id)?.membership === g.membership_id));
+        const confirmed = recipientNames(targets, fresh);
+        required(rows.every(g => fresh.get(g.user_id)?.membership === g.membership_id && (g === grant || (names.has(g) && confirmed.get(g) === names.get(g)))));
       }
     };
     if (cmd.action === 'queue' || cmd.action === 'next') {
@@ -346,21 +401,22 @@ export async function staffWork(input: WorkInput) {
         required(!row.mine || (row.assigned && eligible));
         required(!row.claimable || (!row.assigned && eligible && !!item));
         required(!row.receipt || row.mine);
-        const recipients = current.filter((g) => {
+        const candidates = current.filter((g) => {
           if (!(item?.members.includes(g.membership_id) || (!row.category && !items.length))) {
             return false;
           }
           return !exclude || createHash('sha256').update([scope(g).actor, g.revision].join(':')).digest('hex') !== exclude;
-        }).map((g) => {
-          visible.add(g);
-          return { name: members.get(g.user_id)!.name, revision: g.revision };
         });
-        return { ...row, label: item?.name ?? (row.category ? 'Unavailable category' : 'Manual routing'), recipients };
+        const recipients = candidates.filter(g => names.has(g)).map((g) => {
+          visible.add(g);
+          return { name: names.get(g)!, revision: g.revision };
+        });
+        return { ...row, label: item?.name ?? (row.category ? 'Unavailable category' : 'Manual routing'), recipients, withheld: candidates.length !== recipients.length };
       });
       await check([...visible]);
       return { deadline, page: { rows, more: result.more, grant: grant.revision, catalogue, categories: grant.triage ? items.map(({ id, name }) => ({ id, name })) : [] } };
     }
-    const target = cmd.action === 'assign' ? current.find(g => g.revision === cmd.recipient) : undefined;
+    const target = cmd.action === 'assign' ? current.find(g => g.revision === cmd.recipient && names.has(g)) : undefined;
     required(cmd.action !== 'assign' || target);
     const command = { action: cmd.action, conversation: cmd.conversation, enquiry: cmd.enquiry, revision: cmd.revision, seen: cmd.seen, version: cmd.version, retry: cmd.retry, ...(target ? { target: scope(target) } : {}), ...(cmd.action === 'reclassify' ? { category: cmd.category, reason: cmd.reason } : {}), ...(cmd.action === 'reply' ? { text: cmd.text } : {}) };
     await check(target ? [grant, target] : [grant]);

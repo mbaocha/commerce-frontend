@@ -17,10 +17,11 @@ it.skipIf(!isolated)('uses current operator and recipient membership, grant and 
   const catalogue = randomUUID();
   const category = randomUUID();
   auth.mockResolvedValue({ orgId: org, userId: user, orgRole: 'org:member' });
+  const labels = new Map<string, string>();
   let users = ['u', 'v'];
   list.mockImplementation(async ({ userId }) => {
     const names = users.filter(id => !userId || userId.includes(id));
-    return { totalCount: names.length, data: names.map(id => ({ id: `m${id}`, role: 'org:member', organization: { id: org }, publicUserData: { userId: id, firstName: id } })) };
+    return { totalCount: names.length, data: names.map(id => ({ id: `m${id}`, role: 'org:member', organization: { id: org }, publicUserData: { userId: id, firstName: labels.get(id) ?? id } })) };
   });
   await connection.query('UPDATE organizations SET clerk_org_id=\'shop\' WHERE id=1');
   await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,triage,reassign,reply) VALUES(1,\'u\',\'mu\',$1,true,true,false),(1,\'v\',\'mv\',$2,false,false,true)', [grant, recipient]);
@@ -86,6 +87,26 @@ it.skipIf(!isolated)('uses current operator and recipient membership, grant and 
   await connection.query('UPDATE chat_operator_access SET revision=$1 WHERE user_id=\'v\'', [renewed]);
 
   expect((await handleEnquiry(open))?.page?.rows[0]?.recipients).toContainEqual({ name: 'v', revision: renewed });
+
+  labels.set('w', ' Ｖ ');
+  const collision = (await handleEnquiry(open))?.page?.rows[0];
+
+  expect(collision?.recipients).toEqual([]);
+  expect(collision?.withheld).toBe(true);
+  expect(await handleEnquiry({ ...assign, recipient: renewed })).toBeNull();
+
+  labels.set('w', '');
+  const unnamed = (await handleEnquiry(open))?.page?.rows[0];
+
+  expect(unnamed?.recipients).toEqual([{ name: 'v', revision: renewed }]);
+  expect(unnamed?.withheld).toBe(true);
+
+  await connection.query('UPDATE chat_operator_access SET reassign=false WHERE user_id=\'u\'');
+  assigned = undefined;
+  const restricted = (await handleEnquiry(open))?.page?.rows[0];
+
+  expect(restricted?.recipients).toEqual([]);
+  expect(restricted?.withheld).toBe(false);
 
   users = [];
 

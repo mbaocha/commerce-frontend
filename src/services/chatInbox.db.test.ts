@@ -193,3 +193,51 @@ it.skipIf(!isolated)('checks current triage and holds revocation through an unce
   expect(await browseInbox(cmd)).toBeNull();
   expect(send).toHaveBeenCalledTimes(2);
 }, 10000);
+
+it.skipIf(!isolated)('binds transfer to a locked current recipient and withholds a stale acknowledgement', async () => {
+  const org = 'routing';
+  const user = 'router';
+  const grant = randomUUID();
+  const recipient = randomUUID();
+  const cmd = { action: 'transfer' as const, user, org, grant, recipient, conversation: randomUUID(), revision: 3, seen: 4, retry: randomUUID() };
+  auth.mockResolvedValue({ orgId: org, userId: user, orgRole: 'org:member' });
+  let membership = 'target';
+  list.mockImplementation(async ({ userId }) => {
+    const data = (userId ?? [user, 'target']).map((id: string) => ({ id: id === user ? user : membership, role: 'org:member', organization: { id: org }, publicUserData: { userId: id, firstName: id } }));
+    return { totalCount: data.length, data };
+  });
+  await connection.query('UPDATE organizations SET clerk_org_id=\'routing\' WHERE id=1');
+  await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,history,triage,reassign,reply) VALUES(1,\'router\',\'router\',$1,true,true,false,false),(1,\'target\',\'target\',$2,false,false,false,true)', [grant, recipient]);
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'b'.repeat(64));
+  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  const send = vi.fn(async () => {
+    membership = 'replaced';
+    return Response.json({ revision: 4, ordinal: 5 });
+  });
+  vi.stubGlobal('fetch', send);
+
+  expect(await browseInbox(cmd)).toBeNull();
+
+  await connection.query('UPDATE chat_operator_access SET history=true WHERE user_id=\'target\'');
+
+  expect(await browseInbox(cmd)).toBeNull();
+
+  await connection.query('UPDATE chat_operator_access SET reassign=true WHERE user_id=\'router\'');
+
+  expect(await browseInbox({ ...cmd, org: 'other' })).toBeNull();
+  expect(await browseInbox({ ...cmd, recipient: randomUUID() })).toBeNull();
+
+  membership = 'replaced';
+
+  expect(await browseInbox(cmd)).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+
+  membership = 'target';
+
+  expect(await browseInbox(cmd)).toBeNull();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await browseInbox(cmd)).toBeNull();
+  expect(send).toHaveBeenCalledTimes(1);
+});
