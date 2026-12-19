@@ -2,7 +2,7 @@
 
 import { manageInstallation } from '@/services/chatAdmission';
 import { allowedSite, commerceOrigin } from '@/services/chatEmbed';
-import { type CategoryEdit, type Change, editCategory, emailPreference, listCategories, operatorDirectory, setOperator, staffInbox } from '@/services/chatOperators';
+import { type CategoryEdit, type Change, editCategory, emailPreference, listCategories, operatorDirectory, setOperator, staffInbox, staffWork } from '@/services/chatOperators';
 
 export async function configureChat(input: Parameters<typeof manageInstallation>[0]) {
   if (input?.action !== 'disable' && (typeof input?.origin !== 'string' || !allowedSite(input.origin))) {
@@ -32,4 +32,8 @@ export async function saveCategory(input: CategoryEdit) {
 
 export async function chatAlerts(input: Parameters<typeof emailPreference>[0]) {
   return emailPreference(input);
+}
+
+export async function handleEnquiry(input: Parameters<typeof staffWork>[0]) {
+  return staffWork(input);
 }

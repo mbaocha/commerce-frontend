@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { Buffer } from 'node:buffer';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { auth, clerkClient } from '@clerk/nextjs/server';
 import type { PoolClient } from 'pg';
@@ -6,7 +7,7 @@ import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 
-import { fetchInbox, type InboxInput, inboxInput } from './chatInbox';
+import { dispatchInbox, fetchInbox, type InboxInput, inboxInput, localInbox, staffActor } from './chatInbox';
 
 const key = z.string().trim().min(1).max(255);
 const rights = z.object({ reply: z.boolean(), triage: z.boolean(), history: z.boolean(), reassign: z.boolean() }).strict();
@@ -134,11 +135,11 @@ export function withOperator<T>(permission: keyof Change['rights'], run: (scope:
   return authorized(permission, run);
 }
 
-function authorized<T>(permission: keyof Change['rights'] | 'alerts', run: (scope: Scope, grant: Grant) => Promise<T>) {
+function authorized<T>(permission: keyof Change['rights'] | 'alerts' | 'work', run: (scope: Scope, grant: Grant) => Promise<T>) {
   return transaction(false, async (scope) => {
     const { client, id, actor, orgId } = scope;
     const grant = (await client.query<Grant>(`SELECT * FROM chat_operator_access WHERE organization_id=$1 AND user_id=$2 FOR ${permission === 'alerts' ? 'UPDATE' : 'SHARE'}`, [id, actor])).rows[0];
-    required(grant && (permission === 'alerts' ? grant.reply || grant.triage : grant[permission]));
+    required(grant && (permission === 'alerts' || permission === 'work' ? grant.reply || grant.triage : grant[permission]));
     const check = async () => required((await directory(orgId, [actor])).get(actor)?.membership === grant.membership_id);
     await check();
     const result = await run(scope, grant);
@@ -201,6 +202,7 @@ export async function editCategory(input: CategoryEdit) {
   const cmd = parsed.data;
   return transaction(true, async ({ client, id, actor, orgId }) => {
     required(actor === cmd.actor && orgId === cmd.orgId);
+    await client.query('SELECT pg_advisory_xact_lock(11007, $1)', [id]);
     const stored = (await client.query('SELECT revision,categories FROM chat_categories WHERE organization_id=$1 FOR UPDATE', [id])).rows[0];
     required((stored?.revision ?? null) === cmd.revision);
     const items = catalog.parse(stored?.categories ?? []);
@@ -270,4 +272,107 @@ export async function emailPreference(input: z.infer<typeof preference>) {
       VALUES($1,'organization',$1,'chat_preference_changed',$2,$3,clock_timestamp() AT TIME ZONE 'UTC')`, [id, actor, { membership: grant.membership_id, grant: grant.revision, version, before, after: cmd.enabled }]);
     return { grant: grant.revision, version, enabled: cmd.enabled };
   });
+}
+
+const uuid = z.string().uuid();
+const positive = z.number().int().positive().safe();
+const nonnegative = z.number().int().nonnegative().safe();
+const expected = z.object({ user: key, org: key, grant: uuid, catalogue: uuid.nullable() });
+const mutation = expected.extend({ conversation: uuid, enquiry: uuid, revision: positive, version: nonnegative, seen: positive, retry: uuid });
+const workInput = z.discriminatedUnion('action', [
+  expected.pick({ user: true, org: true }).extend({ action: z.literal('queue') }).strict(),
+  expected.extend({ action: z.literal('next'), stamp: positive, cursor: uuid }).strict(),
+  mutation.extend({ action: z.literal('claim') }).strict(),
+  mutation.extend({ action: z.literal('assign'), recipient: uuid }).strict(),
+  mutation.extend({ action: z.literal('reclassify'), category: uuid, reason: z.enum(['routing', 'retired', 'coverage']) }).strict(),
+  mutation.extend({ action: z.literal('resolve') }).strict(),
+  mutation.extend({ action: z.literal('reply'), text: z.string().min(1).max(4096).refine(v => !!v.trim() && !v.includes('\0') && Buffer.byteLength(v) <= 4096) }).strict(),
+]);
+export type WorkInput = z.infer<typeof workInput>;
+const projection = z.object({ more: z.boolean(), rows: z.array(z.object({
+  conversation: uuid,
+  enquiry: uuid,
+  revision: positive,
+  version: nonnegative,
+  seen: positive,
+  stamp: positive,
+  question: z.string().min(1).max(65536),
+  category: uuid.nullable(),
+  assigned: z.boolean(),
+  mine: z.boolean(),
+  claimable: z.boolean(),
+  receipt: positive.nullable(),
+  exclude: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+}).strict()).max(20) }).strict();
+const receipt = z.object({ version: positive, ordinal: positive.nullable() }).strict();
+
+export async function staffWork(input: WorkInput) {
+  const parsed = workInput.safeParse(input);
+  if (!parsed.success) {
+    return null;
+  }
+  const cmd = parsed.data;
+  const response = await authorized('work', async ({ client, id, actor, orgId }, grant) => {
+    required(localInbox(id) && cmd.user === actor && cmd.org === orgId);
+    await client.query('SELECT pg_advisory_xact_lock_shared(11007,$1)', [id]);
+    const stored = (await client.query<{ revision: string;categories: unknown }>('SELECT revision,categories FROM chat_categories WHERE organization_id=$1 FOR SHARE', [id])).rows[0];
+    const catalogue = stored?.revision ?? null;
+    required(cmd.action === 'queue' || (cmd.grant === grant.revision && cmd.catalogue === catalogue));
+    const items = catalog.parse(stored?.categories ?? []);
+    const scope = (g: Grant) => ({ actor: staffActor(orgId, g.user_id, g.membership_id), grant: g.revision, reply: g.reply, triage: g.triage, reassign: g.reassign, eligible: items.filter(x => x.members.includes(g.membership_id)).map(x => x.id) });
+    const operator = scope(grant);
+    const work = { categories: items.map(x => x.id), operator };
+    const read = cmd.action === 'queue' || cmd.action === 'next';
+    const assignment = grant.triage && grant.reassign;
+    const targets = assignment && (read || cmd.action === 'assign') ? (await client.query<Grant>('SELECT * FROM chat_operator_access WHERE organization_id=$1 AND reply FOR SHARE', [id])).rows : [];
+    const members = targets.length ? await directory(orgId) : new Map<string, Member>();
+    const current = targets.filter(g => members.get(g.user_id)?.membership === g.membership_id);
+    const check = async (rows: Grant[]) => {
+      if (rows.length) {
+        const fresh = await directory(orgId);
+        required(rows.every(g => fresh.get(g.user_id)?.membership === g.membership_id));
+      }
+    };
+    if (cmd.action === 'queue' || cmd.action === 'next') {
+      const command = { action: 'queue', stamp: cmd.action === 'next' ? cmd.stamp : 0, cursor: cmd.action === 'next' ? cmd.cursor : '00000000-0000-0000-0000-000000000000' };
+      const { result, deadline } = await dispatchInbox(client, id, operator.actor, { work: { ...work, command } }, false, data => projection.parse(data));
+      required(!result.more || result.rows.length === 20);
+      const visible = new Set<Grant>();
+      const rows = result.rows.map(({ exclude, ...row }) => {
+        required((assignment && row.assigned) === !!exclude);
+        const item = items.find(x => x.id === row.category);
+        const eligible = !!(grant.reply && (item?.members.includes(grant.membership_id) || (!row.category && !items.length)));
+        required(grant.triage || (eligible && (row.mine || row.claimable)));
+        required(!row.mine || (row.assigned && eligible));
+        required(!row.claimable || (!row.assigned && eligible && !!item));
+        required(!row.receipt || row.mine);
+        const recipients = current.filter((g) => {
+          if (!(item?.members.includes(g.membership_id) || (!row.category && !items.length))) {
+            return false;
+          }
+          return !exclude || createHash('sha256').update([scope(g).actor, g.revision].join(':')).digest('hex') !== exclude;
+        }).map((g) => {
+          visible.add(g);
+          return { name: members.get(g.user_id)!.name, revision: g.revision };
+        });
+        return { ...row, label: item?.name ?? (row.category ? 'Unavailable category' : 'Manual routing'), recipients };
+      });
+      await check([...visible]);
+      return { deadline, page: { rows, more: result.more, grant: grant.revision, catalogue, categories: grant.triage ? items.map(({ id, name }) => ({ id, name })) : [] } };
+    }
+    const target = cmd.action === 'assign' ? current.find(g => g.revision === cmd.recipient) : undefined;
+    required(cmd.action !== 'assign' || target);
+    const command = { action: cmd.action, conversation: cmd.conversation, enquiry: cmd.enquiry, revision: cmd.revision, seen: cmd.seen, version: cmd.version, retry: cmd.retry, ...(target ? { target: scope(target) } : {}), ...(cmd.action === 'reclassify' ? { category: cmd.category, reason: cmd.reason } : {}), ...(cmd.action === 'reply' ? { text: cmd.text } : {}) };
+    await check(target ? [grant, target] : [grant]);
+    const { deadline } = await dispatchInbox(client, id, operator.actor, { work: { ...work, command } }, true, (data) => {
+      const ack = receipt.parse(data);
+      required(ack.version === cmd.version + 1 && ack.ordinal === (cmd.action === 'reply' ? cmd.seen + 1 : null));
+      return ack;
+    });
+    if (target) {
+      await check([target]);
+    }
+    return { deadline, page: null };
+  });
+  return response && Date.now() < response.deadline ? { page: response.page } : null;
 }

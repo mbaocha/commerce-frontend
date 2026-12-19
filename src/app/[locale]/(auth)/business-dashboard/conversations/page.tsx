@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 
 import { configureChat } from './actions';
 import Categories from './Categories';
+import Enquiries from './Enquiries';
 import Inbox from './Inbox';
 import StaffAccess from './StaffAccess';
 
@@ -45,6 +46,7 @@ function Workspace({ user, org }: { user: string;org: string }) {
   return (
     <main className="mx-auto max-w-6xl space-y-5 p-3 md:p-6">
       <h1 className="text-2xl font-semibold">Conversations</h1>
+      {process.env.NODE_ENV !== 'production' && <Enquiries key={`work-${generation}`} user={user} org={org} />}
       <Inbox key={generation} user={user} org={org} />
       <details className="space-y-4">
         <summary className="cursor-pointer font-semibold">Administration</summary>

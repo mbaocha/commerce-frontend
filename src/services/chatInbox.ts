@@ -31,17 +31,43 @@ export type InboxInput = z.infer<typeof inboxInput>;
 export type Summary = z.infer<typeof row>;
 export type Entry = z.infer<typeof message>;
 
-export async function fetchInbox(client: PoolClient, organization: number, membership: string, input: InboxInput) {
+export function staffActor(org: string, user: string, membership: string) {
+  const bytes = createHash('sha256').update(JSON.stringify(['chat-staff-v1', org, user, membership])).digest('hex');
+  return [bytes.slice(0, 8), bytes.slice(8, 12), `8${bytes.slice(13, 16)}`, `a${bytes.slice(17, 20)}`, bytes.slice(20, 32)].join('-');
+}
+
+export function localInbox(organization: number) {
+  return process.env.DIALOGCART_LOCAL_DEVELOPMENT === '1' && process.env.NODE_ENV !== 'production'
+    && process.env.DIALOGCART_LOCAL_CHAT_ORG === String(organization);
+}
+
+export async function dispatchInbox<T>(client: PoolClient, organization: number, actor: string, query: object, writing: boolean, parse: (data: unknown) => T) {
   const key = process.env.COMMERCE_TO_CORE_CHAT_KEY;
   const base = process.env.CORE_BASE_URL;
   if (!key || !/^[a-f0-9]{64}$/.test(key) || key === process.env.INTERNAL_API_SECRET
     || (base !== 'https://core:8000' && !(process.env.DIALOGCART_LOCAL_DEVELOPMENT === '1' && process.env.NODE_ENV !== 'production' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(base ?? '')))) {
     throw new Error('Inbox unavailable');
   }
-  const bytes = createHash('sha256').update(JSON.stringify(['chat-staff-v1', input.org, input.user, membership])).digest('hex');
-  const actor = [bytes.slice(0, 8), bytes.slice(8, 12), `8${bytes.slice(13, 16)}`, `a${bytes.slice(17, 20)}`, bytes.slice(20, 32)].join('-');
-  const local = process.env.DIALOGCART_LOCAL_DEVELOPMENT === '1' && process.env.NODE_ENV !== 'production'
-    && process.env.DIALOGCART_LOCAL_CHAT_ORG === String(organization);
+  const issued = Date.now();
+  const deadline = issued + 2000;
+  try {
+    const response = await fetch(`${base}/api/conversations/inbox`, { method: 'POST', headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key }, body: JSON.stringify({ organization, actor, issued, deadline, ...query }), redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(2500) });
+    if (!response.ok) {
+      throw new Error('Inbox unavailable');
+    }
+    const data = JSON.parse(await boundedText(response, 8 * 1024 * 1024));
+    return { result: parse(data), deadline };
+  } catch {
+    if (writing) {
+      await client.query('SELECT pg_sleep(greatest(0,$1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
+    }
+    throw new Error('Inbox unavailable');
+  }
+}
+
+export async function fetchInbox(client: PoolClient, organization: number, membership: string, input: InboxInput) {
+  const actor = staffActor(input.org, input.user, membership);
+  const local = localInbox(organization);
   if (input.action === 'archive' && !local) {
     throw new Error('Archive unavailable');
   }
@@ -52,44 +78,32 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
       : input.action === 'next'
         ? { before: input.before, cursor: input.cursor }
         : { conversation: input.conversation, revision: input.revision, read: input.action === 'read' ? input.read : null, after: input.action === 'detail' ? input.after : 0 };
-  const issued = Date.now();
-  const deadline = issued + 2000;
-  try {
-    const response = await fetch(`${base}/api/conversations/inbox`, { method: 'POST', headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key }, body: JSON.stringify({ organization, actor, issued, deadline, ...(local && input.action !== 'read' ? { archive: true } : {}), ...query }), redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(2500) });
-    if (!response.ok) {
-      throw new Error('Inbox unavailable');
-    }
-    const data = JSON.parse(await boundedText(response, 8 * 1024 * 1024));
+  return dispatchInbox(client, organization, actor, { ...(local && input.action !== 'read' ? { archive: true } : {}), ...query }, input.action === 'read' || input.action === 'archive', (data) => {
     if (input.action === 'archive') {
       const result = archive.parse(data);
       if (result.closed !== input.closed || result.version !== input.version + 1) {
         throw new Error('Invalid transition');
       }
-      return { result, deadline };
+      return result;
     }
     if (input.action === 'read') {
       const result = ack.parse(data);
       if (result.read < input.read) {
         throw new Error('Invalid progress');
       }
-      return { result, deadline };
+      return result;
     }
     if (input.action === 'detail') {
       const result = thread.parse(data);
       if (!!result.archive !== local || result.revision !== input.revision || result.messages.some((m, i, items) => m.ordinal <= (items[i - 1]?.ordinal ?? input.after))) {
         throw new Error('Invalid page');
       }
-      return { result, deadline };
+      return result;
     }
     const result = summaries.parse(data);
     if (result.rows.some(item => !!item.archive !== local) || (result.more && result.rows.length !== 20)) {
       throw new Error('Invalid page');
     }
-    return { result, deadline };
-  } catch {
-    if (input.action === 'read' || input.action === 'archive') {
-      await client.query('SELECT pg_sleep(greatest(0,$1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
-    }
-    throw new Error('Inbox unavailable');
-  }
+    return result;
+  });
 }
