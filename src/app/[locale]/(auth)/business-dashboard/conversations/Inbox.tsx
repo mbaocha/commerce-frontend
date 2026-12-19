@@ -13,6 +13,15 @@ import Enquiries, { type WorkPanel } from './Enquiries';
 import VoiceDraft, { type VoiceHost } from './VoiceDraft';
 
 const authors = { ai: 'DialogCart assistant', visitor: 'Visitor', customer: 'Customer', staff: 'Staff', system: 'System' };
+function reviewLabel(row: Summary) {
+  switch (row.attention?.review) {
+    case 'human': return 'Human control required';
+    case 'action': return 'Action needs review';
+    case 'unknown': return 'Review status unavailable';
+    default: return '';
+  }
+}
+
 function issues(row: Summary) {
   const alerts = row.attention?.alerts;
   return [alerts?.failed && 'Email failed', alerts?.unknown && 'Email outcome unknown', alerts?.pending && 'Email delivery unconfirmed', alerts?.skipped && 'Email not sent'].filter(Boolean);
@@ -80,13 +89,14 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
     };
   }, [entries, older]);
   const counted = rows.some(row => row.attention);
-  const filters = ['All', 'Active', ...(counted ? ['Enquiries', 'Email issues'] : []), 'Takeover', ...(rows.some(row => row.control) ? ['Mine'] : []), 'Closed'];
+  const filters = ['All', 'Active', ...(counted ? ['Enquiries', 'Reviews', 'Email issues'] : []), 'Takeover', ...(rows.some(row => row.control) ? ['Mine'] : []), 'Closed'];
   const matches = rows.filter(row => (`${title(row)} ${row.preview}`).toLowerCase().includes(query.trim().toLowerCase()));
   function subset(name: string) {
     switch (name) {
       case 'Active': return matches.filter(row => !row.archive?.closed);
       case 'Closed': return matches.filter(row => row.archive?.closed);
       case 'Email issues': return matches.filter(row => issues(row).length);
+      case 'Reviews': return matches.filter(row => row.attention?.review);
       case 'Enquiries': return matches.filter(row => row.attention?.open);
       case 'Takeover': return matches.filter(row => row.owner === 'human');
       case 'Mine': return matches.filter(row => row.control === 'mine');
@@ -327,6 +337,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                       </span>
                       <span className="rounded bg-slate-100 px-1 text-xs">{row.owner === 'ai' ? 'AI' : row.control === 'mine' ? 'Assigned to you' : row.control === 'waiting' ? 'Waiting' : 'Human'}</span>
                       {row.archive?.closed && <span className="ml-2 text-xs">Closed</span>}
+                      {reviewLabel(row) && <span className="mt-2 block w-fit rounded-md bg-rose-100 px-2 py-1 text-xs font-semibold text-rose-950">{reviewLabel(row)}</span>}
                       {row.attention && row.attention.open > 0 && (
                         <span className="mt-2 block w-fit rounded-md bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-950">
                           {row.attention.open}
@@ -361,6 +372,13 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                             {' '}
                             {selected.archive?.closed ? 'Closed' : control === 'mine' ? 'Assigned to you' : control === 'waiting' ? 'Waiting for a team member' : control === 'joined' ? 'Assigned to team member' : 'Monitoring'}
                           </p>
+                          {reviewLabel(selected) && (
+                            <p className="max-w-sm text-sm text-rose-950">
+                              <strong>{reviewLabel(selected)}</strong>
+                              {' '}
+                              · Check with the responsible team before proceeding. Refresh inbox for the latest status.
+                            </p>
+                          )}
                           <small>
                             Latest loaded message ·
                             {' '}

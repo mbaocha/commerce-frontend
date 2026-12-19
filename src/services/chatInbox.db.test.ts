@@ -278,7 +278,13 @@ it.skipIf(!isolated)('limits counted summaries to history with active triage and
   expect(await browseInbox(next)).toMatchObject({ result: { rows: [{ attention: counts }] } });
   expect(JSON.parse(String(send.mock.calls.at(-1)![1].body))).toMatchObject({ attention: true, before: 10, cursor: conversation });
 
-  for (counts of [undefined, { open: 2, unassigned: 1 }, { open: 2, unassigned: 1, alerts: { ...alerts, pending: 1 } }, { open: 2, unassigned: 1, alerts: { ...alerts, recipient: user } }, { open: 0, unassigned: 1, alerts }, { open: -1, unassigned: 0, alerts }, { open: 2, unassigned: 1, alerts, actor: 'private' }]) {
+  for (const review of ['human', 'action', 'unknown']) {
+    counts = { open: 2, unassigned: 1, alerts, review };
+
+    expect(await browseInbox(open)).toMatchObject({ result: { rows: [{ attention: counts }] } });
+  }
+
+  for (counts of [{ open: 2, unassigned: 1, alerts, review: 'clear' }, { open: 2, unassigned: 1, alerts, review: { private: true } }, undefined, { open: 2, unassigned: 1 }, { open: 2, unassigned: 1, alerts: { ...alerts, pending: 1 } }, { open: 2, unassigned: 1, alerts: { ...alerts, recipient: user } }, { open: 0, unassigned: 1, alerts }, { open: -1, unassigned: 0, alerts }, { open: 2, unassigned: 1, alerts, actor: 'private' }]) {
     expect(await browseInbox(open)).toBeNull();
   }
   await connection.query('UPDATE chat_operator_access SET triage=false, revision=gen_random_uuid() WHERE user_id=$1', [user]);
