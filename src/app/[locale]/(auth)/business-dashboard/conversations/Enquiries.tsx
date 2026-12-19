@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import type { WorkInput } from '@/services/chatOperators';
 
 import { handleEnquiry } from './actions';
+import VoiceDraft, { type ConsoleVoice } from './VoiceDraft';
 
 type Page = NonNullable<NonNullable<Awaited<ReturnType<typeof handleEnquiry>>>['page']>;
 type Row = Page['rows'][number];
@@ -14,7 +15,7 @@ type Choice = { action: 'claim' | 'resolve' } | { action: 'reply';text: string }
 
 export type WorkPanel = { show: (id: string) => void; leave: () => boolean };
 
-export default function Enquiries({ user, org, panel, onBusy, returnToChat }: { user: string; org: string;panel: Ref<WorkPanel>; onBusy: (value: boolean) => void; returnToChat?: () => void }) {
+export default function Enquiries({ user, org, panel, onBusy, returnToChat, voice }: { voice?: ConsoleVoice; user: string; org: string;panel: Ref<WorkPanel>; onBusy: (value: boolean) => void; returnToChat?: () => void }) {
   const [focus, setFocus] = useState<string>();
   const [status, setStatus] = useState('');
   const [draft, setDraft] = useState<string>();
@@ -167,6 +168,7 @@ export default function Enquiries({ user, org, panel, onBusy, returnToChat }: { 
                   .
                 </p>
               )}
+              {voice && <VoiceDraft {...voice} scope={JSON.stringify({ user, org, grant: page.grant, catalogue: page.catalogue, conversation: row.conversation, revision: row.revision, seen: row.seen, enquiry: row.enquiry, version: row.version })} />}
               <form
                 className="space-y-2"
                 onSubmit={(e) => {

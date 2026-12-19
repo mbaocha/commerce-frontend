@@ -1,16 +1,25 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { recording } from '@/services/chatRecording';
 
-type Options = {
-  scope: string;
-  allowed: boolean;
-  submit: (draft: { scope: string;started: number;text: string;audio: Blob | null }) => void;
+type Payload = { scope: string;started: number;id: string;text: string;audio: Blob | null };
+export type VoiceHost = {
+  permits: (scope: string, action: 'capture' | 'suggest' | 'voice' | 'text') => boolean;
+  subscribe: (scope: string, revoke: () => void) => () => void;
+  suggest?: (copy: Omit<Payload, 'text'>, signal: AbortSignal) => Promise<string | null>;
+  submit: (payload: Payload) => void;
 };
+export type ConsoleVoice = { host: VoiceHost;lock: { current: string | null } };
+type Options = ConsoleVoice & { scope: string };
 type Draft = {
+  id: string;
+  cancel: AbortController;
+  unsubscribe?: () => void;
+  edited?: boolean;
+  requested?: boolean;
   started: number;
   until: number;
   timer: number;
@@ -48,10 +57,18 @@ function release(draft: Draft) {
 }
 
 export default function VoiceDraft(options: Options) {
-  return options.allowed && options.scope ? <Recorder key={options.scope} {...options} /> : null;
+  return process.env.NODE_ENV !== 'production' && options.scope ? <Recorder key={options.scope} {...options} /> : null;
 }
 
-function Recorder({ scope, submit }: Options) {
+function Recorder({ scope, host, lock }: Options) {
+  function permitted(action: Parameters<VoiceHost['permits']>[1]) {
+    try {
+      return host.permits(scope, action) === true;
+    } catch {
+      return false;
+    }
+  }
+  const [pending, setPending] = useState(false);
   const player = useRef<HTMLAudioElement>(null);
   const active = useRef<Draft | undefined>(undefined);
   const [phase, setPhase] = useState<'idle' | 'starting' | 'recording' | 'stopping' | 'review'>('idle');
@@ -71,10 +88,14 @@ function Recorder({ scope, submit }: Options) {
     return () => URL.revokeObjectURL(url);
   }, [text, verified]);
 
-  function discard(reason: string) {
+  const discard = useCallback((reason: string) => {
     const draft = active.current;
     active.current = undefined;
     if (draft) {
+      if (lock.current === draft.id) {
+        lock.current = null;
+      }
+      draft.cancel.abort();
       clearTimeout(draft.timer);
       player.current?.pause();
       release(draft);
@@ -82,24 +103,30 @@ function Recorder({ scope, submit }: Options) {
         URL.revokeObjectURL(draft.url);
       }
       draft.audio = undefined;
+      draft.unsubscribe?.();
     }
+    setPending(false);
     setPhase('idle');
     setText('');
     setVerified(false);
     setStatus(reason);
-  }
+  }, [lock]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const clear = () => discard('');
     window.addEventListener('pagehide', clear);
     return () => {
       window.removeEventListener('pagehide', clear);
       clear();
     };
-  }, []);
+  }, [discard, host]);
 
   function valid(draft: Draft) {
     if (active.current !== draft) {
+      return false;
+    }
+    if (!permitted('capture')) {
+      discard('Access changed. Draft discarded.');
       return false;
     }
     if (Date.now() >= draft.started + 900000 || performance.now() >= draft.until) {
@@ -113,8 +140,17 @@ function Recorder({ scope, submit }: Options) {
     if (active.current) {
       return;
     }
-    const draft: Draft = { started: Date.now(), until: performance.now() + 900000, timer: 0 };
+    if (lock.current) {
+      setStatus('Finish or discard your other recording first.');
+      return;
+    }
+    if (!permitted('capture')) {
+      setStatus('Recording unavailable. Check access or send text.');
+      return;
+    }
+    const draft: Draft = { id: crypto.randomUUID(), cancel: new AbortController(), started: Date.now(), until: performance.now() + 900000, timer: 0 };
     active.current = draft;
+    lock.current = draft.id;
     draft.timer = window.setTimeout(() => valid(draft) && discard('Draft expired.'), 900000);
     setPhase('starting');
     setStatus('Waiting for microphone access…');
@@ -124,6 +160,16 @@ function Recorder({ scope, submit }: Options) {
       }
     };
     try {
+      const unsubscribe = host.subscribe(scope, () => {
+        if (active.current === draft) {
+          discard('Access changed. Draft discarded.');
+        }
+      });
+      if (!valid(draft)) {
+        unsubscribe();
+        return;
+      }
+      draft.unsubscribe = unsubscribe;
       if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
         fail();
         return;
@@ -180,13 +226,43 @@ function Recorder({ scope, submit }: Options) {
         draft.audio = audio;
         draft.url = URL.createObjectURL(audio);
         setPhase('review');
-        setStatus('Listen and enter a complete transcript. Automatic transcription is unavailable.');
+        setStatus('Listen and check the complete transcript before sending.');
       };
       context.createMediaStreamSource(stream).connect(node).connect(context.destination);
       setPhase('recording');
       setStatus('Recording. Pause briefly before stopping.');
     } catch {
       fail();
+    }
+  }
+
+  async function suggest() {
+    const draft = active.current;
+    if (!draft?.audio || draft.requested || draft.edited || !valid(draft) || !host.suggest || !permitted('suggest')) {
+      return;
+    }
+    draft.requested = true;
+    setPending(true);
+    setStatus('Preparing a suggestion. You can type your own transcript.');
+    let result;
+    try {
+      result = await host.suggest({ id: draft.id, scope, audio: draft.audio, started: draft.started }, draft.cancel.signal);
+    } catch {
+      result = null;
+    }
+    if (!valid(draft)) {
+      return;
+    }
+    setPending(false);
+    if (draft.edited) {
+      return;
+    }
+    if (permitted('suggest') && typeof result === 'string' && result.trim() && !result.includes('\0') && new TextEncoder().encode(result).length <= 4096) {
+      setText(result);
+      setVerified(false);
+      setStatus('Check the suggested transcript against the recording and correct any mistakes.');
+    } else {
+      setStatus('No suggestion available. Enter a complete transcript or send a separate text reply.');
     }
   }
 
@@ -199,19 +275,24 @@ function Recorder({ scope, submit }: Options) {
       setStatus('Shorten the recording or send a separate text reply.');
       return;
     }
-    const payload = { scope, text, audio: voice ? draft.audio : null, started: draft.started };
+    if (!permitted(voice ? 'voice' : 'text')) {
+      discard('Access changed. Draft discarded.');
+      return;
+    }
+    const payload = { id: draft.id, scope, text, audio: voice ? draft.audio : null, started: draft.started };
     discard('');
     try {
-      submit(payload);
+      host.submit(payload);
+      setStatus('Check the conversation before sending again.');
     } catch {
       setStatus('Outcome unknown. Check the conversation before sending again.');
     }
   }
 
   return (
-    <section aria-label="Voice reply" className="space-y-3 rounded-lg border p-3">
+    <section aria-label="Voice reply" className="min-w-0 max-w-full space-y-3 rounded-lg border p-3">
       <h3 className="font-semibold">Voice reply</h3>
-      <p>Record only ordinary information. Your preview stays here until you send. Drafts expire after 15 minutes.</p>
+      <p>Record only ordinary information. Audio stays here unless you request transcription or send voice. Drafts expire after 15 minutes.</p>
       {phase === 'idle' && <Button type="button" onClick={start}>Record voice reply</Button>}
       {phase === 'recording' && (
         <Button
@@ -233,12 +314,22 @@ function Recorder({ scope, submit }: Options) {
           <audio ref={player} aria-label="Review voice reply" className="max-w-full" src={active.current?.url} controls controlsList="nodownload">
             <track kind="captions" label="Verified transcript" src={captions} />
           </audio>
+          {host.suggest && !active.current?.requested && !active.current?.edited && permitted('suggest') && (
+            <Button className="h-auto max-w-full whitespace-normal" type="button" onClick={suggest}>Share audio for a transcript suggestion</Button>
+          )}
           <label className="block">
             Transcript
             <textarea
               className="block w-full border p-2"
               value={text}
               onChange={(e) => {
+                if (active.current) {
+                  active.current.edited = true;
+                  if (pending) {
+                    active.current.cancel.abort();
+                    setStatus('Using your transcript.');
+                  }
+                }
                 setText(e.target.value);
                 setVerified(false);
               }}

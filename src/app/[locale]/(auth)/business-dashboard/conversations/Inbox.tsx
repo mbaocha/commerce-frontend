@@ -10,6 +10,7 @@ import type { Entry, InboxInput, StaffControl, Summary } from '@/services/chatIn
 
 import { browseInbox, chatAlerts } from './actions';
 import Enquiries, { type WorkPanel } from './Enquiries';
+import VoiceDraft, { type VoiceHost } from './VoiceDraft';
 
 const authors = { ai: 'DialogCart assistant', visitor: 'Visitor', customer: 'Customer', staff: 'Staff', system: 'System' };
 function issues(row: Summary) {
@@ -21,7 +22,8 @@ function time(stamp: number) {
   return new Date(stamp / 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
 }
 
-export default function Inbox({ user, org }: { user: string;org: string }) {
+export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost; user: string;org: string }) {
+  const lock = useRef<string | null>(null);
   const panel = useRef<WorkPanel>(null);
   const [working, setWorking] = useState(false);
   const trial = process.env.NODE_ENV !== 'production';
@@ -411,6 +413,9 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                                 <Button variant="outline" type="submit" disabled={busy}>Assign chat</Button>
                               </form>
                             )}
+                            {trial && voiceHost && !busy && !working && !uncertain && reply && control === 'mine' && end && (
+                              <VoiceDraft host={voiceHost} lock={lock} scope={JSON.stringify({ user, org, grant, conversation: selected.conversation, revision: selected.revision, seen: end.ordinal })} />
+                            )}
                             {reply && control === 'mine' && (
                               <form
                                 className="flex w-full flex-wrap gap-2"
@@ -452,6 +457,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
           <Enquiries
             user={user}
             org={org}
+            voice={voiceHost && !busy ? { host: voiceHost, lock } : undefined}
             panel={panel}
             onBusy={setWorking}
             returnToChat={selected
