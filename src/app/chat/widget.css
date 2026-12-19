@@ -43,3 +43,6 @@ html:has(.dc-widget), body:has(.launcher), body:has(.dc-widget) {background:tran
 .dc-widget li p {margin-top:4px}
 .dc-widget input {min-height:44px;box-sizing:border-box}
 .dc-widget ol {margin:0}
+.dc-widget li section {display:grid;gap:10px;padding:8px 0}
+.dc-widget li section p {margin-bottom:0}
+.dc-widget li section button:first-of-type {background:white;color:#753248;border:1px solid #984362}

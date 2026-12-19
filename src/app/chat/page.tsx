@@ -9,8 +9,8 @@ import { VoiceTranscript } from '@/components/VoiceTranscript';
 
 type Site = { installation: string; origin: string };
 type Row = { voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string };
-type Page = { control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean };
-type Submission = { control?: 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
+type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean };
+type Submission = { marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
 const labels = { visitor: 'You', customer: 'You', ai: 'DialogCart assistant', staff: 'Staff', system: 'Conversation update' };
 const empty: Row[] = [];
 
@@ -86,6 +86,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
   const [slot, setSlot] = useState<string | null>(null);
   const [denied, setDenied] = useState(false);
   const [page, setPage] = useState<Page>();
+  const [review, setReview] = useState<string>();
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<Submission>();
   const [busy, setBusy] = useState(false);
@@ -93,6 +94,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
   const invalid = new TextEncoder().encode(draft).length > 4096;
   const running = useRef(false);
   const input = useRef<HTMLInputElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
   const opened = useRef(false);
   const launcher = useRef<HTMLButtonElement>(null);
@@ -101,6 +103,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
 
   function toggle(value: boolean) {
     parent.postMessage(value ? 'dc-open' : 'dc-close', site.origin);
+    setReview(undefined);
     setOpen(value);
     if (value) {
       opened.current = true;
@@ -128,6 +131,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
         after = row.ordinal;
       }
     } while (result.messages.length === 50);
+    if (result.discard && (messages.at(-1)?.kind !== 'ai' || messages.at(-1)?.ordinal !== result.discard.seen)) {
+      throw new Error('Invalid presentation');
+    }
     return { ...result, messages };
   }
 
@@ -156,6 +162,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     if (running.current) {
       return;
     }
+    setReview(undefined);
     let dispatched = false;
     let confirmed = false;
     let unresolved = pending;
@@ -212,7 +219,8 @@ function Widget({ site, name }: { site: Site; name: string }) {
             if (!pending) {
               const fresh = await history(active);
               setPage(fresh);
-              if (fresh.revision !== command.revision || fresh.messages.at(-1)?.ordinal !== command.seen || !fresh.control || fresh.pending) {
+              if (fresh.revision !== command.revision || fresh.messages.at(-1)?.ordinal !== command.seen || !fresh.control || fresh.pending
+                || (command.control === 'discard' && (!command.marker || fresh.discard?.marker !== command.marker))) {
                 setDraft('');
                 setStatus('The conversation changed. Review it before continuing.');
                 return;
@@ -221,7 +229,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
               setDraft('');
             }
             dispatched = true;
-            const result = await request(site, { action: 'control', slot: active, command: { action: command.control, retry: command.retry, revision: command.revision, seen: command.seen, ...(command.control === 'message' ? { text: command.text } : {}) } });
+            const result = await request(site, { action: 'control', slot: active, command: { action: command.control, retry: command.retry, revision: command.revision, seen: command.seen, ...(command.control === 'message' ? { text: command.text } : {}), ...(command.control === 'discard' ? { marker: command.marker, confirmed: true } : {}) } });
             if (result?.blocked === true && command.control === 'return') {
               setPending(undefined);
               unresolved = undefined;
@@ -229,7 +237,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
               setStatus('AI can’t resume this chat right now. You can keep messaging here.');
               return;
             }
-            if (!command.seen || !command.revision || result?.ordinal !== command.seen + 1 || result?.revision !== command.revision + (command.control === 'message' ? 0 : 1)) {
+            if (!command.seen || !command.revision || result?.ordinal !== command.seen + (command.control === 'discard' ? 2 : 1) || result?.revision !== command.revision + (command.control === 'message' || command.control === 'discard' ? 0 : 1)) {
               throw new Error('Unknown outcome');
             }
             setPending(undefined);
@@ -326,6 +334,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
         parent.postMessage('dc-close', site.origin);
         setPage(undefined);
         setDraft('');
+        setReview(undefined);
         setOpen(false);
       }
     }
@@ -370,7 +379,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
       }
       return;
     }
-    if (pending) {
+    if (review) {
+      keep.current?.focus();
+    } else if (pending) {
       retry.current?.focus();
     } else {
       input.current?.focus();
@@ -378,7 +389,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     if (log.current) {
       log.current.scrollTop = log.current.scrollHeight;
     }
-  }, [open, synced, busy, pending, page]);
+  }, [open, synced, busy, pending, page, review]);
 
   if (!open) {
     return <button type="button" className="launcher" ref={launcher} onClick={() => toggle(true)}>Open chat</button>;
@@ -417,6 +428,17 @@ function Widget({ site, name }: { site: Site; name: string }) {
             </div>
             {row.voice && <VoiceTranscript voice={row.voice} />}
             <p>{row.body}</p>
+            {slot && page?.discard && page.discard.seen === row.ordinal && !pending && !busy && !draft && (
+              review === page.discard.marker
+                ? (
+                    <section aria-label="Review draft withdrawal">
+                      <p>Withdraw all conditions and discard this booking draft? You’ll need to start again. This won’t cancel an existing booking.</p>
+                      <button ref={keep} type="button" onClick={() => setReview(undefined)}>Keep draft</button>
+                      <button type="button" onClick={() => run('send', { slot, text: '', retry: crypto.randomUUID(), revision: page.revision, seen: row.ordinal, control: 'discard', marker: review })}>Withdraw conditions and discard</button>
+                    </section>
+                  )
+                : <button type="button" onClick={() => setReview(page.discard?.marker)}>Review draft withdrawal</button>
+            )}
           </li>
         ))}
       </ol>
@@ -446,7 +468,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
                   maxLength={4096}
                   value={draft}
                   readOnly={!page || busy || !!pending}
-                  onChange={event => setDraft(event.target.value)}
+                  onChange={(event) => {
+                    setReview(undefined);
+                    setDraft(event.target.value);
+                  }}
                 />
                 <button type="submit" disabled={!page || busy || !!pending || invalid || !draft.trim()}>Send</button>
               </form>

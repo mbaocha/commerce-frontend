@@ -29,8 +29,13 @@ const page = z.object({
   }).strict().refine(staffTranscript)).max(50),
 }).strict();
 
-const recoveryPage = z.union([
-  page.extend({ control: z.enum(['ai', 'waiting', 'joined']).optional(), pending: z.object({ retry: z.string().uuid(), input: position.positive() }).strict().optional() }),
+const marker = z.string().regex(/^[0-9a-f]{64}$/);
+export const recoveryPage = (after: number) => z.union([
+  page.extend({ discard: z.object({ marker, seen: position.positive() }).strict().optional(), control: z.enum(['ai', 'waiting', 'joined']).optional(), pending: z.object({ retry: z.string().uuid(), input: position.positive() }).strict().optional() }).refine((value) => {
+    const last = value.messages.at(-1);
+    return !value.discard || (value.control === 'ai' && value.revision === 1 && !value.pending && value.messages.length < 50
+      && (last ? last.kind === 'ai' && last.ordinal === value.discard.seen : value.discard.seen === after));
+  }),
   z.object({ revision: z.null(), read: z.literal(0), unread: z.literal(false), messages: z.tuple([]) }).strict(),
 ]);
 
@@ -41,11 +46,16 @@ const send = z.object({
 }).strict();
 const human = z.object({ revision: position.positive(), seen: position.positive(), retry: send.shape.retry });
 export const visitorControl = z.discriminatedUnion('action', [
+  human.extend({ action: z.literal('discard'), revision: z.literal(1), marker, confirmed: z.literal(true) }).strict(),
   human.extend({ action: z.literal('takeover') }).strict(),
   human.extend({ action: z.literal('return') }).strict(),
   human.extend({ action: z.literal('message'), text: send.shape.text }).strict(),
 ]);
 type Human = z.infer<typeof visitorControl>;
+export function matchesControl(action: Human['action'], seen: number, revision: number, result: { ordinal: number; revision: number }) {
+  return result.ordinal === seen + (action === 'discard' ? 2 : 1)
+    && result.revision === revision + (action === 'message' || action === 'discard' ? 0 : 1);
+}
 const controlResult = z.union([z.object({ blocked: z.literal(true) }).strict(), z.object({ revision: position.positive(), ordinal: position.positive() }).strict()]);
 
 const receipt = z.object({
@@ -472,7 +482,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           const outcome = controlResult.parse(JSON.parse(await boundedText(response, 1024)));
           if ('blocked' in outcome
             ? request.control.action !== 'return'
-            : outcome.ordinal !== request.control.seen + 1 || outcome.revision !== request.revision + (request.control.action === 'message' ? 0 : 1)) {
+            : !matchesControl(request.control.action, request.control.seen, request.revision, outcome)) {
             throw new Error('Invalid control receipt');
           }
           if (!(await client.query('SELECT 1 WHERE clock_timestamp() < to_timestamp($1::double precision/1000)', [deadline])).rowCount) {
@@ -487,7 +497,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         if (!response.ok) {
           return await deny();
         }
-        result = (sending ? receipt : ('recover' in request && !proof ? recoveryPage : page)).parse(await response.json());
+        result = (sending ? receipt : ('recover' in request && !proof ? recoveryPage(request.after) : page)).parse(await response.json());
       } catch {
         // Core may still have the cursor write in flight. Keep the locks until its authority ends.
         await client.query('SELECT pg_sleep(greatest(0, $1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
