@@ -540,3 +540,11 @@ describe.skipIf(!isolated)('installation revocation scope', () => {
     expect(await authorizeVisitor({ ...foreign, token: active!.token }, 'read')).toMatchObject({ organizationId: 2 });
   });
 });
+
+describe.skipIf(!isolated)('restricted chat audit', () => {
+  it('keeps audit history inaccessible to the runtime', async () => {
+    await expect(connection.query('SELECT metadata FROM audit_logs')).rejects.toMatchObject({ code: '42501' });
+    await expect(connection.query('DELETE FROM audit_logs WHERE false')).rejects.toMatchObject({ code: '42501' });
+    await expect(connection.query('UPDATE audit_logs SET metadata=metadata WHERE false')).rejects.toMatchObject({ code: '42501' });
+  });
+});

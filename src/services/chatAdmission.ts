@@ -124,6 +124,14 @@ async function reserve(client: import('pg').PoolClient, organizationId: number, 
   return true;
 }
 
+// Append in the caller transaction. Audit metadata is an allowlist, never request JSON.
+const auditInsert = `
+  INSERT INTO public.audit_logs (organization_id,entity_type,entity_id,action,user_id,metadata,created_at)
+  SELECT organization_id,'organization',organization_id`;
+const grantTarget = `
+  'installation',installation_id,'revision',installation_revision,'conversation',conversation_id,'actor',actor_id`;
+const auditTime = 'clock_timestamp() AT TIME ZONE \'UTC\' FROM changed';
+
 // Commerce admission is a point-in-time check. It grants no customer or business authority.
 async function admit(site: Site, command: Command | 'issue', token: string, request?: z.infer<typeof cursor> | z.infer<typeof send>) {
   const sending = request && 'retry' in request;
@@ -158,9 +166,11 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       const conversationId = randomUUID();
       const actorId = randomUUID();
       await client.query(`
-        INSERT INTO chat_visitor_grants
+        WITH changed AS (INSERT INTO chat_visitor_grants
           (organization_id,installation_id,installation_revision,token_digest,conversation_id,actor_id,issued_at,expires_at)
-        VALUES ($1,$2,$3,$4,$5,$6,statement_timestamp(),statement_timestamp()+interval '1 hour')`, [...scope, conversationId, actorId]);
+        VALUES ($1,$2,$3,$4,$5,$6,statement_timestamp(),statement_timestamp()+interval '1 hour')
+          RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
+        ${auditInsert},'chat_issued',NULL,jsonb_build_object('principal','system',${grantTarget}),${auditTime}`, [...scope, conversationId, actorId]);
       await client.query('COMMIT');
       return { organizationId, revision, conversationId, actorId };
     }
@@ -174,10 +184,15 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       return await deny();
     }
     // A lock wait can outlive the grant. Check the database clock after acquiring it.
-    const current = await client.query(`
-      ${command === 'revoke' ? 'UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()' : 'SELECT 1 FROM chat_visitor_grants'}
+    const valid = `
       WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3 AND token_digest=$4
-        AND revoked_at IS NULL AND issued_at <= clock_timestamp() AND expires_at > clock_timestamp()`, scope);
+        AND revoked_at IS NULL AND issued_at <= clock_timestamp() AND expires_at > clock_timestamp()`;
+    const current = await client.query(command === 'revoke'
+      ? `WITH changed AS (
+          UPDATE chat_visitor_grants SET revoked_at=clock_timestamp() ${valid}
+          RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
+        ${auditInsert},'chat_revoked',NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`
+      : `SELECT 1 FROM chat_visitor_grants ${valid}`, scope);
     if (!current.rowCount) {
       return await deny();
     }
@@ -319,18 +334,26 @@ export async function manageInstallation(input: z.infer<typeof installationComma
     const scope = [id, request.origin];
     if (request.action === 'preview') {
       await client.query(`
-        INSERT INTO chat_installations (organization_id,origin)
-        VALUES ($1,$2) ON CONFLICT (organization_id,origin) DO NOTHING`, scope);
+        WITH changed AS (INSERT INTO chat_installations (organization_id,origin)
+        VALUES ($1,$2) ON CONFLICT (organization_id,origin) DO NOTHING RETURNING organization_id,id,revision)
+        ${auditInsert},'chat_draft',$3,jsonb_build_object(
+          'principal','administrator','installation',id,'revision',revision),${auditTime}`, [...scope, userId]);
     } else {
       const updated = await client.query(`
-        UPDATE chat_installations SET enabled=false, verified_at=NULL, revision=gen_random_uuid()
-        WHERE organization_id=$1 AND origin=$2 AND id=$3 AND revision=$4`, [...scope, request.installation, request.revision]);
+        WITH changed AS (UPDATE chat_installations SET enabled=false, verified_at=NULL, revision=gen_random_uuid()
+        WHERE organization_id=$1 AND origin=$2 AND id=$3 AND revision=$4
+        RETURNING organization_id,id,revision)
+        ${auditInsert},'chat_disabled',$5,jsonb_build_object(
+          'principal','administrator','installation',id,'revision',revision),${auditTime}`, [...scope, request.installation, request.revision, userId]);
       if (updated.rowCount !== 1) {
         return await deny();
       }
       await client.query(`
-        UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()
-        WHERE organization_id=$1 AND installation_id=$2 AND revoked_at IS NULL`, [id, request.installation]);
+        WITH changed AS (UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()
+        WHERE organization_id=$1 AND installation_id=$2 AND revoked_at IS NULL
+        RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
+        ${auditInsert},'chat_revoked',$3,jsonb_build_object(
+          'principal','administrator',${grantTarget}),${auditTime}`, [id, request.installation, userId]);
     }
     const result = await client.query<Installation>(`
       SELECT id AS installation, origin, revision, enabled, verified_at IS NOT NULL AS verified
