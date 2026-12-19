@@ -384,7 +384,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                                 {time(entry.stamp)}
                               </div>
                               {entry.question && <ReplyContext question={entry.question} />}
-                              {entry.voice && <VoiceTranscript voice={entry.voice} />}
+                              {entry.voice && <VoiceTranscript voice={entry.voice} locator={grant && !busy && !working && !uncertain ? { user, org, grant, conversation: selected.conversation, revision: selected.revision, ordinal: entry.ordinal } : undefined} />}
                               <p className={`inline-block max-w-[90%] whitespace-pre-wrap rounded-2xl px-4 py-2 text-left text-sm [overflow-wrap:anywhere] ${incoming ? 'rounded-bl-sm bg-[#984260] text-white' : 'rounded-br-sm border bg-slate-100'}`}>{entry.body}</p>
                             </li>
                           );

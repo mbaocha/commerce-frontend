@@ -428,7 +428,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
               {row.kind === 'staff' && <b>Human</b>}
             </div>
             {row.question && <ReplyContext question={row.question} />}
-            {row.voice && <VoiceTranscript voice={row.voice} />}
+            {row.voice && <VoiceTranscript voice={row.voice} locator={slot && page?.revision && !busy && !denied && !pending ? { ...site, slot, revision: page.revision, ordinal: row.ordinal } : undefined} />}
             <p>{row.body}</p>
             {slot && page?.discard && page.discard.seen === row.ordinal && !pending && !busy && !draft && (
               review === page.discard.marker
