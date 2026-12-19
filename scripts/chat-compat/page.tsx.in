@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useExternalStoreRuntime, type ThreadMessageLike } from '@assistant-ui/react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 
 const positive = z.number().int().safe().positive();
@@ -35,6 +36,17 @@ function project(data: unknown) {
   if (page.control && (page.control.revision !== page.revision || page.owner !== 'ai'
     || rows.get(page.control.ordinal)?.kind !== 'ai')) page.control = null;
   return page;
+}
+
+const empty: Row[] = [];
+
+function convertMessage(row: Row): ThreadMessageLike {
+  return {
+    id: String(row.ordinal),
+    role: row.kind === 'system' ? 'system'
+      : row.kind === 'visitor' || row.kind === 'customer' ? 'user' : 'assistant',
+    content: row.body,
+  };
 }
 
 function Transcript({ messages }: Pick<View, 'messages'>) {
@@ -73,14 +85,6 @@ export default function Widget() {
     }
   }
   useEffect(() => { void refresh(); }, []);
-  useEffect(() => {
-    if (busy) return;
-    if (!open) launcher.current?.focus();
-    else if (pending) retry.current?.focus();
-    else input.current?.focus();
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [view, open, busy, pending]);
-
   async function submit(command: Submission | NonNullable<View['control']> | { action: 'return'; revision: number }) {
     if (busy) return;
     setBusy(true);
@@ -105,10 +109,42 @@ export default function Widget() {
     }
   }
 
+  const rows = view?.messages ?? empty;
+  const runtime = useExternalStoreRuntime<Row>({
+    messages: rows,
+    convertMessage,
+    isRunning: false,
+    isDisabled: !view || busy || !!pending,
+    async onNew(message) {
+      const part = message.content[0];
+      if (message.role !== 'user' || message.content.length !== 1 || part?.type !== 'text'
+        || busy || pending || !view || !part.text.trim()) return;
+      await submit({ id: crypto.randomUUID(), text: part.text });
+    },
+  });
+  const thread = runtime.thread;
+  const state = useSyncExternalStore(
+    notify => thread.subscribe(notify), () => thread.getState(), () => thread.getState(),
+  );
+  // Preserve author and controls exclusively from the validated snapshot.
+  const synced = state.messages.length === rows.length && state.messages.every((message, index) => {
+    const row = rows[index];
+    const part = message.content[0];
+    return row && message.id === String(row.ordinal) && message.role === convertMessage(row).role
+      && message.content.length === 1 && part?.type === 'text' && part.text === row.body;
+  });
+  useEffect(() => {
+    if (busy || !synced) return;
+    if (!open) launcher.current?.focus();
+    else if (pending) retry.current?.focus();
+    else input.current?.focus();
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [view, open, busy, pending, synced]);
+
   if (!open) return <button className="launcher" ref={launcher} onClick={() => setOpen(true)}>Open chat</button>;
-  if (!view) return <p role="status">{status}</p>;
+  if (!view || !synced) return <p role="status">{status}</p>;
   const control = view.control;
-  return <main aria-label="Lumière Aesthetics chat" className="flex h-dvh flex-col"
+  return <main data-runtime-order={state.messages.map(message => message.id).join(',')} aria-label="Lumière Aesthetics chat" className="flex h-dvh flex-col"
     onKeyDown={event => { if (event.key === 'Escape') setOpen(false); }}>
     <header className="flex items-center gap-3">
       <span aria-hidden="true">L</span>
@@ -127,7 +163,7 @@ export default function Widget() {
     {pending && <button ref={retry} className="control" disabled={busy} onClick={() => submit(pending)}>Retry message</button>}
     <form className="flex gap-2" onSubmit={event => {
       event.preventDefault();
-      if (!pending && draft.trim() && !busy) void submit({ id: crypto.randomUUID(), text: draft });
+      if (!pending && draft.trim() && !busy) thread.append(draft);
     }}>
       <input ref={input} aria-label="Message" aria-describedby="voice" placeholder="Write a message…"
         className="min-w-0 grow" maxLength={4096} value={draft} readOnly={busy || !!pending}

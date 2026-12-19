@@ -1,12 +1,11 @@
-# Chat compatibility baseline
+# Customer chat runtime compatibility
 
-From the Commerce checkout with locked dependencies and the shared Playwright browser cache already installed, run the following with a new absolute output directory.
+Use a private copy of Commerce's locked dependencies with the reviewed @assistant-ui/react 0.15.41 resolution. Supply the absolute node_modules directory, an existing Playwright browser cache and a fresh output directory.
 
 ```sh
 env -i HOME="$HOME" PATH="$PATH" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
+  CHAT_COMPAT_MODULES=/private/app/node_modules \
   bash scripts/chat-compat/run.sh /private/new-screenshot-directory
 ```
 
-This builds a disposable production Next application against Commerce's installed packages. Only the generated app imports the templates. Chromium uses a separate loopback host and test transport with a loopback widget. The harness measures decoded resource sizes, checks accessible controls, replay and presentation, and saves private screenshots for comparison with the interactive reference.
-
-This baseline measures the host stack before adding the pinned assistant-ui distribution. It cannot establish library compatibility, site verification, authorization, actual service delivery, provider behavior or acceptance of the customer and staff surfaces. No application routes or persistent data are configured here.
+The disposable Next application exercises useExternalStoreRuntime for message projection and submission. The browser checks isolated host styles, keyboard navigation, message identities, replay, labels and fallback across desktop and mobile. The fixture alone supplies ownership and control metadata. The demo's online status is synthetic. No deployed routes, operator authentication or real delivery are tested here.

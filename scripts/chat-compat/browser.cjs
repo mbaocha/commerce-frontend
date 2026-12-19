@@ -109,6 +109,7 @@ async function check(browser, url, host, width, height) {
   await frame.locator('li[data-kind=staff] div').filter({ hasText: 'Priya' }).waitFor();
   assert.equal(await frame.getByText('Human', { exact: true }).count(), 1);
   assert.deepEqual(await frame.locator('li').evaluateAll(items => items.map(el => el.dataset.order)), ['1','2','3','4','5']);
+  assert.equal(await frame.locator('main').getAttribute('data-runtime-order'), '1,2,3,4,5');
   await screen('staff');
   await button('Return to AI').press('Enter');
   await frame.getByText('Back with the assistant.').waitFor();

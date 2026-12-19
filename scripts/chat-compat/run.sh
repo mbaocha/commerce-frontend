@@ -2,7 +2,8 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
-deps=$(realpath ../../node_modules)
+deps=$(realpath "${CHAT_COMPAT_MODULES:?Use the isolated pinned dependency directory}")
+[[ $(node -p 'require(process.argv[1]).version' "$deps/@assistant-ui/react/package.json") == 0.15.41 ]]
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 output=${1:?Absolute path to new private screenshots directory}
