@@ -231,3 +231,8 @@ body:has(.dc-widget) {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+
+.dc-widget li button + span[role='status'] {
+  display: block;
+  padding-top: 8px;
+}

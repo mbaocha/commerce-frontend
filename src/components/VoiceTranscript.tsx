@@ -106,7 +106,7 @@ function Player({ resolve, locator, end }: { resolve: Resolver;locator: Locator;
   return (
     <span className="block">
       <button className="min-h-11 underline" type="button" onClick={() => active ? stop.current?.() : void play()}>{active ? 'Stop playback' : 'Play voice reply'}</button>
-      <span role="status">{status}</span>
+      <span className="block" role="status">{status}</span>
     </span>
   );
 }

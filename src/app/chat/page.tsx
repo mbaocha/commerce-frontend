@@ -479,7 +479,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
               </form>
             </>
           )}
-      <footer id="voice">Voice unavailable. You can still type.</footer>
+      <footer id="voice">Voice input is unavailable. You can still type.</footer>
     </main>
   );
 }
