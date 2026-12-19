@@ -785,3 +785,17 @@ export const serviceImagesSchema = pgTable('service_images', {
   type: check('service_images_content_type_check', sql`${table.contentType} = 'image/png'`),
   lifecycle: check('service_images_status_check', sql`${table.status} in ('pending','current','retired','deleted')`),
 }));
+
+export const chatOperatorAccess = pgTable('chat_operator_access', {
+  organizationId: integer('organization_id').notNull().references(() => organizationsSchema.id),
+  userId: varchar('user_id', { length: 255 }).notNull(),
+  membershipId: varchar('membership_id', { length: 255 }).notNull(),
+  revision: uuid('revision').defaultRandom().notNull(),
+  reply: boolean('reply').default(false).notNull(),
+  triage: boolean('triage').default(false).notNull(),
+  history: boolean('history').default(false).notNull(),
+  reassign: boolean('reassign').default(false).notNull(),
+}, table => ({
+  identity: primaryKey({ columns: [table.organizationId, table.userId] }),
+  principal: check('chat_operator_principal', sql`length(btrim(${table.userId})) > 0 AND length(btrim(${table.membershipId})) > 0`),
+}));

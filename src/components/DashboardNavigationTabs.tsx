@@ -19,7 +19,7 @@ export function DashboardNavigationTabs({ dashboardPath = '/business-dashboard' 
 
   // Get active section from URL if on business dashboard
   const getActiveSection = () => {
-    if (isMembersPage) {
+    if (isMembersPage || pathname?.endsWith('/conversations')) {
       return null;
     }
     if (isBusinessDashboard) {
@@ -58,6 +58,13 @@ export function DashboardNavigationTabs({ dashboardPath = '/business-dashboard' 
           })}
         </div>
 
+        <Link
+          data-booking-information-exit
+          href={getI18nPath('/business-dashboard/conversations', locale)}
+          className="rounded-md border px-4 py-2 text-sm font-medium hover:bg-muted"
+        >
+          Conversations
+        </Link>
         {/* Members button - right side */}
         <Link
           data-booking-information-exit

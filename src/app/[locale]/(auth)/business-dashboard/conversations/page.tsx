@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
 import { configureChat } from './actions';
+import StaffAccess from './StaffAccess';
 
 export default function Conversations() {
   const [origin, setOrigin] = useState('');
@@ -35,6 +36,7 @@ export default function Conversations() {
   return (
     <main className="mx-auto max-w-3xl space-y-5 p-6">
       <h1 className="text-2xl font-semibold">Conversations</h1>
+      <StaffAccess />
       <section className="space-y-4 rounded-xl border p-5">
         <h2 className="font-semibold">Customer chat installation</h2>
         <label htmlFor="site">Website origin</label>

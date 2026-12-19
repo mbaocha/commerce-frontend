@@ -138,7 +138,7 @@ async function verifyRuntimePermissions(client) {
     WITH expected(name, privileges) AS (VALUES
       ('audit_logs', 'a'), ('availability_settings', 'arw'), ('billing_subscriptions', 'arw'),
       ('bookings', 'arw'), ('cancellations', 'arwd'), ('catalog_items', 'arwd'),
-      ('chat_installations', 'arw'), ('chat_usage', 'arw'), ('chat_visitor_grants', 'arw'),
+      ('chat_installations', 'arw'), ('chat_operator_access', 'arw'), ('chat_usage', 'arw'), ('chat_visitor_grants', 'arw'),
       ('customers', 'arw'), ('dashboard_refund_records', 'r'), ('holidays', 'ard'),
       ('idempotency_records', 'arwd'), ('knowledge_chunks', 'ard'), ('knowledge_documents', 'arwd'),
       ('organization_entity_publications', 'r'), ('organization_members', 'ar'),
@@ -233,10 +233,10 @@ const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f
 
 // 0002 changes privileges only. Reapply those grants when adopting an untracked schema.
 function matchesRelease(fingerprint, applied) {
-  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, beforeOptionImages, beforeKnowledgeMedia, beforeSpeechSettings, beforeSpeechOutput, beforeChatAdmission, release } = JSON.parse(read('schema-fingerprints.json'));
+  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, beforeOptionImages, beforeKnowledgeMedia, beforeSpeechSettings, beforeSpeechOutput, beforeChatAdmission, beforeChatOperators, release } = JSON.parse(read('schema-fingerprints.json'));
   return (applied === 2 || applied === 3)
     ? fingerprint === beforeTypedPublications
-    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 ? fingerprint === beforeOptionImages : applied === 7 ? fingerprint === beforeKnowledgeMedia : applied === 8 ? fingerprint === beforeSpeechSettings : applied === 9 ? fingerprint === beforeSpeechOutput : applied === 10 ? fingerprint === beforeChatAdmission : applied === 11 && fingerprint === release;
+    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 ? fingerprint === beforeOptionImages : applied === 7 ? fingerprint === beforeKnowledgeMedia : applied === 8 ? fingerprint === beforeSpeechSettings : applied === 9 ? fingerprint === beforeSpeechOutput : applied === 10 ? fingerprint === beforeChatAdmission : applied === 11 ? fingerprint === beforeChatOperators : applied === 12 && fingerprint === release;
 }
 
 async function adoptOperational(client, settings, migrations, rows) {
@@ -335,6 +335,8 @@ async function main() {
           throw new Error('Nonempty Commerce schema requires explicit adoption');
         }
       } else if (fingerprint === fingerprints.release) {
+        applied = 12;
+      } else if (fingerprint === fingerprints.beforeChatOperators) {
         applied = 11;
       } else if (fingerprint === fingerprints.beforeChatAdmission) {
         applied = 10;
