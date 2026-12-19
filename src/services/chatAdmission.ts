@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { z } from 'zod';
@@ -22,6 +23,17 @@ const page = z.object({
   }).strict()).max(50),
 }).strict();
 
+const send = z.object({
+  revision: position.positive().nullable(),
+  retry: z.string().uuid().regex(/^[a-f0-9-]+$/),
+  text: z.string().min(1).max(4096).refine(value => !!value.trim() && !value.includes('\0') && Buffer.byteLength(value) <= 4096),
+}).strict();
+const receipt = z.object({
+  revision: position.positive(),
+  input: position.positive(),
+  reply: position.positive().nullable(),
+}).strict();
+
 const limits = { input: 120, inference: 30, referral: 10, email: 5 } as const;
 
 type Site = { installation: string; origin: string };
@@ -41,7 +53,10 @@ function canonicalSite({ installation, origin }: Site) {
   }
 }
 
-export function issueVisitor(site: Site) {
+export function issueVisitor(site: Site, acceptedNotice: boolean) {
+  if (acceptedNotice !== true) {
+    return Promise.resolve(null);
+  }
   const token = randomBytes(32).toString('hex');
   return admit(site, 'issue', token).then(scope => scope && { ...scope, token });
 }
@@ -64,13 +79,51 @@ export async function visitorHistory(visitor: Visitor, input: z.infer<typeof cur
   return result && 'page' in result ? result.page : null;
 }
 
+// Leave pool capacity for the short independent debit while the grant is locked.
+let activeSends = 0;
+
+export async function sendVisitor(visitor: Visitor, input: z.infer<typeof send>) {
+  const parsed = send.safeParse(input);
+  if (!parsed.success || typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)
+    || process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1' || process.env.NODE_ENV === 'production'
+    || activeSends >= 4) {
+    return null;
+  }
+  activeSends++;
+  try {
+    const result = await admit(visitor, 'inference', visitor.token, parsed.data);
+    return result && 'receipt' in result ? result.receipt : null;
+  } finally {
+    activeSends--;
+  }
+}
+
+async function reserve(client: import('pg').PoolClient, organizationId: number, installation: string, command: Command | 'issue') {
+  const capabilities: (keyof typeof limits)[] = ['input'];
+  if (command !== 'issue' && command !== 'read' && command !== 'revoke') {
+    capabilities.push(command);
+  }
+  for (const capability of capabilities) {
+    const reservation = await client.query(`
+          INSERT INTO chat_usage (organization_id,installation_id,capability,window_start,consumed)
+          VALUES ($1,$2,$3,date_trunc('minute',clock_timestamp()),1)
+          ON CONFLICT (organization_id,installation_id,capability,window_start)
+          DO UPDATE SET consumed=chat_usage.consumed+1 WHERE chat_usage.consumed < $4`, [organizationId, installation, capability, limits[capability]]);
+    if (!reservation.rowCount) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Commerce admission is a point-in-time check. It grants no customer or business authority.
-async function admit(site: Site, command: Command | 'issue', token: string, request?: z.infer<typeof cursor>) {
+async function admit(site: Site, command: Command | 'issue', token: string, request?: z.infer<typeof cursor> | z.infer<typeof send>) {
+  const sending = request && 'retry' in request;
   if (!canonicalSite(site)) {
     return null;
   }
   const { installation, origin } = site;
-  const digest = createHash('sha256').update(token).digest('hex');
+  const digest = createHash('sha256').update('ordinary-v1:').update(token).digest('hex');
   const client = await connection.connect();
   try {
     await client.query('BEGIN');
@@ -81,7 +134,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     const sites = await client.query<{ organization_id: number; revision: string }>(`
       SELECT organization_id, revision FROM chat_installations
       WHERE id=$1 AND origin=$2 AND enabled AND verified_at <= clock_timestamp()
-      FOR UPDATE`, [installation, origin]);
+      FOR NO KEY UPDATE`, [installation, origin]);
     const row = sites.rows[0];
     if (!row || sites.rowCount !== 1) {
       return await deny();
@@ -89,21 +142,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     const { organization_id: organizationId, revision } = row;
     const scope = [organizationId, installation, revision, digest];
 
-    if (command !== 'revoke') {
-      const capabilities: (keyof typeof limits)[] = ['input'];
-      if (command !== 'issue' && command !== 'read') {
-        capabilities.push(command);
-      }
-      for (const capability of capabilities) {
-        const reservation = await client.query(`
-          INSERT INTO chat_usage (organization_id,installation_id,capability,window_start,consumed)
-          VALUES ($1,$2,$3,date_trunc('minute',clock_timestamp()),1)
-          ON CONFLICT (organization_id,installation_id,capability,window_start)
-          DO UPDATE SET consumed=chat_usage.consumed+1 WHERE chat_usage.consumed < $4`, [organizationId, installation, capability, limits[capability]]);
-        if (!reservation.rowCount) {
-          return await deny();
-        }
-      }
+    if (!sending && command !== 'revoke' && !await reserve(client, organizationId, installation, command)) {
+      return await deny();
     }
     if (command === 'issue') {
       const conversationId = randomUUID();
@@ -140,12 +180,33 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           && process.env.NODE_ENV !== 'production' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(base ?? '')))) {
         return await deny();
       }
+      if (sending) {
+        if (String(organizationId) !== process.env.DIALOGCART_LOCAL_CHAT_ORG) {
+          return await deny();
+        }
+        const debit = await connection.connect();
+        try {
+          await debit.query('BEGIN');
+          await debit.query('SET LOCAL lock_timeout = \'1s\'');
+          if (!await reserve(debit, organizationId, installation, 'inference')
+            || !(await client.query('SELECT 1 FROM chat_visitor_grants WHERE token_digest=$1 AND expires_at > clock_timestamp() AND revoked_at IS NULL', [digest])).rowCount) {
+            await debit.query('ROLLBACK');
+            return await deny();
+          }
+          await debit.query('COMMIT');
+        } catch {
+          await debit.query('ROLLBACK');
+          return await deny();
+        } finally {
+          debit.release();
+        }
+      }
       const clock = await client.query(`
         SELECT floor(extract(epoch FROM clock_timestamp())*1000)::float8 AS issued,
                floor(extract(epoch FROM expires_at)*1000)::float8 AS expiry
         FROM chat_visitor_grants WHERE token_digest=$1`, [digest]);
       const { issued, expiry } = clock.rows[0];
-      const deadline = Math.min(issued + 2000, expiry);
+      const deadline = Math.min(issued + (sending ? 60000 : 2000), expiry);
       if (deadline <= issued) {
         return await deny();
       }
@@ -155,22 +216,23 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         actor: actor.actor_id,
         issued,
         deadline,
+        ...(sending ? { expires: expiry, purpose: 'ordinary-v1' } : {}),
         ...request,
       };
       let result;
       try {
-        const response = await fetch(`${base}/api/conversations/history`, {
+        const response = await fetch(`${base}/api/conversations/${sending ? 'send' : 'history'}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key },
           body: JSON.stringify(payload),
           redirect: 'error',
           cache: 'no-store',
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(sending ? 65000 : 3000),
         });
         if (!response.ok) {
           return await deny();
         }
-        result = page.parse(await response.json());
+        result = (sending ? receipt : page).parse(await response.json());
       } catch {
         // Core may still have the cursor write in flight. Keep the locks until its authority ends.
         await client.query('SELECT pg_sleep(greatest(0, $1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
@@ -184,7 +246,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       if (Date.now() >= deadline) {
         return null;
       }
-      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, page: result };
+      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, ...('input' in result ? { receipt: result } : { page: result }) };
     }
     await client.query('COMMIT');
     return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id };

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, issueVisitor, visitorHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, issueVisitor, sendVisitor, visitorHistory } from '@/services/chatAdmission';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
@@ -19,7 +19,7 @@ async function install() {
 
 async function participant() {
   const site = await install();
-  const issued = await issueVisitor(site);
+  const issued = await issueVisitor(site, true);
   if (!issued) {
     throw new Error('Expected scoped visitor');
   }
@@ -30,19 +30,19 @@ describe.skipIf(!isolated)('visitor admission on isolated Commerce PostgreSQL', 
   it('requires one current verified installation and an exact origin', async () => {
     const site = await install();
     for (const origin of ['null', 'http://example.org', 'https://other.example.org', `${site.origin}/`, `${site.origin}:443`, `${site.origin},x`, 'https://user@example.org']) {
-      expect(await issueVisitor({ ...site, origin })).toBeNull();
+      expect(await issueVisitor({ ...site, origin }, true)).toBeNull();
     }
 
-    expect(await issueVisitor({ ...site, installation: randomUUID() })).toBeNull();
+    expect(await issueVisitor({ ...site, installation: randomUUID() }, true)).toBeNull();
 
     await connection.query('UPDATE chat_installations SET enabled=false, verified_at=NULL WHERE id=$1', [site.installation]);
 
-    expect(await issueVisitor(site)).toBeNull();
+    expect(await issueVisitor(site, true)).toBeNull();
 
     await connection.query('UPDATE chat_installations SET enabled=true, verified_at=now() WHERE id=$1', [site.installation]);
     await connection.query('INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at) VALUES (2,$1,$2,true,now())', [site.installation, site.origin]);
 
-    expect(await issueVisitor(site)).toBeNull();
+    expect(await issueVisitor(site, true)).toBeNull();
     expect((await connection.query('SELECT 1 FROM chat_usage WHERE installation_id=$1', [site.installation])).rowCount).toBe(0);
   });
 
@@ -252,5 +252,122 @@ describe.skipIf(!isolated)('private history sender', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...page, private: true })));
 
     expect(await visitorHistory(await participant(), cursor)).toBeNull();
+  });
+});
+
+describe.skipIf(!isolated)('ordinary visitor send', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  function configure() {
+    vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+    vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+    vi.stubEnv('CORE_BASE_URL', 'http://127.0.0.1:8312');
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+    return { text: 'What times are available?', revision: null, retry: randomUUID() };
+  }
+
+  async function usage(installation: string) {
+    return (await connection.query(`
+      SELECT coalesce(sum(consumed),0)::int AS total FROM chat_usage
+      WHERE installation_id=$1 AND capability='inference'`, [installation])).rows[0].total;
+  }
+
+  it('requires consent and charges no inference on local denial', async () => {
+    const site = await install();
+
+    expect(await issueVisitor(site, false)).toBeNull();
+    expect((await connection.query('SELECT 1 FROM chat_visitor_grants WHERE installation_id=$1', [site.installation])).rowCount).toBe(0);
+
+    const visitor = await participant();
+    const cmd = configure();
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+
+    expect(await sendVisitor(visitor, { ...cmd, text: 'x'.repeat(4097) })).toBeNull();
+    expect(await sendVisitor({ ...visitor, token: '0'.repeat(64) }, cmd)).toBeNull();
+
+    vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '');
+
+    expect(await sendVisitor(visitor, cmd)).toBeNull();
+
+    vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+    await authorizeVisitor(visitor, 'revoke');
+
+    expect(await sendVisitor(visitor, cmd)).toBeNull();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await usage(visitor.installation)).toBe(0);
+  });
+
+  it('rolls back reservations if authorization expires waiting on quota', async () => {
+    const visitor = await participant();
+    const cmd = configure();
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    const lock = await connection.connect();
+    try {
+      await lock.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+interval \'350 ms\' WHERE installation_id=$1', [visitor.installation]);
+      await lock.query('BEGIN');
+      await lock.query('LOCK TABLE chat_usage IN SHARE MODE');
+      const pending = sendVisitor(visitor, cmd);
+      await lock.query('SELECT pg_sleep(0.55)');
+      await lock.query('COMMIT');
+
+      expect(await pending).toBeNull();
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(await usage(visitor.installation)).toBe(0);
+
+      const inputs = await lock.query('SELECT sum(consumed)::int AS total FROM chat_usage WHERE installation_id=$1 AND capability=\'input\'', [visitor.installation]);
+
+      expect(inputs.rows[0].total).toBe(1);
+    } finally {
+      await lock.query('ROLLBACK');
+      lock.release();
+    }
+  });
+
+  it('retains the independent reservation after a dropped transport and rollback', async () => {
+    const visitor = await participant();
+    const cmd = configure();
+    await connection.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+interval \'600 ms\' WHERE installation_id=$1', [visitor.installation]);
+    const fetcher = vi.fn(async () => {
+      throw new Error('connection lost');
+    });
+    vi.stubGlobal('fetch', fetcher);
+
+    expect(await sendVisitor(visitor, cmd)).toBeNull();
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(await usage(visitor.installation)).toBe(1);
+  });
+
+  it('bounds valid requests before sending only authenticated ordinary scope', async () => {
+    const visitor = await participant();
+    const cmd = configure();
+    const receipt = { revision: 1, input: 1, reply: 2 };
+    const fetcher = vi.fn(async (_url: string, _config: RequestInit) => Response.json(receipt));
+    vi.stubGlobal('fetch', fetcher);
+
+    expect(await sendVisitor(visitor, cmd)).toEqual(receipt);
+
+    const [url, config] = fetcher.mock.calls[0]!;
+
+    expect(url).toBe('http://127.0.0.1:8312/api/conversations/send');
+
+    const body = JSON.parse(String(config.body));
+
+    expect(body).toMatchObject({ ...cmd, organization: 1, purpose: 'ordinary-v1' });
+    expect(config.body).not.toContain(visitor.token);
+    expect(await usage(visitor.installation)).toBe(1);
+
+    await connection.query(`
+      INSERT INTO chat_usage (organization_id,installation_id,capability,window_start,consumed)
+      SELECT 1,$1,'inference',date_trunc('minute',now())+n*interval '1 minute',30
+      FROM generate_series(0,1) n ON CONFLICT (organization_id,installation_id,capability,window_start)
+      DO UPDATE SET consumed=excluded.consumed`, [visitor.installation]);
+
+    expect(await sendVisitor(visitor, cmd)).toBeNull();
+    expect(fetcher).toHaveBeenCalledOnce();
   });
 });
