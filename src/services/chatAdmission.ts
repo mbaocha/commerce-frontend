@@ -84,6 +84,73 @@ const visitorScope = z.object({
   conversationId: z.string().uuid(),
 }).strict();
 
+const historyEvidence = visitorScope.extend({
+  audience: z.literal('dialogcart-web'),
+  purpose: z.literal('ordinary-history'),
+  installation: z.string().uuid(),
+  origin: z.string().refine(canonicalOrigin),
+  customerId: position.positive().max(2147483647),
+  expires: position.positive(),
+});
+
+type Evidence = z.infer<typeof historyEvidence>;
+type Assurance = { evidence: Evidence; current: () => boolean };
+
+// Only a trusted host can install this synchronous revocation check. No HTTP issuer.
+function assurance(visitor: Visitor, verify: () => unknown): Assurance | null {
+  function read() {
+    try {
+      const result = historyEvidence.safeParse(verify());
+      return result.success && result.data.expires > Date.now() ? result.data : null;
+    } catch {
+      return null;
+    }
+  }
+  const evidence = read();
+  if (!evidence || evidence.installation !== visitor.installation || evidence.origin !== visitor.origin
+    || typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)) {
+    return null;
+  }
+  const pinned = JSON.stringify(evidence);
+  return { evidence, current: () => JSON.stringify(read()) === pinned };
+}
+
+// Read the clock last. Even a synchronous host callback can outlive a grant.
+function timelyAuthority(proof: Assurance | undefined, deadline: number) {
+  return (!proof || proof.current()) && Date.now() < Math.min(deadline, proof?.evidence.expires ?? deadline);
+}
+
+function verifiedDigest(token: string, evidence: Evidence) {
+  return createHash('sha256').update(`verified-history-v1:${evidence.organizationId}:${evidence.customerId}:${token}`).digest('hex');
+}
+
+export async function upgradeVisitor(visitor: Visitor, verify: () => unknown) {
+  const proof = assurance(visitor, verify);
+  if (!proof) {
+    return null;
+  }
+  const token = randomBytes(32).toString('hex');
+  const result = await admit(visitor, 'read', visitor.token, undefined, {
+    expected: proof.evidence,
+    replacement: verifiedDigest(token, proof.evidence),
+  }, proof);
+  return result && 'rotated' in result && result.rotated && timelyAuthority(proof, result.until)
+    ? { token }
+    : null;
+}
+
+export async function verifiedHistory(visitor: Visitor, input: z.infer<typeof cursor>, verify: () => unknown) {
+  const proof = assurance(visitor, verify);
+  const parsed = cursor.safeParse(input);
+  if (!proof || !parsed.success || parsed.data.read !== null) {
+    return null;
+  }
+  const result = await admit(visitor, 'read', visitor.token, parsed.data, undefined, proof);
+  return result && 'page' in result && timelyAuthority(proof, result.until)
+    ? result.page
+    : null;
+}
+
 function tokenDigest(token: string) {
   return createHash('sha256').update('ordinary-v1:').update(token).digest('hex');
 }
@@ -158,13 +225,13 @@ const grantTarget = `
 const auditTime = 'clock_timestamp() AT TIME ZONE \'UTC\' FROM changed';
 
 // Commerce admission is a point-in-time check. It grants no customer or business authority.
-async function admit(site: Site, command: Command | 'issue', token: string, request?: z.infer<typeof cursor> | z.infer<typeof send>, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }) {
+async function admit(site: Site, command: Command | 'issue', token: string, request?: z.infer<typeof cursor> | z.infer<typeof send>, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }, proof?: Assurance) {
   const sending = request && 'retry' in request;
   if (!canonicalSite(site)) {
     return null;
   }
   const { installation, origin } = site;
-  const digest = tokenDigest(token);
+  const digest = proof && !rotation ? verifiedDigest(token, proof.evidence) : tokenDigest(token);
   const client = await connection.connect();
   try {
     await client.query('BEGIN');
@@ -221,6 +288,19 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     if (!current.rowCount) {
       return await deny();
     }
+    if (proof) {
+      const evidence = proof.evidence;
+      if (command !== 'read' || evidence.organizationId !== organizationId || evidence.revision !== revision
+        || evidence.conversationId !== actor.conversation_id || evidence.actorId !== actor.actor_id
+        || evidence.installation !== installation || evidence.origin !== origin || !proof.current()) {
+        return await deny();
+      }
+      const customer = await client.query('SELECT 1 FROM customers WHERE organization_id=$1 AND id=$2 FOR SHARE', [organizationId, evidence.customerId]);
+      if (customer.rowCount !== 1 || !proof.current() || !(await client.query(`
+        SELECT 1 FROM chat_visitor_grants ${valid} AND clock_timestamp() < to_timestamp($5::double precision/1000)`, [...scope, evidence.expires])).rowCount) {
+        return await deny();
+      }
+    }
     if (rotation) {
       const { expected, replacement } = rotation;
       if (command !== 'read' || request || expected.organizationId !== organizationId
@@ -231,7 +311,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       const changed = await client.query(`
         WITH changed AS (UPDATE chat_visitor_grants SET token_digest=$5 ${valid}
           RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
-        ${auditInsert},'chat_rotated',NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, [...scope, replacement]);
+        ${auditInsert},${proof ? '\'chat_upgraded\'' : '\'chat_rotated\''},NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, [...scope, replacement]);
       if (changed.rowCount !== 1) {
         return await deny();
       }
@@ -239,11 +319,20 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         SELECT floor(extract(epoch FROM expires_at)*1000)::float8 AS expiry
         FROM chat_visitor_grants ${valid}`, [organizationId, installation, revision, replacement]);
       const expiry = clock.rows[0]?.expiry;
-      if (!Number.isSafeInteger(expiry)) {
+      if (!Number.isSafeInteger(expiry) || !timelyAuthority(proof, expiry)) {
         return await deny();
       }
       await client.query('COMMIT');
-      return Date.now() < expiry ? { ...expected, rotated: true } : null;
+      return timelyAuthority(proof, expiry)
+        ? {
+            organizationId,
+            revision,
+            actorId: actor.actor_id,
+            conversationId: actor.conversation_id,
+            rotated: true,
+            until: expiry,
+          }
+        : null;
     }
     if (request) {
       const key = process.env.COMMERCE_TO_CORE_CHAT_KEY;
@@ -279,8 +368,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
                floor(extract(epoch FROM expires_at)*1000)::float8 AS expiry
         FROM chat_visitor_grants WHERE token_digest=$1`, [digest]);
       const { issued, expiry } = clock.rows[0];
-      const deadline = Math.min(issued + (sending ? 60000 : 2000), expiry);
-      if (deadline <= issued) {
+      const deadline = Math.min(issued + (sending ? 60000 : 2000), expiry, proof?.evidence.expires ?? expiry);
+      if (deadline <= issued || !timelyAuthority(proof, deadline)) {
         return await deny();
       }
       const payload = {
@@ -312,14 +401,14 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         return await deny();
       }
       const timely = await client.query('SELECT 1 WHERE clock_timestamp() < to_timestamp($1::double precision/1000)', [deadline]);
-      if (!timely.rowCount || (request.revision !== null && result.revision !== request.revision)) {
+      if (!timely.rowCount || !timelyAuthority(proof, deadline) || (request.revision !== null && result.revision !== request.revision)) {
         return await deny();
       }
       await client.query('COMMIT');
-      if (Date.now() >= deadline) {
+      if (!timelyAuthority(proof, deadline)) {
         return null;
       }
-      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, ...('input' in result ? { receipt: result } : { page: result }) };
+      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, ...('input' in result ? { receipt: result } : { page: result, until: deadline }) };
     }
     await client.query('COMMIT');
     return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id };

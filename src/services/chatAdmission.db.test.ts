@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, visitorHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory } from '@/services/chatAdmission';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
@@ -671,6 +671,241 @@ describe.skipIf(!isolated)('ordinary visitor credential replacement', () => {
     }
 
     expect(committed).toBe(true);
+    expect(await authorizeVisitor(visitor, 'read')).toBeNull();
+  });
+});
+
+describe.skipIf(!isolated)('verified ordinary history', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  const cursor = { revision: 3, read: null, after: 0 };
+  const history = { revision: 3, read: 1, unread: false, messages: [{ ordinal: 1, kind: 'visitor', body: 'text' }] };
+
+  async function setup() {
+    const visitor = await participant();
+    const grant = await authorizeVisitor(visitor, 'read');
+    if (!grant) {
+      throw new Error('Expected scoped grant');
+    }
+    const ids = (await connection.query(`
+      INSERT INTO customers(organization_id,name) VALUES(1,'synthetic'),(1,'synthetic'),(2,'synthetic')
+      RETURNING id`)).rows.map(row => row.id);
+    const { installation, origin } = visitor;
+    const proof = { ...grant, installation, origin, audience: 'dialogcart-web', purpose: 'ordinary-history', customerId: ids[0], expires: Date.now() + 30000 };
+    vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+    const fetcher = vi.fn(async (_url: string, _config: RequestInit) => Response.json(history));
+    vi.stubGlobal('fetch', fetcher);
+    return { visitor, grant, proof, ids, fetcher };
+  }
+
+  it('binds exactly one successor to fresh canonical evidence and the original ordinary cursor', async () => {
+    const { visitor, grant, proof, ids, fetcher } = await setup();
+    const verify = () => proof;
+    const invalid = [{ purpose: 'protected' }, { customerId: ids[2] }, { customerId: 2147483647 }, { actorId: randomUUID() }, { conversationId: randomUUID() }, { revision: randomUUID() }, { expires: Date.now() - 1 }, { organizationId: 2 }, { installation: randomUUID() }, { origin: 'https://other.invalid' }, { audience: 'staff' }, { verified: true }];
+
+    expect(await upgradeVisitor(visitor, proof as never)).toBeNull();
+    expect(await upgradeVisitor(visitor, () => null)).toBeNull();
+    expect(await upgradeVisitor(visitor, async () => proof)).toBeNull();
+
+    for (const change of invalid) {
+      expect(await upgradeVisitor(visitor, () => ({ ...proof, ...change }))).toBeNull();
+    }
+    const outcomes = await Promise.all([upgradeVisitor(visitor, verify), upgradeVisitor(visitor, verify)]);
+
+    expect(outcomes.filter(Boolean)).toHaveLength(1);
+
+    const upgrade = outcomes.find(Boolean)!;
+
+    expect(Object.keys(upgrade)).toEqual(['token']);
+
+    const successor = { ...visitor, ...upgrade };
+    for (const credential of [visitor, successor]) {
+      expect(await authorizeVisitor(credential, 'read')).toBeNull();
+      expect(await replaceVisitorCredential(credential, grant)).toBeNull();
+      expect(await visitorHistory(credential, cursor)).toBeNull();
+    }
+
+    expect(await verifiedHistory(visitor, cursor, verify)).toBeNull();
+    expect(await verifiedHistory(successor, { ...cursor, read: 1 }, verify)).toBeNull();
+
+    for (const change of [...invalid, { customerId: ids[1] }]) {
+      expect(await verifiedHistory(successor, cursor, () => ({ ...proof, ...change }))).toBeNull();
+    }
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await verifiedHistory(successor, cursor, verify)).toEqual(history);
+
+    const [, config] = fetcher.mock.calls[0]!;
+    const payload = JSON.parse(String(config.body));
+
+    expect(payload).toEqual({ organization: 1, actor: grant.actorId, conversation: grant.conversationId, issued: expect.any(Number), deadline: expect.any(Number), ...cursor });
+    expect(payload.deadline).toBeLessThanOrEqual(proof.expires);
+
+    let active = true;
+    fetcher.mockImplementationOnce(async () => {
+      active = false;
+      return Response.json(history);
+    });
+
+    expect(await verifiedHistory(successor, cursor, () => active ? proof : null)).toBeNull();
+
+    const short = { ...proof, expires: Date.now() + 300 };
+    fetcher.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 400));
+      return Response.json(history);
+    });
+
+    expect(await verifiedHistory(successor, cursor, () => short)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    await administrator();
+
+    expect(await manageInstallation({ action: 'disable', origin: visitor.origin, installation: visitor.installation, revision: grant.revision })).toMatchObject({ enabled: false });
+    expect(await verifiedHistory(successor, cursor, verify)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('rolls back a withdrawn proof while awaiting the customer row', async () => {
+    const { visitor, grant, proof, fetcher } = await setup();
+    const client = await connection.connect();
+    let active = true;
+    const usage = async () => (await connection.query('SELECT * FROM chat_usage WHERE installation_id=$1 ORDER BY window_start', [visitor.installation])).rows;
+    const before = await usage();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT 1 FROM customers WHERE id=$1 FOR UPDATE', [proof.customerId]);
+      const pending = upgradeVisitor(visitor, () => active ? proof : null);
+      for (let i = 0; i < 50; i++) {
+        const waiting = await connection.query(`SELECT 1 FROM pg_stat_activity
+          WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT 1 FROM customers%FOR SHARE'`);
+        if (waiting.rowCount) {
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+
+      await expect(connection.query('SELECT 1 FROM chat_visitor_grants WHERE actor_id=$1 FOR UPDATE NOWAIT', [grant.actorId])).rejects.toMatchObject({ code: '55P03' });
+
+      active = false;
+      await client.query('COMMIT');
+
+      expect(await pending).toBeNull();
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+
+    expect(await usage()).toEqual(before);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await authorizeVisitor(visitor, 'read')).toEqual(grant);
+  });
+
+  it.each(['upgrade', 'history'])('checks the final deadline after a slow postcommit proof for %s', async (mode) => {
+    const { visitor, proof, grant } = await setup();
+    const successor = mode === 'history' ? await upgradeVisitor(visitor, () => proof) : null;
+    await connection.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+interval \'450 ms\' WHERE actor_id=$1', [grant.actorId]);
+    let committed = false;
+    let delayed = false;
+    connection.once('acquire', (client) => {
+      const original = client.query;
+      client.query = new Proxy(original, {
+        apply(target, context, args) {
+          const result = Reflect.apply(target, context, args);
+          if (args[0] !== 'COMMIT') {
+            return result;
+          }
+          client.query = original;
+          return Promise.resolve(result).then((ack) => {
+            committed = true;
+            return ack;
+          });
+        },
+      });
+    });
+    function verify() {
+      if (committed && !delayed) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 550);
+        delayed = true;
+      }
+      return proof;
+    }
+    const result = mode === 'upgrade'
+      ? await upgradeVisitor(visitor, verify)
+      : await verifiedHistory({ ...visitor, ...successor }, cursor, verify);
+
+    expect(delayed).toBe(true);
+    expect(result === null).toBe(true);
+  });
+
+  it.each(['upgrade', 'dispatch', 'history'])('checks expiry after a slow proof before %s', async (mode) => {
+    const { visitor, proof, grant, fetcher } = await setup();
+    const successor = mode === 'upgrade' ? null : await upgradeVisitor(visitor, () => proof);
+    await connection.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+interval \'450 ms\' WHERE actor_id=$1', [grant.actorId]);
+    const snapshot = async () => (await connection.query(`
+      SELECT g.token_digest,u.consumed,u.window_start FROM chat_visitor_grants g
+      JOIN chat_usage u USING (organization_id,installation_id) WHERE actor_id=$1 ORDER BY window_start`, [grant.actorId])).rows;
+    const before = await snapshot();
+    let checked = false;
+    let delayed = false;
+    const marker = { upgrade: 'AS expiry', dispatch: 'AS issued', history: 'SELECT 1 WHERE clock_timestamp()' }[mode]!;
+    connection.once('acquire', (client) => {
+      const original = client.query;
+      client.query = new Proxy(original, {
+        apply(target, context, args) {
+          const result = Reflect.apply(target, context, args);
+          if (!String(args[0]).includes(marker)) {
+            return result;
+          }
+          client.query = original;
+          return Promise.resolve(result).then((ack) => {
+            checked = true;
+            return ack;
+          });
+        },
+      });
+    });
+    function verify() {
+      if (checked && !delayed) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 550);
+        delayed = true;
+      }
+      return proof;
+    }
+    const result = mode === 'upgrade' ? await upgradeVisitor(visitor, verify) : await verifiedHistory({ ...visitor, ...successor }, cursor, verify);
+
+    expect(delayed).toBe(true);
+    expect(result === null).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(mode === 'history' ? 1 : 0);
+
+    const after = await snapshot();
+
+    expect(JSON.stringify(after) === JSON.stringify(before)).toBe(true);
+  });
+
+  it('does not disclose a successor after loss of the upgrade commit acknowledgement', async () => {
+    const { visitor, proof } = await setup();
+    connection.once('acquire', (client) => {
+      const original = client.query;
+      client.query = new Proxy(original, {
+        apply(target, context, args) {
+          const result = Reflect.apply(target, context, args);
+          if (args[0] !== 'COMMIT') {
+            return result;
+          }
+          client.query = original;
+          return Promise.resolve(result).then(() => {
+            throw new Error('synthetic loss');
+          });
+        },
+      });
+    });
+
+    await expect(upgradeVisitor(visitor, () => proof)).rejects.toThrow('Visitor admission unavailable');
+    expect(await upgradeVisitor(visitor, () => proof)).toBeNull();
     expect(await authorizeVisitor(visitor, 'read')).toBeNull();
   });
 });
