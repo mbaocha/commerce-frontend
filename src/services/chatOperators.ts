@@ -227,6 +227,12 @@ const category = z.object({
 const catalog = z.array(category).max(16).refine(items =>
   new Set(items.map(item => item.id)).size === items.length
     && new Set(items.map(item => item.name.normalize('NFKC').toLowerCase())).size === items.length);
+export async function lockedChatCategories(client: PoolClient, organization: number) {
+  await client.query('SELECT pg_advisory_xact_lock_shared(11007, $1)', [organization]);
+  const stored = (await client.query('SELECT categories FROM chat_categories WHERE organization_id=$1 FOR SHARE', [organization])).rows[0];
+  return catalog.parse(stored?.categories ?? []).map(({ id, name, description }) => ({ id, name, description }));
+}
+
 const version = z.object({ orgId: key, actor: key, revision: z.string().uuid().nullable() });
 const edit = z.discriminatedUnion('action', [
   version.extend({ action: z.literal('save'), item: category.extend({ id: z.string().uuid().nullable() }) }).strict(),
@@ -278,6 +284,10 @@ export async function editCategory(input: CategoryEdit) {
     if (cmd.action === 'retire') {
       items.splice(index, 1);
     } else {
+      if (items[index]?.name !== cmd.item.name) {
+        const name = cmd.item.name.normalize('NFKC').toUpperCase();
+        required(!items.some((item, i) => i !== index && item.name.normalize('NFKC').toUpperCase() === name));
+      }
       items[index < 0 ? items.length : index] = { ...cmd.item, id: categoryId };
     }
     const document = JSON.stringify(catalog.parse(items));

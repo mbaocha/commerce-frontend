@@ -419,6 +419,63 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     expect(await usage(visitor.installation)).toBe(1);
   });
 
+  it('locks the category projection and debits both referral positions atomically', async () => {
+    const visitor = await participant();
+    const cmd = configure();
+    vi.stubEnv('DIALOGCART_LOCAL_REFERRALS', '1');
+    const category = { id: randomUUID(), name: 'Access', description: 'Entry questions' };
+    await connection.query('INSERT INTO chat_categories(organization_id,categories) VALUES(1,$1)', [JSON.stringify([{ ...category, members: ['private-member'] }])]);
+    const receipt = { revision: 1, input: 1, reply: 2 };
+    const fetcher = vi.fn(async (_url: string, config: RequestInit) => {
+      const probe = await connection.query('SELECT pg_try_advisory_xact_lock(11007, 1) AS acquired');
+
+      expect(probe.rows[0].acquired).toBe(false);
+      expect(JSON.parse(String(config.body)).assistance_categories).toEqual([category]);
+      expect(config.body).not.toContain('private-member');
+
+      return Response.json(receipt);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const fill = (n: number) => connection.query(`
+      INSERT INTO chat_usage (organization_id,installation_id,capability,window_start,consumed)
+      SELECT 1,$1,'referral',date_trunc('minute',now())+i*interval '1 minute',$2::int
+      FROM generate_series(0,1) i ON CONFLICT (organization_id,installation_id,capability,window_start)
+      DO UPDATE SET consumed=excluded.consumed`, [visitor.installation, n]);
+    await fill(9);
+
+    expect(await sendVisitor(visitor, cmd)).toBeNull();
+    expect(await usage(visitor.installation)).toBe(0);
+    expect(fetcher).not.toHaveBeenCalled();
+
+    await fill(8);
+
+    expect(await sendVisitor(visitor, cmd)).toEqual(receipt);
+    expect(await usage(visitor.installation)).toBe(1);
+    expect((await connection.query('SELECT sum(consumed)::int AS total FROM chat_usage WHERE installation_id=$1 AND capability=\'referral\'', [visitor.installation])).rows[0].total).toBe(18);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('withholds oversized catalog hints while preserving both referral debits', async () => {
+    const visitor = await participant();
+    const cmd = { ...configure(), text: 'a'.repeat(4096) };
+    vi.stubEnv('DIALOGCART_LOCAL_REFERRALS', '1');
+    const items = Array.from({ length: 16 }, (_, i) => ({ id: randomUUID(), name: '界'.repeat(58) + i, description: '界'.repeat(240), members: [] }));
+    await connection.query('INSERT INTO chat_categories(organization_id,categories) VALUES(1,$1) ON CONFLICT (organization_id) DO UPDATE SET categories=$1', [JSON.stringify(items)]);
+    const receipt = { revision: 1, input: 1, reply: 2 };
+    const fetcher = vi.fn(async (_url: string, config: RequestInit) => {
+      expect(JSON.parse(String(config.body)).assistance_categories).toEqual([]);
+      expect(String(config.body).length).toBeLessThanOrEqual(16384);
+
+      return Response.json(receipt);
+    });
+    vi.stubGlobal('fetch', fetcher);
+
+    expect(await sendVisitor(visitor, cmd)).toEqual(receipt);
+    expect(await usage(visitor.installation)).toBe(1);
+    expect((await connection.query('SELECT sum(consumed)::int AS total FROM chat_usage WHERE installation_id=$1 AND capability=\'referral\'', [visitor.installation])).rows[0].total).toBe(2);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it('bounds valid requests before sending only authenticated ordinary scope', async () => {
     const visitor = await participant();
     const cmd = configure();
@@ -435,6 +492,7 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     const body = JSON.parse(String(config.body));
 
     expect(body).toMatchObject({ ...cmd, organization: 1, purpose: 'ordinary-v1' });
+    expect(body).not.toHaveProperty('assistance_categories');
     expect(config.body).not.toContain(visitor.token);
     expect(await usage(visitor.installation)).toBe(1);
 

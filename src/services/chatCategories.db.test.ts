@@ -85,4 +85,20 @@ it.skipIf(!isolated)('versioned tenant categories require an active admin and cu
   expect(await saveCategory({ ...edit, revision: removed, item: { ...item, id, members: [] } })).toBeNull();
   expect(await saveCategory({ ...edit, revision: removed, item: { ...item, members: [] } })).toBeTruthy();
   expect((await loadCategories())?.items[0]?.id).not.toBe(id);
+
+  const street = { ...item, name: 'Straße', members: [] };
+  const revision = await saveCategory({ ...create, item: street, revision: (await loadCategories())!.revision });
+
+  expect(revision).toBeTruthy();
+  expect(await saveCategory({ ...create, revision, item: { ...street, name: 'Strasse' } })).toBeNull();
+
+  const legacy = [{ ...street, id: randomUUID() }, { ...street, name: 'Strasse', id: randomUUID() }];
+  await connection.query('UPDATE chat_categories SET categories=$1 WHERE organization_id=1', [JSON.stringify(legacy)]);
+
+  expect((await loadCategories())?.items).toEqual(legacy);
+
+  const changed = await saveCategory({ ...create, revision, item: { ...legacy[0]!, description: 'Changed' } });
+
+  expect(changed).toBeTruthy();
+  expect(await saveCategory({ ...retire, revision: changed, id: legacy[1]!.id })).toBeTruthy();
 });

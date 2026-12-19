@@ -8,6 +8,7 @@ import { connection } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { boundedText, installed } from './chatEmbed';
+import { lockedChatCategories } from './chatOperators';
 
 const position = z.number().int().safe().nonnegative();
 const cursor = z.object({
@@ -242,17 +243,20 @@ export async function controlVisitor(visitor: Visitor, input: Human) {
   }
 }
 
-async function reserve(client: import('pg').PoolClient, organizationId: number, installation: string, command: Command | 'issue') {
+async function reserve(client: import('pg').PoolClient, organizationId: number, installation: string, command: Command | 'issue', referrals = false) {
   const capabilities: (keyof typeof limits)[] = ['input'];
   if (command !== 'issue' && command !== 'read' && command !== 'revoke') {
     capabilities.push(command);
   }
+  if (referrals) {
+    capabilities.push('referral');
+  }
   for (const capability of capabilities) {
     const reservation = await client.query(`
           INSERT INTO chat_usage (organization_id,installation_id,capability,window_start,consumed)
-          VALUES ($1,$2,$3,date_trunc('minute',clock_timestamp()),1)
+          VALUES ($1,$2,$3,date_trunc('minute',clock_timestamp()),$5)
           ON CONFLICT (organization_id,installation_id,capability,window_start)
-          DO UPDATE SET consumed=chat_usage.consumed+1 WHERE chat_usage.consumed < $4`, [organizationId, installation, capability, limits[capability]]);
+          DO UPDATE SET consumed=chat_usage.consumed+excluded.consumed WHERE chat_usage.consumed+excluded.consumed <= $4`, [organizationId, installation, capability, limits[capability], referrals && capability === 'referral' ? 2 : 1]);
     if (!reservation.rowCount) {
       return false;
     }
@@ -390,6 +394,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           && process.env.NODE_ENV !== 'production' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(base ?? '')))) {
         return await deny();
       }
+      const referrals = !!sending && process.env.DIALOGCART_LOCAL_REFERRALS === '1';
+      const categories = referrals ? await lockedChatCategories(client, organizationId) : undefined;
       if (sending || controlling) {
         if (String(organizationId) !== process.env.DIALOGCART_LOCAL_CHAT_ORG) {
           return await deny();
@@ -398,7 +404,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         try {
           await debit.query('BEGIN');
           await debit.query('SET LOCAL lock_timeout = \'1s\'');
-          const charged = await reserve(debit, organizationId, installation, controlling ? command : 'inference');
+          const charged = await reserve(debit, organizationId, installation, controlling ? command : 'inference', referrals);
           if (!charged && reportLimit) {
             throw new ChatLimit();
           }
@@ -434,14 +440,22 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         deadline,
         ...(sending ? { expires: expiry, purpose: 'ordinary-v1' } : {}),
         ...request,
+        ...(categories ? { assistance_categories: categories } : {}),
         ...(controlling ? { control: { ...request.control, expires: expiry } } : {}),
       };
       let result;
+      let encoded = JSON.stringify(payload);
+      if (categories?.length && Buffer.byteLength(encoded) > 16384) {
+        encoded = JSON.stringify({ ...payload, assistance_categories: [] });
+      }
+      if (referrals && Buffer.byteLength(encoded) > 16384) {
+        return await deny();
+      }
       try {
         const response = await fetch(`${base}/api/conversations/${sending ? 'send' : 'history'}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key },
-          body: JSON.stringify(payload),
+          body: encoded,
           redirect: 'error',
           cache: 'no-store',
           signal: AbortSignal.timeout(sending ? 65000 : 3000),
@@ -464,6 +478,9 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           }
           await client.query('COMMIT');
           return Date.now() < deadline ? { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, control: outcome } : null;
+        }
+        if (referrals && !response.ok && response.status !== 400 && response.status !== 403 && response.status !== 401) {
+          throw new Error('Uncertain referral outcome');
         }
         if (!response.ok) {
           return await deny();
