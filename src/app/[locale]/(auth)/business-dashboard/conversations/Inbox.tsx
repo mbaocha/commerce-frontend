@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { VoiceTranscript } from '@/components/VoiceTranscript';
 import type { Entry, InboxInput, StaffControl, Summary } from '@/services/chatInbox';
 
 import { browseInbox, chatAlerts } from './actions';
@@ -47,9 +48,29 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
   }, [selected, grant]);
   useEffect(() => {
     const list = transcript.current;
-    if (list && !older) {
-      list.scrollTop = list.scrollHeight;
+    if (!list || older) {
+      return;
     }
+    let following = true;
+    function align() {
+      if (list && following) {
+        list.scrollTop = list.scrollHeight;
+      }
+    }
+    const track = () => {
+      following = list.scrollHeight - list.scrollTop - list.clientHeight <= 2;
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(list);
+    for (const row of Array.from(list.children)) {
+      observer.observe(row);
+    }
+    list.addEventListener('scroll', track);
+    return () => {
+      observer.disconnect();
+      list.removeEventListener('scroll', track);
+    };
   }, [entries, older]);
   const counted = rows.some(row => row.attention);
   const filters = ['All', 'Active', ...(counted ? ['Enquiries', 'Email issues'] : []), 'Takeover', ...(rows.some(row => row.control) ? ['Mine'] : []), 'Closed'];
@@ -344,6 +365,7 @@ export default function Inbox({ user, org }: { user: string;org: string }) {
                             {' '}
                             {time(entry.stamp)}
                           </div>
+                          {entry.voice && <VoiceTranscript voice={entry.voice} />}
                           <p className={`inline-block max-w-[90%] whitespace-pre-wrap rounded-2xl px-4 py-2 text-left text-sm [overflow-wrap:anywhere] ${incoming ? 'rounded-bl-sm bg-[#984260] text-white' : 'rounded-br-sm border bg-slate-100'}`}>{entry.body}</p>
                         </li>
                       );

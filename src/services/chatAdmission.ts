@@ -9,6 +9,7 @@ import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { boundedText, installed } from './chatEmbed';
 import { lockedChatCategories } from './chatOperators';
+import { staffTranscript, voiceStatus } from './chatVoice';
 
 const position = z.number().int().safe().nonnegative();
 const cursor = z.object({
@@ -21,10 +22,11 @@ const page = z.object({
   read: position,
   unread: z.boolean(),
   messages: z.array(z.object({
+    voice: voiceStatus.optional(),
     ordinal: position.positive(),
     kind: z.enum(['visitor', 'customer', 'ai', 'staff', 'system']),
     body: z.string().min(1).max(65536),
-  }).strict()).max(50),
+  }).strict().refine(staffTranscript)).max(50),
 }).strict();
 
 const recoveryPage = z.union([
