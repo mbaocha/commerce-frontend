@@ -349,8 +349,8 @@ const nonnegative = z.number().int().nonnegative().safe();
 const expected = z.object({ user: key, org: key, grant: uuid, catalogue: uuid.nullable() });
 const mutation = expected.extend({ conversation: uuid, enquiry: uuid, revision: positive, version: nonnegative, seen: positive, retry: uuid });
 const workInput = z.discriminatedUnion('action', [
-  expected.pick({ user: true, org: true }).extend({ action: z.literal('queue') }).strict(),
-  expected.extend({ action: z.literal('next'), stamp: positive, cursor: uuid }).strict(),
+  expected.pick({ user: true, org: true }).extend({ action: z.literal('queue'), conversation: uuid.optional() }).strict(),
+  expected.extend({ action: z.literal('next'), conversation: uuid.optional(), stamp: positive, cursor: uuid }).strict(),
   mutation.extend({ action: z.literal('claim') }).strict(),
   mutation.extend({ action: z.literal('assign'), recipient: uuid }).strict(),
   mutation.extend({ action: z.literal('reclassify'), category: uuid, reason: z.enum(['routing', 'retired', 'coverage']) }).strict(),
@@ -406,11 +406,12 @@ export async function staffWork(input: WorkInput) {
       }
     };
     if (cmd.action === 'queue' || cmd.action === 'next') {
-      const command = { action: 'queue', stamp: cmd.action === 'next' ? cmd.stamp : 0, cursor: cmd.action === 'next' ? cmd.cursor : '00000000-0000-0000-0000-000000000000' };
+      const command = { action: 'queue', ...(cmd.conversation ? { conversation: cmd.conversation } : {}), stamp: cmd.action === 'next' ? cmd.stamp : 0, cursor: cmd.action === 'next' ? cmd.cursor : '00000000-0000-0000-0000-000000000000' };
       const { result, deadline } = await dispatchInbox(client, id, operator.actor, { work: { ...work, command } }, false, data => projection.parse(data));
       required(!result.more || result.rows.length === 20);
       const visible = new Set<Grant>();
       const rows = result.rows.map(({ exclude, ...row }) => {
+        required(!cmd.conversation || row.conversation === cmd.conversation);
         required((assignment && row.assigned) === !!exclude);
         const item = items.find(x => x.id === row.category);
         const eligible = !!(grant.reply && (item?.members.includes(grant.membership_id) || (!row.category && !items.length)));

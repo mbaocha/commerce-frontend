@@ -108,7 +108,16 @@ it.skipIf(!isolated)('uses current operator and recipient membership, grant and 
   expect(restricted?.recipients).toEqual([]);
   expect(restricted?.withheld).toBe(false);
 
+  const focused = { ...open, conversation: row.conversation };
+
+  expect((await handleEnquiry(focused))?.page?.rows).toHaveLength(1);
+  expect(JSON.parse(String(send.mock.calls.at(-1)![1].body)).work.command.conversation).toBe(row.conversation);
+  expect(await handleEnquiry({ ...focused, conversation: randomUUID() })).toBeNull();
+  expect(await handleEnquiry({ ...focused, conversation: 'bad' })).toBeNull();
+
   users = [];
+
+  expect(await handleEnquiry(focused)).toBeNull();
 
   expect(await handleEnquiry(open)).toBeNull();
 

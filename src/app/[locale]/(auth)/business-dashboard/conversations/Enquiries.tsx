@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { type Ref, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import type { WorkInput } from '@/services/chatOperators';
@@ -12,7 +12,22 @@ type Row = Page['rows'][number];
 type Mutation = Exclude<WorkInput, { action: 'queue' | 'next' }>;
 type Choice = { action: 'claim' | 'resolve' } | { action: 'reply';text: string } | { action: 'assign';recipient: string } | { action: 'reclassify';category: string;reason: 'routing' | 'retired' | 'coverage' };
 
-export default function Enquiries({ user, org }: { user: string;org: string }) {
+export type WorkPanel = { show: (id: string) => void; leave: () => boolean };
+
+export default function Enquiries({ user, org, panel, onBusy, returnToChat }: { user: string; org: string;panel: Ref<WorkPanel>; onBusy: (value: boolean) => void; returnToChat?: () => void }) {
+  const [focus, setFocus] = useState<string>();
+  const [status, setStatus] = useState('');
+  const [draft, setDraft] = useState<string>();
+  const heading = useRef<HTMLHeadingElement>(null);
+  function canReplace(except?: string) {
+    const dirty = draft && draft !== except;
+    if (dirty) {
+      setStatus('Send or clear your unsent enquiry reply first.');
+      heading.current?.focus();
+      return false;
+    }
+    return true;
+  }
   const [page, setPage] = useState<Page>();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -34,13 +49,42 @@ export default function Enquiries({ user, org }: { user: string;org: string }) {
   }, [page]);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Mutation>();
-  const [status, setStatus] = useState('');
-  const open = { user, org, action: 'queue' as const };
+  const open = { user, org, action: 'queue' as const, ...(focus ? { conversation: focus } : {}) };
+  useImperativeHandle(panel, () => ({
+    show(conversation) {
+      heading.current?.focus();
+      heading.current?.scrollIntoView({ block: 'start' });
+      if (!pending) {
+        void run({ action: 'queue', user, org, conversation });
+      }
+    },
+    leave() {
+      if (busy) {
+        return false;
+      }
+      if (focus) {
+        if (!canReplace()) {
+          return false;
+        }
+        setFocus(undefined);
+        setPage(undefined);
+        if (!pending) {
+          setStatus('');
+        }
+      }
+      return true;
+    },
+  }));
   async function run(cmd: WorkInput) {
-    if (busy) {
+    if (busy || !canReplace(cmd.action === 'reply' ? cmd.enquiry : undefined)) {
       return;
     }
+    if (cmd.action === 'queue') {
+      setFocus(cmd.conversation);
+    }
+    onBusy(true);
     setBusy(true);
+    setDraft(undefined);
     setStatus('');
     setPage(undefined);
     try {
@@ -66,6 +110,7 @@ export default function Enquiries({ user, org }: { user: string;org: string }) {
         setStatus('Unable to load enquiries. Check access and refresh.');
       }
     } finally {
+      onBusy(false);
       setBusy(false);
     }
   }
@@ -78,14 +123,25 @@ export default function Enquiries({ user, org }: { user: string;org: string }) {
     void run({ user, org, grant: page.grant, catalogue: page.catalogue, conversation, enquiry, revision, seen, version, retry: crypto.randomUUID(), ...choice });
   }
   return (
-    <section className="space-y-3 rounded-xl border p-4" aria-label="Enquiries">
-      <h2 className="font-semibold">Enquiries</h2>
+    <section className="min-w-0 space-y-3 rounded-xl border bg-white p-3 [overflow-wrap:anywhere]" aria-label="Enquiries">
+      <h2 ref={heading} tabIndex={-1} className="scroll-mt-20 font-semibold">{focus ? 'Enquiries for the selected chat' : 'All chat enquiries'}</h2>
+      <div className="flex flex-wrap gap-2">
+        {returnToChat && <Button variant="outline" disabled={busy} onClick={returnToChat}>Back to chat</Button>}
+        {focus && !pending && <Button variant="outline" disabled={busy} onClick={() => run({ action: 'queue', user, org })}>All enquiries</Button>}
+      </div>
+      {pending && <p>Retry checks only your previous action in its original chat.</p>}
       <p className="text-sm">Local test only. Use synthetic questions and replies.</p>
       {pending ? <Button disabled={busy} onClick={() => run(pending)}>Retry same action</Button> : <Button disabled={busy} onClick={() => run(open)}>{page ? 'Refresh enquiries' : 'Load enquiries'}</Button>}
       <p role="status">{busy ? 'Checking…' : status}</p>
       {page && !page.rows.length && <p>No open enquiries available to you.</p>}
       {page?.rows.map(row => (
         <article className="space-y-3 rounded-lg border p-3" key={row.enquiry}>
+          {!focus && (
+            <p className="text-sm font-semibold">
+              Chat
+              {row.conversation.slice(0, 8)}
+            </p>
+          )}
           <p className="break-words text-sm">
             {row.label}
             {' '}
@@ -123,8 +179,9 @@ export default function Enquiries({ user, org }: { user: string;org: string }) {
                   act(row, { action: 'reply', text });
                 }}
               >
-                <textarea name="reply" aria-label="Reply to customer" required maxLength={4096} className="block w-full rounded-md border p-2" />
-                <Button type="submit">Send reply</Button>
+                {draft && draft !== row.enquiry && <p className="text-sm">Finish your current reply to write another.</p>}
+                <textarea disabled={!!draft && draft !== row.enquiry} onChange={event => setDraft(event.target.value ? row.enquiry : undefined)} name="reply" aria-label="Reply to customer" required maxLength={4096} className="block w-full rounded-md border p-2" />
+                <Button disabled={!!draft && draft !== row.enquiry} type="submit">Send reply</Button>
               </form>
               <Button variant="outline" onClick={() => act(row, { action: 'resolve' })}>Resolve enquiry</Button>
             </>
@@ -172,7 +229,7 @@ export default function Enquiries({ user, org }: { user: string;org: string }) {
           )}
         </article>
       ))}
-      {page?.more && last && <Button disabled={busy} onClick={() => run({ action: 'next', org, user, grant: page.grant, catalogue: page.catalogue, stamp: last.stamp, cursor: last.enquiry })}>Next enquiries</Button>}
+      {page?.more && last && <Button disabled={busy} onClick={() => run({ action: 'next', org, user, ...(focus ? { conversation: focus } : {}), grant: page.grant, catalogue: page.catalogue, stamp: last.stamp, cursor: last.enquiry })}>Next enquiries</Button>}
     </section>
   );
 }
