@@ -11,6 +11,7 @@
     {"idx": 6, "version": "7", "when": 1796889600005, "tag": "0006_option_images", "breakpoints": false},
     {"idx": 7, "version": "7", "when": 1796889600006, "tag": "0007_knowledge_media", "breakpoints": false},
     {"idx": 8, "version": "7", "when": 1796889600007, "tag": "0008_speech_settings", "breakpoints": false},
-    {"idx": 9, "version": "7", "when": 1796889600008, "tag": "0009_speech_output", "breakpoints": false}
+    {"idx": 9, "version": "7", "when": 1796889600008, "tag": "0009_speech_output", "breakpoints": false},
+    {"idx": 10, "version": "7", "when": 1797674019732, "tag": "0010_chat_admission", "breakpoints": false}
   ]
 }

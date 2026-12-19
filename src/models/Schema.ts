@@ -5,6 +5,7 @@ import {
   check,
   customType,
   date,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -12,6 +13,7 @@ import {
   pgEnum,
   pgTable,
   pgView,
+  primaryKey,
   serial,
   text,
   time,
@@ -701,6 +703,54 @@ export const dashboardRefundRecords = pgView('dashboard_refund_records', {
   submittedAt: timestamp('submitted_at', { mode: 'date' }).notNull(),
   transactionAt: timestamp('transaction_at', { mode: 'date' }),
 }).existing();
+
+export const chatInstallations = pgTable('chat_installations', {
+  organizationId: integer('organization_id').notNull().references(() => organizationsSchema.id),
+  id: uuid('id').defaultRandom().notNull(),
+  origin: text('origin').notNull(),
+  revision: uuid('revision').defaultRandom().notNull(),
+  enabled: boolean('enabled').notNull().default(false),
+  verifiedAt: timestamp('verified_at', { withTimezone: true }),
+}, table => ({
+  identity: primaryKey({ columns: [table.organizationId, table.id] }),
+  site: uniqueIndex('chat_tenant_origin').on(table.organizationId, table.origin),
+  verification: check('chat_verification', sql`NOT ${table.enabled} OR ${table.verifiedAt} IS NOT NULL`),
+}));
+
+export const chatVisitorGrants = pgTable('chat_visitor_grants', {
+  organizationId: integer('organization_id').notNull(),
+  installationId: uuid('installation_id').notNull(),
+  installationRevision: uuid('installation_revision').notNull(),
+  conversationId: uuid('conversation_id').notNull(),
+  actorId: uuid('actor_id').notNull(),
+  tokenDigest: text('token_digest').notNull(),
+  issuedAt: timestamp('issued_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+}, table => ({
+  identity: primaryKey({ columns: [table.organizationId, table.conversationId, table.actorId] }),
+  token: uniqueIndex('chat_visitor_token').on(table.tokenDigest),
+  installation: foreignKey({
+    name: 'chat_visitor_installation',
+    columns: [table.organizationId, table.installationId],
+    foreignColumns: [chatInstallations.organizationId, chatInstallations.id],
+  }),
+}));
+
+export const chatUsage = pgTable('chat_usage', {
+  organizationId: integer('organization_id').notNull(),
+  installationId: uuid('installation_id').notNull(),
+  capability: text('capability').notNull(),
+  windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
+  consumed: integer('consumed').notNull().default(0),
+}, table => ({
+  identity: primaryKey({ name: 'chat_usage_pk', columns: [table.organizationId, table.installationId, table.capability, table.windowStart] }),
+  installation: foreignKey({
+    name: 'chat_usage_installation',
+    columns: [table.organizationId, table.installationId],
+    foreignColumns: [chatInstallations.organizationId, chatInstallations.id],
+  }),
+}));
 
 export const speechSettingsSchema = pgTable('organization_speech_settings', {
   organizationId: integer('organization_id').primaryKey().references(() => organizationsSchema.id, { onDelete: 'cascade' }),
