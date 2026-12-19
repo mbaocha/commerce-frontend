@@ -718,6 +718,13 @@ export const chatInstallations = pgTable('chat_installations', {
 }));
 
 export const chatVisitorGrants = pgTable('chat_visitor_grants', {
+  bindingRevision: uuid('binding_revision').defaultRandom().notNull(),
+  mailboxId: uuid('mailbox_id'),
+  bindingDigest: text('binding_digest'),
+  bindingVerifiedAt: timestamp('binding_verified_at', { withTimezone: true }),
+  bindingUntil: timestamp('binding_until', { withTimezone: true }),
+  emailAlerts: boolean('email_alerts').default(false).notNull(),
+  allowRecovery: boolean('allow_recovery').default(false).notNull(),
   organizationId: integer('organization_id').notNull(),
   installationId: uuid('installation_id').notNull(),
   installationRevision: uuid('installation_revision').notNull(),
@@ -730,6 +737,7 @@ export const chatVisitorGrants = pgTable('chat_visitor_grants', {
 }, table => ({
   identity: primaryKey({ columns: [table.organizationId, table.conversationId, table.actorId] }),
   token: uniqueIndex('chat_visitor_token').on(table.tokenDigest),
+  mailbox: uniqueIndex('chat_visitor_mailbox').on(table.mailboxId),
   installation: foreignKey({
     name: 'chat_visitor_installation',
     columns: [table.organizationId, table.installationId],

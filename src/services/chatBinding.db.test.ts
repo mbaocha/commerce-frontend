@@ -1,0 +1,186 @@
+import { randomUUID } from 'node:crypto';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { connection } from '@/libs/DB';
+import { authorizeVisitor, changeVisitorBinding, controlVisitor, issueVisitor, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory, widgetHistory } from '@/services/chatAdmission';
+
+const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
+  && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
+
+async function install() {
+  const installation = randomUUID();
+  const origin = `https://${installation}.example.org`;
+  await connection.query(`
+    INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at)
+    VALUES (1,$1,$2,true,now())`, [installation, origin]);
+  return { installation, origin };
+}
+
+async function participant() {
+  const site = await install();
+  const issued = await issueVisitor(site, true);
+  if (!issued) {
+    throw new Error('Expected scoped visitor');
+  }
+  return { ...site, token: issued.token };
+}
+
+async function setup(alerts = true, recovery = true) {
+  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+  vi.stubGlobal('fetch', vi.fn());
+  const visitor = await participant();
+  const { installation, origin, token } = visitor;
+  const scope = await authorizeVisitor(visitor, 'read');
+  if (!scope) {
+    throw new Error('No visitor');
+  }
+  const state = async () => (await connection.query('SELECT * FROM chat_visitor_grants WHERE installation_id=$1', [installation])).rows[0];
+  const { binding_revision: generation, token_digest: digest } = await state();
+  const mailbox = randomUUID();
+  const enroll = { action: 'enroll', token, generation, mailbox, alerts, recovery };
+  const disable = { action: 'disable', token };
+  const proof = { ...scope, installation, origin, generation, digest, mailbox, alerts, recovery, verified: Date.now() - 100, until: Date.now() + 7200000, purpose: 'enroll', consent: true, ordinary: true, protected: false, erased: false };
+  const expires = Date.now() + 30000;
+  const history = () => ({ ...scope, installation, origin, purpose: 'ordinary-history', audience: 'dialogcart-web', customerId: 1, expires });
+  const bind = async () => {
+    const result = await changeVisitorBinding(visitor, enroll, () => proof);
+
+    expect(result?.generation).not.toBe(generation);
+
+    if (!result) {
+      throw new Error('Enrollment failed');
+    }
+    const recover = { action: 'recover', generation: result.generation, mailbox };
+    const fresh = { ...proof, generation: result.generation, purpose: 'recover' };
+    return { recover, fresh, run: () => changeVisitorBinding({ installation, origin }, recover, () => fresh) };
+  };
+  return { visitor, scope, state, enroll, proof, bind, disable, history };
+}
+
+describe.skipIf(!isolated)('isolated mailbox consent', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([true, false])('reserves once after device loss, expired=%s', async (expired) => {
+    const { visitor, scope, state, bind, enroll, proof, history } = await setup(false);
+    const { run } = await bind();
+    if (expired) {
+      await connection.query('UPDATE chat_visitor_grants SET issued_at=now()-interval \'2 hours\',expires_at=now()-interval \'1 hour\' WHERE installation_id=$1', [visitor.installation]);
+    }
+    const winners = (await Promise.all([run(), run()])).filter(Boolean);
+
+    expect(winners).toHaveLength(1);
+    expect(await run()).toBeNull();
+
+    const row = await state();
+
+    expect(row.mailbox_id).toBeNull();
+    expect(row.expires_at.getTime()).toBeLessThanOrEqual(Date.now() + 3600000);
+
+    const pending = winners[0]?.pending;
+    if (!pending) {
+      throw new Error('Missing pending material');
+    }
+    for (const token of [visitor.token, pending]) {
+      const lost = { ...visitor, token };
+      const cursor = { revision: null, after: 0, read: null };
+
+      expect(await authorizeVisitor(lost, 'read')).toBeNull();
+      expect(await visitorHistory(lost, cursor)).toBeNull();
+      expect(await widgetHistory(lost, cursor)).toBeNull();
+      expect(await sendVisitor(lost, { text: 'hello', retry: randomUUID(), revision: null })).toBeNull();
+      expect(await controlVisitor(lost, { action: 'takeover', revision: 1, seen: 1, retry: randomUUID() })).toBeNull();
+      expect(await verifiedHistory(lost, cursor, history)).toBeNull();
+      expect(await replaceVisitorCredential(lost, scope)).toBeNull();
+      expect(await upgradeVisitor(lost, history)).toBeNull();
+
+      const verify = vi.fn(() => proof);
+
+      expect(await changeVisitorBinding(lost, { ...enroll, token, generation: row.binding_revision }, verify)).toBeNull();
+      expect(verify).not.toHaveBeenCalled();
+    }
+
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['disable', 'race', 'reenroll'])('fences old consent on %s', async (mode) => {
+    const { visitor, proof, enroll, disable, state } = await setup();
+    const withdraw = () => changeVisitorBinding(visitor, disable);
+    const old = () => changeVisitorBinding(visitor, enroll, () => proof);
+    if (mode === 'race') {
+      await Promise.all([old(), withdraw()]);
+    } else {
+      expect(await withdraw()).toBeTruthy();
+    }
+
+    expect(await old()).toBeNull();
+
+    const row = await state();
+
+    expect(row.mailbox_id).toBeNull();
+
+    if (mode === 'reenroll') {
+      const generation = row.binding_revision;
+
+      expect(await changeVisitorBinding(visitor, { ...enroll, generation }, () => ({ ...proof, generation }))).toBeTruthy();
+      expect(await old()).toBeNull();
+    }
+  });
+
+  it.each(['alerts', 'expired', 'revoke', 'rotate', 'upgrade', 'site', 'disable', 'foreign', 'tenant', 'missing'])('blocks recovery after %s', async (mode) => {
+    const { visitor, scope, bind, disable, history } = await setup(true, mode !== 'alerts');
+    const { run, recover, fresh } = await bind();
+    if (mode === 'expired') {
+      await connection.query('UPDATE chat_visitor_grants SET binding_verified_at=now()-interval \'1 hour\',binding_until=now() WHERE installation_id=$1', [visitor.installation]);
+    } else if (mode === 'revoke') {
+      await authorizeVisitor(visitor, 'revoke');
+    } else if (mode === 'rotate') {
+      expect(await replaceVisitorCredential(visitor, scope)).toBeTruthy();
+    } else if (mode === 'upgrade') {
+      const customer = await connection.query('INSERT INTO customers(organization_id,name) VALUES(1,\'synthetic\') RETURNING id');
+
+      expect(await upgradeVisitor(visitor, () => ({ ...history(), customerId: customer.rows[0].id }))).toBeTruthy();
+    } else if (mode === 'site') {
+      await connection.query('UPDATE chat_installations SET revision=gen_random_uuid() WHERE id=$1', [visitor.installation]);
+    } else if (mode === 'disable') {
+      expect(await changeVisitorBinding(visitor, disable)).toBeTruthy();
+    } else if (mode === 'foreign') {
+      recover.mailbox = randomUUID();
+    } else if (mode === 'tenant') {
+      fresh.organizationId = 2;
+    } else if (mode === 'missing') {
+      expect(await changeVisitorBinding(visitor, recover)).toBeNull();
+
+      return;
+    }
+
+    expect(await run()).toBeNull();
+  });
+
+  it.each([{ protected: true }, { ordinary: false }, { erased: true }, { consent: false }, { alerts: false }, { actorId: randomUUID() }, { digest: 'wrong' }, { verified: Date.now() - 70000 }, { until: Date.now() - 10000 }, { purpose: 'recover' }, { until: Date.now() + 700000000 }])('requires exact fresh proof %j', async (change) => {
+    const { visitor, enroll, proof } = await setup();
+
+    expect(await changeVisitorBinding(visitor, enroll, () => ({ ...proof, ...change }))).toBeNull();
+  });
+
+  it('rolls back when authority changes and charges failed proofs', async () => {
+    const { visitor, enroll, proof, state } = await setup();
+    for (let n = 0; n < 5; n++) {
+      let count = 0;
+
+      expect(await changeVisitorBinding(visitor, enroll, () => ++count === 3 ? null : proof)).toBeNull();
+      expect(count).toBe(3);
+    }
+    const verify = vi.fn(() => proof);
+
+    expect(await changeVisitorBinding(visitor, enroll, verify)).toBeNull();
+    expect(verify).not.toHaveBeenCalled();
+    expect((await state()).binding_revision).toBe(enroll.generation);
+  });
+});

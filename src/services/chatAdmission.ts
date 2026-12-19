@@ -649,3 +649,139 @@ async function administer(request: z.infer<typeof installationCommand>, proof?: 
     client.release();
   }
 }
+
+const mailbox = z.string().uuid().refine(value => value !== '00000000-0000-0000-0000-000000000000');
+const bindingCommand = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('disable'), token: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+  z.object({ action: z.literal('enroll'), token: z.string().regex(/^[a-f0-9]{64}$/), mailbox, generation: mailbox, alerts: z.boolean(), recovery: z.boolean() }).strict(),
+  z.object({ action: z.literal('recover'), mailbox, generation: mailbox }).strict(),
+]);
+const bindingProof = visitorScope.extend({
+  installation: mailbox,
+  origin: z.string(),
+  digest: z.string(),
+  generation: mailbox,
+  mailbox,
+  purpose: z.enum(['enroll', 'recover']),
+  alerts: z.boolean(),
+  recovery: z.boolean(),
+  consent: z.literal(true),
+  ordinary: z.literal(true),
+  protected: z.literal(false),
+  erased: z.literal(false),
+  verified: position.positive(),
+  until: position.positive(),
+});
+
+// Isolated server fixture only. Pending material has no credential consumer.
+export async function changeVisitorBinding(site: Site, input: unknown, verify?: () => unknown) {
+  // Only a trusted synchronous authority can supply proof.
+  const parsed = bindingCommand.safeParse(input);
+  if (process.env.NODE_ENV === 'production' || process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1'
+    || !parsed.success || !canonicalSite(site)) {
+    return null;
+  }
+  const cmd = parsed.data;
+  const { installation, origin } = site;
+  const client = await connection.connect();
+  let committed = false;
+  try {
+    const lockSite = async () => {
+      await client.query('BEGIN; SET LOCAL lock_timeout = \'4s\'');
+      const sites = await client.query<{ organization_id: number; revision: string }>(`
+        SELECT organization_id,revision FROM chat_installations
+        WHERE id=$1 AND origin=$2 AND enabled AND verified_at<=clock_timestamp() FOR NO KEY UPDATE`, [installation, origin]);
+      return sites.rowCount === 1 ? sites.rows[0] : undefined;
+    };
+    const locked = await lockSite();
+    if (!locked || String(locked.organization_id) !== process.env.DIALOGCART_LOCAL_CHAT_ORG) {
+      return null;
+    }
+    const { organization_id: organizationId, revision } = locked;
+    if (cmd.action !== 'disable') {
+      if (!await reserve(client, organizationId, installation, 'email')) {
+        return null;
+      }
+      await client.query('COMMIT');
+      const current = await lockSite();
+      if (current?.organization_id !== organizationId || current.revision !== revision) {
+        return null;
+      }
+    }
+    const recovering = cmd.action === 'recover';
+    const grant = await client.query(`
+      SELECT actor_id,conversation_id,token_digest,binding_revision,email_alerts,allow_recovery,
+        floor(extract(epoch FROM binding_until)*1000)::float8 AS deadline
+      FROM chat_visitor_grants WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3
+        AND revoked_at IS NULL AND ${recovering
+          ? 'mailbox_id=$4 AND binding_digest=token_digest AND allow_recovery AND binding_verified_at<=clock_timestamp()'
+          : 'token_digest=$4'} FOR UPDATE`, [organizationId, installation, revision, recovering ? cmd.mailbox : tokenDigest(cmd.token)]);
+    const row = grant.rows[0];
+    if (!row || grant.rowCount !== 1) {
+      return null;
+    }
+    if (recovering ? row.deadline <= Date.now() : !(await client.query('SELECT 1 FROM chat_visitor_grants WHERE token_digest=$1 AND issued_at<=clock_timestamp() AND expires_at>clock_timestamp()', [row.token_digest])).rowCount) {
+      return null;
+    }
+    const expected = [organizationId, row.conversation_id, row.actor_id];
+    const generation = randomUUID();
+    let deadline = Number.MAX_SAFE_INTEGER;
+    let currentProof = () => true;
+    const clear = 'mailbox_id=NULL,binding_digest=NULL,binding_verified_at=NULL,binding_until=NULL,email_alerts=false,allow_recovery=false';
+    let update = clear;
+    const params = [...expected, generation];
+    let pending: string | undefined;
+    if (cmd.action !== 'disable') {
+      if (!verify || cmd.generation !== row.binding_revision) {
+        return null;
+      }
+      const proof = bindingProof.parse(verify());
+      const alerts = recovering ? row.email_alerts : cmd.alerts;
+      const recovery = recovering ? row.allow_recovery : cmd.recovery;
+      if (!(alerts || recovery) || proof.organizationId !== organizationId || proof.revision !== revision
+        || proof.installation !== installation || proof.origin !== origin || proof.conversationId !== row.conversation_id
+        || proof.actorId !== row.actor_id || proof.digest !== row.token_digest || proof.generation !== cmd.generation
+        || proof.purpose !== cmd.action || proof.mailbox !== cmd.mailbox || proof.alerts !== alerts || proof.recovery !== recovery
+        || proof.until - proof.verified > 604800000) {
+        return null;
+      }
+      deadline = recovering ? Math.min(row.deadline, proof.until) : proof.until;
+      currentProof = () => JSON.stringify(bindingProof.parse(verify())) === JSON.stringify(proof);
+      if (recovering) {
+        pending = randomBytes(32).toString('hex');
+        update += ',token_digest=$5,expires_at=least(clock_timestamp()+interval \'1 hour\',to_timestamp($6::float8/1000))';
+        params.push(createHash('sha256').update('pending-recovery-v1:').update(pending).digest('hex'), deadline);
+      } else {
+        update = 'mailbox_id=$5,binding_digest=token_digest,binding_verified_at=to_timestamp($6::float8/1000),binding_until=to_timestamp($7::float8/1000),email_alerts=$8,allow_recovery=$9';
+        params.push(cmd.mailbox, proof.verified, deadline, alerts, recovery);
+      }
+      deadline = Math.min(deadline, proof.verified + 60000);
+      if (proof.verified > Date.now()) {
+        return null;
+      }
+    }
+    const valid = async () => currentProof() && Date.now() < deadline && (await client.query(`
+      SELECT 1 FROM chat_visitor_grants WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3
+      AND revoked_at IS NULL AND issued_at<=clock_timestamp() AND extract(epoch FROM clock_timestamp())*1000<$4
+      ${recovering ? '' : 'AND expires_at>clock_timestamp()'}`, [...expected, deadline])).rowCount === 1;
+    if (!await valid()) {
+      return null;
+    }
+    const changed = await client.query(`
+      WITH changed AS (UPDATE chat_visitor_grants SET binding_revision=$4,${update}
+        WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 RETURNING *)
+      ${auditInsert},'${recovering ? 'chat_recovery_reserved' : 'chat_binding_changed'}',NULL,
+        jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, params);
+    if (changed.rowCount !== 1 || !await valid()) {
+      return null;
+    }
+    await client.query('COMMIT');
+    committed = true;
+    return { generation, pending };
+  } catch {
+    return null;
+  } finally {
+    const failed = !committed && !await client.query('ROLLBACK').catch(() => null);
+    client.release(failed);
+  }
+}
