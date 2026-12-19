@@ -1,0 +1,139 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { z } from 'zod';
+
+const positive = z.number().int().safe().positive();
+const entry = z.object({
+  ordinal: positive,
+  kind: z.enum(['visitor', 'customer', 'ai', 'staff', 'system']),
+  body: z.string().max(4096).refine(value => !!value.trim()),
+  name: z.string().max(64).refine(value => !!value.trim()).optional(),
+}).strict().refine(row => (row.kind === 'staff') === !!row.name);
+
+const snapshot = z.object({
+  revision: positive,
+  owner: z.enum(['human', 'ai']),
+  messages: z.array(entry).max(50),
+  control: z.object({ action: z.literal('request_help'), revision: positive, ordinal: positive }).strict().nullable(),
+}).strict();
+
+type Row = z.infer<typeof entry>;
+type View = z.infer<typeof snapshot>;
+type Submission = { id: string; text: string };
+const labels = { visitor: 'You', customer: 'You', ai: 'DialogCart assistant', system: 'Conversation update' };
+
+function project(data: unknown) {
+  const page = snapshot.parse(data);
+  const rows = new Map<number, Row>();
+  for (const item of page.messages) {
+    const prior = rows.get(item.ordinal);
+    if (prior && JSON.stringify(prior) !== JSON.stringify(item)) throw new Error();
+    rows.set(item.ordinal, item);
+  }
+  page.messages = [...rows.values()].sort((a, b) => a.ordinal - b.ordinal);
+  if (page.control && (page.control.revision !== page.revision || page.owner !== 'ai'
+    || rows.get(page.control.ordinal)?.kind !== 'ai')) page.control = null;
+  return page;
+}
+
+function Transcript({ messages }: Pick<View, 'messages'>) {
+  return <ol role="log" aria-label="Conversation" aria-live="polite">
+    {messages.map(row => <li key={row.ordinal} data-kind={row.kind} data-order={row.ordinal}>
+      <div>{row.kind === 'staff' ? row.name : labels[row.kind]}
+        {row.kind === 'ai' && <b>AI</b>}{row.kind === 'staff' && <b>Human</b>}
+      </div>
+      <p>{row.body}</p>
+    </li>)}
+  </ol>;
+}
+
+// This fixture talks only to the controlled Playwright transport.
+export default function Widget() {
+  const [view, setView] = useState<View>();
+  const [status, setStatus] = useState('Connecting…');
+  const [open, setOpen] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<Submission>();
+  const [draft, setDraft] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const launcher = useRef<HTMLButtonElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const log = useRef<HTMLDivElement>(null);
+
+  async function refresh() {
+    try {
+      const result = await fetch('/fixture', { cache: 'no-store' });
+      if (!result.ok || result.status === 204) throw new Error();
+      setView(project(await result.json()));
+      setStatus('');
+    } catch {
+      setView(undefined);
+      setStatus('Chat unavailable');
+    }
+  }
+  useEffect(() => { void refresh(); }, []);
+  useEffect(() => {
+    if (busy) return;
+    if (!open) launcher.current?.focus();
+    else if (pending) retry.current?.focus();
+    else input.current?.focus();
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [view, open, busy, pending]);
+
+  async function submit(command: Submission | NonNullable<View['control']> | { action: 'return'; revision: number }) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await fetch('/fixture', { method: 'POST', body: JSON.stringify(command) });
+      if (!result.ok || result.status === 204) throw new Error();
+      if ('text' in command) {
+        setPending(undefined);
+        setDraft('');
+      }
+      await refresh();
+    } catch {
+      if ('text' in command) {
+        setPending(command);
+        setStatus('Delivery unknown. Retry the same message.');
+      } else {
+        await refresh();
+        setStatus('Control unavailable. Check the latest conversation.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) return <button className="launcher" ref={launcher} onClick={() => setOpen(true)}>Open chat</button>;
+  if (!view) return <p role="status">{status}</p>;
+  const control = view.control;
+  return <main aria-label="Lumière Aesthetics chat" className="flex h-dvh flex-col"
+    onKeyDown={event => { if (event.key === 'Escape') setOpen(false); }}>
+    <header className="flex items-center gap-3">
+      <span aria-hidden="true">L</span>
+      <div className="grow"><strong>Lumière Aesthetics</strong>
+        <small>{view.owner === 'ai' ? 'Assistant' : 'Human takeover'} · Team online</small>
+      </div>
+      <button aria-label="Close chat" onClick={() => setOpen(false)}>×</button>
+    </header>
+    <div className="grow overflow-y-auto" ref={log} tabIndex={0} aria-label="Chat history">
+      <Transcript messages={view.messages} />
+      {control && <button disabled={busy || !!pending} className="control" onClick={() => submit(control)}>Ask the team a question</button>}
+      {view.owner === 'human' && <button disabled={busy || !!pending} className="control"
+        onClick={() => submit({ action: 'return', revision: view.revision })}>Return to AI</button>}
+    </div>
+    <div role="status">{status}</div>
+    {pending && <button ref={retry} className="control" disabled={busy} onClick={() => submit(pending)}>Retry message</button>}
+    <form className="flex gap-2" onSubmit={event => {
+      event.preventDefault();
+      if (!pending && draft.trim() && !busy) void submit({ id: crypto.randomUUID(), text: draft });
+    }}>
+      <input ref={input} aria-label="Message" aria-describedby="voice" placeholder="Write a message…"
+        className="min-w-0 grow" maxLength={4096} value={draft} readOnly={busy || !!pending}
+        onChange={event => setDraft(event.target.value)} />
+      <button disabled={!draft.trim() || busy || !!pending}>Send</button>
+    </form>
+    <footer id="voice">Voice unavailable. You can still type.</footer>
+  </main>;
+}

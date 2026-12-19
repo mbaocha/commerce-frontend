@@ -1,0 +1,29 @@
+@tailwind base;
+@tailwind utilities;
+
+body { margin:0; font: 15px/1.45 Arial,sans-serif; color:#13243e; background:white }
+button, input { font:inherit; min-height:44px; border-radius:12px; padding:8px 14px }
+button { font-weight:bold; background:#984362; color:white }
+button:disabled { opacity:.65 }
+button:focus-visible, input:focus-visible { outline:3px solid #2563eb; outline-offset:2px }
+header { background:#9f4869; color:white; padding:12px 16px }
+header span { background:#ffffff30; border-radius:10px; padding:7px 12px; font-weight:bold }
+header button { font-size:24px; background:transparent }
+header button:focus-visible { outline-color:white }
+small { display:block }
+ol { padding:0 14px }
+li { margin:14px 0; list-style:none }
+li div { font-size:13px; font-weight:600; margin-bottom:4px }
+b { margin-left:8px; color:#284057; background:#e2eaf3; padding:2px 5px; border-radius:4px; font-size:11px }
+li p { width:fit-content; max-width:88%; padding:10px 14px; border-radius:5px 18px 18px; background:#f1f5f9; overflow-wrap:anywhere; white-space:pre-wrap }
+li[data-kind=staff] b { background:#cceee6; color:#12534b }
+li[data-kind=system] { color:#475569; text-align:center }
+li[data-kind=system] p { margin:auto; background:transparent; font-size:13px; padding:0 }
+li:is([data-kind=visitor],[data-kind=customer]) { text-align:right }
+li:is([data-kind=visitor],[data-kind=customer]) p { margin-left:auto; background:#984362; color:white; border-radius:18px 5px 18px 18px; text-align:left }
+.control { background:white; color:inherit; text-align:left; border:1px solid #bccbdc; margin:6px 14px; width:calc(100% - 28px) }
+form { padding:12px 14px; border-top:1px solid #e3eaf2 }
+input { border:1px solid #b6c4d6; font-size:16px }
+input::placeholder { color:#56657c }
+footer, [role=status] { text-align:center; font-size:13px; color:#475569; padding:0 10px 10px }
+.launcher { position:fixed; bottom:14px; right:14px }
