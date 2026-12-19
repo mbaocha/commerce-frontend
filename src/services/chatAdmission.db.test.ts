@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, issueVisitor, manageInstallation, sendVisitor, visitorHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, visitorHistory } from '@/services/chatAdmission';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
@@ -546,5 +546,131 @@ describe.skipIf(!isolated)('restricted chat audit', () => {
     await expect(connection.query('SELECT metadata FROM audit_logs')).rejects.toMatchObject({ code: '42501' });
     await expect(connection.query('DELETE FROM audit_logs WHERE false')).rejects.toMatchObject({ code: '42501' });
     await expect(connection.query('UPDATE audit_logs SET metadata=metadata WHERE false')).rejects.toMatchObject({ code: '42501' });
+  });
+});
+
+describe.skipIf(!isolated)('ordinary visitor credential replacement', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  async function scoped() {
+    const visitor = await participant();
+    const grant = await authorizeVisitor(visitor, 'read');
+    if (!grant) {
+      throw new Error('Missing fixture grant');
+    }
+    return { visitor, grant };
+  }
+
+  it('retains one scope and deadline across tabs and denies stale work', async () => {
+    const { visitor, grant } = await scoped();
+    const foreign = { installation: visitor.installation, origin: 'https://other.example.org' };
+    await connection.query(`INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at)
+      VALUES (2,$1,$2,true,now())`, [foreign.installation, foreign.origin]);
+    const second = await issueVisitor(foreign, true);
+    const other = { ...foreign, token: second!.token };
+    const snapshot = async () => (await connection.query(`
+      SELECT organization_id,installation_id,installation_revision,actor_id,conversation_id,issued_at,expires_at,revoked_at
+      FROM chat_visitor_grants WHERE installation_id=$1 ORDER BY organization_id`, [visitor.installation])).rows;
+    const before = await snapshot();
+    for (const change of [{ organizationId: 2 }, { conversationId: randomUUID() }, { actorId: randomUUID() }, { revision: randomUUID() }, { customerId: 1 }]) {
+      expect(await replaceVisitorCredential(visitor, { ...grant, ...change })).toBeNull();
+    }
+
+    expect(await replaceVisitorCredential(other, grant)).toBeNull();
+    expect(await authorizeVisitor(visitor, 'rotate' as never)).toBeNull();
+
+    const rotate = () => replaceVisitorCredential(visitor, grant);
+    const results = (await Promise.all([rotate(), rotate()])).filter(value => !!value);
+
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject(grant);
+    expect(results[0]).not.toHaveProperty('customerId');
+    expect(results[0]!.token).not.toEqual(visitor.token);
+    expect(await snapshot()).toEqual(before);
+    expect(await rotate()).toBeNull();
+    expect(await authorizeVisitor(other, 'read')).toMatchObject({ organizationId: 2 });
+
+    const current = { ...visitor, token: results[0]!.token };
+
+    expect(await authorizeVisitor(current, 'read')).toEqual(grant);
+
+    const page = { revision: 1, messages: [], read: 0, unread: false };
+    const fetcher = vi.fn(async (_url: string, _config: RequestInit) => Response.json(page));
+    vi.stubGlobal('fetch', fetcher);
+    vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+    vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+    vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+    const cursor = { revision: 1, read: null, after: 0 };
+
+    expect(await visitorHistory(visitor, cursor)).toBeNull();
+    expect(await sendVisitor(visitor, { revision: 1, text: 'hello', retry: randomUUID() })).toBeNull();
+
+    for (const action of ['inference', 'email', 'referral', 'read', 'revoke'] as const) {
+      expect(await authorizeVisitor(visitor, action)).toBeNull();
+    }
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await visitorHistory(current, cursor)).toEqual(page);
+    expect(JSON.parse(String(fetcher.mock.calls[0]![1].body))).toMatchObject({
+      organization: 1,
+      actor: grant.actorId,
+      conversation: grant.conversationId,
+    });
+  });
+
+  it.each(['disabled', 'revoked', 'expired'])('rejects %s grants', async (condition) => {
+    const { visitor, grant } = await scoped();
+    if (condition === 'disabled') {
+      await administrator();
+
+      expect(await manageInstallation({ action: 'disable', installation: visitor.installation, origin: visitor.origin, revision: grant.revision })).toMatchObject({ enabled: false });
+    } else if (condition === 'revoked') {
+      await authorizeVisitor(visitor, 'revoke');
+    } else {
+      await connection.query('UPDATE chat_visitor_grants SET issued_at=now()-interval \'2 hours\',expires_at=now()-interval \'1 hour\' WHERE actor_id=$1', [grant.actorId]);
+    }
+
+    expect(await replaceVisitorCredential(visitor, grant)).toBeNull();
+  });
+
+  it.each(['delayed', 'lost'])('withholds the successor on %s commit acknowledgement', async (mode) => {
+    const { visitor, grant } = await scoped();
+    if (mode === 'delayed') {
+      await connection.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+interval \'500 ms\' WHERE actor_id=$1', [grant.actorId]);
+    }
+    let committed = false;
+    connection.once('acquire', (client) => {
+      const original = client.query;
+      client.query = new Proxy(original, {
+        apply(target, context, args) {
+          const result = Reflect.apply(target, context, args);
+          if (args[0] !== 'COMMIT') {
+            return result;
+          }
+          client.query = original;
+          return Promise.resolve(result).then(async (ack) => {
+            committed = true;
+            if (mode === 'lost') {
+              throw new Error('ack lost');
+            }
+            await new Promise(resolve => setTimeout(resolve, 600));
+            return ack;
+          });
+        },
+      });
+    });
+    const attempt = replaceVisitorCredential(visitor, grant);
+    if (mode === 'lost') {
+      await expect(attempt).rejects.toThrow('Visitor admission unavailable');
+    } else {
+      expect(await attempt).toBeNull();
+    }
+
+    expect(committed).toBe(true);
+    expect(await authorizeVisitor(visitor, 'read')).toBeNull();
   });
 });

@@ -77,6 +77,31 @@ export function authorizeVisitor(visitor: Visitor, command: Command) {
   return admit(visitor, command, visitor.token);
 }
 
+const visitorScope = z.object({
+  organizationId: position.positive(),
+  revision: z.string().uuid(),
+  actorId: z.string().uuid(),
+  conversationId: z.string().uuid(),
+}).strict();
+
+function tokenDigest(token: string) {
+  return createHash('sha256').update('ordinary-v1:').update(token).digest('hex');
+}
+
+// Server-only rotation preserves ordinary scope. It never verifies identity.
+export async function replaceVisitorCredential(visitor: Visitor, expected: z.infer<typeof visitorScope>) {
+  const scope = visitorScope.safeParse(expected);
+  if (!scope.success || typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)) {
+    return null;
+  }
+  const token = randomBytes(32).toString('hex');
+  const result = await admit(visitor, 'read', visitor.token, undefined, {
+    expected: scope.data,
+    replacement: tokenDigest(token),
+  });
+  return result && 'rotated' in result && result.rotated ? { ...scope.data, token } : null;
+}
+
 export async function visitorHistory(visitor: Visitor, input: z.infer<typeof cursor>) {
   const parsed = cursor.safeParse(input);
   if (typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)
@@ -133,13 +158,13 @@ const grantTarget = `
 const auditTime = 'clock_timestamp() AT TIME ZONE \'UTC\' FROM changed';
 
 // Commerce admission is a point-in-time check. It grants no customer or business authority.
-async function admit(site: Site, command: Command | 'issue', token: string, request?: z.infer<typeof cursor> | z.infer<typeof send>) {
+async function admit(site: Site, command: Command | 'issue', token: string, request?: z.infer<typeof cursor> | z.infer<typeof send>, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }) {
   const sending = request && 'retry' in request;
   if (!canonicalSite(site)) {
     return null;
   }
   const { installation, origin } = site;
-  const digest = createHash('sha256').update('ordinary-v1:').update(token).digest('hex');
+  const digest = tokenDigest(token);
   const client = await connection.connect();
   try {
     await client.query('BEGIN');
@@ -195,6 +220,30 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       : `SELECT 1 FROM chat_visitor_grants ${valid}`, scope);
     if (!current.rowCount) {
       return await deny();
+    }
+    if (rotation) {
+      const { expected, replacement } = rotation;
+      if (command !== 'read' || request || expected.organizationId !== organizationId
+        || expected.revision !== revision || expected.actorId !== actor.actor_id
+        || expected.conversationId !== actor.conversation_id || replacement === digest) {
+        return await deny();
+      }
+      const changed = await client.query(`
+        WITH changed AS (UPDATE chat_visitor_grants SET token_digest=$5 ${valid}
+          RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
+        ${auditInsert},'chat_rotated',NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, [...scope, replacement]);
+      if (changed.rowCount !== 1) {
+        return await deny();
+      }
+      const clock = await client.query(`
+        SELECT floor(extract(epoch FROM expires_at)*1000)::float8 AS expiry
+        FROM chat_visitor_grants ${valid}`, [organizationId, installation, revision, replacement]);
+      const expiry = clock.rows[0]?.expiry;
+      if (!Number.isSafeInteger(expiry)) {
+        return await deny();
+      }
+      await client.query('COMMIT');
+      return Date.now() < expiry ? { ...expected, rotated: true } : null;
     }
     if (request) {
       const key = process.env.COMMERCE_TO_CORE_CHAT_KEY;
