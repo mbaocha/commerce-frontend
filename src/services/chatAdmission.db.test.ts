@@ -702,6 +702,23 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     return { visitor, grant, proof, ids, fetcher };
   }
 
+  it('keeps recovery metadata out of verified history', async () => {
+    const { visitor, proof, fetcher } = await setup();
+    const upgraded = await upgradeVisitor(visitor, () => proof);
+
+    expect(Boolean(upgraded)).toBe(true);
+
+    const successor = { ...visitor, ...upgraded };
+    fetcher.mockImplementationOnce(async () => Response.json({
+      ...history,
+      pending: { retry: randomUUID(), input: 1 },
+    }));
+
+    expect(await verifiedHistory(successor, cursor, () => proof)).toBeNull();
+    expect(JSON.parse(String(fetcher.mock.calls[0]![1].body))).not.toHaveProperty('recover');
+    expect(await verifiedHistory(successor, cursor, () => proof)).toEqual(history);
+  });
+
   it('binds exactly one successor to fresh canonical evidence and the original ordinary cursor', async () => {
     const { visitor, grant, proof, ids, fetcher } = await setup();
     const verify = () => proof;

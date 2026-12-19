@@ -1,0 +1,72 @@
+'use client';
+
+import { useState } from 'react';
+
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+
+import { configureChat } from './actions';
+
+export default function Conversations() {
+  const [origin, setOrigin] = useState('');
+  const [site, setSite] = useState<Awaited<ReturnType<typeof configureChat>>>();
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  async function update(action: 'preview' | 'verify' | 'disable') {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await configureChat(action === 'preview'
+        ? { action, origin }
+        : { action, origin, installation: site!.installation, revision: site!.revision });
+      setSite(result);
+      setStatus(result
+        ? (result.enabled ? 'Verified and active' : 'Inactive. Preview does not activate chat.')
+        : 'Unable to confirm installation. Check administrator access, site settings and the published files.');
+    } catch {
+      setSite(null);
+      setStatus('Status unknown. Load the site again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <main className="mx-auto max-w-3xl space-y-5 p-6">
+      <h1 className="text-2xl font-semibold">Conversations</h1>
+      <section className="space-y-4 rounded-xl border p-5">
+        <h2 className="font-semibold">Customer chat installation</h2>
+        <label htmlFor="site">Website origin</label>
+        <Input
+          id="site"
+          disabled={busy}
+          placeholder="https://www.example.org"
+          value={origin}
+          onChange={(event) => {
+            setOrigin(event.target.value);
+            setSite(null);
+            setStatus('');
+          }}
+        />
+        <Button disabled={busy || !origin} onClick={() => update('preview')}>Load preview</Button>
+        <p role="status">{status}</p>
+        {site && (site.enabled
+          ? <Button disabled={busy} onClick={() => update('disable')}>Disable chat and revoke access</Button>
+          : (
+              <div className="space-y-3 break-all">
+                <p>Publish this text at /.well-known/dialogcart-chat.txt</p>
+                <code>
+                  {site.installation}
+                  :
+                  {site.revision}
+                </code>
+                <p>Add this script to your homepage and every page with chat.</p>
+                <code>{`<script defer src="${site.service}/dialogcart-chat.js" data-installation="${site.installation}" data-revision="${site.revision}"></script>`}</code>
+                <Button disabled={busy} onClick={() => update('verify')}>Verify and activate</Button>
+              </div>
+            ))}
+      </section>
+    </main>
+  );
+}

@@ -7,6 +7,8 @@ import { z } from 'zod';
 import { connection } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
+import { installed } from './chatEmbed';
+
 const position = z.number().int().safe().nonnegative();
 const cursor = z.object({
   revision: position.positive().nullable(),
@@ -23,6 +25,11 @@ const page = z.object({
     body: z.string().min(1).max(65536),
   }).strict()).max(50),
 }).strict();
+
+const recoveryPage = z.union([
+  page.extend({ pending: z.object({ retry: z.string().uuid(), input: position.positive() }).strict().optional() }),
+  z.object({ revision: z.null(), read: z.literal(0), unread: z.literal(false), messages: z.tuple([]) }).strict(),
+]);
 
 const send = z.object({
   revision: position.positive().nullable(),
@@ -179,6 +186,16 @@ export async function visitorHistory(visitor: Visitor, input: z.infer<typeof cur
   return result && 'page' in result ? result.page : null;
 }
 
+export async function widgetHistory(visitor: Visitor, input: z.infer<typeof cursor>) {
+  const parsed = cursor.safeParse(input);
+  if (!/^[a-f0-9]{64}$/.test(visitor.token) || !parsed.success
+    || (parsed.data.read !== null && parsed.data.revision === null)) {
+    return null;
+  }
+  const result = await admit(visitor, 'read', visitor.token, { ...parsed.data, recover: true });
+  return result && 'page' in result ? result.page : null;
+}
+
 // Leave pool capacity for the short independent debit while the grant is locked.
 let activeSends = 0;
 
@@ -225,7 +242,7 @@ const grantTarget = `
 const auditTime = 'clock_timestamp() AT TIME ZONE \'UTC\' FROM changed';
 
 // Commerce admission is a point-in-time check. It grants no customer or business authority.
-async function admit(site: Site, command: Command | 'issue', token: string, request?: z.infer<typeof cursor> | z.infer<typeof send>, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }, proof?: Assurance) {
+async function admit(site: Site, command: Command | 'issue', token: string, request?: (z.infer<typeof cursor> & { recover?: true }) | z.infer<typeof send>, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }, proof?: Assurance) {
   const sending = request && 'retry' in request;
   if (!canonicalSite(site)) {
     return null;
@@ -394,7 +411,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         if (!response.ok) {
           return await deny();
         }
-        result = (sending ? receipt : page).parse(await response.json());
+        result = (sending ? receipt : ('recover' in request && !proof ? recoveryPage : page)).parse(await response.json());
       } catch {
         // Core may still have the cursor write in flight. Keep the locks until its authority ends.
         await client.query('SELECT pg_sleep(greatest(0, $1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
@@ -423,14 +440,14 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
 const installationCommand = z.discriminatedUnion('action', [
   z.object({ action: z.literal('preview'), origin: z.string().refine(canonicalOrigin) }).strict(),
   z.object({
-    action: z.literal('disable'),
+    action: z.enum(['verify', 'disable']),
     origin: z.string().refine(canonicalOrigin),
     installation: z.string().uuid(),
     revision: z.string().uuid(),
   }).strict(),
 ]);
 
-type Installation = {
+export type Installation = {
   installation: string;
   origin: string;
   revision: string;
@@ -444,6 +461,18 @@ export async function manageInstallation(input: z.infer<typeof installationComma
   if (!command.success) {
     return null;
   }
+  const request = command.data;
+  if (request.action !== 'verify') {
+    return administer(request);
+  }
+  const draft = await administer(request);
+  if (!draft || !await installed(request)) {
+    return null;
+  }
+  return administer(request, draft);
+}
+
+async function administer(request: z.infer<typeof installationCommand>, proof?: Installation & { verifier?: string; tenant?: number }): Promise<(Installation & { verifier?: string; tenant?: number }) | null> {
   const { userId, orgId, orgRole } = await auth();
   if (!userId || !orgId || orgRole !== 'org:admin') {
     return null;
@@ -468,9 +497,30 @@ export async function manageInstallation(input: z.infer<typeof installationComma
         AND role IN ('owner','admin')`, [id, userId])).rowCount) {
       return await deny();
     }
-    const request = command.data;
     const scope = [id, request.origin];
-    if (request.action === 'preview') {
+    if (request.action === 'verify') {
+      const params = [...scope, request.installation, request.revision];
+      if (!proof) {
+        const draft = await client.query<Installation>(`
+          SELECT id AS installation, origin, revision, enabled, verified_at IS NOT NULL AS verified
+          FROM chat_installations WHERE organization_id=$1 AND origin=$2 AND id=$3 AND revision=$4
+            AND NOT enabled AND verified_at IS NULL`, params);
+        await client.query('COMMIT');
+        return draft.rows[0] ? { ...draft.rows[0], verifier: userId, tenant: id } : null;
+      }
+      if (proof.verifier !== userId || proof.tenant !== id) {
+        return await deny();
+      }
+      const activated = await client.query(`
+        WITH changed AS (UPDATE chat_installations SET enabled=true, verified_at=clock_timestamp(), revision=gen_random_uuid()
+          WHERE organization_id=$1 AND origin=$2 AND id=$3 AND revision=$4 AND NOT enabled AND verified_at IS NULL
+          RETURNING organization_id,id,revision)
+        ${auditInsert},'chat_verified',$5,jsonb_build_object(
+          'principal','administrator','installation',id,'revision',revision),${auditTime}`, [...params, userId]);
+      if (activated.rowCount !== 1) {
+        return await deny();
+      }
+    } else if (request.action === 'preview') {
       await client.query(`
         WITH changed AS (INSERT INTO chat_installations (organization_id,origin)
         VALUES ($1,$2) ON CONFLICT (organization_id,origin) DO NOTHING RETURNING organization_id,id,revision)

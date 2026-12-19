@@ -130,6 +130,20 @@ export default function middleware(
 ) {
   const { pathname, search } = request.nextUrl;
 
+  if (pathname === '/chat') {
+    const origin = request.nextUrl.searchParams.get('origin');
+    if (!origin || !/^https:\/\/[a-z0-9.-]+\.[a-z]+$/.test(origin)
+      || !process.env.CHAT_INSTALL_ORIGINS?.split(',').includes(origin)
+      || origin === process.env.CHAT_COMMERCE_ORIGIN || !process.env.CHAT_COMMERCE_ORIGIN) {
+      return new NextResponse(null, { status: 404 });
+    }
+    const response = NextResponse.next();
+    response.headers.set('Content-Security-Policy', `frame-ancestors ${origin}; object-src 'none'; base-uri 'none'`);
+    response.headers.set('Cache-Control', 'private, no-store');
+    response.headers.set('Referrer-Policy', 'no-referrer');
+    return response;
+  }
+
   if (hasUnresolvedDynamicSegment(pathname)) {
     return new NextResponse(null, { status: 404 });
   }
