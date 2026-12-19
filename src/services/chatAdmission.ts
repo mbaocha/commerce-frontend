@@ -777,6 +777,11 @@ export async function changeVisitorBinding(site: Site, input: unknown, verify?: 
     }
     await client.query('COMMIT');
     committed = true;
+    if (cmd.action === 'enroll' && cmd.alerts) {
+      await client.query(`UPDATE chat_visitor_grants SET alert_observed_at=clock_timestamp()
+        WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND binding_revision=$4
+          AND alert_activated_at IS NOT NULL AND alert_observed_at IS NULL`, [...expected, generation]);
+    }
     return { generation, pending };
   } catch {
     return null;

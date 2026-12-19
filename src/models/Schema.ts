@@ -719,6 +719,8 @@ export const chatInstallations = pgTable('chat_installations', {
 
 export const chatVisitorGrants = pgTable('chat_visitor_grants', {
   bindingRevision: uuid('binding_revision').defaultRandom().notNull(),
+  alertActivatedAt: timestamp('alert_activated_at', { withTimezone: true }),
+  alertObservedAt: timestamp('alert_observed_at', { withTimezone: true }),
   mailboxId: uuid('mailbox_id'),
   bindingDigest: text('binding_digest'),
   bindingVerifiedAt: timestamp('binding_verified_at', { withTimezone: true }),
@@ -796,6 +798,8 @@ export const serviceImagesSchema = pgTable('service_images', {
 
 export const chatOperatorAccess = pgTable('chat_operator_access', {
   emailAlertGrant: uuid('email_alert_grant'),
+  alertActivatedAt: timestamp('alert_activated_at', { withTimezone: true }),
+  alertObservedAt: timestamp('alert_observed_at', { withTimezone: true }),
   alertRevision: uuid('alert_revision').defaultRandom().notNull(),
   organizationId: integer('organization_id').notNull().references(() => organizationsSchema.id),
   userId: varchar('user_id', { length: 255 }).notNull(),
