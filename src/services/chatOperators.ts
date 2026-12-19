@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { auth, clerkClient } from '@clerk/nextjs/server';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -158,4 +160,79 @@ export async function staffInbox(input: InboxInput) {
     return { grant: grant.revision, result, deadline };
   });
   return page && Date.now() < page.deadline ? { grant: page.grant, result: page.result } : null;
+}
+
+const categoryText = (max: number) => z.string().max(max).regex(/^[^\p{Cc}\p{Cf}]+$/u).trim().min(1);
+const category = z.object({
+  id: z.string().uuid(),
+  name: categoryText(60),
+  description: categoryText(240),
+  members: z.array(key).max(100).refine(ids => new Set(ids).size === ids.length),
+}).strict();
+const catalog = z.array(category).max(16).refine(items =>
+  new Set(items.map(item => item.id)).size === items.length
+    && new Set(items.map(item => item.name.normalize('NFKC').toLowerCase())).size === items.length);
+const version = z.object({ orgId: key, actor: key, revision: z.string().uuid().nullable() });
+const edit = z.discriminatedUnion('action', [
+  version.extend({ action: z.literal('save'), item: category.extend({ id: z.string().uuid().nullable() }) }).strict(),
+  version.extend({ action: z.literal('retire'), id: z.string().uuid() }).strict(),
+]);
+export type CategoryEdit = z.infer<typeof edit>;
+
+export async function listCategories() {
+  return transaction(true, async ({ client, id, actor, orgId }) => {
+    const members = await directory(orgId);
+    required(members.get(actor)?.role === 'org:admin');
+    const eligible = await client.query<Grant>('SELECT * FROM chat_operator_access WHERE organization_id=$1 AND reply', [id]);
+    const responders = eligible.rows.flatMap((row) => {
+      const member = members.get(row.user_id);
+      return member?.membership === row.membership_id ? [{ name: member.name, user: row.user_id, membership: member.membership }] : [];
+    });
+    const stored = (await client.query('SELECT revision,categories FROM chat_categories WHERE organization_id=$1', [id])).rows[0];
+    return { orgId, actor, revision: (stored?.revision ?? null) as string | null, items: catalog.parse(stored?.categories ?? []), responders };
+  });
+}
+export async function editCategory(input: CategoryEdit) {
+  const parsed = edit.safeParse(input);
+  if (!parsed.success) {
+    return null;
+  }
+  const cmd = parsed.data;
+  return transaction(true, async ({ client, id, actor, orgId }) => {
+    required(actor === cmd.actor && orgId === cmd.orgId);
+    const stored = (await client.query('SELECT revision,categories FROM chat_categories WHERE organization_id=$1 FOR UPDATE', [id])).rows[0];
+    required((stored?.revision ?? null) === cmd.revision);
+    const items = catalog.parse(stored?.categories ?? []);
+    const target = cmd.action === 'save' ? cmd.item.id : cmd.id;
+    const index = items.findIndex(item => item.id === target);
+    required(!target || index >= 0);
+    const categoryId = target ?? randomUUID();
+    const previous = items[index]?.members ?? [];
+    const selected = cmd.action === 'save' ? cmd.item.members : [];
+    const grants = await client.query<Grant>('SELECT * FROM chat_operator_access WHERE organization_id=$1 AND reply AND membership_id=ANY($2::text[]) FOR SHARE', [id, selected]);
+    required(grants.rows.length === selected.length && new Set(grants.rows.map(g => g.membership_id)).size === selected.length);
+    async function check() {
+      const current = await directory(orgId);
+      required(current.get(actor)?.role === 'org:admin');
+      for (const grant of grants.rows) {
+        required(current.get(grant.user_id)?.membership === grant.membership_id);
+      }
+    }
+    await check();
+    if (cmd.action === 'retire') {
+      items.splice(index, 1);
+    } else {
+      items[index < 0 ? items.length : index] = { ...cmd.item, id: categoryId };
+    }
+    const document = JSON.stringify(catalog.parse(items));
+    const saved = await client.query<{ revision: string }>(stored
+      ? 'UPDATE chat_categories SET categories=$2,revision=gen_random_uuid() WHERE organization_id=$1 RETURNING revision'
+      : 'INSERT INTO chat_categories(organization_id,categories) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING revision', [id, document]);
+    const revision = saved.rows[0]?.revision;
+    required(revision);
+    await client.query(`INSERT INTO audit_logs(organization_id,entity_type,entity_id,action,user_id,metadata,created_at)
+   VALUES($1,'organization',$1,'chat_category_changed',$2,$3,clock_timestamp() AT TIME ZONE 'UTC')`, [id, actor, { target: categoryId, action: cmd.action, prior: cmd.revision, revision, added: selected.filter(m => !previous.includes(m)), removed: previous.filter(m => !selected.includes(m)) }]);
+    await check();
+    return revision;
+  });
 }

@@ -799,3 +799,11 @@ export const chatOperatorAccess = pgTable('chat_operator_access', {
   identity: primaryKey({ columns: [table.organizationId, table.userId] }),
   principal: check('chat_operator_principal', sql`length(btrim(${table.userId})) > 0 AND length(btrim(${table.membershipId})) > 0`),
 }));
+
+export const chatCategories = pgTable('chat_categories', {
+  organizationId: integer('organization_id').primaryKey().references(() => organizationsSchema.id),
+  revision: uuid('revision').defaultRandom().notNull(),
+  categories: jsonb('categories').notNull(),
+}, t => ({
+  bounded: check('chat_categories_bounded', sql`jsonb_typeof(${t.categories}) = 'array' AND jsonb_array_length(${t.categories}) <= 16`),
+}));

@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
 import { configureChat } from './actions';
+import Categories from './Categories';
 import Inbox from './Inbox';
 import StaffAccess from './StaffAccess';
 
@@ -47,6 +48,7 @@ function Workspace({ user, org }: { user: string;org: string }) {
       <details className="space-y-4">
         <summary className="cursor-pointer font-semibold">Administration</summary>
         <StaffAccess />
+        <Categories />
         <section className="space-y-4 rounded-xl border p-5">
           <h2 className="font-semibold">Customer chat installation</h2>
           <label htmlFor="site">Website origin</label>
