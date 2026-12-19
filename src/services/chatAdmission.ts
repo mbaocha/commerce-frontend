@@ -127,6 +127,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
   const client = await connection.connect();
   try {
     await client.query('BEGIN');
+    await client.query(sending ? 'SET LOCAL lock_timeout = \'1s\'' : 'SET LOCAL lock_timeout = \'4s\'');
     const deny = async () => {
       await client.query('ROLLBACK');
       return null;

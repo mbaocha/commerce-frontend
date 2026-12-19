@@ -301,6 +301,34 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     expect(await usage(visitor.installation)).toBe(0);
   });
 
+  it('releases the installation when a visitor grant is blocked', async () => {
+    const visitor = await participant();
+    const second = await issueVisitor(visitor, true);
+    const target = await authorizeVisitor(visitor, 'read');
+    if (!second || !target) {
+      throw new Error('Missing test grants');
+    }
+    const cmd = configure();
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    const lock = await connection.connect();
+    try {
+      await lock.query('BEGIN');
+      await lock.query('SELECT 1 FROM chat_visitor_grants WHERE actor_id=$1 FOR UPDATE', [target.actorId]);
+      const blocked = expect(sendVisitor(visitor, cmd)).rejects.toThrow('Visitor admission unavailable');
+      await lock.query('SELECT pg_sleep(0.15)');
+      const revoked = authorizeVisitor({ ...visitor, token: second.token }, 'revoke');
+      await blocked;
+
+      expect(await revoked).toBeTruthy();
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(await usage(visitor.installation)).toBe(0);
+    } finally {
+      await lock.query('ROLLBACK');
+      lock.release();
+    }
+  });
+
   it('rolls back reservations if authorization expires waiting on quota', async () => {
     const visitor = await participant();
     const cmd = configure();
