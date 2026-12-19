@@ -236,3 +236,32 @@ body:has(.dc-widget) {
   display: block;
   padding-top: 8px;
 }
+
+.dc-widget .email-options {
+  max-width: min(330px, calc(100% - 64px));
+  border: none;
+  border-radius: 16px;
+  color: inherit;
+}
+.dc-widget .email-options::backdrop {
+  background: #13243e70;
+}
+.dc-widget .email-options label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.dc-widget .email-options input {
+  flex: none;
+  width: 20px;
+  accent-color: #984362;
+}
+.dc-widget .email-options button {
+  width: 100%;
+  font-size: 15px;
+}
+.dc-widget .email-options button:first-of-type {
+  background: #984362;
+  color: white;
+}

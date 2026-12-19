@@ -6,6 +6,7 @@ import { type ThreadMessageLike, useExternalStoreRuntime } from '@assistant-ui/r
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { ReplyContext } from '@/components/ReplyContext';
+import { VisitorOptions } from '@/components/VisitorOptions';
 import { VoiceTranscript } from '@/components/VoiceTranscript';
 
 type Site = { installation: string; origin: string };
@@ -331,7 +332,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       return;
     }
     function close(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !document.querySelector('.dc-widget dialog[open]')) {
         parent.postMessage('dc-close', site.origin);
         setPage(undefined);
         setDraft('');
@@ -417,6 +418,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
             </button>
           )}
           {page?.unread && <button type="button" disabled={busy || !synced} onClick={() => run('read')}>Mark replies as read</button>}
+          {page?.revision && page.revision > 0 && Number.isSafeInteger(page.revision) && synced && !busy && !pending && !review && (
+            <VisitorOptions key={JSON.stringify([site.origin, site.installation, slot, page.revision])} locator={{ ...site, slot, revision: page.revision }} />
+          )}
         </div>
       )}
       <ol role="log" aria-label="Conversation" aria-live="polite" ref={log}>
