@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { z } from 'zod';
 
 import { ChatBody } from '@/components/ChatBody';
@@ -8,6 +9,9 @@ import { verifiedPage } from '@/services/chatPage';
 
 import { ReplyContext } from './ReplyContext';
 import { VoiceTranscript } from './VoiceTranscript';
+
+// Allow time for timer scheduling and removal before the host deadline.
+const dismissalLeadMs = 150;
 
 type Site = { installation: string; origin: string };
 type History = z.infer<typeof verifiedPage>;
@@ -76,15 +80,21 @@ export function RecoveryView({ site, labels }: { site: Site; labels: Record<Hist
         const remaining = until - Date.now();
         if (received || attempt.signal.aborted || !panel.current?.open || document.hidden
           || target.installation !== site.installation || target.origin !== site.origin
-          || !result.success || !Number.isSafeInteger(until) || remaining <= 0 || remaining > 60000) {
+          || !result.success || !Number.isSafeInteger(until) || remaining <= dismissalLeadMs || remaining > 60000) {
           revoke();
           return false;
         }
         received = true;
-        const timer = window.setTimeout(revoke, remaining);
+        const timer = window.setTimeout(() => flushSync(revoke), remaining - dismissalLeadMs);
         attempt.signal.addEventListener('abort', () => window.clearTimeout(timer), { once: true });
-        setMessages(result.data.messages);
-        setStatus('Read-only view of up to 50 recent messages. Messages disappear within a minute.');
+        flushSync(() => {
+          setMessages(result.data.messages);
+          setStatus('Read-only view of up to 50 recent messages. Messages disappear within a minute.');
+        });
+        if (attempt.signal.aborted || document.hidden || !panel.current?.open || Date.now() >= until - dismissalLeadMs) {
+          flushSync(revoke);
+          return false;
+        }
         return true;
       }, revoke);
       if (!received) {
