@@ -205,7 +205,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           setSlot(next);
           setDenied(false);
           setPage({ revision: null, messages: [], read: 0, unread: false });
-          setStatus('Chat ready. How can we help?');
+          setStatus('');
           return;
         }
         if (!active) {
@@ -399,6 +399,8 @@ function Widget({ site, name }: { site: Site; name: string }) {
   if (!open) {
     return <button type="button" className="launcher" ref={launcher} onClick={() => toggle(true)}>Open chat</button>;
   }
+  const starting = slot && !denied && page?.revision === null && synced && !rows.length
+    && !busy && !pending && !draft && !status;
   return (
     <main
       className="dc-widget"
@@ -425,6 +427,29 @@ function Widget({ site, name }: { site: Site; name: string }) {
             <VisitorOptions key={JSON.stringify([site.origin, site.installation, slot, page.revision])} locator={{ ...site, slot, revision: page.revision }} />
           )}
         </div>
+      )}
+      {starting && (
+        <section className="starters" aria-label="Start a message">
+          <strong>How can we help?</strong>
+          <p>Choose a draft or write your own. Edit it before you press Send.</p>
+          {([
+            ['Explore options', 'What services do you offer?'],
+            ['Ask the team a question', 'Could the team tell me about '],
+            ['Talk to a person', 'I’d like to talk to a person.'],
+          ] as const).map(([label, text]) => (
+            <button
+              key={label}
+              type="button"
+              className="control"
+              onClick={() => {
+                setDraft(text);
+                input.current?.focus();
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </section>
       )}
       <ol role="log" aria-label="Conversation" aria-live="polite" ref={log}>
         {synced && rows.map(row => (

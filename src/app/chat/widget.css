@@ -281,3 +281,15 @@ body:has(.dc-widget) {
 .dc-widget .earlier p {
   margin: 0;
 }
+.dc-widget .starters {
+  overflow: auto;
+  min-height: 0;
+}
+.dc-widget .starters p {
+  margin-top: 6px;
+  color: #475569;
+}
+.dc-widget .starters button {
+  margin: 4px 0;
+  width: 100%;
+}
