@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, changeVisitorBinding, controlVisitor, issueVisitor, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, verifiedVisitorView, visitorHistory, widgetHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, changeVisitorBinding, controlVisitor, issueVisitor, readVisitorOptions, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, verifiedVisitorView, visitorHistory, widgetHistory } from '@/services/chatAdmission';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
@@ -65,6 +65,75 @@ describe.skipIf(!isolated)('isolated mailbox consent', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it.each([[false, true], [true, false], [true, true]])('reads only current choices %s %s', async (alerts, recovery) => {
+    const { visitor, scope, state, enroll, proof, disable } = await setup(alerts, recovery);
+    const { installation, origin } = visitor;
+    const access = { ...scope, installation, origin, purpose: 'read-settings', ordinary: true, protected: false, erased: false, expires: Date.now() + 10000 };
+    const read = () => readVisitorOptions(visitor, () => access);
+
+    expect(await read()).toEqual({ generation: enroll.generation, alerts: false, recovery: false });
+
+    const saved = await changeVisitorBinding(visitor, enroll, () => proof);
+
+    expect(saved).toBeTruthy();
+    expect(await read()).toEqual({ generation: saved!.generation, alerts, recovery });
+    expect(await changeVisitorBinding(visitor, enroll, () => proof)).toBeNull();
+
+    const original = await state();
+    for (const delta of [{ erased: true }, { protected: true }, { ordinary: false }, { expires: Date.now() }, { organizationId: 2 }, { actorId: randomUUID() }, { conversationId: randomUUID() }, { revision: randomUUID() }, { installation: randomUUID() }, { origin: 'https://other.invalid' }, { purpose: 'enroll' }, { mailbox: proof.mailbox }]) {
+      expect(await readVisitorOptions(visitor, () => ({ ...access, ...delta }))).toBeNull();
+    }
+    let checks = 0;
+
+    expect(await readVisitorOptions(visitor, () => ++checks === 4 ? null : access)).toBeNull();
+    expect(checks).toBe(4);
+    expect(await state()).toEqual(original);
+
+    await connection.query('UPDATE chat_visitor_grants SET binding_revision=gen_random_uuid() WHERE installation_id=$1', [installation]);
+    const changed = await state();
+
+    expect(await read()).toEqual(alerts ? null : { generation: changed.binding_revision, alerts, recovery });
+
+    await connection.query(`UPDATE chat_visitor_grants SET binding_verified_at=now()-interval '2 hours',
+      binding_until=now()-interval '1 hour' WHERE installation_id=$1`, [installation]);
+
+    expect(await read()).toEqual({ generation: changed.binding_revision, alerts: false, recovery: false });
+
+    const disabled = await changeVisitorBinding(visitor, disable);
+
+    expect(disabled).toBeTruthy();
+    expect(await read()).toEqual({ generation: disabled!.generation, alerts: false, recovery: false });
+    expect(await authorizeVisitor(visitor, 'revoke')).toBeTruthy();
+    expect(await read()).toBeNull();
+  });
+
+  it('withholds settings on exhausted quota or expiry behind a lock', async () => {
+    const { visitor, scope } = await setup();
+    const { installation, origin } = visitor;
+    const access = vi.fn(() => ({ ...scope, installation, origin, purpose: 'read-settings', ordinary: true, protected: false, erased: false, expires: Date.now() + 10000 }));
+    const hold = await connection.connect();
+    try {
+      await hold.query('BEGIN');
+      await hold.query(`UPDATE chat_visitor_grants SET issued_at=now()-interval '1 minute', expires_at=now()+interval '100 milliseconds' WHERE installation_id=$1`, [installation]);
+      const waiting = readVisitorOptions(visitor, access);
+      await hold.query('SELECT pg_sleep(0.2)');
+      await hold.query('COMMIT');
+
+      expect(await waiting).toBeNull();
+      expect(access).not.toHaveBeenCalled();
+    } finally {
+      await hold.query('ROLLBACK');
+      hold.release();
+    }
+    const fresh = await participant();
+    await connection.query(`INSERT INTO chat_usage (organization_id,installation_id,capability,window_start,consumed)
+      SELECT 1,$1,'input',date_trunc('minute',clock_timestamp())+i*interval '1 minute',120 FROM generate_series(0,1) i
+      ON CONFLICT (organization_id,installation_id,capability,window_start) DO UPDATE SET consumed=120`, [fresh.installation]);
+
+    expect(await readVisitorOptions(fresh, access)).toBeNull();
+    expect(access).not.toHaveBeenCalled();
   });
 
   it.each([true, false])('reserves once after device loss, expired=%s', async (expired) => {

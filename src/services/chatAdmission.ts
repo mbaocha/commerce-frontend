@@ -849,3 +849,78 @@ async function changeBinding(site: Site, input: unknown, verify?: () => unknown,
     client.release(failed);
   }
 }
+
+const settingsAccess = visitorScope.extend({
+  installation: mailbox,
+  origin: z.string(),
+  purpose: z.literal('read-settings'),
+  ordinary: z.literal(true),
+  protected: z.literal(false),
+  erased: z.literal(false),
+  expires: position.positive(),
+}).strict();
+
+// Controlled host only. A settings snapshot cannot authorize delivery or recovery.
+export async function readVisitorOptions(visitor: Visitor, verify: () => unknown) {
+  const { installation, origin, token } = visitor;
+  const started = Date.now();
+  const local = () => process.env.NODE_ENV !== 'production' && process.env.DIALOGCART_LOCAL_DEVELOPMENT === '1';
+  if (!local()) {
+    return null;
+  }
+  try {
+    const scope = await authorizeVisitor({ installation, origin, token }, 'read');
+    if (!scope || String(scope.organizationId) !== process.env.DIALOGCART_LOCAL_CHAT_ORG) {
+      return null;
+    }
+    const { organizationId, revision, conversationId, actorId } = scope;
+    const client = await connection.connect();
+    let committed = false;
+    try {
+      await client.query('BEGIN; SET LOCAL lock_timeout=\'1s\'');
+      const site = await client.query(`SELECT 1 FROM chat_installations WHERE organization_id=$1 AND id=$2
+        AND revision=$3 AND origin=$4 AND enabled AND verified_at<=clock_timestamp() FOR SHARE`, [organizationId, installation, revision, origin]);
+      if (site.rowCount !== 1) {
+        return null;
+      }
+      const key = [organizationId, installation, revision, conversationId, actorId, tokenDigest(token)];
+      const subject = 'organization_id=$1 AND installation_id=$2 AND installation_revision=$3 AND conversation_id=$4 AND actor_id=$5 AND token_digest=$6';
+      if ((await client.query(`SELECT 1 FROM chat_visitor_grants WHERE ${subject} FOR SHARE`, key)).rowCount !== 1) {
+        return null;
+      }
+      const proof = settingsAccess.parse(verify());
+      const deadline = Math.min(started + 2000, proof.expires);
+      const current = () => JSON.stringify(settingsAccess.parse(verify())) === JSON.stringify(proof)
+        && local() && String(organizationId) === process.env.DIALOGCART_LOCAL_CHAT_ORG && Date.now() < deadline;
+      if (proof.installation !== installation || proof.origin !== origin || proof.organizationId !== organizationId
+        || proof.revision !== revision || proof.conversationId !== conversationId || proof.actorId !== actorId || !current()) {
+        return null;
+      }
+      const result = await client.query(`SELECT binding_revision AS generation, email_alerts AS alerts, allow_recovery AS recovery,
+        floor(extract(epoch FROM expires_at)*1000)::float8 AS expires,
+        floor(extract(epoch FROM binding_until)*1000)::float8 AS until,
+        binding_until>clock_timestamp() AS active
+        FROM chat_visitor_grants WHERE ${subject} AND revoked_at IS NULL AND issued_at<=clock_timestamp()
+          AND expires_at>clock_timestamp() AND extract(epoch FROM clock_timestamp())*1000<$7
+          AND (binding_until IS NULL OR binding_until<=clock_timestamp() OR
+            (binding_digest=token_digest AND binding_verified_at<=clock_timestamp() AND
+              (NOT email_alerts OR (alert_observed_at>=alert_activated_at AND alert_observed_at<=clock_timestamp()))))`, [...key, deadline]);
+      if (result.rowCount !== 1 || !current()) {
+        return null;
+      }
+      const row = result.rows[0];
+      const generation = mailbox.parse(row.generation);
+      await client.query('COMMIT');
+      committed = true;
+      if (!current() || Date.now() >= row.expires || (row.active && Date.now() >= row.until)) {
+        return null;
+      }
+      return { generation, alerts: !!row.active && row.alerts === true, recovery: !!row.active && row.recovery === true };
+    } finally {
+      const failed = !committed && !await client.query('ROLLBACK').catch(() => null);
+      client.release(failed);
+    }
+  } catch {
+    return null;
+  }
+}
