@@ -113,14 +113,38 @@ const historyEvidence = visitorScope.extend({
 });
 
 type Evidence = z.infer<typeof historyEvidence>;
-type Assurance = { evidence: Evidence; current: () => boolean };
+type Assurance = { evidence: Evidence; current: () => boolean; clock: ReturnType<typeof authorityClock> };
+
+// Never let a lagging wall clock extend an assurance. Pair DB time with the
+// earlier query start, charging query latency conservatively against the grant.
+function authorityClock() {
+  let previous = performance.now();
+  let offset = Date.now() - previous;
+  function observe(epoch: number, start: number) {
+    const now = performance.now();
+    if (!Number.isSafeInteger(epoch) || epoch <= 0 || !Number.isFinite(start)
+      || !Number.isFinite(now) || start < 0 || start > now || now < previous) {
+      offset = Number.POSITIVE_INFINITY;
+    }
+    previous = now;
+    offset = Math.max(offset, epoch - start);
+    return offset + now;
+  }
+  return {
+    observe,
+    now() {
+      const start = performance.now();
+      return observe(Date.now(), start);
+    },
+  };
+}
 
 // Only a trusted host can install this synchronous revocation check. No HTTP issuer.
-function assurance(visitor: Visitor, verify: () => unknown): Assurance | null {
+function assurance(visitor: Visitor, verify: () => unknown, clock = authorityClock()): Assurance | null {
   function read() {
     try {
       const result = historyEvidence.safeParse(verify());
-      return result.success && result.data.expires > Date.now() ? result.data : null;
+      return result.success && result.data.expires > clock.now() ? result.data : null;
     } catch {
       return null;
     }
@@ -131,12 +155,14 @@ function assurance(visitor: Visitor, verify: () => unknown): Assurance | null {
     return null;
   }
   const pinned = JSON.stringify(evidence);
-  return { evidence, current: () => JSON.stringify(read()) === pinned };
+  return { evidence, clock, current: () => JSON.stringify(read()) === pinned };
 }
 
 // Read the clock last. Even a synchronous host callback can outlive a grant.
 function timelyAuthority(proof: Assurance | undefined, deadline: number) {
-  return (!proof || proof.current()) && Date.now() < Math.min(deadline, proof?.evidence.expires ?? deadline);
+  return proof
+    ? proof.current() && proof.clock.now() < Math.min(deadline, proof.evidence.expires)
+    : Date.now() < deadline;
 }
 
 function verifiedDigest(token: string, evidence: Evidence) {
@@ -144,29 +170,38 @@ function verifiedDigest(token: string, evidence: Evidence) {
 }
 
 export async function upgradeVisitor(visitor: Visitor, verify: () => unknown) {
-  const proof = assurance(visitor, verify);
+  const result = await rotateCustomer(visitor, verify, randomBytes(32).toString('hex'));
+  return result && timelyAuthority(result.proof, result.until) ? { token: result.token } : null;
+}
+
+async function rotateCustomer(visitor: Visitor, verify: () => unknown, token: string, clock = authorityClock()) {
+  const proof = assurance(visitor, verify, clock);
   if (!proof) {
     return null;
   }
-  const token = randomBytes(32).toString('hex');
   const result = await admit(visitor, 'read', visitor.token, undefined, {
     expected: proof.evidence,
     replacement: verifiedDigest(token, proof.evidence),
   }, proof);
   return result && 'rotated' in result && result.rotated && timelyAuthority(proof, result.until)
-    ? { token }
+    ? { token, until: result.until, proof }
     : null;
 }
 
 export async function verifiedHistory(visitor: Visitor, input: z.infer<typeof cursor>, verify: () => unknown) {
-  const proof = assurance(visitor, verify);
+  const result = await readCustomer(visitor, input, verify);
+  return result && timelyAuthority(result.proof, result.until) ? result.page : null;
+}
+
+async function readCustomer(visitor: Visitor, input: z.infer<typeof cursor>, verify: () => unknown, clock = authorityClock()) {
+  const proof = assurance(visitor, verify, clock);
   const parsed = cursor.safeParse(input);
   if (!proof || !parsed.success || parsed.data.read !== null) {
     return null;
   }
   const result = await admit(visitor, 'read', visitor.token, parsed.data, undefined, proof);
   return result && 'page' in result && timelyAuthority(proof, result.until)
-    ? result.page
+    ? { page: result.page, until: result.until, proof }
     : null;
 }
 
@@ -272,6 +307,177 @@ const grantTarget = `
   'installation',installation_id,'revision',installation_revision,'conversation',conversation_id,'actor',actor_id`;
 const auditTime = 'clock_timestamp() AT TIME ZONE \'UTC\' FROM changed';
 
+const identifier = z.string().min(1).max(256).refine(value => value.trim() === value);
+const principal = z.object({
+  issuer: identifier,
+  subject: identifier,
+  session: identifier,
+  organizationId: position.positive(),
+}).strict();
+
+const assignment = z.object({
+  identity: principal,
+  scope: historyEvidence,
+}).strict();
+
+const customerSession = principal.extend({
+  active: z.literal(true),
+  staff: z.literal(false),
+  freshUntil: position.positive(),
+});
+
+// Dormant, server-only. A single quiescent host must open before issuing any
+// visitors. After a crash we cannot distinguish unresolved upgrades from other
+// grants without storing subject identifiers. Require trusted reconciliation
+// even for expired grants. Never modify other grants to make startup succeed.
+let opened = false;
+
+export async function openCustomerAssociations(tenant: number) {
+  if (opened || !position.positive().safeParse(tenant).success) {
+    return null;
+  }
+  opened = true;
+  try {
+    const pending = await connection.query(
+      'SELECT 1 FROM chat_visitor_grants WHERE organization_id=$1 AND revoked_at IS NULL LIMIT 1',
+      [tenant],
+    );
+    if (pending.rowCount !== 0) {
+      opened = false;
+      return null;
+    }
+  } catch {
+    opened = false;
+    return null;
+  }
+  return associateCustomer.bind(null, tenant, new Set<string>());
+}
+
+// Never reconstruct an upgraded handle from a bearer token or accept a wire assignment.
+function associateCustomer(tenant: number, owners: Set<string>, input: unknown, currentSession: () => unknown) {
+  const parsed = assignment.safeParse(input);
+  if (!parsed.success || typeof currentSession !== 'function') {
+    return null;
+  }
+  const { identity, scope } = parsed.data;
+  const { organizationId, actorId, conversationId, installation, revision, origin } = scope;
+  const account = JSON.stringify([organizationId, identity.issuer, identity.subject]);
+  const grant = JSON.stringify([organizationId, conversationId, actorId]);
+  if (tenant !== organizationId || identity.organizationId !== organizationId || owners.has(account) || owners.has(grant)) {
+    return null;
+  }
+  let active = true;
+  const clock = authorityClock();
+  let upgraded = false;
+  let rotating: ReturnType<typeof rotateCustomer> | undefined;
+  let replacement: string | undefined;
+  let retirement: Promise<void> | undefined;
+
+  // A lost session, changed identity or missed deadline permanently invalidates this generation.
+  function verify() {
+    if (!active) {
+      return null;
+    }
+    try {
+      const result = customerSession.safeParse(currentSession());
+      if (result.success && result.data.issuer === identity.issuer && result.data.subject === identity.subject
+        && result.data.session === identity.session && result.data.organizationId === organizationId
+        && active && clock.now() < Math.min(result.data.freshUntil, scope.expires)) {
+        return scope;
+      }
+    } catch {
+      // Missing synchronous assurance is a denial.
+    }
+    active = false;
+    return null;
+  }
+
+  // Invalidate before awaiting anything. Even on a lost COMMIT acknowledgement the
+  // proposed digest identifies only our rotation. Never revoke an ordinary grant.
+  async function retire() {
+    await rotating?.catch(() => null);
+    if (replacement) {
+      const key = [organizationId, installation, revision, conversationId, actorId];
+      const client = await connection.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL lock_timeout = \'4s\'');
+        const locked = await client.query(`
+          SELECT token_digest, revoked_at FROM chat_visitor_grants
+          WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3
+            AND conversation_id=$4 AND actor_id=$5 FOR UPDATE`, key);
+        if (locked.rows[0]?.token_digest === replacement && !locked.rows[0].revoked_at) {
+          const retired = await client.query(`
+            WITH changed AS (
+              UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()
+              WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3
+                AND conversation_id=$4 AND actor_id=$5 AND token_digest=$6 AND revoked_at IS NULL
+              RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
+            ${auditInsert},'chat_revoked',NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, [...key, replacement]);
+          if (retired.rowCount !== 1) {
+            throw new Error('Missing revocation audit');
+          }
+        }
+        await client.query('COMMIT');
+      } catch {
+        await client.query('ROLLBACK');
+        throw new Error('Customer retirement unavailable');
+      } finally {
+        client.release();
+      }
+    }
+    owners.delete(account);
+    owners.delete(grant);
+  }
+
+  function withdraw() {
+    active = false;
+    retirement ??= retire().catch(() => {
+      retirement = undefined;
+      throw new Error('Customer withdrawal pending');
+    });
+    return retirement;
+  }
+
+  owners.add(account);
+  owners.add(grant);
+  if (!verify()) {
+    owners.delete(account);
+    owners.delete(grant);
+    return null;
+  }
+  return {
+    withdraw,
+    async upgrade(token: string) {
+      if (rotating || !verify()) {
+        return null;
+      }
+      const successor = randomBytes(32).toString('hex');
+      replacement = verifiedDigest(successor, scope);
+      rotating = rotateCustomer({ installation, origin, token }, verify, successor, clock);
+      try {
+        const result = await rotating;
+        if (result && timelyAuthority(result.proof, result.until)) {
+          upgraded = true;
+          return { token: result.token };
+        }
+      } finally {
+        if (!upgraded) {
+          await withdraw();
+        }
+      }
+      return null;
+    },
+    async history(token: string, input: z.infer<typeof cursor>) {
+      if (!upgraded || !verify() || typeof token !== 'string' || !marker.safeParse(token).success || verifiedDigest(token, scope) !== replacement) {
+        return null;
+      }
+      const result = await readCustomer({ installation, origin, token }, input, verify, clock);
+      return result && timelyAuthority(result.proof, result.until) ? result.page : null;
+    },
+  };
+}
+
 // Commerce admission is a point-in-time check. It grants no customer or business authority.
 async function admit(site: Site, command: Command | 'issue', token: string, request?: (z.infer<typeof cursor> & { recover?: true }) | z.infer<typeof send> | { revision: number;control: Omit<Human, 'revision'> }, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }, proof?: Assurance, reportLimit = false) {
   const sending = request && 'retry' in request;
@@ -367,10 +573,13 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       if (changed.rowCount !== 1) {
         return await deny();
       }
+      const sampled = proof ? performance.now() : 0;
       const clock = await client.query(`
-        SELECT floor(extract(epoch FROM expires_at)*1000)::float8 AS expiry
+        SELECT floor(extract(epoch FROM expires_at)*1000)::float8 AS expiry,
+               floor(extract(epoch FROM clock_timestamp())*1000)::float8 AS observed
         FROM chat_visitor_grants ${valid}`, [organizationId, installation, revision, replacement]);
       const expiry = clock.rows[0]?.expiry;
+      proof?.clock.observe(clock.rows[0]?.observed, sampled);
       if (!Number.isSafeInteger(expiry) || !timelyAuthority(proof, expiry)) {
         return await deny();
       }
@@ -423,11 +632,13 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           debit.release();
         }
       }
+      const sampled = proof ? performance.now() : 0;
       const clock = await client.query(`
         SELECT floor(extract(epoch FROM clock_timestamp())*1000)::float8 AS issued,
                floor(extract(epoch FROM expires_at)*1000)::float8 AS expiry
         FROM chat_visitor_grants WHERE token_digest=$1`, [digest]);
       const { issued, expiry } = clock.rows[0];
+      proof?.clock.observe(issued, sampled);
       const deadline = Math.min(issued + (sending ? 60000 : 2000), expiry, proof?.evidence.expires ?? expiry);
       if (deadline <= issued || !timelyAuthority(proof, deadline)) {
         return await deny();
