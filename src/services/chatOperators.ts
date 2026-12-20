@@ -508,13 +508,13 @@ export async function projectRecipients(input: unknown, verify: (actor: string) 
     const site = sites.rows[0];
     required(sites.rowCount === 1 && site.organization_id === organization);
     const revision: string = site.revision;
-    const grants = await client.query(`SELECT actor_id,mailbox_id,binding_revision,
+    const grants = await client.query(`SELECT actor_id,mailbox_id,binding_revision,alert_observed_at,
       ceil(extract(epoch FROM greatest(alert_activated_at,alert_observed_at,binding_verified_at))*1000)::float8 AS since,
       floor(extract(epoch FROM least(expires_at,CASE WHEN $5 THEN binding_until END))*1000)::float8 AS deadline
       FROM chat_visitor_grants WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3
       AND conversation_id=$4 AND revoked_at IS NULL AND issued_at<=clock_timestamp() AND expires_at>clock_timestamp()
       AND (NOT $5 OR (email_alerts AND binding_digest=token_digest AND binding_until>clock_timestamp()
-        AND alert_activated_at IS NOT NULL AND alert_observed_at>=alert_activated_at)) FOR SHARE`, [organization, installation, revision, conversation, customer]);
+        AND alert_activated_at<=clock_timestamp() AND (alert_observed_at IS NULL OR alert_observed_at>=alert_activated_at))) FOR NO KEY UPDATE`, [organization, installation, revision, conversation, customer]);
     required(grants.rowCount === 1);
     const guest = grants.rows[0];
     const offer = async (candidate: Omit<NoticeProjection, 'binding' | 'expires'>, user: string | null, member: string | null, org: string | null) => {
@@ -542,16 +542,39 @@ export async function projectRecipients(input: unknown, verify: (actor: string) 
     };
     let next: string | null = null;
     if (customer) {
+      // A crash after consent commit can interrupt observation. Never offer
+      // the recovered generation in the same transaction that observes it.
+      if (guest.alert_observed_at === null) {
+        const observed = await client.query(`UPDATE chat_visitor_grants SET alert_observed_at=clock_timestamp()
+          WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND binding_revision=$4
+            AND alert_observed_at IS NULL AND binding_until>clock_timestamp() AND expires_at>clock_timestamp()
+          RETURNING alert_observed_at>=alert_activated_at AS ready`, [organization, conversation, guest.actor_id, guest.binding_revision]);
+        required(observed.rowCount === 1 && observed.rows[0].ready === true);
+        await client.query('COMMIT');
+        return { next: null };
+      }
       await offer({ organization, conversation, event, customer, actor: guest.actor_id, grant: revision, preference: guest.binding_revision, verifiedSince: guest.since, history: false, reply: false, triage: false, eligible: [], unconfigured: false }, null, null, null);
     } else {
       const org = key.parse((await client.query('SELECT clerk_org_id FROM organizations WHERE id=$1 FOR SHARE', [organization])).rows[0]?.clerk_org_id);
-      const rows = await client.query<Grant & { since: number }>(`SELECT *,ceil(extract(epoch FROM alert_observed_at)*1000)::float8 AS since
+      const rows = await client.query<Grant & { since: number | null }>(`SELECT *,ceil(extract(epoch FROM alert_observed_at)*1000)::float8 AS since
         FROM chat_operator_access WHERE organization_id=$1 AND email_alert_grant=revision AND (reply OR triage)
-        AND alert_observed_at>=alert_activated_at AND ($2::text IS NULL OR user_id>$2)
-        ORDER BY user_id LIMIT 17 FOR SHARE`, [organization, after]);
+        AND alert_activated_at<=clock_timestamp() AND (alert_observed_at IS NULL OR alert_observed_at>=alert_activated_at) AND ($2::text IS NULL OR user_id>$2)
+        ORDER BY user_id LIMIT 17 FOR NO KEY UPDATE`, [organization, after]);
       await client.query('SELECT pg_advisory_xact_lock_shared(11007,$1)', [organization]);
       const items = catalog.parse((await client.query('SELECT categories FROM chat_categories WHERE organization_id=$1 FOR SHARE', [organization])).rows[0]?.categories ?? []);
-      for (const g of rows.rows.slice(0, 16)) {
+      const page = rows.rows.slice(0, 16);
+      for (const grant of page) {
+        if (grant.since === null) {
+          const observed = await client.query(`UPDATE chat_operator_access SET alert_observed_at=clock_timestamp()
+            WHERE organization_id=$1 AND user_id=$2 AND revision=$3 AND alert_revision=$4 AND alert_observed_at IS NULL
+            RETURNING alert_observed_at>=alert_activated_at AS ready`, [organization, grant.user_id, grant.revision, grant.alert_revision]);
+          required(observed.rowCount === 1 && observed.rows[0].ready === true);
+        }
+      }
+      for (const g of page) {
+        if (g.since === null) {
+          continue;
+        }
         await offer({ organization, conversation, event, customer, actor: staffActor(org, g.user_id, g.membership_id), grant: g.revision, preference: g.alert_revision, verifiedSince: g.since, history: g.history, reply: g.reply, triage: g.triage, eligible: items.filter(item => item.members.includes(g.membership_id)).map(item => item.id), unconfigured: items.length === 0 }, g.user_id, g.membership_id, org);
       }
       next = rows.rows.length > 16 ? rows.rows[15]!.user_id : null;

@@ -78,6 +78,35 @@ it.skipIf(!isolated)('projects only currently observed preferences under lock', 
   expect(customer.verifiedSince).toBeGreaterThan(pre);
   expect(JSON.stringify(customer)).not.toContain(token);
 
+  const interrupted = randomUUID();
+  await connection.query('UPDATE chat_visitor_grants SET binding_revision=$1', [interrupted]);
+  const gap = Date.now();
+  await connection.query('SELECT pg_sleep(0.005)');
+  const recovery = vi.fn(() => ({ ...proof, preference: interrupted }));
+  const recovered: Target[] = [];
+
+  expect((await state()).alert_observed_at).toBeNull();
+  expect(await projectRecipients(scope, recovery, collect)).toEqual({ next: null });
+  expect(recovery).not.toHaveBeenCalled();
+  expect(targets).toHaveLength(1);
+
+  const observed = await state();
+
+  expect(observed.binding_revision).toBe(interrupted);
+  expect(observed.alert_observed_at.getTime()).toBeGreaterThan(gap);
+
+  await connection.query('SELECT pg_sleep(0.005)');
+  for (let pass = 0; pass < 2; pass++) {
+    await projectRecipients(scope, recovery, (t) => {
+      recovered.push(t);
+    });
+  }
+
+  expect(recovered).toHaveLength(2);
+  expect(recovered[0]!.verifiedSince).toBeGreaterThan(gap);
+  expect(recovered[1]).toEqual(recovered[0]);
+  expect((await state()).alert_observed_at).toEqual(observed.alert_observed_at);
+
   const category = randomUUID();
   await connection.query('INSERT INTO chat_categories VALUES(1,gen_random_uuid(),$1)', [JSON.stringify([{ id: category, name: 'Help', description: 'Details', members: ['member1'] }])]);
   await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,reply,history,triage) SELECT 1,\'user\'||n,\'member\'||n,true,true,true FROM generate_series(1,18) n');
@@ -91,8 +120,18 @@ it.skipIf(!isolated)('projects only currently observed preferences under lock', 
   const member = { ...proof, customer: false, event: staff.event, actor: staffActor('one', 'user1', 'member1'), grant: g.revision, preference: g.alert_revision, member: 'member1', user: 'user1', org: 'one', binding: randomUUID() };
   const during = Date.now();
   await connection.query('SELECT pg_sleep(0.005)');
-  await projectRecipients(staff, () => member, collect);
+  await connection.query('UPDATE chat_operator_access SET alert_observed_at=clock_timestamp() WHERE user_id=$1', ['user10']);
+  const mixed = vi.fn((_actor: string) => member);
+  const repaired = await projectRecipients(staff, mixed, collect);
 
+  expect(repaired?.next).toBeTruthy();
+  expect(mixed.mock.calls).toEqual([[staffActor('one', 'user10', 'member10')]]);
+  expect((await operator()).alert_revision).toBe(g.alert_revision);
+  expect((await operator()).alert_observed_at.getTime()).toBeGreaterThan(during);
+  expect((await connection.query('SELECT user_id FROM chat_operator_access WHERE alert_observed_at IS NULL ORDER BY user_id')).rows).toEqual([{ user_id: 'user8' }, { user_id: 'user9' }]);
+  expect(await projectRecipients({ ...staff, after: repaired?.next }, mixed, collect)).toEqual({ next: null });
+  expect(mixed).toHaveBeenCalledTimes(1);
+  expect((await connection.query('SELECT user_id FROM chat_operator_access WHERE alert_observed_at IS NULL')).rowCount).toBe(0);
   expect(targets).toHaveLength(1);
 
   await connection.query('UPDATE chat_operator_access SET alert_observed_at=clock_timestamp()');
@@ -109,7 +148,7 @@ it.skipIf(!isolated)('projects only currently observed preferences under lock', 
 
   await connection.query('UPDATE chat_visitor_grants SET binding_until=now()');
 
-  expect(await projectRecipients(scope, () => proof, collect)).toBeNull();
+  expect(await projectRecipients(scope, recovery, collect)).toBeNull();
 
   const scan = vi.fn(() => member);
   const page = await projectRecipients(staff, scan, collect);
@@ -124,7 +163,7 @@ it.skipIf(!isolated)('projects only currently observed preferences under lock', 
 
   await connection.query('UPDATE chat_visitor_grants SET binding_until=now()+interval \'1 hour\',expires_at=now()');
 
-  expect(await projectRecipients(scope, () => proof, collect)).toBeNull();
+  expect(await projectRecipients(scope, recovery, collect)).toBeNull();
   expect(await projectRecipients(staff, () => member, collect)).toBeNull();
   expect(targets).toHaveLength(2);
 
@@ -154,7 +193,10 @@ it.skipIf(!isolated)('projects only currently observed preferences under lock', 
 
   expect((await state()).alert_observed_at).toBeNull();
 
-  await projectRecipients(scope, () => proof, collect);
+  recovery.mockClear();
+  await projectRecipients(scope, recovery, collect);
+
+  expect(recovery).not.toHaveBeenCalled();
 
   expect(targets).toHaveLength(2);
 
