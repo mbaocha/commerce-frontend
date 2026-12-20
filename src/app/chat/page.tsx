@@ -10,6 +10,8 @@ import { ReplyContext } from '@/components/ReplyContext';
 import { VisitorOptions } from '@/components/VisitorOptions';
 import { VoiceTranscript } from '@/components/VoiceTranscript';
 
+import { ReviewEntry } from './ReviewEntry';
+
 type Site = { installation: string; origin: string };
 type Row = { question?: import('@/services/chatReply').Question; voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string };
 type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean };
@@ -435,6 +437,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
             {row.question && <ReplyContext question={row.question} />}
             {row.voice && <VoiceTranscript voice={row.voice} locator={slot && page?.revision && !busy && !denied && !pending ? { ...site, slot, revision: page.revision, ordinal: row.ordinal } : undefined} />}
             <p>{row.body}</p>
+            {slot && !denied && !busy && !pending && !draft && !review && !page?.discard && page?.control === 'ai' && page.revision !== null && Number.isSafeInteger(page.revision) && page.revision > 0 && row.kind === 'ai' && row === rows.at(-1) && (
+              <ReviewEntry source={{ ...site, slot, revision: page.revision, ordinal: row.ordinal }} />
+            )}
             {slot && page?.discard && page.discard.seen === row.ordinal && !pending && !busy && !draft && (
               review === page.discard.marker
                 ? (
