@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, changeVisitorBinding, controlVisitor, issueVisitor, readVisitorOptions, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, verifiedVisitorView, visitorHistory, widgetHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, changeVisitorBinding, controlVisitor, issueVisitor, readVisitorOptions, replaceLostDevice, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, verifiedVisitorView, visitorHistory, widgetHistory } from '@/services/chatAdmission';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
@@ -251,6 +251,78 @@ describe.skipIf(!isolated)('isolated mailbox consent', () => {
     expect(await changeVisitorBinding(visitor, enroll, verify)).toBeNull();
     expect(verify).not.toHaveBeenCalled();
     expect((await state()).binding_revision).toBe(enroll.generation);
+  });
+
+  it.each(['ok', 'short', 'expired', 'wrong', 'stale', 'readonly', 'cutoff', 'lost', 'disabled', 'revoked', 'foreign', 'timeout', 'changed'])('ordinary replacement requires separate authority %s', async (mode) => {
+    const { visitor, bind, state, scope } = await setup();
+    const { recover, fresh } = await bind();
+    const proof = {
+      ...fresh,
+      purpose: 'replace-device',
+      replaceAccess: true,
+      disableAlerts: true,
+      until: mode === 'short' ? Date.now() + 30000 : fresh.until,
+    };
+    if (mode === 'expired') {
+      await connection.query(`UPDATE chat_visitor_grants SET issued_at=now()-interval '2 hours',expires_at=now()-interval '1 hour' WHERE installation_id=$1`, [visitor.installation]);
+    }
+    if (mode === 'revoked') {
+      await connection.query('UPDATE chat_visitor_grants SET revoked_at=now() WHERE installation_id=$1', [visitor.installation]);
+    }
+    if (mode === 'disabled') {
+      await connection.query('UPDATE chat_installations SET enabled=false WHERE id=$1', [visitor.installation]);
+    }
+    const before = await state();
+    let token = '';
+    const receive = vi.fn((value: string) => {
+      token = value;
+      return true;
+    });
+    const host: Parameters<typeof replaceLostDevice>[3] = {
+      receive,
+      current: value => mode === 'changed' ? { ...value, purpose: 'confirm-view' } : value,
+      open: async target => ({
+        target,
+        confirm: async () => {
+          if (mode === 'lost') {
+            throw new Error('Confirmation interrupted');
+          }
+          if (mode === 'timeout') {
+            await new Promise(resolve => setTimeout(resolve, 2100));
+          }
+          return mode === 'readonly' ? true : mode === 'cutoff' ? { ...target, cutoff: target.cutoff + 1 } : target;
+        },
+        close: async () => {},
+      }),
+    };
+    const verify = () => mode === 'wrong' ? fresh : mode === 'stale' ? { ...proof, verified: Date.now() - 61000 } : mode === 'foreign' ? { ...proof, actorId: randomUUID() } : proof;
+    const run = () => replaceLostDevice(visitor, recover, verify, host);
+    const success = mode === 'ok' || mode === 'short';
+
+    expect((await Promise.all([run(), run()])).filter(Boolean)).toHaveLength(Number(success));
+    expect(await run()).toBe(false);
+    expect(receive).toHaveBeenCalledTimes(Number(success));
+    expect(fetch).not.toHaveBeenCalled();
+
+    const after = await state();
+    if (['expired', 'wrong', 'stale', 'foreign', 'disabled', 'revoked'].includes(mode)) {
+      expect(after).toEqual(before);
+
+      return;
+    }
+
+    expect(after.email_alerts).toBe(false);
+    expect(after.binding_digest).toBe(after.token_digest);
+    expect(after.expires_at.getTime()).toBe(Math.min(before.expires_at.getTime(), proof.until));
+    expect(await authorizeVisitor(visitor, 'read')).toBeNull();
+
+    if (success) {
+      const next = { ...visitor, token };
+
+      expect(await authorizeVisitor(next, 'read')).toEqual(scope);
+      expect(await changeVisitorBinding(next, { action: 'disable', token })).toBeTruthy();
+      expect((await state()).allow_recovery).toBe(false);
+    }
   });
 
   it.each(['live', 'expired', 'scope', 'stale', 'malformed', 'lost', 'denied', 'timeout', 'foreign', 'protected', 'disabled'])('fences fresh views under current proof %s', async (mode) => {

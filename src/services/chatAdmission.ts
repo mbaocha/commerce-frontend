@@ -664,7 +664,13 @@ export async function changeVisitorBinding(site: Site, input: unknown, verify?: 
   return changeBinding(site, input, verify);
 }
 
-const continuation = bindingProof.extend({ purpose: z.literal('confirm-view') });
+const continuation = bindingProof.extend({ purpose: z.enum(['confirm-view', 'confirm-device']) });
+const deviceProof = bindingProof.extend({ purpose: z.literal('replace-device'), replaceAccess: z.literal(true), disableAlerts: z.literal(true) });
+const deviceTarget = visitorScope.omit({ revision: true }).extend({
+  purpose: z.literal('replace-device'),
+  deadline: position.positive(),
+  cutoff: position.positive(),
+});
 type BindingEvidence = z.infer<typeof continuation>;
 type Target = Pick<BindingEvidence, 'organizationId' | 'conversationId' | 'actorId'> & { deadline: number };
 type ViewHost = {
@@ -678,7 +684,19 @@ export async function verifiedVisitorView(site: Site, input: unknown, verify: ()
   return !!host && !!await changeBinding(site, input, verify, host);
 }
 
-async function changeBinding(site: Site, input: unknown, verify?: () => unknown, host?: ViewHost) {
+type DeviceTarget = z.infer<typeof deviceTarget>;
+type DeviceHost = {
+  current: ViewHost['current'];
+  open: (target: DeviceTarget) => Promise<{ target: DeviceTarget; confirm: () => Promise<unknown>; close: () => Promise<void> }>;
+  receive: (token: string) => boolean;
+};
+
+// Only an isolated trusted coordinator can receive an ordinary replacement.
+export async function replaceLostDevice(site: Site, input: unknown, verify: () => unknown, device: DeviceHost) {
+  return !!device && !!await changeBinding(site, input, verify, undefined, device);
+}
+
+async function changeBinding(site: Site, input: unknown, verify?: () => unknown, host?: ViewHost, device?: DeviceHost) {
   // Only a trusted synchronous authority can supply proof.
   const parsed = bindingCommand.safeParse(input);
   if (process.env.NODE_ENV === 'production' || process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1'
@@ -686,7 +704,7 @@ async function changeBinding(site: Site, input: unknown, verify?: () => unknown,
     return null;
   }
   const cmd = parsed.data;
-  if (host && cmd.action !== 'recover') {
+  if ((host || device) && cmd.action !== 'recover') {
     return null;
   }
   const { installation, origin } = site;
@@ -718,6 +736,7 @@ async function changeBinding(site: Site, input: unknown, verify?: () => unknown,
     const recovering = cmd.action === 'recover';
     const grant = await client.query(`
       SELECT actor_id,conversation_id,token_digest,binding_revision,email_alerts,allow_recovery,
+        floor(extract(epoch FROM expires_at)*1000)::float8 AS expires,
         floor(extract(epoch FROM binding_verified_at)*1000)::float8 AS consumed,
         floor(extract(epoch FROM binding_until)*1000)::float8 AS deadline
       FROM chat_visitor_grants WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3
@@ -740,40 +759,52 @@ async function changeBinding(site: Site, input: unknown, verify?: () => unknown,
     const params = [...expected, generation];
     let pending: string | undefined;
     let successor: BindingEvidence | undefined;
+    let cutoff = 0;
     if (cmd.action !== 'disable') {
       if (!verify || cmd.generation !== row.binding_revision) {
         return null;
       }
-      const proof = bindingProof.parse(verify());
+      const schema = device ? deviceProof : bindingProof;
+      const proof = schema.parse(verify());
       const alerts = recovering ? row.email_alerts : cmd.alerts;
       const recovery = recovering ? row.allow_recovery : cmd.recovery;
       if ((recovering && (!Number.isSafeInteger(row.consumed) || proof.verified <= row.consumed))
         || !(alerts || recovery) || proof.organizationId !== organizationId || proof.revision !== revision
         || proof.installation !== installation || proof.origin !== origin || proof.conversationId !== row.conversation_id
         || proof.actorId !== row.actor_id || proof.digest !== row.token_digest || proof.generation !== cmd.generation
-        || proof.purpose !== cmd.action || proof.mailbox !== cmd.mailbox || proof.alerts !== alerts || proof.recovery !== recovery
+        || proof.purpose !== (device ? 'replace-device' : cmd.action) || proof.mailbox !== cmd.mailbox || proof.alerts !== alerts || proof.recovery !== recovery
         || proof.until - proof.verified > 604800000) {
         return null;
       }
       deadline = recovering ? Math.min(row.deadline, proof.until) : proof.until;
-      currentProof = () => JSON.stringify(bindingProof.parse(verify())) === JSON.stringify(proof);
+      currentProof = () => JSON.stringify(schema.parse(verify())) === JSON.stringify(proof);
       if (recovering) {
         pending = randomBytes(32).toString('hex');
         update += ',token_digest=$5,expires_at=least(clock_timestamp()+interval \'1 hour\',to_timestamp($6::float8/1000))';
-        const digest = createHash('sha256').update('pending-recovery-v1:').update(pending).digest('hex');
-        if (host) {
+        const digest = device ? tokenDigest(pending) : createHash('sha256').update('pending-recovery-v1:').update(pending).digest('hex');
+        if (host || device) {
           update = 'token_digest=$5,binding_digest=$5,email_alerts=false,binding_until=to_timestamp($6::float8/1000),binding_verified_at=to_timestamp($7::float8/1000)';
-          successor = { ...proof, purpose: 'confirm-view', digest, generation, alerts: false, until: deadline };
+          if (device) {
+            cutoff = Math.min(row.expires, deadline);
+            if (!Number.isSafeInteger(cutoff) || cutoff <= Date.now() + 2000) {
+              return null;
+            }
+            update += ',expires_at=to_timestamp($8::float8/1000)';
+          }
+          successor = continuation.strip().parse({ ...proof, purpose: device ? 'confirm-device' : 'confirm-view', digest, generation, alerts: false, until: deadline });
         }
         params.push(digest, deadline);
-        if (host) {
+        if (host || device) {
           params.push(proof.verified);
+          if (device) {
+            params.push(cutoff);
+          }
         }
       } else {
         update = 'mailbox_id=$5,binding_digest=token_digest,binding_verified_at=to_timestamp($6::float8/1000),binding_until=to_timestamp($7::float8/1000),email_alerts=$8,allow_recovery=$9';
         params.push(cmd.mailbox, proof.verified, deadline, alerts, recovery);
       }
-      deadline = Math.min(deadline, proof.verified + 60000);
+      deadline = Math.min(deadline, proof.verified + 60000, device ? cutoff : Infinity);
       if (proof.verified > Date.now()) {
         return null;
       }
@@ -781,27 +812,27 @@ async function changeBinding(site: Site, input: unknown, verify?: () => unknown,
     const valid = async () => currentProof() && Date.now() < deadline && (await client.query(`
       SELECT 1 FROM chat_visitor_grants WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3
       AND revoked_at IS NULL AND issued_at<=clock_timestamp() AND extract(epoch FROM clock_timestamp())*1000<$4
-      ${recovering ? '' : 'AND expires_at>clock_timestamp()'}`, [...expected, deadline])).rowCount === 1;
+      ${recovering && !device ? '' : 'AND expires_at>clock_timestamp()'}`, [...expected, deadline])).rowCount === 1;
     if (!await valid()) {
       return null;
     }
     const changed = await client.query(`
       WITH changed AS (UPDATE chat_visitor_grants SET binding_revision=$4,${update}
         WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 RETURNING *)
-      ${auditInsert},'${recovering ? 'chat_recovery_reserved' : 'chat_binding_changed'}',NULL,
+      ${auditInsert},'${device ? 'chat_rotated' : recovering ? 'chat_recovery_reserved' : 'chat_binding_changed'}',NULL,
         jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, params);
     if (changed.rowCount !== 1 || !await valid()) {
       return null;
     }
     await client.query('COMMIT');
     committed = true;
-    if (host) {
+    if (host || device) {
       if (!successor) {
         return null;
       }
       const proof = successor;
       const current = () => Date.now() < deadline && Date.now() >= proof.verified
-        && JSON.stringify(continuation.parse(host.current({ ...proof }))) === JSON.stringify(proof);
+        && JSON.stringify(continuation.parse((device ?? host)!.current({ ...proof }))) === JSON.stringify(proof);
       deadline = Math.min(deadline, Date.now() + 2000);
       if (!current()) {
         return null;
@@ -817,11 +848,29 @@ async function changeBinding(site: Site, input: unknown, verify?: () => unknown,
           AND token_digest=$8 AND binding_digest=$8 AND NOT email_alerts AND allow_recovery
           AND revoked_at IS NULL AND issued_at<=clock_timestamp() AND binding_verified_at<=clock_timestamp()
           AND binding_verified_at=to_timestamp($11::float8/1000) AND binding_until=to_timestamp($9::float8/1000) AND binding_until>clock_timestamp()
-          AND extract(epoch FROM clock_timestamp())*1000<$10 FOR UPDATE`, [...expected, installation, revision, generation, proof.mailbox, proof.digest, proof.until, deadline, proof.verified])).rowCount === 1;
+          ${device ? 'AND expires_at=to_timestamp($12::float8/1000) AND expires_at>clock_timestamp() AND (SELECT count(*) FROM chat_visitor_grants WHERE mailbox_id=$7)=1' : ''}
+          AND extract(epoch FROM clock_timestamp())*1000<$10 FOR UPDATE`, [...expected, installation, revision, generation, proof.mailbox, proof.digest, proof.until, deadline, proof.verified, ...(device ? [cutoff] : [])])).rowCount === 1;
       if (!await lockedSuccessor() || !current()) {
         return null;
       }
       const target = { organizationId, conversationId: proof.conversationId, actorId: proof.actorId, deadline };
+      if (device && pending) {
+        const request = deviceTarget.parse({ ...target, purpose: 'replace-device', cutoff });
+        const matches = (ack: unknown) => JSON.stringify(deviceTarget.parse(ack)) === JSON.stringify(request);
+        const access = await device.open({ ...request });
+        try {
+          if (!matches(access.target) || !await lockedSuccessor() || !matches(await access.confirm())
+            || !current() || Date.now() >= deadline || device.receive(pending) !== true) {
+            return null;
+          }
+        } finally {
+          await access.close();
+        }
+        return { generation, pending: undefined };
+      }
+      if (!host) {
+        return null;
+      }
       const view = await host.open({ ...target });
       try {
         const history = verifiedPage.parse(view.history);
