@@ -15,7 +15,7 @@ type Choice = { action: 'claim' | 'resolve' } | { action: 'reply';text: string }
 
 export type WorkPanel = { show: (id: string) => void; leave: () => boolean };
 
-export default function Enquiries({ user, org, panel, onBusy, returnToChat, voice }: { voice?: ConsoleVoice; user: string; org: string;panel: Ref<WorkPanel>; onBusy: (value: boolean) => void; returnToChat?: () => void }) {
+export default function Enquiries({ user, org, panel, onBusy, onMutation, returnToChat, voice }: { voice?: ConsoleVoice; user: string; org: string;panel: Ref<WorkPanel>; onBusy: (value: boolean) => void; onMutation: () => void; returnToChat?: () => void }) {
   const [focus, setFocus] = useState<string>();
   const [status, setStatus] = useState('');
   const [draft, setDraft] = useState<string>();
@@ -82,6 +82,8 @@ export default function Enquiries({ user, org, panel, onBusy, returnToChat, voic
     }
     if (cmd.action === 'queue') {
       setFocus(cmd.conversation);
+    } else if (cmd.action !== 'next') {
+      onMutation();
     }
     onBusy(true);
     setBusy(true);

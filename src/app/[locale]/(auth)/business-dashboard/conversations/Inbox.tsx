@@ -34,6 +34,7 @@ function time(stamp: number) {
 export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost; user: string;org: string }) {
   const lock = useRef<string | null>(null);
   const panel = useRef<WorkPanel>(null);
+  const [staleEnquiries, setStaleEnquiries] = useState(false);
   const [working, setWorking] = useState(false);
   const trial = process.env.NODE_ENV !== 'production';
   const [filter, setFilter] = useState('All');
@@ -122,6 +123,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
     setControl(undefined);
     setReply(false);
     setRows([]);
+    setStaleEnquiries(false);
     setSelected(undefined);
     setEntries([]);
     setQuery('');
@@ -187,6 +189,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
       } else if ('rows' in result) {
         setUncertain(undefined);
         if (cmd.action === 'open') {
+          setStaleEnquiries(false);
           setFilter('All');
           setSelected(undefined);
           setEntries([]);
@@ -202,7 +205,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
         setSelected({ ...row, owner: result.owner, archive: result.archive });
         setEntries(cmd.after ? [...entries, ...result.messages] : result.messages);
         setOlder(result.more);
-        setStatus(result.more ? 'More messages available.' : 'Showing the latest available message.');
+        setStatus(result.more ? 'More messages available.' : 'Showing the latest loaded message.');
       } else if ('closed' in result && cmd.action === 'archive' && row) {
         const fresh = await browseInbox({ action: 'detail', user, org, grant, conversation: cmd.conversation, revision: cmd.revision, after: 0 });
         if (!fresh || fresh.grant !== grant || !('messages' in fresh.result) || !fresh.result.archive) {
@@ -225,6 +228,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
           throw new Error('Inbox unavailable');
         }
         setRows(latest.result.rows);
+        setStaleEnquiries(false);
         setGrant(latest.grant);
         setMore(latest.result.more);
         setQuery('');
@@ -275,6 +279,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
             {uncertain && <Button disabled={busy} onClick={() => load(uncertain)}>Retry same action</Button>}
             <Button disabled={busy} onClick={() => load({ action: 'open', user, org })}>{grant ? 'Refresh inbox' : 'Open inbox'}</Button>
             <p role="status" className="text-sm text-slate-700">{status}</p>
+            {grant && staleEnquiries && <p role="status" className="text-sm text-amber-950">Showing an earlier inbox snapshot. Refresh the inbox for current enquiry counts and messages.</p>}
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <Button variant="outline" disabled={busy} onClick={() => preferences(false)}>Load email settings</Button>
@@ -313,7 +318,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                           <span className="block rounded-full bg-white p-2 peer-checked:bg-slate-900 peer-checked:text-white peer-focus-visible:ring">
                             {name}
                             {' '}
-                            {subset(name).length}
+                            {name === 'Enquiries' && staleEnquiries ? null : subset(name).length}
                           </span>
                         </label>
                       ))}
@@ -338,7 +343,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                       <span className="rounded bg-slate-100 px-1 text-xs">{row.owner === 'ai' ? 'AI' : row.control === 'mine' ? 'Assigned to you' : row.control === 'waiting' ? 'Waiting' : 'Human'}</span>
                       {row.archive?.closed && <span className="ml-2 text-xs">Closed</span>}
                       {reviewLabel(row) && <span className="mt-2 block w-fit rounded-md bg-rose-100 px-2 py-1 text-xs font-semibold text-rose-950">{reviewLabel(row)}</span>}
-                      {row.attention && row.attention.open > 0 && (
+                      {!staleEnquiries && row.attention && row.attention.open > 0 && (
                         <span className="mt-2 block w-fit rounded-md bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-950">
                           {row.attention.open}
                           {row.attention.open === 1 ? ' open enquiry' : ' open enquiries'}
@@ -478,6 +483,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
             voice={voiceHost && !busy ? { host: voiceHost, lock } : undefined}
             panel={panel}
             onBusy={setWorking}
+            onMutation={() => setStaleEnquiries(true)}
             returnToChat={selected
               ? () => {
                   heading.current?.focus();
