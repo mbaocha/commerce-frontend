@@ -5,6 +5,7 @@ import './widget.css';
 import { type ThreadMessageLike, useExternalStoreRuntime } from '@assistant-ui/react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
+import { ChatBody } from '@/components/ChatBody';
 import { RecoveryView } from '@/components/RecoveryView';
 import { ReplyContext } from '@/components/ReplyContext';
 import { VisitorOptions } from '@/components/VisitorOptions';
@@ -461,7 +462,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
             </div>
             {row.question && <ReplyContext question={row.question} />}
             {row.voice && <VoiceTranscript voice={row.voice} locator={slot && page?.revision && !busy && !denied && !pending ? { ...site, slot, revision: page.revision, ordinal: row.ordinal } : undefined} />}
-            <p>{row.body}</p>
+            <p><ChatBody kind={row.kind} body={row.body} /></p>
             {slot && !denied && !busy && !pending && !draft && !review && !page?.discard && page?.control === 'ai' && page.revision !== null && Number.isSafeInteger(page.revision) && page.revision > 0 && row.kind === 'ai' && row === rows.at(-1) && (
               <ReviewEntry source={{ ...site, slot, revision: page.revision, ordinal: row.ordinal }} />
             )}

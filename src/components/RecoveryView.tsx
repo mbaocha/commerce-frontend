@@ -3,6 +3,7 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { z } from 'zod';
 
+import { ChatBody } from '@/components/ChatBody';
 import { verifiedPage } from '@/services/chatPage';
 
 import { ReplyContext } from './ReplyContext';
@@ -128,7 +129,7 @@ export function RecoveryView({ site, labels }: { site: Site; labels: Record<Hist
                 </div>
                 {row.question && <ReplyContext question={row.question} />}
                 {row.voice && <VoiceTranscript voice={row.voice} />}
-                <p>{row.body}</p>
+                <p><ChatBody kind={row.kind} body={row.body} /></p>
               </li>
             ))}
           </ol>
