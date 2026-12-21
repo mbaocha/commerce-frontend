@@ -1,0 +1,271 @@
+import { Buffer } from 'node:buffer';
+import { createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+
+import { NextRequest } from 'next/server';
+import { Client } from 'pg';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+
+import { POST } from '@/app/api/chat/route';
+
+import { setOperator } from './chatOperators';
+import { eraseCustomerIdentity, findCustomer, issueClaim } from './customerBinding';
+
+// ADR-011 D05-A / A02 R3 runtime: /api/chat customer actions against isolated Commerce and Core.
+const { auth, orgList, userList } = vi.hoisted(() => ({ auth: vi.fn(), orgList: vi.fn(), userList: vi.fn() }));
+vi.mock('@clerk/nextjs/server', async original => ({
+  ...await original<typeof import('@clerk/nextjs/server')>(),
+  auth,
+  clerkClient: async () => ({ organizations: { getOrganizationMembershipList: orgList }, users: { getOrganizationMembershipList: userList } }),
+}));
+
+const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat'
+  && process.env.DB_HOST?.startsWith('/') && process.env.CHAT_FIXTURE_USER
+  && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.CORE_BASE_URL ?? '') && process.env.DIALOGCART_LOCAL_CHAT_ORG === '1';
+const fixture = { host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.CHAT_FIXTURE_USER };
+const core = new Client({ ...fixture, database: 'dialogcart_core' });
+const observer = new Client({ ...fixture, database: 'dialogcart_test_chat' });
+
+const own = 'https://chat.example.org';
+const origin = 'https://shop.example.net';
+const site = { installation: randomUUID(), origin };
+const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const other = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
+
+const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+function jwt(sub: string, sid: string, change: Record<string, unknown> = {}, key = keys.privateKey) {
+  const now = Math.floor(Date.now() / 1000);
+  const body = `${encode({ alg: 'RS256', typ: 'JWT', kid: 'ins_test' })}.${encode({ sub, sid, azp: own, iss: 'https://clerk.example.org', iat: now - 1, nbf: now - 1, exp: now + 60, ...change })}`;
+  return `${body}.${createSign('RSA-SHA256').update(body).sign(key).toString('base64url')}`;
+}
+
+const name = (slot: string) => `__Host-dc-${site.installation}-${slot}`;
+function post(body: object, options: { slot?: string; token?: string; bearer?: string; from?: string } = {}) {
+  const cookie = options.slot && options.token ? `${name(options.slot)}=${options.token}` : '';
+  return POST(new NextRequest(`${own}/api/chat`, {
+    method: 'POST',
+    body: JSON.stringify({ ...site, ...(options.slot ? { slot: options.slot } : {}), ...body }),
+    headers: {
+      'content-type': 'application/json',
+      'sec-fetch-site': 'same-origin',
+      'origin': options.from ?? own,
+      cookie,
+      ...(options.bearer ? { authorization: `Bearer ${options.bearer}` } : {}),
+    },
+  }));
+}
+const issued = (response: Response) => /^[^=]+=([0-9a-f]{64});/.exec(response.headers.get('set-cookie') ?? '')?.[1];
+
+async function visitor() {
+  const slot = randomUUID();
+  const response = await post({ action: 'issue', consent: true }, { slot });
+
+  expect(response.status).toBe(200);
+
+  const token = issued(response)!;
+  const grant = (await observer.query('SELECT conversation_id,actor_id FROM chat_visitor_grants WHERE installation_id=$1 ORDER BY issued_at DESC LIMIT 1', [site.installation])).rows[0];
+  const ids = [grant.conversation_id, grant.actor_id];
+  await core.query('INSERT INTO core_state.conversations(organization_id,conversation_id,last_ordinal,ownership_revision) VALUES(1,$1,1,3)', [ids[0]]);
+  await core.query(`INSERT INTO core_state.conversation_actors(organization_id,conversation_id,actor_id,kind,expires_at)
+    VALUES (1,$1,$2,'visitor',now()+interval '1 hour')`, ids);
+  await core.query(`INSERT INTO core_state.conversation_messages
+    (organization_id,conversation_id,actor_id,retry_id,ordinal,body,request_digest,expires_at)
+    VALUES (1,$1,$2,$2,1,'ordinary',decode(repeat('00',32),'hex'),now()+interval '1 day')`, ids);
+  return { slot, token, actor: grant.actor_id as string };
+}
+
+let counter = 0;
+async function boundSubject() {
+  const row = await observer.query('INSERT INTO customers(organization_id,name,email) VALUES(1,$1,$2) RETURNING id', [`c${++counter}`, `c${counter}@example.org`]);
+  auth.mockResolvedValue({ orgId: 'one', userId: 'staff', orgRole: 'org:member' });
+  const claim = (await issueClaim(row.rows[0].id))!;
+  const subject = `user_${randomBytes(6).toString('hex')}`;
+  const v = await visitor();
+
+  expect((await post({ action: 'customer-bind', code: claim.code }, { ...v, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(200);
+
+  return { subject, customerId: row.rows[0].id as number };
+}
+
+const revoked = async (actor: string) => (await observer.query('SELECT revoked_at IS NOT NULL AS r FROM chat_visitor_grants WHERE actor_id=$1', [actor])).rows[0].r;
+
+beforeAll(async () => {
+  await core.connect();
+  await observer.connect();
+  vi.stubEnv('CHAT_COMMERCE_ORIGIN', own);
+  vi.stubEnv('CHAT_INSTALL_ORIGINS', origin);
+  vi.stubEnv('CLERK_JWT_KEY', keys.publicKey.export({ type: 'spki', format: 'pem' }).toString());
+  vi.stubEnv('CUSTOMER_IDENTITY_KEY_ID', 'k1');
+  vi.stubEnv('CUSTOMER_IDENTITY_DIGEST_KEY', randomBytes(32).toString('base64url'));
+  await observer.query('INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at) VALUES (1,$1,$2,true,now())', [site.installation, origin]);
+  await observer.query('UPDATE organizations SET clerk_org_id=CASE WHEN id=1 THEN \'one\' ELSE \'two\' END');
+  await observer.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,\'owner\',\'owner\')');
+  const current = [
+    { id: 'a', organization: { id: 'one' }, role: 'org:admin', publicUserData: { userId: 'owner' } },
+    { id: 's', organization: { id: 'one' }, role: 'org:member', publicUserData: { userId: 'staff' } },
+  ];
+  orgList.mockImplementation(({ userId, offset }: { userId?: string[]; offset: number }) => {
+    const data = current.filter(item => !userId || userId.includes(item.publicUserData.userId));
+    return { data: data.slice(offset, offset + 1), totalCount: data.length };
+  });
+  userList.mockImplementation(({ userId }: { userId: string }) => userId.startsWith('clerkstaff_')
+    ? { data: [{ organization: { id: 'one' } }], totalCount: 1 }
+    : { data: [], totalCount: 0 });
+  auth.mockResolvedValue({ orgId: 'one', userId: 'owner', orgRole: 'org:admin' });
+  await setOperator({ orgId: 'one', actor: 'owner', user: 'staff', membership: 's', revision: null, rights: { ...none, customer_identity: true } });
+});
+
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await core.end();
+  await observer.end();
+});
+
+it.skipIf(!isolated)('opens on first issue, binds with a claim, upgrades, reads verified history, shares the slot and ends', async () => {
+  expect((await observer.query('SELECT 1 FROM chat_visitor_grants WHERE organization_id=1')).rowCount).toBe(0);
+
+  const fetcher = vi.spyOn(globalThis, 'fetch');
+  const v = await visitor();
+  const subject = `user_${randomBytes(6).toString('hex')}`;
+  const session = `sess_${randomUUID()}`;
+  const bearer = jwt(subject, session);
+
+  // Signed in but not linked: stays anonymous.
+  expect(await (await post({ action: 'customer-start' }, { ...v, bearer })).json()).toEqual({ customer: false });
+
+  const row = await observer.query('INSERT INTO customers(organization_id,name) VALUES(1,\'linked\') RETURNING id');
+  auth.mockResolvedValue({ orgId: 'one', userId: 'staff', orgRole: 'org:member' });
+  const claim = (await issueClaim(row.rows[0].id))!;
+  const operatorCalls = orgList.mock.calls.length;
+
+  expect((await post({ action: 'customer-bind', code: claim.code }, { ...v, bearer })).status).toBe(200);
+  // One counted live membership check at redemption, no operator calls, no network from JWT verification.
+  expect(userList).toHaveBeenCalledTimes(1);
+  expect(orgList.mock.calls.length).toBe(operatorCalls);
+
+  const started = await post({ action: 'customer-start' }, { ...v, bearer });
+
+  expect(await started.json()).toEqual({ customer: true });
+  expect(fetcher).not.toHaveBeenCalled();
+
+  fetcher.mockRestore();
+  const successor = issued(started)!;
+
+  expect(successor).not.toBe(v.token);
+  // Old-token replay is denied on both history paths; the successor is not an anonymous credential.
+  expect((await post({ action: 'history', revision: null, after: 0, read: null }, v)).status).toBe(403);
+  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { ...v, bearer })).status).toBe(403);
+  expect((await post({ action: 'history', revision: null, after: 0, read: null }, { slot: v.slot, token: successor })).status).toBe(403);
+
+  const page = await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(subject, session) });
+
+  expect(page.status).toBe(200);
+  expect(await page.json()).toMatchObject({ revision: 3, messages: [{ ordinal: 1, kind: 'visitor', body: 'ordinary' }] });
+
+  // A second tab on the same slot and session shares the generation without another upgrade.
+  const shared = await post({ action: 'customer-start' }, { slot: v.slot, token: successor, bearer });
+
+  expect(await shared.json()).toEqual({ customer: true });
+  expect(shared.headers.get('set-cookie')).toBeNull();
+  // Another session of the same account cannot take over the slot.
+  expect((await post({ action: 'customer-start' }, { slot: v.slot, token: successor, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(403);
+  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(403);
+
+  const ended = await post({ action: 'customer-end' }, { slot: v.slot, token: successor });
+
+  expect(ended.status).toBe(200);
+  expect(ended.headers.get('set-cookie')?.toLowerCase()).toContain('max-age=0');
+  expect(await revoked(v.actor)).toBe(true);
+  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer })).status).toBe(403);
+  expect((await observer.query('SELECT action FROM audit_logs WHERE metadata->>\'actor\'=$1 ORDER BY id', [v.actor])).rows.map(r => r.action))
+    .toEqual(['chat_issued', 'chat_upgraded', 'chat_revoked']);
+});
+
+it.skipIf(!isolated)('denies missing cookie, foreign origin, missing, stale, foreign-party, forged and staff JWTs, and an unset key', async () => {
+  const { subject } = await boundSubject();
+  const v = await visitor();
+  const session = `sess_${randomUUID()}`;
+  const start = (bearer?: string, extra: { from?: string; token?: string } = {}) => post({ action: 'customer-start' }, { ...v, ...extra, bearer });
+
+  expect((await post({ action: 'customer-start' }, { slot: v.slot, bearer: jwt(subject, session) })).status).toBe(403);
+  expect((await start(jwt(subject, session), { from: 'https://evil.example.com' })).status).toBe(403);
+  expect((await start()).status).toBe(403);
+  expect((await start(jwt(subject, session, { exp: Math.floor(Date.now() / 1000) - 120 }))).status).toBe(403);
+  expect((await start(jwt(subject, session, { azp: 'https://evil.example.com' }))).status).toBe(403);
+  expect((await start(jwt(subject, session, {}, other.privateKey))).status).toBe(403);
+  // Active tenant organization in the token, or tenant membership in the database, is staff.
+  expect((await start(jwt(subject, session, { o: { id: 'one', rol: 'member' } }))).status).toBe(403);
+  expect((await start(jwt('owner', session))).status).toBe(403);
+
+  vi.stubEnv('CLERK_JWT_KEY', '');
+
+  expect((await start(jwt(subject, session))).status).toBe(403);
+
+  vi.stubEnv('CLERK_JWT_KEY', keys.publicKey.export({ type: 'spki', format: 'pem' }).toString());
+
+  // Nothing above upgraded or revoked the grant.
+  expect(await revoked(v.actor)).toBe(false);
+  expect((await post({ action: 'check' }, v)).status).toBe(200);
+});
+
+it.skipIf(!isolated)('denies redemption by a Clerk staff subject and rate-limits binding attempts', async () => {
+  const row = await observer.query('INSERT INTO customers(organization_id,name) VALUES(1,\'target\') RETURNING id');
+  auth.mockResolvedValue({ orgId: 'one', userId: 'staff', orgRole: 'org:member' });
+  const claim = (await issueClaim(row.rows[0].id))!;
+  const v = await visitor();
+
+  expect((await post({ action: 'customer-bind', code: claim.code }, { ...v, bearer: jwt('clerkstaff_1', `sess_${randomUUID()}`) })).status).toBe(403);
+  expect((await observer.query('SELECT consumed_at FROM customer_identity_claims WHERE id=$1', [claim.claimId])).rows[0].consumed_at).toBeNull();
+
+  const subject = `user_${randomBytes(6).toString('hex')}`;
+  const statuses = [];
+  for (let i = 0; i < 6; i++) {
+    statuses.push((await post({ action: 'customer-bind', code: randomBytes(16).toString('base64url') }, { ...v, bearer: jwt(subject, `sess_${randomUUID()}`) })).status);
+  }
+
+  expect(statuses).toEqual([403, 403, 403, 403, 403, 429]);
+});
+
+it.skipIf(!isolated)('ends a live generation on erasure, denies unlink by a non-bound subject and unlinks the bound one', async () => {
+  const erased = await boundSubject();
+  const v = await visitor();
+  const session = `sess_${randomUUID()}`;
+  const started = await post({ action: 'customer-start' }, { ...v, bearer: jwt(erased.subject, session) });
+
+  expect(await started.json()).toEqual({ customer: true });
+
+  const successor = issued(started)!;
+
+  expect(await eraseCustomerIdentity(1, erased.customerId, 'test')).toBe(true);
+  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(erased.subject, session) })).status).toBe(403);
+  expect(await revoked(v.actor)).toBe(true);
+
+  const w = await visitor();
+
+  expect((await post({ action: 'customer-unlink' }, { ...w, bearer: jwt(`user_${randomBytes(6).toString('hex')}`, `sess_${randomUUID()}`) })).status).toBe(403);
+
+  const linked = await boundSubject();
+  const unlinked = await post({ action: 'customer-unlink' }, { ...w, bearer: jwt(linked.subject, `sess_${randomUUID()}`) });
+
+  expect(unlinked.status).toBe(200);
+  expect(unlinked.headers.get('set-cookie')).toBeNull();
+  expect(await findCustomer(1, 'clerk', linked.subject)).toBeNull();
+  expect((await post({ action: 'check' }, w)).status).toBe(200);
+});
+
+it.skipIf(!isolated)('a reloaded module with live grants keeps customer mode closed while anonymous chat continues', async () => {
+  const { subject } = await boundSubject();
+  vi.resetModules();
+  const reloaded = (await import('@/app/api/chat/route')).POST;
+  const slot = randomUUID();
+  const call = (body: object, token = '') => reloaded(new NextRequest(`${own}/api/chat`, {
+    method: 'POST',
+    body: JSON.stringify({ ...site, slot, ...body }),
+    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'origin': own, 'cookie': token && `${name(slot)}=${token}`, 'authorization': `Bearer ${jwt(subject, `sess_${randomUUID()}`)}` },
+  }));
+  const response = await call({ action: 'issue', consent: true });
+
+  expect(response.status).toBe(200);
+  expect((await call({ action: 'customer-start' }, issued(response)!)).status).toBe(503);
+  expect((await call({ action: 'check' }, issued(response)!)).status).toBe(200);
+});

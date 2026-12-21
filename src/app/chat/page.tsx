@@ -32,13 +32,15 @@ class Throttled extends Error {}
 
 class AccessDenied extends Error {}
 class ControlChanged extends Error {}
+class Conflict extends Error {}
+class Unavailable extends Error {}
 
-async function request(site: Site, data: object) {
+async function request(site: Site, data: object, bearer?: string) {
   const response = await fetch('/api/chat', {
     method: 'POST',
     redirect: 'error',
     cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
     body: JSON.stringify({ ...site, ...data }),
     signal: AbortSignal.timeout(68000),
   });
@@ -47,6 +49,12 @@ async function request(site: Site, data: object) {
   }
   if (response.status === 429) {
     throw new Throttled();
+  }
+  if (bearer && response.status === 409) {
+    throw new Conflict();
+  }
+  if (bearer && response.status === 503) {
+    throw new Unavailable();
   }
   if (!response.ok) {
     throw response.status === 403 ? new AccessDenied() : new Error('Request unavailable');
@@ -106,6 +114,122 @@ function Widget({ site, name }: { site: Site; name: string }) {
   const launcher = useRef<HTMLButtonElement>(null);
   const log = useRef<HTMLOListElement>(null);
   const rows = page?.messages ?? empty;
+  // Customer mode (ADR-011 D05-A): verified history only, through the sign-in popup's JWTs.
+  const [customer, setCustomer] = useState(false);
+  const popup = useRef<Window | null>(null);
+  const jwt = useRef<string | null>(null);
+  const wanted = useRef(false);
+
+  function anonymous(message: string) {
+    localStorage.removeItem(key);
+    setCustomer(false);
+    setSlot(null);
+    setPage(undefined);
+    setDraft('');
+    setPending(undefined);
+    setStatus(message);
+  }
+
+  async function customerHistory(active: string) {
+    let after = 0;
+    let revision: number | null = null;
+    const messages: Row[] = [];
+    let result: Page;
+    do {
+      result = await request(site, { action: 'customer-history', slot: active, after, revision }, jwt.current ?? undefined);
+      revision = result.revision;
+      for (const row of result.messages) {
+        if (row.ordinal <= after || !row.body.trim() || !Object.hasOwn(labels, row.kind)) {
+          throw new Error('Invalid history');
+        }
+        messages.push(row);
+        after = row.ordinal;
+      }
+    } while (result.messages.length === 50);
+    return { ...result, messages };
+  }
+
+  async function account(action: 'start' | 'bind' | 'refresh' | 'end' | 'unlink', code?: string) {
+    const active = slot;
+    if (running.current || !active) {
+      return;
+    }
+    running.current = true;
+    setBusy(true);
+    try {
+      if (action === 'end') {
+        await request(site, { action: 'customer-end', slot: active });
+        popup.current?.close();
+        anonymous('Signed out of this conversation. Start a new chat to continue.');
+        return;
+      }
+      if (!jwt.current) {
+        setStatus('Sign in again in the sign-in window.');
+        return;
+      }
+      if (action === 'unlink') {
+        await request(site, { action: 'customer-unlink', slot: active }, jwt.current);
+        if (customer) {
+          anonymous('Account link removed. Start a new chat to continue.');
+        } else {
+          setStatus('Account link removed.');
+        }
+        return;
+      }
+      if (action === 'bind') {
+        await request(site, { action: 'customer-bind', slot: active, code }, jwt.current);
+      }
+      if (action !== 'refresh') {
+        const started = await request(site, { action: 'customer-start', slot: active }, jwt.current);
+        if (!started?.customer) {
+          setStatus('Signed in, but this account is not linked to a customer of this business. Enter the link code from the business in the sign-in window.');
+          return;
+        }
+        setCustomer(true);
+      }
+      setPage(await customerHistory(active));
+      setStatus('Signed in. Showing your saved conversation.');
+    } catch (error) {
+      if (error instanceof AccessDenied) {
+        if (customer || action === 'refresh') {
+          await request(site, { action: 'customer-end', slot: active }).catch(() => {});
+          anonymous('Your sign-in ended. Start a new chat to continue.');
+        } else {
+          setStatus(action === 'bind' ? 'That link code could not be used. Ask the business for a new one.' : 'Sign-in could not be used for this chat.');
+        }
+      } else if (error instanceof Conflict) {
+        setStatus('This account is already open in another chat. Sign out there first.');
+      } else if (error instanceof Unavailable) {
+        setStatus('Sign-in is unavailable right now. You can keep chatting without it.');
+      } else if (error instanceof Throttled) {
+        setStatus('Too many attempts. Please wait a few minutes and try again.');
+      } else {
+        setStatus('Sign-in status unknown. Refresh to check.');
+      }
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    function receive(event: MessageEvent) {
+      const data = event.data as { type?: unknown; jwt?: unknown; code?: unknown } | null;
+      if (!popup.current || event.source !== popup.current || event.origin !== location.origin
+        || !data || typeof data.jwt !== 'string' || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(data.jwt)) {
+        return;
+      }
+      jwt.current = data.jwt;
+      if (data.type === 'dc-customer-claim' && typeof data.code === 'string') {
+        void account('bind', data.code);
+      } else if (data.type === 'dc-customer-token' && wanted.current) {
+        wanted.current = false;
+        void account('start');
+      }
+    }
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  });
 
   function toggle(value: boolean) {
     parent.postMessage(value ? 'dc-open' : 'dc-close', site.origin);
@@ -113,7 +237,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     setOpen(value);
     if (value) {
       opened.current = true;
-      void run('connect');
+      void (customer ? account('refresh') : run('connect'));
     }
     if (!value) {
       setDraft('');
@@ -352,10 +476,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
     messages: rows,
     convertMessage,
     isRunning: false,
-    isDisabled: !page || !open || !slot || busy || denied || !!pending,
+    isDisabled: !page || !open || !slot || busy || denied || !!pending || customer,
     async onNew(message) {
       const part = message.content[0];
-      if (!page || !slot || denied || pending || running.current || message.role !== 'user'
+      if (!page || !slot || denied || customer || pending || running.current || message.role !== 'user'
         || message.content.length !== 1 || part?.type !== 'text' || !part.text.trim()) {
         return;
       }
@@ -415,9 +539,29 @@ function Widget({ site, name }: { site: Site; name: string }) {
         </div>
         <button type="button" aria-label="Close chat" onClick={() => toggle(false)}>×</button>
       </header>
-      {slot && !denied && (
+      {slot && !denied && customer && (
+        <div>
+          <button type="button" disabled={busy} onClick={() => account('refresh')}>Refresh messages</button>
+          <button type="button" disabled={busy} onClick={() => account('end')}>Sign out</button>
+          <button type="button" disabled={busy} onClick={() => account('unlink')}>Unlink my account</button>
+        </div>
+      )}
+      {slot && !denied && !customer && (
         <div>
           <button type="button" disabled={busy} onClick={() => run('refresh')}>Refresh messages</button>
+          {page && !pending && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                wanted.current = true;
+                popup.current = window.open('/chat/sign-in', 'dc-customer-sign-in', 'popup,width=480,height=680');
+                setStatus(popup.current ? 'Complete sign-in in the new window.' : 'Allow pop-ups to sign in.');
+              }}
+            >
+              Sign in to keep this conversation
+            </button>
+          )}
           {page?.control && rows.length > 0 && !pending && (
             <button type="button" disabled={busy || !synced || !!draft} onClick={() => run('send', { slot, text: '', retry: crypto.randomUUID(), revision: page.revision, seen: rows.at(-1)?.ordinal, control: page.control === 'ai' ? 'takeover' : 'return' })}>
               {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
@@ -481,41 +625,43 @@ function Widget({ site, name }: { site: Site; name: string }) {
         ))}
       </ol>
       <p role="status">{busy ? 'Connecting…' : invalid ? 'Shorten your message to send it.' : status}</p>
-      {(!slot || denied)
-        ? (
-            <section>
-              <p>We save ordinary chat messages for up to seven days. Please leave out private account or payment details.</p>
-              {!busy && !pending && <RecoveryView key={slot} site={site} labels={labels} />}
-              <button type="button" disabled={busy} onClick={() => run('issue')}>{denied ? 'Start new chat' : 'Agree and start chat'}</button>
-            </section>
-          )
-        : (
-            <>
-              {pending && <button type="button" disabled={busy} ref={retry} onClick={() => run('send', pending)}>{pending.control ? 'Retry same action' : 'Retry same message'}</button>}
-              <form onSubmit={(event) => {
-                event.preventDefault();
-                if (page && !busy && !pending && !invalid && draft.trim()) {
-                  thread.append(draft);
-                }
-              }}
-              >
-                <input
-                  ref={input}
-                  aria-label="Message"
-                  aria-describedby="voice"
-                  placeholder="Write a message…"
-                  maxLength={4096}
-                  value={draft}
-                  readOnly={!page || busy || !!pending}
-                  onChange={(event) => {
-                    setReview(undefined);
-                    setDraft(event.target.value);
+      {customer
+        ? <p>You’re signed in. This conversation is saved to your account. Sign out to start a new chat.</p>
+        : (!slot || denied)
+            ? (
+                <section>
+                  <p>We save ordinary chat messages for up to seven days. Please leave out private account or payment details.</p>
+                  {!busy && !pending && <RecoveryView key={slot} site={site} labels={labels} />}
+                  <button type="button" disabled={busy} onClick={() => run('issue')}>{denied ? 'Start new chat' : 'Agree and start chat'}</button>
+                </section>
+              )
+            : (
+                <>
+                  {pending && <button type="button" disabled={busy} ref={retry} onClick={() => run('send', pending)}>{pending.control ? 'Retry same action' : 'Retry same message'}</button>}
+                  <form onSubmit={(event) => {
+                    event.preventDefault();
+                    if (page && !busy && !pending && !invalid && draft.trim()) {
+                      thread.append(draft);
+                    }
                   }}
-                />
-                <button type="submit" disabled={!page || busy || !!pending || invalid || !draft.trim()}>Send</button>
-              </form>
-            </>
-          )}
+                  >
+                    <input
+                      ref={input}
+                      aria-label="Message"
+                      aria-describedby="voice"
+                      placeholder="Write a message…"
+                      maxLength={4096}
+                      value={draft}
+                      readOnly={!page || busy || !!pending}
+                      onChange={(event) => {
+                        setReview(undefined);
+                        setDraft(event.target.value);
+                      }}
+                    />
+                    <button type="submit" disabled={!page || busy || !!pending || invalid || !draft.trim()}>Send</button>
+                  </form>
+                </>
+              )}
       <footer id="voice">Voice input is unavailable. You can still type.</footer>
     </main>
   );

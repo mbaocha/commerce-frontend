@@ -1,0 +1,249 @@
+import { clerkClient } from '@clerk/nextjs/server';
+
+import { connection } from '@/libs/DB';
+
+import { authorizeVisitor, ChatLimit, openCustomerAssociations } from './chatAdmission';
+import { findCustomer, redeemClaim, unlinkCustomer } from './customerBinding';
+import { type CustomerIdentity, customerModeConfigured, verifyCustomerToken } from './customerSession';
+
+// ADR-011 D05-A runtime host (A02 R3). Imported only by /api/chat.
+// Limits: one Node process, no module reload while customer generations are live
+// (a reload leaves the new module closed because grants exist; recovery is the
+// existing trusted reconciliation), no second server against the same tenant.
+type Associate = NonNullable<Awaited<ReturnType<typeof openCustomerAssociations>>>;
+type Handle = NonNullable<ReturnType<Associate>>;
+type Live = { handle: Handle; subject: string; session: string; customerId: number };
+
+const ISSUER = 'clerk';
+const WINDOW_MS = 10 * 60_000;
+
+let associate: Associate | undefined;
+let opening: Promise<Associate | null> | undefined;
+// Session facts, written only from a verified Clerk JWT on an incoming request.
+const facts = new Map<string, { subject: string; freshUntil: number }>();
+// One live generation per visitor slot cookie.
+const live = new Map<string, Live>();
+const attempts = new Map<string, number[]>();
+
+export function customerTenant() {
+  const tenant = Number(process.env.DIALOGCART_LOCAL_CHAT_ORG);
+  return Number.isSafeInteger(tenant) && tenant > 0 ? tenant : null;
+}
+
+function configured() {
+  return customerModeConfigured() && !!process.env.CUSTOMER_IDENTITY_KEY_ID
+    && !!process.env.CUSTOMER_IDENTITY_DIGEST_KEY && customerTenant() !== null;
+}
+
+// Memoize only a successful open. Concurrent first callers share one attempt.
+export async function ensureOpen(): Promise<Associate | null> {
+  if (associate) {
+    return associate;
+  }
+  const tenant = customerTenant();
+  if (!configured() || !tenant) {
+    return null;
+  }
+  const attempt = opening ??= openCustomerAssociations(tenant).finally(() => {
+    opening = undefined;
+  });
+  const opened = await attempt;
+  if (opened) {
+    associate = opened;
+  }
+  return opened;
+}
+
+export function throttle(name: string, limit: number) {
+  const now = Date.now();
+  for (const [key, list] of attempts) {
+    if (!list.some(at => at > now - WINDOW_MS)) {
+      attempts.delete(key);
+    }
+  }
+  const recent = (attempts.get(name) ?? []).filter(at => at > now - WINDOW_MS);
+  if (recent.length >= limit) {
+    throw new ChatLimit();
+  }
+  attempts.set(name, [...recent, now]);
+}
+
+async function tenantOrg(tenant: number) {
+  const row = (await connection.query<{ clerk_org_id: string | null }>('SELECT clerk_org_id FROM organizations WHERE id=$1', [tenant])).rows[0];
+  return row?.clerk_org_id ?? null;
+}
+
+// DB staff exclusion on every refresh. An invitation grants nothing, so it is not staff.
+async function staffInDatabase(tenant: number, subject: string) {
+  const found = await connection.query(`
+    SELECT 1 FROM organization_members WHERE organization_id=$1 AND clerk_user_id=$2
+    UNION ALL SELECT 1 FROM chat_operator_access WHERE organization_id=$1 AND user_id=$2 LIMIT 1`, [tenant, subject]);
+  return found.rowCount !== 0;
+}
+
+// Verify the Bearer JWT without network access and refresh the session facts.
+export async function verifiedCustomer(authorization: string | null): Promise<CustomerIdentity | null> {
+  const tenant = customerTenant();
+  const match = /^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/.exec(authorization ?? '');
+  if (!tenant || !match) {
+    return null;
+  }
+  const identity = await verifyCustomerToken(match[1], await tenantOrg(tenant));
+  if (!identity || await staffInDatabase(tenant, identity.subject)) {
+    if (identity) {
+      facts.delete(identity.session);
+    }
+    return null;
+  }
+  const now = Date.now();
+  for (const [session, fact] of facts) {
+    if (fact.freshUntil <= now) {
+      facts.delete(session);
+    }
+  }
+  const prior = facts.get(identity.session);
+  if (prior && prior.subject !== identity.subject) {
+    facts.delete(identity.session);
+    return null;
+  }
+  facts.set(identity.session, { subject: identity.subject, freshUntil: identity.expiresAt });
+  return identity;
+}
+
+function currentSession(tenant: number, subject: string, session: string) {
+  return () => {
+    const fact = facts.get(session);
+    return fact && fact.subject === subject && fact.freshUntil > Date.now()
+      ? { issuer: ISSUER, subject, session, organizationId: tenant, active: true, staff: false, freshUntil: fact.freshUntil }
+      : null;
+  };
+}
+
+// Counted Clerk Backend call (one per redemption): live staff membership re-check.
+async function notStaff(tenant: number, subject: string) {
+  const org = await tenantOrg(tenant);
+  if (!org || await staffInDatabase(tenant, subject)) {
+    return false;
+  }
+  try {
+    const clerk = await clerkClient();
+    const memberships = await clerk.users.getOrganizationMembershipList({ userId: subject, limit: 100 });
+    return memberships.totalCount <= 100 && !memberships.data.some(item => item.organization.id === org);
+  } catch {
+    return false;
+  }
+}
+
+type Visitor = { installation: string; origin: string; token: string };
+
+export async function bindCustomer(identity: CustomerIdentity, visitor: Visitor, code: string) {
+  const tenant = customerTenant();
+  if (!tenant || !await ensureOpen()) {
+    return 'closed' as const;
+  }
+  throttle(`bind:${identity.subject}`, 5);
+  // Requires a live anonymous widget grant of this tenant and charges its usage budget.
+  const scope = await authorizeVisitor(visitor, 'read', true);
+  if (!scope || scope.organizationId !== tenant) {
+    return null;
+  }
+  const customer = await redeemClaim({ organizationId: tenant, issuer: ISSUER, subject: identity.subject, code, notStaff: () => notStaff(tenant, identity.subject) });
+  return customer ? true : null;
+}
+
+export type Started = { customer: true; token: string; expires: number } | { customer: true; reused: true } | { customer: false };
+
+export async function startCustomer(slot: string, identity: CustomerIdentity, visitor: Visitor): Promise<Started | 'closed' | 'busy' | null> {
+  const tenant = customerTenant();
+  const host = await ensureOpen();
+  if (!tenant || !host) {
+    return 'closed';
+  }
+  const existing = live.get(slot);
+  if (existing) {
+    // Second tab of the same session shares the generation; anything else is denied.
+    return existing.session === identity.session && existing.subject === identity.subject ? { customer: true, reused: true } : null;
+  }
+  throttle(`start:${identity.subject}`, 10);
+  const scope = await authorizeVisitor(visitor, 'read', true);
+  if (!scope || scope.organizationId !== tenant) {
+    return null;
+  }
+  const customerId = await findCustomer(tenant, ISSUER, identity.subject);
+  if (!customerId) {
+    return { customer: false };
+  }
+  const grant = (await connection.query<{ expires: number }>(`
+    SELECT floor(extract(epoch FROM expires_at)*1000)::float8 AS expires FROM chat_visitor_grants
+    WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3 AND conversation_id=$4 AND actor_id=$5
+      AND revoked_at IS NULL AND expires_at > clock_timestamp()`, [tenant, visitor.installation, scope.revision, scope.conversationId, scope.actorId])).rows[0];
+  if (!grant || !Number.isSafeInteger(grant.expires)) {
+    return null;
+  }
+  const handle = host({
+    identity: { issuer: ISSUER, subject: identity.subject, session: identity.session, organizationId: tenant },
+    scope: {
+      ...scope,
+      audience: 'dialogcart-web',
+      purpose: 'ordinary-history',
+      installation: visitor.installation,
+      origin: visitor.origin,
+      customerId,
+      expires: grant.expires,
+    },
+  }, currentSession(tenant, identity.subject, identity.session));
+  if (!handle) {
+    // One generation per account and per grant.
+    return 'busy';
+  }
+  const upgraded = await handle.upgrade(visitor.token);
+  if (!upgraded) {
+    return null;
+  }
+  live.set(slot, { handle, subject: identity.subject, session: identity.session, customerId });
+  return { customer: true, token: upgraded.token, expires: grant.expires };
+}
+
+export async function customerHistory(slot: string, identity: CustomerIdentity, token: string, input: { revision: number | null; after: number }) {
+  const tenant = customerTenant();
+  const current = live.get(slot);
+  if (!tenant || !current || current.session !== identity.session || current.subject !== identity.subject) {
+    return null;
+  }
+  // Operator revocation, customer unlink or erasure ends the generation on its next use.
+  if (await findCustomer(tenant, ISSUER, identity.subject) !== current.customerId) {
+    await endCustomer(slot);
+    return null;
+  }
+  return current.handle.history(token, { revision: input.revision, after: input.after, read: null });
+}
+
+// Withdrawal only reduces authority, so possession of the slot cookie is enough.
+// Throws 'Customer withdrawal pending' when retirement could not be confirmed; keep the handle and retry.
+export async function endCustomer(slot: string) {
+  const current = live.get(slot);
+  if (!current) {
+    return false;
+  }
+  await current.handle.withdraw();
+  live.delete(slot);
+  return true;
+}
+
+export function liveCustomer(slot: string) {
+  return live.has(slot);
+}
+
+export async function unlinkVerified(identity: CustomerIdentity) {
+  const tenant = customerTenant();
+  if (!tenant || !configured()) {
+    return 'closed' as const;
+  }
+  throttle(`unlink:${identity.subject}`, 5);
+  for (const [slot, current] of live) {
+    if (current.subject === identity.subject) {
+      await endCustomer(slot);
+    }
+  }
+  return unlinkCustomer(tenant, ISSUER, identity.subject);
+}

@@ -144,6 +144,20 @@ export default function middleware(
     return response;
   }
 
+  if (pathname === '/chat/sign-in') {
+    if (!process.env.CHAT_COMMERCE_ORIGIN || !isClerkConfigured) {
+      return new NextResponse(null, { status: 404 });
+    }
+    // First-party popup for customer sign-in. Never framed; no COOP so the widget stays its opener.
+    return clerkMiddleware(() => {
+      const response = NextResponse.next();
+      response.headers.set('Content-Security-Policy', 'frame-ancestors \'none\'; object-src \'none\'; base-uri \'none\'');
+      response.headers.set('Cache-Control', 'private, no-store');
+      response.headers.set('Referrer-Policy', 'no-referrer');
+      return response;
+    })(request, event);
+  }
+
   if (hasUnresolvedDynamicSegment(pathname)) {
     return new NextResponse(null, { status: 404 });
   }
@@ -187,7 +201,8 @@ export default function middleware(
   // Check if route needs Clerk authentication (protected routes or internal API routes)
   // Note: sign-in and sign-up routes should NOT require auth - they're used to authenticate
   const needsAuth = isProtectedRoute(request)
-    || request.nextUrl.pathname.startsWith('/api/internal');
+    || request.nextUrl.pathname.startsWith('/api/internal')
+    || request.nextUrl.pathname === '/api/customer-binding';
 
   // Always run Clerk middleware for sign-in/sign-up routes and protected routes
   // This allows Clerk to handle authentication flows properly
@@ -278,6 +293,7 @@ export const config = {
     '/((?!.+[\\.][\\w]+$|_next|monitoring|api).*)',
     '/',
     '/api/auth(.*)', // Allow Clerk API routes
+    '/api/customer-binding', // Operator customer identity (handler checks the operator right)
     '/api/internal(.*)', // Include internal API routes for Clerk auth
     '/:locale/api/internal(.*)', // Include localized internal API routes
     '/api/stripe/create-checkout-session',

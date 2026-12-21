@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 import { authorizeVisitor, ChatLimit, controlVisitor, issueVisitor, sendVisitor, visitorControl, widgetHistory } from '@/services/chatAdmission';
+import { bindCustomer, customerHistory, endCustomer, ensureOpen, liveCustomer, startCustomer, unlinkVerified, verifiedCustomer } from '@/services/chatCustomerHost';
 import { allowedSite, boundedText, commerceOrigin } from '@/services/chatEmbed';
 
 const site = z.object({ installation: z.string().uuid(), origin: z.string().max(512) });
@@ -16,7 +17,21 @@ const command = z.discriminatedUnion('action', [
   scoped.extend({ action: z.literal('control'), command: visitorControl }).strict(),
   scoped.extend({ action: z.literal('send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096) }).strict(),
   scoped.extend({ action: z.literal('history'), revision: position.nullable(), after: position, read: position.nullable() }).strict(),
+  scoped.extend({ action: z.literal('customer-bind'), code: z.string().regex(/^[\w-]{22}$/) }).strict(),
+  scoped.extend({ action: z.literal('customer-start') }).strict(),
+  scoped.extend({ action: z.literal('customer-history'), revision: position.positive().nullable(), after: position }).strict(),
+  scoped.extend({ action: z.literal('customer-end') }).strict(),
+  scoped.extend({ action: z.literal('customer-unlink') }).strict(),
 ]);
+
+const cookie = (maxAge: number) => ({
+  secure: true,
+  httpOnly: true,
+  sameSite: 'none',
+  partitioned: true,
+  path: '/',
+  maxAge,
+} as const);
 
 function reply(data: unknown, status = 200) {
   return NextResponse.json(data, { status, headers: { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' } });
@@ -48,25 +63,73 @@ export async function POST(request: NextRequest) {
       if (token) {
         return deny();
       }
+      // The customer host must open before this process creates any grant (ADR-011 D05-A, A02 R3).
+      await ensureOpen();
       const issued = await issueVisitor(target, body.consent, true);
       if (!issued) {
         return deny();
       }
       const response = reply(true);
-      response.cookies.set(name, issued.token, {
-        secure: true,
-        httpOnly: true,
-        sameSite: 'none',
-        partitioned: true,
-        path: '/',
-        maxAge: 3600,
-      });
+      response.cookies.set(name, issued.token, cookie(3600));
       return response;
     }
     if (!token) {
       return deny();
     }
     const visitor = { ...target, token };
+    if (body.action === 'customer-end') {
+      await endCustomer(name);
+      const response = reply(true);
+      response.cookies.set(name, '', cookie(0));
+      return response;
+    }
+    if (body.action !== 'check' && body.action !== 'control' && body.action !== 'send' && body.action !== 'history') {
+      const identity = await verifiedCustomer(request.headers.get('authorization'));
+      if (!identity) {
+        return deny();
+      }
+      if (body.action === 'customer-bind') {
+        const bound = await bindCustomer(identity, visitor, body.code);
+        return bound === 'closed' ? reply(null, 503) : bound ? reply(true) : deny();
+      }
+      if (body.action === 'customer-start') {
+        const started = await startCustomer(name, identity, visitor);
+        if (started === 'closed') {
+          return reply(null, 503);
+        }
+        if (started === 'busy') {
+          return reply(null, 409);
+        }
+        if (!started) {
+          return deny();
+        }
+        if ('token' in started) {
+          const response = reply({ customer: true });
+          response.cookies.set(name, started.token, cookie(Math.max(1, Math.floor((started.expires - Date.now()) / 1000))));
+          return response;
+        }
+        return reply({ customer: started.customer });
+      }
+      if (body.action === 'customer-history') {
+        const page = await customerHistory(name, identity, token, { revision: body.revision, after: body.after });
+        return page ? reply(page) : deny();
+      }
+      if (body.action === 'customer-unlink') {
+        const upgraded = liveCustomer(name);
+        const unlinked = await unlinkVerified(identity);
+        if (unlinked === 'closed') {
+          return reply(null, 503);
+        }
+        if (!unlinked) {
+          return deny();
+        }
+        const response = reply(true);
+        if (upgraded) {
+          response.cookies.set(name, '', cookie(0));
+        }
+        return response;
+      }
+    }
     if (body.action === 'check') {
       return await authorizeVisitor(visitor, 'read', true) ? reply(true) : deny();
     }
