@@ -163,7 +163,6 @@ it.skipIf(!isolated)('the same grant without history uses the staffWork queue, c
   expect(send).toHaveBeenCalledTimes(sent + 2);
 
   // a stub row with an extra body or preview key is rejected
-  rows = [row, restricted];
   for (const extra of [{ preview: 'secret preview' }, { body: 'secret body' }, { messages: [] }]) {
     rows = [{ ...row, ...extra }];
 
