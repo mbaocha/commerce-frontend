@@ -1016,23 +1016,21 @@ export default function BookingRequirementsEditor() {
                         <>
                           {(drawerField.values ?? []).map((choice, index, values) => (
                             // eslint-disable-next-line react/no-array-index-key -- Controlled option slots have editable, potentially duplicate labels and no persisted IDs.
-                            <div key={index} className="space-y-1">
-                              <div className="flex gap-2">
-                                <input
-                                  aria-label={`Answer option ${index + 1}`}
-                                  className={input}
-                                  value={choice.value}
-                                  onChange={event => changeEditing({ values: values.map((item, n) => n === index ? { ...item, value: event.target.value } : item) })}
-                                />
-                                <button
-                                  type="button"
-                                  className={button}
-                                  aria-label={`Remove answer option ${index + 1}`}
-                                  onClick={() => changeEditing({ values: values.filter((_, n) => n !== index) })}
-                                >
-                                  <X size={14} />
-                                </button>
-                              </div>
+                            <div key={index} className="flex gap-2">
+                              <input
+                                aria-label={`Answer option ${index + 1}`}
+                                className={input}
+                                value={choice.value}
+                                onChange={event => changeEditing({ values: values.map((item, n) => n === index ? { ...item, value: event.target.value } : item) })}
+                              />
+                              <button
+                                type="button"
+                                className={button}
+                                aria-label={`Remove answer option ${index + 1}`}
+                                onClick={() => changeEditing({ values: values.filter((_, n) => n !== index) })}
+                              >
+                                <X size={14} />
+                              </button>
                             </div>
                           ))}
                           <button
