@@ -293,3 +293,48 @@ it.skipIf(!isolated)('limits counted summaries to history with active triage and
   expect(await browseInbox(next)).toBeNull();
   expect(send).not.toHaveBeenCalled();
 });
+
+it.skipIf(!isolated)('passes the Active or Closed listing to Core only for the local inbox and checks returned rows', async () => {
+  const user = 'lister';
+  const grant = randomUUID();
+  const conversation = randomUUID();
+  const org = 'listing';
+  const open = { action: 'open' as const, user, org };
+  const next = { ...open, action: 'next' as const, before: 10, cursor: conversation, grant };
+  auth.mockResolvedValue({ orgId: org, userId: user, orgRole: 'org:member' });
+  list.mockResolvedValue({ totalCount: 1, data: [{ id: user, role: 'org:member', organization: { id: org }, publicUserData: { userId: user } }] });
+  await connection.query('UPDATE organizations SET clerk_org_id=$1 WHERE id=2', [org]);
+  await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,history) VALUES(2,$1,$1,$2,true)', [user, grant]);
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '2');
+  const send = vi.fn(async (_url: string, options: RequestInit) => {
+    const { archive } = JSON.parse(String(options.body));
+    return Response.json({ rows: [{ conversation, revision: 1, owner: 'ai', stamp: 1, preview: 'hello', kind: 'visitor', unread: true, ...(archive ? { archive: { closed: true, version: 1 } } : {}) }], more: false });
+  });
+  vi.stubGlobal('fetch', send);
+  const body = () => JSON.parse(String(send.mock.calls.at(-1)![1].body));
+
+  expect(await browseInbox({ ...open, listing: 'closed' })).toBeTruthy();
+  expect(body()).toMatchObject({ archive: true, trial_grant: grant, listing: 'closed' });
+  expect(await browseInbox({ ...next, listing: 'closed' })).toBeTruthy();
+  expect(body()).toMatchObject({ archive: true, listing: 'closed', before: 10, cursor: conversation });
+  expect(await browseInbox(open)).toBeTruthy();
+  expect(body()).not.toHaveProperty('listing');
+  expect(await browseInbox({ ...open, listing: 'open' })).toBeNull();
+  expect(body().listing).toBe('open');
+
+  send.mockClear();
+
+  expect(await browseInbox({ ...open, listing: 'all' } as never)).toBeNull();
+
+  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '0');
+
+  expect(await browseInbox({ ...open, listing: 'closed' })).toBeNull();
+  expect(await browseInbox({ ...next, listing: 'open' })).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(await browseInbox(open)).toBeTruthy();
+  expect(body()).not.toHaveProperty('listing');
+  expect(body()).not.toHaveProperty('archive');
+});

@@ -28,6 +28,10 @@ function issues(row: Summary) {
   return [alerts?.failed && 'Email failed', alerts?.unknown && 'Email outcome unknown', alerts?.pending && 'Email delivery unconfirmed', alerts?.skipped && 'Email not sent'].filter(Boolean);
 }
 const title = (row: Summary) => `Chat ${row.conversation.slice(0, 8)}`;
+// Active and Closed are server listings so pages stay full. Other filters apply to loaded chats.
+function listed(filter: string) {
+  return filter === 'Active' ? { listing: 'open' as const } : filter === 'Closed' ? { listing: 'closed' as const } : {};
+}
 function time(stamp: number) {
   return new Date(stamp / 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
 }
@@ -153,7 +157,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
       setBusy(false);
     }
   }
-  async function load(cmd: InboxInput, row?: Summary) {
+  async function load(cmd: InboxInput, row?: Summary, tab?: string) {
     if (busy || working || (panel.current && !panel.current.leave())) {
       return;
     }
@@ -191,7 +195,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
         setUncertain(undefined);
         if (cmd.action === 'open') {
           setStaleEnquiries(false);
-          setFilter('All');
+          setFilter(tab ?? (cmd.listing === 'open' ? 'Active' : cmd.listing === 'closed' ? 'Closed' : 'All'));
           setSelected(undefined);
           setEntries([]);
           setQuery('');
@@ -224,7 +228,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
         setOlder(detailPage.more);
         setStatus(fresh.result.archive.closed ? 'Conversation closed. Outstanding work stays open.' : 'Conversation open.');
       } else if ('read' in result) {
-        const latest = await browseInbox({ action: 'open', user, org });
+        const latest = await browseInbox({ action: 'open', user, org, ...listed(filter) });
         if (!latest || latest.grant !== grant || !('rows' in latest.result)) {
           throw new Error('Inbox unavailable');
         }
@@ -298,7 +302,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                     {' '}
                     loaded
                   </h2>
-                  {rows.some(row => row.archive) && (
+                  {(rows.some(row => row.archive) || 'listing' in listed(filter)) && (
                     <fieldset className="flex flex-wrap gap-1 text-xs">
                       <legend className="sr-only">Filter loaded chats</legend>
                       {filters.map(name => (
@@ -311,7 +315,12 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                             checked={filter === name}
                             disabled={busy}
                             onChange={() => {
-                              if (back()) {
+                              if (!back()) {
+                                return;
+                              }
+                              if ('listing' in listed(name) || 'listing' in listed(filter)) {
+                                void load({ action: 'open', user, org, ...listed(name) }, undefined, name);
+                              } else {
                                 setFilter(name);
                               }
                             }}
@@ -362,7 +371,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                     </button>
                   ))}
                   {!visible.length && <p className="p-4">{query ? 'No matches in loaded chats.' : 'No conversations to show.'}</p>}
-                  {more && last && <Button disabled={busy} variant="outline" onClick={() => load({ action: 'next', user, org, grant, before: last.stamp, cursor: last.conversation })}>Load more chats</Button>}
+                  {more && last && <Button disabled={busy} variant="outline" onClick={() => load({ action: 'next', user, org, grant, before: last.stamp, cursor: last.conversation, ...listed(filter) })}>Load more chats</Button>}
                 </div>
               </div>
               {selected && end

@@ -124,3 +124,48 @@ it.skipIf(!isolated)('uses current operator and recipient membership, grant and 
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
+
+it.skipIf(!isolated)('denies claim, reply, resolve, assign and reclassify before dispatch without the right', async () => {
+  const org = 'rights';
+  const triage = randomUUID();
+  const responder = randomUUID();
+  const catalogue = randomUUID();
+  const category = randomUUID();
+  list.mockImplementation(async ({ userId }) => {
+    const names = ['t', 'r'].filter(id => !userId || userId.includes(id));
+    return { totalCount: names.length, data: names.map(id => ({ id: `m${id}`, role: 'org:member', organization: { id: org }, publicUserData: { userId: id, firstName: id } })) };
+  });
+  await connection.query('UPDATE organizations SET clerk_org_id=$1 WHERE id=2', [org]);
+  await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,triage,reassign,reply) VALUES(2,\'t\',\'mt\',$1,true,false,false),(2,\'r\',\'mr\',$2,false,false,true)', [triage, responder]);
+  await connection.query('INSERT INTO chat_categories VALUES(2,$1,$2)', [catalogue, JSON.stringify([{ id: category, name: 'Access', description: 'Access questions', members: ['mr'] }])]);
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '2');
+  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  // Stands in for Core, which denies the same commands. The pre-check must stop them before dispatch.
+  const send = vi.fn(async (_url: string, init: RequestInit) => {
+    const { work: { operator, command } } = JSON.parse(String(init.body));
+    const allowed = command.action === 'reclassify' ? operator.triage : command.action === 'assign' ? operator.triage && operator.reassign : operator.reply;
+    return allowed ? Response.json({ version: 1, ordinal: command.action === 'reply' ? 3 : null }) : new Response(null, { status: 409 });
+  });
+  vi.stubGlobal('fetch', send);
+  const base = { org, catalogue, conversation: randomUUID(), enquiry: randomUUID(), revision: 1, seen: 2, version: 0 };
+  const as = (user: string, grant: string) => {
+    auth.mockResolvedValue({ orgId: org, userId: user, orgRole: 'org:member' });
+    return { ...base, user, grant, retry: randomUUID() };
+  };
+  const reclassify = { action: 'reclassify' as const, category, reason: 'routing' as const };
+
+  for (const command of [{ action: 'claim' as const }, { action: 'resolve' as const }, { action: 'reply' as const, text: 'Width is 90 cm.' }, { action: 'assign' as const, recipient: responder }]) {
+    expect(await handleEnquiry({ ...as('t', triage), ...command })).toBeNull();
+  }
+
+  expect(await handleEnquiry({ ...as('r', responder), ...reclassify })).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(await handleEnquiry({ ...as('t', triage), ...reclassify })).toEqual({ page: null });
+  expect(await handleEnquiry({ ...as('r', responder), action: 'claim' })).toEqual({ page: null });
+  expect(send.mock.calls.map(([, init]) => JSON.parse(String(init.body)).work.command.action)).toEqual(['reclassify', 'claim']);
+
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+}, 20000);
