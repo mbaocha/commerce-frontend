@@ -736,6 +736,8 @@ export const chatVisitorGrants = pgTable('chat_visitor_grants', {
   issuedAt: timestamp('issued_at', { withTimezone: true }).defaultNow().notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  // Set once by the verified (customer) rotation, never cleared. No identity data (ADR-011 D05-A.1).
+  customerUpgradedAt: timestamp('customer_upgraded_at', { withTimezone: true }),
 }, table => ({
   identity: primaryKey({ columns: [table.organizationId, table.conversationId, table.actorId] }),
   token: uniqueIndex('chat_visitor_token').on(table.tokenDigest),

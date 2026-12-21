@@ -9,9 +9,10 @@ import { businessAccount, customerAccount, establishBinding, findBinding, lockAc
 import { type CustomerIdentity, customerModeConfigured, verifyCustomerToken } from './customerSession';
 
 // ADR-011 D05-A / D05-A.1 runtime host. Imported only by /api/chat.
-// Limits: one Node process, no module reload while customer generations are live
-// (a reload leaves the new module closed because grants exist; recovery is the
-// existing trusted reconciliation), no second server against the same tenant.
+// Generations live in this module only. Restart, deploy and module reload are supported: the
+// first open revokes, with audit, the tenant's customer-upgraded grants left by an earlier
+// instance (those chats end; anonymous chat continues). A second concurrent server against the
+// same tenant is unsupported and fails closed: each open ends the other's live generations.
 type Associate = NonNullable<Awaited<ReturnType<typeof openCustomerAssociations>>>;
 type Handle = NonNullable<ReturnType<Associate>>;
 // tokens: digests of the slot credentials this generation may be ended with (original, then successor).

@@ -120,6 +120,13 @@
       "when": 1797854381257,
       "tag": "0016_customer_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797884151512,
+      "tag": "0017_customer_upgrade",
+      "breakpoints": true
     }
   ]
 }
