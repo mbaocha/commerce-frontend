@@ -258,8 +258,33 @@ it.skipIf(!isolated)('finds bindings across a digest key rotation', async () => 
 
   expect(await findCustomer(1, 'clerk', who)).toBe(c);
 
+  // A subject bound under the previous key is never bound to a second customer after rotation.
+  const other = await customer();
+  const second = (await issueClaim(other))!;
+
+  expect(await redeemClaim({ organizationId: 1, issuer: 'clerk', subject: who, code: second.code, notStaff: yes })).toBeNull();
+  expect((await observer.query('SELECT 1 FROM customer_identity_bindings WHERE customer_id=$1', [other])).rowCount).toBe(0);
+  expect(await findCustomer(1, 'clerk', who)).toBe(c);
+
   delete process.env.CUSTOMER_IDENTITY_PREVIOUS_KEY_ID;
   delete process.env.CUSTOMER_IDENTITY_PREVIOUS_DIGEST_KEY;
 
   expect(await findCustomer(1, 'clerk', who)).toBeNull();
+});
+
+it.skipIf(!isolated)('deleting an organization cascades to its customers, bindings and claims', async () => {
+  await observer.query('INSERT INTO organizations(id,user_id,business_name) VALUES(3,\'c\',\'three\')');
+  const c = await customer(3);
+  const claim = (await observer.query(`INSERT INTO customer_identity_claims(organization_id,customer_id,claim_digest,issued_by,issued_revision,expires_at,consumed_at)
+    VALUES(3,$1,$2,'fixture',gen_random_uuid(),now()+interval '30 minutes',now()) RETURNING id`, [c, randomBytes(32).toString('hex')])).rows[0].id;
+  const spare = (await observer.query(`INSERT INTO customer_identity_claims(organization_id,customer_id,claim_digest,issued_by,issued_revision,expires_at)
+    VALUES(3,$1,$2,'fixture',gen_random_uuid(),now()+interval '30 minutes') RETURNING id`, [c, randomBytes(32).toString('hex')])).rows[0].id;
+  const binding = (await observer.query(`INSERT INTO customer_identity_bindings(organization_id,customer_id,issuer,subject_digest,key_id,created_by,claim_id)
+    VALUES(3,$1,'clerk',$2,'k1','fixture',$3) RETURNING id`, [c, randomBytes(32).toString('hex'), claim])).rows[0].id;
+
+  await observer.query('DELETE FROM organizations WHERE id=3');
+
+  expect((await observer.query('SELECT 1 FROM customer_identity_bindings WHERE id=$1', [binding])).rowCount).toBe(0);
+  expect((await observer.query('SELECT 1 FROM customer_identity_claims WHERE id = ANY($1::uuid[])', [[claim, spare]])).rowCount).toBe(0);
+  expect((await observer.query('SELECT 1 FROM customers WHERE id=$1', [c])).rowCount).toBe(0);
 });

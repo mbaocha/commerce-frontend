@@ -129,8 +129,10 @@ export async function redeemClaim(input: Redeem): Promise<number | null> {
     return null;
   }
   const { organizationId: org, issuer, subject, code: value } = parsed.data;
-  const [current] = keys();
+  const configured = keys();
+  const [current] = configured;
   const who = subjectDigest(current!, issuer, subject);
+  const known = configured.map(key => subjectDigest(key, issuer, subject));
   const fail = async (claim: string | null) => {
     record(org, who);
     await connection.query(`INSERT INTO audit_logs(organization_id,entity_type,entity_id,action,user_id,metadata,created_at)
@@ -174,6 +176,14 @@ export async function redeemClaim(input: Redeem): Promise<number | null> {
       await client.query('ROLLBACK');
       return fail(claimId);
     }
+    // The unique index sees only the current key's digest. Across a key rotation, also refuse a
+    // subject that is still bound under any configured key: a subject is never bound twice.
+    const bound = await client.query(`SELECT 1 FROM customer_identity_bindings
+      WHERE organization_id=$1 AND issuer=$2 AND state='active' AND subject_digest = ANY($3::text[]) FOR SHARE`, [org, issuer, known]);
+    if (bound.rowCount !== 0) {
+      await client.query('ROLLBACK');
+      return fail(claimId);
+    }
     try {
       await client.query(`INSERT INTO customer_identity_bindings(organization_id,customer_id,issuer,subject_digest,key_id,created_by,claim_id)
         VALUES($1,$2,$3,$4,$5,$6,$7)`, [org, claim.customer_id, issuer, who, current!.id, claim.issued_by, claim.id]);
@@ -199,11 +209,12 @@ export async function findCustomer(org: number, issuer: string, subject: string)
     return null;
   }
   const digests = keys().map(key => subjectDigest(key, issuer, subject));
-  const row = (await connection.query<{ customer_id: number }>(
+  const rows = (await connection.query<{ customer_id: number }>(
     `SELECT customer_id FROM customer_identity_bindings WHERE organization_id=$1 AND issuer=$2 AND state='active' AND subject_digest = ANY($3::text[])`,
     [org, issuer, digests],
-  )).rows[0];
-  return row?.customer_id ?? null;
+  )).rows;
+  // Ambiguity is never resolved by picking a row.
+  return rows.length === 1 ? rows[0]!.customer_id : null;
 }
 
 // Customer unlink: the caller must already hold a fresh verified session of the bound subject.

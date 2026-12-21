@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { clerkClient } from '@clerk/nextjs/server';
 
 import { connection } from '@/libs/DB';
@@ -12,7 +14,9 @@ import { type CustomerIdentity, customerModeConfigured, verifyCustomerToken } fr
 // existing trusted reconciliation), no second server against the same tenant.
 type Associate = NonNullable<Awaited<ReturnType<typeof openCustomerAssociations>>>;
 type Handle = NonNullable<ReturnType<Associate>>;
-type Live = { handle: Handle; subject: string; session: string; customerId: number };
+// tokens: digests of the slot credentials this generation may be ended with (original, then successor).
+type Live = { handle: Handle; subject: string; session: string; customerId: number; expires: number; fresh: () => boolean; tokens: Set<string>; upgraded: boolean; inflight: boolean };
+const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
 const ISSUER = 'clerk';
 const WINDOW_MS = 10 * 60_000;
@@ -25,7 +29,11 @@ const facts = new Map<string, { subject: string; freshUntil: number }>();
 const live = new Map<string, Live>();
 const attempts = new Map<string, number[]>();
 
+// Same local-development gate as the existing chat send and control paths.
 export function customerTenant() {
+  if (process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1' || process.env.NODE_ENV === 'production') {
+    return null;
+  }
   const tenant = Number(process.env.DIALOGCART_LOCAL_CHAT_ORG);
   return Number.isSafeInteger(tenant) && tenant > 0 ? tenant : null;
 }
@@ -160,11 +168,24 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
     return 'closed';
   }
   const existing = live.get(slot);
-  if (existing) {
+  if (existing?.upgraded) {
     // Second tab of the same session shares the generation; anything else is denied.
     return existing.session === identity.session && existing.subject === identity.subject ? { customer: true, reused: true } : null;
   }
+  if (existing?.inflight) {
+    return 'busy';
+  }
   throttle(`start:${identity.subject}`, 10);
+  // Withdrawal only reduces authority. End: a failed upgrade left on this slot, this account's
+  // generations that lapsed or belong to the same Clerk session (one generation per account),
+  // and any generation whose grant has expired. Throws 'Customer withdrawal pending' (503) to retry.
+  const now = Date.now();
+  for (const [other, entry] of live) {
+    if (!entry.inflight && (other === slot || entry.expires <= now || (entry.subject === identity.subject
+      && (entry.session === identity.session || !entry.fresh())))) {
+      await endCustomer(other);
+    }
+  }
   const scope = await authorizeVisitor(visitor, 'read', true);
   if (!scope || scope.organizationId !== tenant) {
     return null;
@@ -180,6 +201,7 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
   if (!grant || !Number.isSafeInteger(grant.expires)) {
     return null;
   }
+  const session = currentSession(tenant, identity.subject, identity.session);
   const handle = host({
     identity: { issuer: ISSUER, subject: identity.subject, session: identity.session, organizationId: tenant },
     scope: {
@@ -191,23 +213,34 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
       customerId,
       expires: grant.expires,
     },
-  }, currentSession(tenant, identity.subject, identity.session));
+  }, session);
   if (!handle) {
     // One generation per account and per grant.
     return 'busy';
   }
-  const upgraded = await handle.upgrade(visitor.token);
+  // Register before upgrading so a failed withdrawal inside upgrade can be retried by end or start.
+  const entry: Live = { handle, subject: identity.subject, session: identity.session, customerId, expires: grant.expires, fresh: () => session() !== null, tokens: new Set([digest(visitor.token)]), upgraded: false, inflight: true };
+  live.set(slot, entry);
+  let upgraded;
+  try {
+    upgraded = await handle.upgrade(visitor.token);
+  } finally {
+    entry.inflight = false;
+  }
   if (!upgraded) {
+    // upgrade already withdrew this generation.
+    live.delete(slot);
     return null;
   }
-  live.set(slot, { handle, subject: identity.subject, session: identity.session, customerId });
+  entry.upgraded = true;
+  entry.tokens.add(digest(upgraded.token));
   return { customer: true, token: upgraded.token, expires: grant.expires };
 }
 
 export async function customerHistory(slot: string, identity: CustomerIdentity, token: string, input: { revision: number | null; after: number }) {
   const tenant = customerTenant();
   const current = live.get(slot);
-  if (!tenant || !current || current.session !== identity.session || current.subject !== identity.subject) {
+  if (!tenant || !current?.upgraded || current.session !== identity.session || current.subject !== identity.subject) {
     return null;
   }
   // Operator revocation, customer unlink or erasure ends the generation on its next use.
@@ -218,11 +251,11 @@ export async function customerHistory(slot: string, identity: CustomerIdentity, 
   return current.handle.history(token, { revision: input.revision, after: input.after, read: null });
 }
 
-// Withdrawal only reduces authority, so possession of the slot cookie is enough.
+// Withdrawal only reduces authority, so possession of this generation's slot credential is enough.
 // Throws 'Customer withdrawal pending' when retirement could not be confirmed; keep the handle and retry.
-export async function endCustomer(slot: string) {
+export async function endCustomer(slot: string, token?: string) {
   const current = live.get(slot);
-  if (!current) {
+  if (!current || current.inflight || (token !== undefined && !current.tokens.has(digest(token)))) {
     return false;
   }
   await current.handle.withdraw();

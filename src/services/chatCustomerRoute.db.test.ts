@@ -20,7 +20,7 @@ vi.mock('@clerk/nextjs/server', async original => ({
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat'
   && process.env.DB_HOST?.startsWith('/') && process.env.CHAT_FIXTURE_USER
-  && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.CORE_BASE_URL ?? '') && process.env.DIALOGCART_LOCAL_CHAT_ORG === '1';
+  && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.CORE_BASE_URL ?? '') && process.env.DIALOGCART_LOCAL_CHAT_ORG === '1' && process.env.DIALOGCART_LOCAL_DEVELOPMENT === '1';
 const fixture = { host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.CHAT_FIXTURE_USER };
 const core = new Client({ ...fixture, database: 'dialogcart_core' });
 const observer = new Client({ ...fixture, database: 'dialogcart_test_chat' });
@@ -117,6 +117,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   vi.unstubAllEnvs();
+  await observer.query('DELETE FROM chat_operator_access WHERE organization_id=1');
+  await observer.query('DELETE FROM organization_members WHERE organization_id=1 AND clerk_user_id=\'owner\'');
   await core.end();
   await observer.end();
 });
@@ -251,6 +253,57 @@ it.skipIf(!isolated)('ends a live generation on erasure, denies unlink by a non-
   expect(unlinked.headers.get('set-cookie')).toBeNull();
   expect(await findCustomer(1, 'clerk', linked.subject)).toBeNull();
   expect((await post({ action: 'check' }, w)).status).toBe(200);
+});
+
+it.skipIf(!isolated)('a lapsed or same-session generation never locks the account out of a new chat', async () => {
+  const { subject } = await boundSubject();
+  const first = await visitor();
+  const lapsing = await post({ action: 'customer-start' }, { ...first, bearer: jwt(subject, `sess_${randomUUID()}`, { exp: Math.floor(Date.now() / 1000) + 2 }) });
+
+  expect(await lapsing.json()).toEqual({ customer: true });
+
+  const firstSuccessor = issued(lapsing)!;
+  // A live generation of another session of the same account is still exclusive.
+  const blocked = await visitor();
+
+  expect((await post({ action: 'customer-start' }, { ...blocked, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(409);
+
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  const session = `sess_${randomUUID()}`;
+  const second = await post({ action: 'customer-start' }, { ...blocked, bearer: jwt(subject, session) });
+
+  expect(await second.json()).toEqual({ customer: true });
+  expect(await revoked(first.actor)).toBe(true);
+  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: first.slot, token: firstSuccessor, bearer: jwt(subject, session) })).status).toBe(403);
+
+  // The same Clerk session moving to a new chat replaces its generation.
+  const third = await visitor();
+  const moved = await post({ action: 'customer-start' }, { ...third, bearer: jwt(subject, session) });
+
+  expect(await moved.json()).toEqual({ customer: true });
+  expect(await revoked(blocked.actor)).toBe(true);
+
+  // Ending needs this generation's own credential, not just the slot name.
+  expect((await post({ action: 'customer-end' }, { slot: third.slot, token: randomBytes(32).toString('hex') })).status).toBe(200);
+  expect(await revoked(third.actor)).toBe(false);
+
+  // Unlinking from a live slot withdraws it and clears the cookie.
+  const unlinked = await post({ action: 'customer-unlink' }, { slot: third.slot, token: issued(moved)!, bearer: jwt(subject, session) });
+
+  expect(unlinked.status).toBe(200);
+  expect(unlinked.headers.get('set-cookie')?.toLowerCase()).toContain('max-age=0');
+  expect(await revoked(third.actor)).toBe(true);
+});
+
+it.skipIf(!isolated)('rate-limits customer-start per subject', async () => {
+  const v = await visitor();
+  const subject = `user_${randomBytes(6).toString('hex')}`;
+  const statuses = [];
+  for (let i = 0; i < 11; i++) {
+    statuses.push((await post({ action: 'customer-start' }, { ...v, bearer: jwt(subject, `sess_${randomUUID()}`) })).status);
+  }
+
+  expect(statuses).toEqual([...Array.from({ length: 10 }, () => 200), 429]);
 });
 
 it.skipIf(!isolated)('a reloaded module with live grants keeps customer mode closed while anonymous chat continues', async () => {
