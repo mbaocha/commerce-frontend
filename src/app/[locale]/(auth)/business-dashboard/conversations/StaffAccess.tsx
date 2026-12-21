@@ -9,8 +9,8 @@ import { getI18nPath } from '@/utils/Helpers';
 
 import { loadStaff, saveStaff } from './actions';
 
-const labels = { reply: 'Reply', triage: 'Triage', history: 'Wider history', reassign: 'Reassign' };
-const none = { reply: false, triage: false, history: false, reassign: false };
+const labels = { reply: 'Reply', triage: 'Triage', history: 'Wider history', reassign: 'Reassign', customer_identity: 'Customer identity' };
+const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
 type Row = NonNullable<Awaited<ReturnType<typeof loadStaff>>>[number];
 export default function StaffAccess({ resetSelf }: { resetSelf: () => void }) {
   const { locale } = useParams<{ locale: string }>();

@@ -10,13 +10,13 @@ import { connection } from '@/libs/DB';
 import { dispatchInbox, fetchInbox, type InboxInput, inboxInput, localInbox, staffActor } from './chatInbox';
 
 const key = z.string().trim().min(1).max(255);
-const rights = z.object({ reply: z.boolean(), triage: z.boolean(), history: z.boolean(), reassign: z.boolean() }).strict();
+const rights = z.object({ reply: z.boolean(), triage: z.boolean(), history: z.boolean(), reassign: z.boolean(), customer_identity: z.boolean() }).strict();
 const change = z.object({ orgId: key, actor: key, user: key, membership: key, revision: z.string().uuid().nullable(), rights }).strict();
 export type Change = z.infer<typeof change>;
 type Grant = Change['rights'] & { user_id: string;membership_id: string;revision: string;email_alert_grant: string | null;alert_revision: string };
 type Member = { membership: string; name: string; role: string };
 type Scope = { client: PoolClient;id: number;actor: string;orgId: string };
-const none = { reply: false, triage: false, history: false, reassign: false };
+const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
 function required(value: unknown): asserts value {
   if (!value) {
     throw new Error('Access unavailable');
@@ -141,10 +141,10 @@ export async function setOperator(input: Change) {
       }
     };
     await check();
-    const values = [id, user, membership, next.reply, next.triage, next.history, next.reassign];
+    const values = [id, user, membership, next.reply, next.triage, next.history, next.reassign, next.customer_identity];
     const saved = await client.query<{ revision: string }>(prior
-      ? 'UPDATE chat_operator_access SET membership_id=$3,reply=$4,triage=$5,history=$6,reassign=$7,email_alert_grant=NULL,revision=gen_random_uuid() WHERE organization_id=$1 AND user_id=$2 RETURNING revision'
-      : 'INSERT INTO chat_operator_access(organization_id,user_id,membership_id,reply,triage,history,reassign) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING revision', values);
+      ? 'UPDATE chat_operator_access SET membership_id=$3,reply=$4,triage=$5,history=$6,reassign=$7,customer_identity=$8,email_alert_grant=NULL,revision=gen_random_uuid() WHERE organization_id=$1 AND user_id=$2 RETURNING revision'
+      : 'INSERT INTO chat_operator_access(organization_id,user_id,membership_id,reply,triage,history,reassign,customer_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING revision', values);
     const updated = saved.rows[0]?.revision;
     required(updated);
     await client.query(`INSERT INTO audit_logs(organization_id,entity_type,entity_id,action,user_id,metadata,created_at)
@@ -155,7 +155,7 @@ export async function setOperator(input: Change) {
 }
 
 // Only database work on this transaction. No irreversible effects in run.
-export function withOperator<T>(permission: keyof Change['rights'], run: (scope: Scope) => Promise<T>) {
+export function withOperator<T>(permission: keyof Change['rights'], run: (scope: Scope, grant: Grant) => Promise<T>) {
   return authorized(permission, run);
 }
 

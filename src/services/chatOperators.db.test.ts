@@ -27,7 +27,7 @@ it.skipIf(!isolated || !!process.env.CHAT_RESTART)('binds grants to live members
   list.mockImplementation(read);
   await connection.query('UPDATE organizations SET clerk_org_id=CASE WHEN id=1 THEN \'one\' ELSE \'two\' END');
   await connection.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,\'owner\',\'owner\')');
-  const none = { reply: false, triage: false, history: false, reassign: false };
+  const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
   const cmd = { orgId, actor, user, membership: 's', revision: null, rights: { ...none, reply: true } };
   const allowed = vi.fn(async () => true);
   auth.mockResolvedValue(operator);
@@ -130,7 +130,7 @@ it.skipIf(!isolated || !process.env.CHAT_RESTART)('rechecks the same stored perm
     auth.mockResolvedValue({ userId: actor, orgId, orgRole: 'org:admin' });
     const { revision } = (await connection.query('SELECT revision FROM chat_operator_access WHERE organization_id=1 AND user_id=$1', [user])).rows[0];
 
-    expect(await setOperator({ orgId, actor, user, membership, revision, rights: { reply: true, history: false, triage: false, reassign: false } })).toBeTruthy();
+    expect(await setOperator({ orgId, actor, user, membership, revision, rights: { reply: true, history: false, triage: false, reassign: false, customer_identity: false } })).toBeTruthy();
 
     return;
   }

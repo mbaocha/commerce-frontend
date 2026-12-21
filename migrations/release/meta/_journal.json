@@ -113,6 +113,13 @@
       "when": 1797700204038,
       "tag": "0015_alert_activation",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797845964239,
+      "tag": "0016_customer_identity",
+      "breakpoints": true
     }
   ]
 }
