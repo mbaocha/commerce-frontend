@@ -22,7 +22,8 @@ type Change = {
   role?: 'booking_subject';
   display_label?: string;
   description?: string;
-  values?: { value: string; description?: string }[];
+  // `committed` is true-only: absent means the value is customer-supplied information.
+  values?: { value: string; description?: string; committed?: true }[];
   enabled?: boolean;
   applicable?: boolean;
   required?: boolean;
@@ -33,7 +34,10 @@ type Document = {
   schema_version: 1 | 2;
   entities: Record<string, Change>;
   service_overrides: Record<string, Record<string, Change>>;
+  // ADR-011 O-2. Neither this nor `committed` requires schema_version 2.
+  service_assistance?: Record<string, Assistance>;
 };
+type Assistance = { human_control: 'conversation' | 'action' };
 type Editor = { key: string; label: string; change: Change };
 type Assignment = {
   scope: 'all' | 'selected';
@@ -124,6 +128,12 @@ function typed(type: Change['type']) {
 }
 
 const empty = (): Document => ({ schema_version: 1, entities: {}, service_overrides: {} });
+
+// An empty mandate map is never written: absence means no mandate.
+function withAssistance(document: Document, assistance?: Record<string, Assistance>): Document {
+  const { service_assistance: _previous, ...rest } = document;
+  return assistance && Object.keys(assistance).length ? { ...rest, service_assistance: assistance } : rest;
+}
 
 function labelFor(name: string) {
   const label = name.replaceAll('_', ' ');
@@ -297,11 +307,12 @@ export default function BookingRequirementsEditor() {
         return;
       }
       const configuration = result.data.entity_configuration as Partial<Document> | null;
-      const current: Document = {
+      // Keep every published key, including mandates for retired services, so a save never drops them.
+      const current = withAssistance({
         schema_version: configuration?.schema_version === 2 ? 2 : 1,
         entities: configuration?.entities ?? {},
         service_overrides: configuration?.service_overrides ?? {},
-      };
+      }, configuration?.service_assistance);
       setOperations({});
       setSnapshot(result.data);
       setBaseline(current);
@@ -837,6 +848,35 @@ export default function BookingRequirementsEditor() {
               ))}
             </fieldset>
           )}
+          {activeServices.length > 0 && (
+            <fieldset disabled={saving || busy} className="space-y-2">
+              <legend className="font-bold">Chat handling</legend>
+              {activeServices.map(service => (
+                <label key={service.id} className="flex items-center justify-between gap-3 text-sm">
+                  {serviceLabel(service)}
+                  <select
+                    className={input}
+                    aria-label={`Chat handling for ${serviceLabel(service)}`}
+                    value={document.service_assistance?.[String(service.id)]?.human_control ?? ''}
+                    onChange={(event) => {
+                      const next = { ...document.service_assistance };
+                      const value = event.target.value;
+                      if (value === 'conversation' || value === 'action') {
+                        next[String(service.id)] = { human_control: value };
+                      } else {
+                        delete next[String(service.id)];
+                      }
+                      modify(withAssistance(document, next));
+                    }}
+                  >
+                    <option value="">AI assistant (default)</option>
+                    <option value="conversation">Staff handle every conversation about this service</option>
+                    <option value="action">Staff complete bookings and changes for this service</option>
+                  </select>
+                </label>
+              ))}
+            </fieldset>
+          )}
           {(changed || error || stale) && (
             <div className={`sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-[10px] p-3 sm:px-4 ${error ? 'bg-red-50 text-red-900 dark:bg-red-950 dark:text-red-200' : 'bg-gray-900 text-white'}`}>
               <p role={error ? 'alert' : 'status'} className="text-sm font-semibold">{error || (saving ? 'Saving changes…' : 'Unsaved changes')}</p>
@@ -977,21 +1017,41 @@ export default function BookingRequirementsEditor() {
                         <>
                           {(drawerField.values ?? []).map((choice, index, values) => (
                             // eslint-disable-next-line react/no-array-index-key -- Controlled option slots have editable, potentially duplicate labels and no persisted IDs.
-                            <div key={index} className="flex gap-2">
-                              <input
-                                aria-label={`Answer option ${index + 1}`}
-                                className={input}
-                                value={choice.value}
-                                onChange={event => changeEditing({ values: values.map((item, n) => n === index ? { ...item, value: event.target.value } : item) })}
-                              />
-                              <button
-                                type="button"
-                                className={button}
-                                aria-label={`Remove answer option ${index + 1}`}
-                                onClick={() => changeEditing({ values: values.filter((_, n) => n !== index) })}
-                              >
-                                <X size={14} />
-                              </button>
+                            <div key={index} className="space-y-1">
+                              <div className="flex gap-2">
+                                <input
+                                  aria-label={`Answer option ${index + 1}`}
+                                  className={input}
+                                  value={choice.value}
+                                  onChange={event => changeEditing({ values: values.map((item, n) => n === index ? { ...item, value: event.target.value } : item) })}
+                                />
+                                <button
+                                  type="button"
+                                  className={button}
+                                  aria-label={`Remove answer option ${index + 1}`}
+                                  onClick={() => changeEditing({ values: values.filter((_, n) => n !== index) })}
+                                >
+                                  <X size={14} />
+                                </button>
+                              </div>
+                              <label className="flex items-start gap-2 text-xs">
+                                <input
+                                  type="checkbox"
+                                  className="mt-0.5 accent-gray-900"
+                                  aria-label={`Honoured term for answer option ${index + 1}`}
+                                  checked={choice.committed === true}
+                                  onChange={event => changeEditing({
+                                    values: values.map((item, n) => {
+                                      if (n !== index) {
+                                        return item;
+                                      }
+                                      const { committed: _committed, ...rest } = item;
+                                      return event.target.checked ? { ...rest, committed: true as const } : rest;
+                                    }),
+                                  })}
+                                />
+                                <span>Honoured term: your business commits to this choice for the booked service</span>
+                              </label>
                             </div>
                           ))}
                           <button

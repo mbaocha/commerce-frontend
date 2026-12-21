@@ -14,11 +14,21 @@ import Enquiries, { type WorkPanel } from './Enquiries';
 import VoiceDraft, { type VoiceHost } from './VoiceDraft';
 
 const authors = { ai: 'DialogCart assistant', visitor: 'Visitor', customer: 'Customer', staff: 'Staff', system: 'System' };
-function reviewLabel(row: Summary) {
+// ADR-011 review codes. `clear` is never sent, so an absent code shows nothing.
+export function reviewLabel(row: Summary) {
   switch (row.attention?.review) {
-    case 'human': return 'Human control required';
-    case 'action': return 'Action needs review';
-    case 'unknown': return 'Review status unavailable';
+    case 'human': return 'Staff handle this chat';
+    case 'action': return 'Booking action needs staff';
+    case 'unknown': return 'AI can\'t resume this chat right now';
+    default: return '';
+  }
+}
+
+export function reviewDetail(row: Summary) {
+  switch (row.attention?.review) {
+    case 'human': return 'This service requires your team to handle the conversation.';
+    case 'action': return 'AI can help with other questions. The booking action stays with your team until it is resolved.';
+    case 'unknown': return 'Review status couldn’t be confirmed, so your team keeps this chat.';
     default: return '';
   }
 }
@@ -391,7 +401,11 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                             <p className="max-w-sm text-sm text-rose-950">
                               <strong>{reviewLabel(selected)}</strong>
                               {' '}
-                              · Check with the responsible team before proceeding. Refresh inbox for the latest status.
+                              ·
+                              {' '}
+                              {reviewDetail(selected)}
+                              {' '}
+                              Refresh inbox for the latest status.
                             </p>
                           )}
                           <small>
