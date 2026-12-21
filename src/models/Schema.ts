@@ -18,7 +18,6 @@ import {
   text,
   time,
   timestamp,
-  unique,
   uniqueIndex,
   uuid,
   varchar,
@@ -380,7 +379,6 @@ export const customersSchema = pgTable('customers', {
       table.organizationId,
       table.email,
     ),
-    tenantIdentity: unique('customers_org_id_unique').on(table.organizationId, table.id),
   };
 });
 
@@ -817,43 +815,33 @@ export const chatOperatorAccess = pgTable('chat_operator_access', {
   principal: check('chat_operator_principal', sql`length(btrim(${table.userId})) > 0 AND length(btrim(${table.membershipId})) > 0`),
 }));
 
-// Provider-independent binding of a trusted (issuer, subject) to a canonical customer (ADR-011 D05-A).
+// Provider-independent, tenant-scoped customer identity: a trusted (issuer, subject) after a verified
+// passwordless sign-in (ADR-011 D05-A.1). Never references a Commerce customer.
 export const customerIdentityBindings = pgTable('customer_identity_bindings', {
   id: uuid('id').defaultRandom().primaryKey(),
-  organizationId: integer('organization_id').notNull(),
-  customerId: integer('customer_id').notNull(),
+  organizationId: integer('organization_id').notNull().references(() => organizationsSchema.id, { onDelete: 'cascade' }),
   issuer: varchar('issuer', { length: 64 }).notNull(),
   subjectDigest: varchar('subject_digest', { length: 64 }),
   keyId: varchar('key_id', { length: 32 }).notNull(),
   state: varchar('state', { length: 16 }).default('active').notNull(),
-  createdBy: varchar('created_by', { length: 255 }).notNull(),
-  claimId: uuid('claim_id').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   revokedBy: varchar('revoked_by', { length: 255 }),
   revokedReason: varchar('revoked_reason', { length: 32 }),
 }, table => ({
-  customer: foreignKey({ columns: [table.organizationId, table.customerId], foreignColumns: [customersSchema.organizationId, customersSchema.id] }).onDelete('cascade'),
   activeSubject: uniqueIndex('customer_identity_active_subject').on(table.organizationId, table.issuer, table.subjectDigest).where(sql`${table.state} = 'active'`),
-  activeCustomer: uniqueIndex('customer_identity_active_customer').on(table.organizationId, table.customerId, table.issuer).where(sql`${table.state} = 'active'`),
   lifecycle: check('customer_identity_state', sql`(${table.state} = 'active' AND ${table.revokedAt} IS NULL AND ${table.subjectDigest} IS NOT NULL) OR (${table.state} = 'revoked' AND ${table.revokedAt} IS NOT NULL)`),
 }));
 
-export const customerIdentityClaims = pgTable('customer_identity_claims', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  organizationId: integer('organization_id').notNull(),
-  customerId: integer('customer_id').notNull(),
-  claimDigest: varchar('claim_digest', { length: 64 }).notNull().unique(),
-  issuedBy: varchar('issued_by', { length: 255 }).notNull(),
-  issuedRevision: uuid('issued_revision').notNull(),
+// Account-level marker of a customer account restricted at the provider (ADR-011 D05-A.1).
+// Pseudonymous keyed digest without tenant; outside tenant erasure. Blocks legacy business creation.
+export const customerAccounts = pgTable('customer_accounts', {
+  issuer: varchar('issuer', { length: 64 }).notNull(),
+  subjectDigest: varchar('subject_digest', { length: 64 }).notNull(),
+  keyId: varchar('key_id', { length: 32 }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-  consumedAt: timestamp('consumed_at', { withTimezone: true }),
-  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
-  cancelledBy: varchar('cancelled_by', { length: 255 }),
-  failedAttempts: integer('failed_attempts').default(0).notNull(),
 }, table => ({
-  customer: foreignKey({ columns: [table.organizationId, table.customerId], foreignColumns: [customersSchema.organizationId, customersSchema.id] }).onDelete('cascade'),
+  identity: primaryKey({ columns: [table.issuer, table.subjectDigest] }),
 }));
 
 export const chatCategories = pgTable('chat_categories', {

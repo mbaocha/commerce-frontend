@@ -3,15 +3,12 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { boundedText, commerceOrigin } from '@/services/chatEmbed';
-import { cancelClaim, issueClaim, listBindings, purgeCustomerIdentity, revokeBinding } from '@/services/customerBinding';
+import { listBindings, purgeCustomerIdentity, revokeBinding } from '@/services/customerBinding';
 
-// Operator surface for ADR-011 D05-A customer identity. Requires the Clerk session
-// of a staff member holding the customer_identity right (checked by withOperator).
-const customer = z.number().int().positive().max(2147483647);
+// Operator surface for ADR-011 D05-A.1 customer identities: list and revoke only. Requires the Clerk
+// session of a staff member holding the customer_identity right (checked by withOperator).
 const command = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('issue'), customerId: customer }).strict(),
-  z.object({ action: z.literal('list'), customerId: customer }).strict(),
-  z.object({ action: z.literal('cancel'), claimId: z.string().uuid() }).strict(),
+  z.object({ action: z.literal('list') }).strict(),
   z.object({ action: z.literal('revoke'), bindingId: z.string().uuid() }).strict(),
 ]);
 
@@ -31,14 +28,8 @@ export async function POST(request: NextRequest) {
       return reply(null, 403);
     }
     const body = parsed.data;
-    const result = body.action === 'issue'
-      ? await issueClaim(body.customerId)
-      : body.action === 'list'
-        ? await listBindings(body.customerId)
-        : body.action === 'cancel'
-          ? await cancelClaim(body.claimId)
-          : await revokeBinding(body.bindingId);
-    if (body.action === 'issue') {
+    const result = body.action === 'list' ? await listBindings() : await revokeBinding(body.bindingId);
+    if (body.action === 'revoke') {
       await purgeCustomerIdentity().catch(() => {});
     }
     return result ? reply(result) : reply(null, 403);

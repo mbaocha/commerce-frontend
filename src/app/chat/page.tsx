@@ -114,8 +114,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
   const launcher = useRef<HTMLButtonElement>(null);
   const log = useRef<HTMLOListElement>(null);
   const rows = page?.messages ?? empty;
-  // Customer mode (ADR-011 D05-A): verified history only, through the sign-in popup's JWTs.
+  // Customer mode (ADR-011 D05-A.1): sign-in identifies the customer with or without a chat; using it for
+  // this chat is a separate explicit action. Verified history only, through the sign-in popup's JWTs.
   const [customer, setCustomer] = useState(false);
+  const [identified, setIdentified] = useState(false);
   const popup = useRef<Window | null>(null);
   const jwt = useRef<string | null>(null);
   const wanted = useRef(false);
@@ -149,7 +151,34 @@ function Widget({ site, name }: { site: Site; name: string }) {
     return { ...result, messages };
   }
 
-  async function account(action: 'start' | 'bind' | 'refresh' | 'end' | 'unlink', code?: string) {
+  function popupSignIn() {
+    popup.current = window.open('/chat/sign-in', 'dc-customer-sign-in', 'popup,width=480,height=680');
+    setStatus(popup.current ? 'Complete sign-in in the new window.' : 'Allow pop-ups to sign in.');
+  }
+
+  async function identify() {
+    if (running.current || !jwt.current) {
+      return;
+    }
+    running.current = true;
+    setBusy(true);
+    try {
+      await request(site, { action: 'customer-identify' }, jwt.current);
+      setIdentified(true);
+      setStatus('Signed in. You can use your account for a chat.');
+    } catch (error) {
+      setStatus(error instanceof AccessDenied
+        ? 'This account can’t be used for customer chat. Business and staff accounts are not allowed.'
+        : error instanceof Throttled
+          ? 'Too many attempts. Please wait a few minutes and try again.'
+          : 'Sign-in is unavailable right now. You can keep chatting without it.');
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function account(action: 'start' | 'refresh' | 'end' | 'unlink') {
     const active = slot;
     if (running.current || !active) {
       return;
@@ -169,6 +198,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       }
       if (action === 'unlink') {
         await request(site, { action: 'customer-unlink', slot: active }, jwt.current);
+        setIdentified(false);
         if (customer) {
           anonymous('Account link removed. Start a new chat to continue.');
         } else {
@@ -176,13 +206,11 @@ function Widget({ site, name }: { site: Site; name: string }) {
         }
         return;
       }
-      if (action === 'bind') {
-        await request(site, { action: 'customer-bind', slot: active, code }, jwt.current);
-      }
       if (action !== 'refresh') {
         const started = await request(site, { action: 'customer-start', slot: active }, jwt.current);
         if (!started?.customer) {
-          setStatus('Signed in, but this account is not linked to a customer of this business. Enter the link code from the business in the sign-in window.');
+          setIdentified(false);
+          setStatus('Your sign-in is no longer active for this business. Sign in again.');
           return;
         }
         setCustomer(true);
@@ -195,7 +223,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           await request(site, { action: 'customer-end', slot: active }).catch(() => {});
           anonymous('Your sign-in ended. Start a new chat to continue.');
         } else {
-          setStatus(action === 'bind' ? 'That link code could not be used. Ask the business for a new one.' : 'Sign-in could not be used for this chat.');
+          setStatus('Sign-in could not be used for this chat.');
         }
       } else if (error instanceof Conflict) {
         setStatus('This account is already open in another chat. Sign out there first.');
@@ -214,17 +242,18 @@ function Widget({ site, name }: { site: Site; name: string }) {
 
   useEffect(() => {
     function receive(event: MessageEvent) {
-      const data = event.data as { type?: unknown; jwt?: unknown; code?: unknown } | null;
+      const data = event.data as { type?: unknown; jwt?: unknown } | null;
       if (!popup.current || event.source !== popup.current || event.origin !== location.origin
         || !data || typeof data.jwt !== 'string' || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(data.jwt)) {
         return;
       }
+      if (data.type !== 'dc-customer-token') {
+        return;
+      }
       jwt.current = data.jwt;
-      if (data.type === 'dc-customer-claim' && typeof data.code === 'string') {
-        void account('bind', data.code);
-      } else if (data.type === 'dc-customer-token' && wanted.current) {
+      if (wanted.current) {
         wanted.current = false;
-        void account('start');
+        void identify();
       }
     }
     window.addEventListener('message', receive);
@@ -539,6 +568,20 @@ function Widget({ site, name }: { site: Site; name: string }) {
         </div>
         <button type="button" aria-label="Close chat" onClick={() => toggle(false)}>×</button>
       </header>
+      {!customer && !identified && (
+        <div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              wanted.current = true;
+              popupSignIn();
+            }}
+          >
+            Sign in
+          </button>
+        </div>
+      )}
       {slot && !denied && customer && (
         <div>
           <button type="button" disabled={busy} onClick={() => account('refresh')}>Refresh messages</button>
@@ -549,18 +592,8 @@ function Widget({ site, name }: { site: Site; name: string }) {
       {slot && !denied && !customer && (
         <div>
           <button type="button" disabled={busy} onClick={() => run('refresh')}>Refresh messages</button>
-          {page && !pending && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                wanted.current = true;
-                popup.current = window.open('/chat/sign-in', 'dc-customer-sign-in', 'popup,width=480,height=680');
-                setStatus(popup.current ? 'Complete sign-in in the new window.' : 'Allow pop-ups to sign in.');
-              }}
-            >
-              Sign in to keep this conversation
-            </button>
+          {page && !pending && identified && (
+            <button type="button" disabled={busy} onClick={() => account('start')}>Use my account for this chat</button>
           )}
           {page?.control && rows.length > 0 && !pending && (
             <button type="button" disabled={busy || !synced || !!draft} onClick={() => run('send', { slot, text: '', retry: crypto.randomUUID(), revision: page.revision, seen: rows.at(-1)?.ordinal, control: page.control === 'ai' ? 'takeover' : 'return' })}>

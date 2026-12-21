@@ -2,10 +2,10 @@ import { verifyToken } from '@clerk/nextjs/server';
 
 import { commerceOrigin } from './chatEmbed';
 
-// Networkless Clerk session-JWT verification for the customer widget (ADR-011 D05-A).
+// Networkless Clerk session-JWT verification for the customer widget (ADR-011 D05-A, D05-A.1).
 // Fails closed: a missing CLERK_JWT_KEY, a missing commerce origin, any verification
-// error, or a token whose active organization is the tenant's own staff organization
-// all yield null. Staff must never authenticate as customers.
+// error, or a token with any active organization (a business account) all yield null.
+// Business accounts never authenticate as customers.
 export type CustomerIdentity = {
   issuer: 'clerk';
   subject: string;
@@ -17,20 +17,17 @@ export function customerModeConfigured() {
   return Boolean(process.env.CLERK_JWT_KEY && commerceOrigin());
 }
 
-export async function verifyCustomerToken(
-  token: unknown,
-  tenantClerkOrgId: string | null,
-): Promise<CustomerIdentity | null> {
+export async function verifyCustomerToken(token: unknown): Promise<CustomerIdentity | null> {
   const jwtKey = process.env.CLERK_JWT_KEY;
   const origin = commerceOrigin();
-  if (typeof token !== 'string' || !token || !jwtKey || !origin || !tenantClerkOrgId) {
+  if (typeof token !== 'string' || !token || !jwtKey || !origin) {
     return null;
   }
   try {
     const claims = await verifyToken(token, { jwtKey, authorizedParties: [origin] });
     const org = (claims as { o?: { id?: string }; org_id?: string }).o?.id
       ?? (claims as { org_id?: string }).org_id;
-    if (org === tenantClerkOrgId) {
+    if (org) {
       return null;
     }
     const { sub, sid, exp } = claims as { sub?: string; sid?: string; exp?: number };

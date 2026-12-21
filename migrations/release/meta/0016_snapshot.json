@@ -1,5 +1,5 @@
 {
-  "id": "cd3b4e5b-13cf-4739-b5f4-9ffb94ac6914",
+  "id": "e6e82719-e970-4ec3-bc93-e3fad7263d16",
   "prevId": "395cbef8-7e4e-4fb7-ba1a-d5372806228c",
   "version": "7",
   "dialect": "postgresql",
@@ -1524,6 +1524,50 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
+    "public.customer_accounts": {
+      "name": "customer_accounts",
+      "schema": "",
+      "columns": {
+        "issuer": {
+          "name": "issuer",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "subject_digest": {
+          "name": "subject_digest",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key_id": {
+          "name": "key_id",
+          "type": "varchar(32)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "customer_accounts_issuer_subject_digest_pk": {
+          "name": "customer_accounts_issuer_subject_digest_pk",
+          "columns": [
+            "issuer",
+            "subject_digest"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
     "public.customer_identity_bindings": {
       "name": "customer_identity_bindings",
       "schema": "",
@@ -1537,12 +1581,6 @@
         },
         "organization_id": {
           "name": "organization_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "customer_id": {
-          "name": "customer_id",
           "type": "integer",
           "primaryKey": false,
           "notNull": true
@@ -1571,18 +1609,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'active'"
-        },
-        "created_by": {
-          "name": "created_by",
-          "type": "varchar(255)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "claim_id": {
-          "name": "claim_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
         },
         "created_at": {
           "name": "created_at",
@@ -1638,47 +1664,17 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "customer_identity_active_customer": {
-          "name": "customer_identity_active_customer",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "customer_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "issuer",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"customer_identity_bindings\".\"state\" = 'active'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
-        "customer_identity_bindings_organization_id_customer_id_customers_organization_id_id_fk": {
-          "name": "customer_identity_bindings_organization_id_customer_id_customers_organization_id_id_fk",
+        "customer_identity_bindings_organization_id_organizations_id_fk": {
+          "name": "customer_identity_bindings_organization_id_organizations_id_fk",
           "tableFrom": "customer_identity_bindings",
-          "tableTo": "customers",
+          "tableTo": "organizations",
           "columnsFrom": [
-            "organization_id",
-            "customer_id"
+            "organization_id"
           ],
           "columnsTo": [
-            "organization_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -1693,116 +1689,6 @@
           "value": "(\"customer_identity_bindings\".\"state\" = 'active' AND \"customer_identity_bindings\".\"revoked_at\" IS NULL AND \"customer_identity_bindings\".\"subject_digest\" IS NOT NULL) OR (\"customer_identity_bindings\".\"state\" = 'revoked' AND \"customer_identity_bindings\".\"revoked_at\" IS NOT NULL)"
         }
       }
-    },
-    "public.customer_identity_claims": {
-      "name": "customer_identity_claims",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "organization_id": {
-          "name": "organization_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "customer_id": {
-          "name": "customer_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "claim_digest": {
-          "name": "claim_digest",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "issued_by": {
-          "name": "issued_by",
-          "type": "varchar(255)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "issued_revision": {
-          "name": "issued_revision",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "consumed_at": {
-          "name": "consumed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "cancelled_at": {
-          "name": "cancelled_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "cancelled_by": {
-          "name": "cancelled_by",
-          "type": "varchar(255)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "failed_attempts": {
-          "name": "failed_attempts",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "customer_identity_claims_organization_id_customer_id_customers_organization_id_id_fk": {
-          "name": "customer_identity_claims_organization_id_customer_id_customers_organization_id_id_fk",
-          "tableFrom": "customer_identity_claims",
-          "tableTo": "customers",
-          "columnsFrom": [
-            "organization_id",
-            "customer_id"
-          ],
-          "columnsTo": [
-            "organization_id",
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "customer_identity_claims_claim_digest_unique": {
-          "name": "customer_identity_claims_claim_digest_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "claim_digest"
-          ]
-        }
-      },
-      "checkConstraints": {}
     },
     "public.customers": {
       "name": "customers",
@@ -1941,16 +1827,7 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "customers_org_id_unique": {
-          "name": "customers_org_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "organization_id",
-            "id"
-          ]
-        }
-      },
+      "uniqueConstraints": {},
       "checkConstraints": {}
     },
     "public.holidays": {

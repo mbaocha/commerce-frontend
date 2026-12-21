@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 import { authorizeVisitor, ChatLimit, controlVisitor, issueVisitor, sendVisitor, visitorControl, widgetHistory } from '@/services/chatAdmission';
-import { bindCustomer, customerHistory, endCustomer, ensureOpen, liveCustomer, startCustomer, unlinkVerified, verifiedCustomer } from '@/services/chatCustomerHost';
+import { customerHistory, endCustomer, ensureOpen, identifyCustomer, liveCustomer, startCustomer, unlinkVerified, verifiedCustomer } from '@/services/chatCustomerHost';
 import { allowedSite, boundedText, commerceOrigin } from '@/services/chatEmbed';
 
 const site = z.object({ installation: z.string().uuid(), origin: z.string().max(512) });
@@ -17,7 +17,7 @@ const command = z.discriminatedUnion('action', [
   scoped.extend({ action: z.literal('control'), command: visitorControl }).strict(),
   scoped.extend({ action: z.literal('send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096) }).strict(),
   scoped.extend({ action: z.literal('history'), revision: position.nullable(), after: position, read: position.nullable() }).strict(),
-  scoped.extend({ action: z.literal('customer-bind'), code: z.string().regex(/^[\w-]{22}$/) }).strict(),
+  site.extend({ action: z.literal('customer-identify') }).strict(),
   scoped.extend({ action: z.literal('customer-start') }).strict(),
   scoped.extend({ action: z.literal('customer-history'), revision: position.positive().nullable(), after: position }).strict(),
   scoped.extend({ action: z.literal('customer-end') }).strict(),
@@ -57,6 +57,15 @@ export async function POST(request: NextRequest) {
         WHERE i.id=$1 AND i.origin=$2 AND i.enabled AND i.verified_at<=clock_timestamp()`, [target.installation, target.origin]);
       return active.rowCount === 1 ? reply({ name: active.rows[0].business_name }) : deny();
     }
+    if (body.action === 'customer-identify') {
+      // Customer authentication needs no conversation (ADR-011 D05-A.1).
+      const identity = await verifiedCustomer(request.headers.get('authorization'));
+      if (!identity) {
+        return deny();
+      }
+      const identified = await identifyCustomer(identity, target);
+      return identified === 'closed' ? reply(null, 503) : identified ? reply(true) : deny();
+    }
     const name = `__Host-dc-${body.installation}-${body.slot}`;
     const token = request.cookies.get(name)?.value;
     if (body.action === 'issue') {
@@ -89,10 +98,6 @@ export async function POST(request: NextRequest) {
       const identity = await verifiedCustomer(request.headers.get('authorization'));
       if (!identity) {
         return deny();
-      }
-      if (body.action === 'customer-bind') {
-        const bound = await bindCustomer(identity, visitor, body.code);
-        return bound === 'closed' ? reply(null, 503) : bound ? reply(true) : deny();
       }
       if (body.action === 'customer-start') {
         const started = await startCustomer(name, identity, visitor);

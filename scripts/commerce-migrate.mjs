@@ -139,7 +139,7 @@ async function verifyRuntimePermissions(client) {
       ('audit_logs', 'a'), ('availability_settings', 'arw'), ('billing_subscriptions', 'arw'),
       ('bookings', 'arw'), ('cancellations', 'arwd'), ('catalog_items', 'arwd'),
       ('chat_installations', 'arw'), ('chat_categories', 'arw'), ('chat_operator_access', 'arw'), ('chat_usage', 'arw'), ('chat_visitor_grants', 'arw'),
-      ('customers', 'arw'), ('customer_identity_bindings', 'arwd'), ('customer_identity_claims', 'arwd'), ('dashboard_refund_records', 'r'), ('holidays', 'ard'),
+      ('customers', 'arw'), ('customer_accounts', 'ard'), ('customer_identity_bindings', 'arwd'), ('dashboard_refund_records', 'r'), ('holidays', 'ard'),
       ('idempotency_records', 'arwd'), ('knowledge_chunks', 'ard'), ('knowledge_documents', 'arwd'),
       ('organization_entity_publications', 'r'), ('organization_members', 'ar'),
       ('organizations', 'arw'), ('payment_options_settings', 'arw'), ('payments', 'arw'),

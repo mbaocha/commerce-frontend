@@ -108,7 +108,7 @@ const historyEvidence = visitorScope.extend({
   purpose: z.literal('ordinary-history'),
   installation: z.string().uuid(),
   origin: z.string().refine(canonicalOrigin),
-  customerId: position.positive().max(2147483647),
+  bindingId: z.string().uuid(),
   expires: position.positive(),
 });
 
@@ -166,7 +166,7 @@ function timelyAuthority(proof: Assurance | undefined, deadline: number) {
 }
 
 function verifiedDigest(token: string, evidence: Evidence) {
-  return createHash('sha256').update(`verified-history-v1:${evidence.organizationId}:${evidence.customerId}:${token}`).digest('hex');
+  return createHash('sha256').update(`verified-history-v2:${evidence.organizationId}:${evidence.bindingId}:${token}`).digest('hex');
 }
 
 export async function upgradeVisitor(visitor: Visitor, verify: () => unknown) {
@@ -553,7 +553,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         || evidence.installation !== installation || evidence.origin !== origin || !proof.current()) {
         return await deny();
       }
-      const customer = await client.query('SELECT 1 FROM customers WHERE organization_id=$1 AND id=$2 FOR SHARE', [organizationId, evidence.customerId]);
+      const customer = await client.query('SELECT 1 FROM customer_identity_bindings WHERE organization_id=$1 AND id=$2 AND state=\'active\' FOR SHARE', [organizationId, evidence.bindingId]);
       if (customer.rowCount !== 1 || !proof.current() || !(await client.query(`
         SELECT 1 FROM chat_visitor_grants ${valid} AND clock_timestamp() < to_timestamp($5::double precision/1000)`, [...scope, evidence.expires])).rowCount) {
         return await deny();

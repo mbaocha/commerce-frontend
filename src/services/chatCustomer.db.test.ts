@@ -21,6 +21,8 @@ const observer = new Client({ ...fixture, database: 'dialogcart_test_chat' });
 const auth = vi.hoisted(() => vi.fn());
 vi.mock('@clerk/nextjs/server', () => ({ auth }));
 
+// Fixture bindings: two in tenant 1, one in tenant 2 (ADR-011 D05-A.1: no Commerce customer).
+let bindings: string[] = [];
 let associateCustomer: NonNullable<Awaited<ReturnType<typeof openCustomerAssociations>>>;
 
 async function setup(tenant = 1, bindCustomer = associateCustomer) {
@@ -39,7 +41,7 @@ async function setup(tenant = 1, bindCustomer = associateCustomer) {
     VALUES ($3,$1,$2,$2,1,'ordinary',decode(repeat('00',32),'hex'),now()+interval '1 day')`, [...ids, tenant]);
   const identity = { issuer: 'development', subject: randomUUID(), session: randomUUID(), organizationId: tenant };
   const session = { ...identity, active: true, staff: false, freshUntil: Date.now() + 30000 };
-  const scope = { ...grant, ...site, purpose: 'ordinary-history', audience: 'dialogcart-web', expires: session.freshUntil, customerId: tenant === 1 ? 1 : 3 };
+  const scope = { ...grant, ...site, purpose: 'ordinary-history', audience: 'dialogcart-web', expires: session.freshUntil, bindingId: tenant === 1 ? bindings[0]! : bindings[2]! };
   const bind = () => bindCustomer({ identity, scope }, () => session)!;
   async function state() {
     const row = (await connection.query(`SELECT to_jsonb(g)-'token_digest'-'revoked_at' AS fixed,
@@ -98,7 +100,9 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
     associateCustomer = first!;
     await core.connect();
     await observer.connect();
-    await connection.query('INSERT INTO customers(organization_id,name) VALUES(1,\'synthetic\'),(1,\'synthetic\'),(2,\'synthetic\')');
+    bindings = (await connection.query(`INSERT INTO customer_identity_bindings(organization_id,issuer,subject_digest,key_id)
+        VALUES(1,'fixture',md5(random()::text),'k'),(1,'fixture',md5(random()::text),'k'),(2,'fixture',md5(random()::text),'k')
+        RETURNING id`)).rows.map(row => row.id);
   });
 
   afterAll(async () => {
@@ -112,7 +116,7 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
 
     expect(f.bind()).toBeNull();
 
-    f.scope.customerId = 2;
+    f.scope.bindingId = bindings[1]!;
     const results = await Promise.all([owner.upgrade(f.token), owner.upgrade(f.token)]);
 
     expect(results.filter(Boolean)).toHaveLength(1);
@@ -161,7 +165,7 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
     for (const change of [{ purpose: 'protected' }, { audience: 'staff' }, { organizationId: 2 }, { expires: Date.now() }]) {
       expect(associateCustomer({ ...input, scope: { ...f.scope, ...change } }, () => f.session)).toBeNull();
     }
-    for (const change of [{ customerId: 3 }, { actorId: randomUUID() }, { installation: randomUUID() }, { revision: randomUUID() }, { conversationId: randomUUID() }, { origin: 'https://other.invalid' }]) {
+    for (const change of [{ bindingId: bindings[2] }, { actorId: randomUUID() }, { installation: randomUUID() }, { revision: randomUUID() }, { conversationId: randomUUID() }, { origin: 'https://other.invalid' }]) {
       const owner = associateCustomer({ ...input, scope: { ...f.scope, ...change } }, () => f.session)!;
 
       expect(await owner.upgrade(f.token)).toBeNull();
@@ -202,11 +206,11 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
     const db = await connection.connect();
     try {
       await db.query('BEGIN');
-      await db.query('SELECT id FROM customers WHERE id=1 FOR UPDATE');
+      await db.query('SELECT id FROM customer_identity_bindings WHERE id=$1 FOR UPDATE', [bindings[0]]);
       const pending = next ? owner.history(next.token, cursor) : owner.upgrade(f.token);
       await vi.waitFor(async () => {
         const waits = await connection.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-          AND wait_event_type='Lock' AND query LIKE 'SELECT 1 FROM customers%FOR SHARE'`);
+          AND wait_event_type='Lock' AND query LIKE 'SELECT 1 FROM customer_identity_bindings%FOR SHARE'`);
 
         expect(waits.rowCount).toBe(1);
       });

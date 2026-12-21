@@ -45,7 +45,7 @@ async function setup(alerts = true, recovery = true) {
   const disable = { action: 'disable', token };
   const proof = { ...scope, installation, origin, generation, digest, mailbox, alerts, recovery, verified: Date.now() - 100, until: Date.now() + 7200000, purpose: 'enroll', consent: true, ordinary: true, protected: false, erased: false };
   const expires = Date.now() + 30000;
-  const history = () => ({ ...scope, installation, origin, purpose: 'ordinary-history', audience: 'dialogcart-web', customerId: 1, expires });
+  const history = () => ({ ...scope, installation, origin, purpose: 'ordinary-history', audience: 'dialogcart-web', bindingId: '00000000-0000-4000-8000-000000000000', expires });
   const bind = async () => {
     const result = await changeVisitorBinding(visitor, enroll, () => proof);
 
@@ -212,9 +212,10 @@ describe.skipIf(!isolated)('isolated mailbox consent', () => {
     } else if (mode === 'rotate') {
       expect(await replaceVisitorCredential(visitor, scope)).toBeTruthy();
     } else if (mode === 'upgrade') {
-      const customer = await connection.query('INSERT INTO customers(organization_id,name) VALUES(1,\'synthetic\') RETURNING id');
+      const binding = await connection.query(`INSERT INTO customer_identity_bindings(organization_id,issuer,subject_digest,key_id)
+        VALUES(1,'fixture',md5(random()::text),'k') RETURNING id`);
 
-      expect(await upgradeVisitor(visitor, () => ({ ...history(), customerId: customer.rows[0].id }))).toBeTruthy();
+      expect(await upgradeVisitor(visitor, () => ({ ...history(), bindingId: binding.rows[0].id }))).toBeTruthy();
     } else if (mode === 'site') {
       await connection.query('UPDATE chat_installations SET revision=gen_random_uuid() WHERE id=$1', [visitor.installation]);
     } else if (mode === 'disable') {

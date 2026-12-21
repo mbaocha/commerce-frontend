@@ -5,17 +5,17 @@ import { clerkClient } from '@clerk/nextjs/server';
 import { connection } from '@/libs/DB';
 
 import { authorizeVisitor, ChatLimit, openCustomerAssociations } from './chatAdmission';
-import { findCustomer, redeemClaim, unlinkCustomer } from './customerBinding';
+import { businessAccount, customerAccount, establishBinding, findBinding, lockAccount, unlinkCustomer } from './customerBinding';
 import { type CustomerIdentity, customerModeConfigured, verifyCustomerToken } from './customerSession';
 
-// ADR-011 D05-A runtime host (A02 R3). Imported only by /api/chat.
+// ADR-011 D05-A / D05-A.1 runtime host. Imported only by /api/chat.
 // Limits: one Node process, no module reload while customer generations are live
 // (a reload leaves the new module closed because grants exist; recovery is the
 // existing trusted reconciliation), no second server against the same tenant.
 type Associate = NonNullable<Awaited<ReturnType<typeof openCustomerAssociations>>>;
 type Handle = NonNullable<ReturnType<Associate>>;
 // tokens: digests of the slot credentials this generation may be ended with (original, then successor).
-type Live = { handle: Handle; subject: string; session: string; customerId: number; until: number; fresh: () => boolean; tokens: Set<string>; upgraded: boolean; inflight: boolean };
+type Live = { handle: Handle; subject: string; session: string; bindingId: string; until: number; fresh: () => boolean; tokens: Set<string>; upgraded: boolean; inflight: boolean };
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
 const ISSUER = 'clerk';
@@ -82,17 +82,10 @@ export function throttle(name: string, limit: number) {
   attempts.set(name, [...recent, now]);
 }
 
-async function tenantOrg(tenant: number) {
-  const row = (await connection.query<{ clerk_org_id: string | null }>('SELECT clerk_org_id FROM organizations WHERE id=$1', [tenant])).rows[0];
-  return row?.clerk_org_id ?? null;
-}
-
-// DB staff exclusion on every refresh. An invitation grants nothing, so it is not staff.
-async function staffInDatabase(tenant: number, subject: string) {
-  const found = await connection.query(`
-    SELECT 1 FROM organization_members WHERE organization_id=$1 AND clerk_user_id=$2
-    UNION ALL SELECT 1 FROM chat_operator_access WHERE organization_id=$1 AND user_id=$2 LIMIT 1`, [tenant, subject]);
-  return found.rowCount !== 0;
+// Business-account exclusion on every refresh, in any tenant (D05-A.1). An invitation grants nothing,
+// so a pending invitation is not a membership.
+async function business(subject: string) {
+  return businessAccount(connection, subject);
 }
 
 // Verify the Bearer JWT without network access and refresh the session facts.
@@ -102,8 +95,8 @@ export async function verifiedCustomer(authorization: string | null): Promise<Cu
   if (!tenant || !match) {
     return null;
   }
-  const identity = await verifyCustomerToken(match[1], await tenantOrg(tenant));
-  if (!identity || await staffInDatabase(tenant, identity.subject)) {
+  const identity = await verifyCustomerToken(match[1]);
+  if (!identity || await business(identity.subject)) {
     if (identity) {
       facts.delete(identity.session);
     }
@@ -133,36 +126,68 @@ function currentSession(tenant: number, subject: string, session: string) {
   };
 }
 
-// Counted Clerk Backend call (one per redemption): live staff membership re-check.
-async function notStaff(tenant: number, subject: string) {
-  const org = await tenantOrg(tenant);
-  if (!org || await staffInDatabase(tenant, subject)) {
-    return false;
-  }
+// Counted Clerk Backend call: live membership check. Any organization membership makes a business account.
+async function noMemberships(subject: string) {
   try {
     const clerk = await clerkClient();
-    const memberships = await clerk.users.getOrganizationMembershipList({ userId: subject, limit: 100 });
-    return memberships.totalCount <= 100 && !memberships.data.some(item => item.organization.id === org);
+    const memberships = await clerk.users.getOrganizationMembershipList({ userId: subject, limit: 1 });
+    return memberships.totalCount === 0 && memberships.data.length === 0;
   } catch {
     return false;
   }
 }
 
-type Visitor = { installation: string; origin: string; token: string };
+type Site = { installation: string; origin: string };
+type Visitor = Site & { token: string };
 
-export async function bindCustomer(identity: CustomerIdentity, visitor: Visitor, code: string) {
+// Authentication independent of any conversation (D05-A.1): needs a verified, enabled installation of the
+// tenant and a verified customer token only. An existing active binding costs no Clerk call. Establishing one
+// costs a membership read and, once per account, the provider restriction (organization creation off).
+export async function identifyCustomer(identity: CustomerIdentity, site: Site) {
   const tenant = customerTenant();
-  if (!tenant || !await ensureOpen()) {
+  if (!tenant || !configured()) {
     return 'closed' as const;
   }
-  throttle(`bind:${identity.subject}`, 5);
-  // Requires a live anonymous widget grant of this tenant and charges its usage budget.
-  const scope = await authorizeVisitor(visitor, 'read', true);
-  if (!scope || scope.organizationId !== tenant) {
+  const installed = await connection.query(`SELECT 1 FROM chat_installations
+    WHERE id=$1 AND origin=$2 AND organization_id=$3 AND enabled AND verified_at<=clock_timestamp()`, [site.installation, site.origin, tenant]);
+  if (installed.rowCount !== 1 || await business(identity.subject)) {
     return null;
   }
-  const customer = await redeemClaim({ organizationId: tenant, issuer: ISSUER, subject: identity.subject, code, notStaff: () => notStaff(tenant, identity.subject) });
-  return customer ? true : null;
+  if (await findBinding(tenant, ISSUER, identity.subject)) {
+    return true;
+  }
+  throttle(`identify:${identity.subject}`, 5);
+  if (!await noMemberships(identity.subject)) {
+    return null;
+  }
+  const client = await connection.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL lock_timeout=\'4s\'');
+    // Serialized with legacy business creation for this account; re-check under the lock.
+    await lockAccount(client, ISSUER, identity.subject);
+    if (await businessAccount(client, identity.subject)) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    if (!await customerAccount(client, ISSUER, identity.subject)) {
+      // Provider restriction before any marker or binding: a failure leaves no customer identity.
+      const clerk = await clerkClient();
+      await clerk.users.updateUser(identity.subject, { createOrganizationEnabled: false, publicMetadata: { dialogcartAccount: 'customer' } });
+    }
+    const id = await establishBinding(client, tenant, ISSUER, identity.subject);
+    if (!id) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    await client.query('COMMIT');
+    return true;
+  } catch {
+    await client.query('ROLLBACK').catch(() => {});
+    return null;
+  } finally {
+    client.release();
+  }
 }
 
 export type Started = { customer: true; token: string; expires: number } | { customer: true; reused: true } | { customer: false };
@@ -202,9 +227,14 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
   if (!scope || scope.organizationId !== tenant) {
     return null;
   }
-  const customerId = await findCustomer(tenant, ISSUER, identity.subject);
-  if (!customerId) {
+  const bindingId = await findBinding(tenant, ISSUER, identity.subject);
+  if (!bindingId) {
     return { customer: false };
+  }
+  // Explicit association re-checks live membership (one counted call): an invitation accepted after
+  // sign-in makes this a business account.
+  if (!await noMemberships(identity.subject)) {
+    return null;
   }
   const grant = (await connection.query<{ expires: number }>(`
     SELECT floor(extract(epoch FROM expires_at)*1000)::float8 AS expires FROM chat_visitor_grants
@@ -222,7 +252,7 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
       purpose: 'ordinary-history',
       installation: visitor.installation,
       origin: visitor.origin,
-      customerId,
+      bindingId,
       expires: grant.expires,
     },
   }, session);
@@ -231,7 +261,7 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
     return 'busy';
   }
   // Register before upgrading so a failed withdrawal inside upgrade can be retried by end or start.
-  const entry: Live = { handle, subject: identity.subject, session: identity.session, customerId, until: deadline(grant.expires), fresh: () => session() !== null, tokens: new Set([digest(visitor.token)]), upgraded: false, inflight: true };
+  const entry: Live = { handle, subject: identity.subject, session: identity.session, bindingId, until: deadline(grant.expires), fresh: () => session() !== null, tokens: new Set([digest(visitor.token)]), upgraded: false, inflight: true };
   live.set(slot, entry);
   let upgraded;
   try {
@@ -256,7 +286,7 @@ export async function customerHistory(slot: string, identity: CustomerIdentity, 
     return null;
   }
   // Operator revocation, customer unlink or erasure ends the generation on its next use.
-  if (await findCustomer(tenant, ISSUER, identity.subject) !== current.customerId) {
+  if (await findBinding(tenant, ISSUER, identity.subject) !== current.bindingId) {
     await endCustomer(slot);
     return null;
   }

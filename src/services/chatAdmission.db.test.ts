@@ -52,7 +52,7 @@ describe.skipIf(!isolated)('visitor admission on isolated Commerce PostgreSQL', 
 
     expect(scope?.organizationId).toBe(1);
     expect(scope).not.toHaveProperty('token');
-    expect(scope).not.toHaveProperty('customerId');
+    expect(scope).not.toHaveProperty('bindingId');
 
     const result = await connection.query('SELECT token_digest <> $1 AS private FROM chat_visitor_grants WHERE actor_id=$2 AND conversation_id=$3', [visitor.token, scope?.actorId, scope?.conversationId]);
 
@@ -682,7 +682,7 @@ describe.skipIf(!isolated)('ordinary visitor credential replacement', () => {
       SELECT organization_id,installation_id,installation_revision,actor_id,conversation_id,issued_at,expires_at,revoked_at
       FROM chat_visitor_grants WHERE installation_id=$1 ORDER BY organization_id`, [visitor.installation])).rows;
     const before = await snapshot();
-    for (const change of [{ organizationId: 2 }, { conversationId: randomUUID() }, { actorId: randomUUID() }, { revision: randomUUID() }, { customerId: 1 }]) {
+    for (const change of [{ organizationId: 2 }, { conversationId: randomUUID() }, { actorId: randomUUID() }, { revision: randomUUID() }, { bindingId: randomUUID() }]) {
       expect(await replaceVisitorCredential(visitor, { ...grant, ...change })).toBeNull();
     }
 
@@ -694,7 +694,7 @@ describe.skipIf(!isolated)('ordinary visitor credential replacement', () => {
 
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject(grant);
-    expect(results[0]).not.toHaveProperty('customerId');
+    expect(results[0]).not.toHaveProperty('bindingId');
     expect(results[0]!.token).not.toEqual(visitor.token);
     expect(await snapshot()).toEqual(before);
     expect(await rotate()).toBeNull();
@@ -798,10 +798,11 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
       throw new Error('Expected scoped grant');
     }
     const ids = (await connection.query(`
-      INSERT INTO customers(organization_id,name) VALUES(1,'synthetic'),(1,'synthetic'),(2,'synthetic')
+      INSERT INTO customer_identity_bindings(organization_id,issuer,subject_digest,key_id)
+      VALUES(1,'fixture',md5(random()::text),'k'),(1,'fixture',md5(random()::text),'k'),(2,'fixture',md5(random()::text),'k')
       RETURNING id`)).rows.map(row => row.id);
     const { installation, origin } = visitor;
-    const proof = { ...grant, installation, origin, audience: 'dialogcart-web', purpose: 'ordinary-history', customerId: ids[0], expires: Date.now() + 30000 };
+    const proof = { ...grant, installation, origin, audience: 'dialogcart-web', purpose: 'ordinary-history', bindingId: ids[0], expires: Date.now() + 30000 };
     vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
     vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
     const fetcher = vi.fn(async (_url: string, _config: RequestInit) => Response.json(history));
@@ -829,7 +830,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
   it('binds exactly one successor to fresh canonical evidence and the original ordinary cursor', async () => {
     const { visitor, grant, proof, ids, fetcher } = await setup();
     const verify = () => proof;
-    const invalid = [{ purpose: 'protected' }, { customerId: ids[2] }, { customerId: 2147483647 }, { actorId: randomUUID() }, { conversationId: randomUUID() }, { revision: randomUUID() }, { expires: Date.now() - 1 }, { organizationId: 2 }, { installation: randomUUID() }, { origin: 'https://other.invalid' }, { audience: 'staff' }, { verified: true }];
+    const invalid = [{ purpose: 'protected' }, { bindingId: ids[2] }, { bindingId: randomUUID() }, { actorId: randomUUID() }, { conversationId: randomUUID() }, { revision: randomUUID() }, { expires: Date.now() - 1 }, { organizationId: 2 }, { installation: randomUUID() }, { origin: 'https://other.invalid' }, { audience: 'staff' }, { verified: true }];
 
     expect(await upgradeVisitor(visitor, proof as never)).toBeNull();
     expect(await upgradeVisitor(visitor, () => null)).toBeNull();
@@ -856,7 +857,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     expect(await verifiedHistory(visitor, cursor, verify)).toBeNull();
     expect(await verifiedHistory(successor, { ...cursor, read: 1 }, verify)).toBeNull();
 
-    for (const change of [...invalid, { customerId: ids[1] }]) {
+    for (const change of [...invalid, { bindingId: ids[1] }]) {
       expect(await verifiedHistory(successor, cursor, () => ({ ...proof, ...change }))).toBeNull();
     }
 
@@ -893,7 +894,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
-  it('rolls back a withdrawn proof while awaiting the customer row', async () => {
+  it('rolls back a withdrawn proof while awaiting the binding row', async () => {
     const { visitor, grant, proof, fetcher } = await setup();
     const client = await connection.connect();
     let active = true;
@@ -901,11 +902,11 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     const before = await usage();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT 1 FROM customers WHERE id=$1 FOR UPDATE', [proof.customerId]);
+      await client.query('SELECT 1 FROM customer_identity_bindings WHERE id=$1 FOR UPDATE', [proof.bindingId]);
       const pending = upgradeVisitor(visitor, () => active ? proof : null);
       for (let i = 0; i < 50; i++) {
         const waiting = await connection.query(`SELECT 1 FROM pg_stat_activity
-          WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT 1 FROM customers%FOR SHARE'`);
+          WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT 1 FROM customer_identity_bindings%FOR SHARE'`);
         if (waiting.rowCount) {
           break;
         }

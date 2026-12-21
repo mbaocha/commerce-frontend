@@ -9,14 +9,15 @@ import { POST } from '@/app/api/chat/route';
 import { connection } from '@/libs/DB';
 
 import { setOperator } from './chatOperators';
-import { eraseCustomerIdentity, findCustomer, issueClaim } from './customerBinding';
+import { eraseCustomerIdentity, establishBinding, findBinding, lockAccount, revokeBinding } from './customerBinding';
 
-// ADR-011 D05-A / A02 R3 runtime: /api/chat customer actions against isolated Commerce and Core.
-const { auth, orgList, userList } = vi.hoisted(() => ({ auth: vi.fn(), orgList: vi.fn(), userList: vi.fn() }));
+// ADR-011 D05-A.1 / A02 runtime: /api/chat customer actions against isolated Commerce and Core. Every Clerk
+// Backend call is a stub: no provider request is made.
+const { auth, orgList, userList, updateUser } = vi.hoisted(() => ({ auth: vi.fn(), orgList: vi.fn(), userList: vi.fn(), updateUser: vi.fn() }));
 vi.mock('@clerk/nextjs/server', async original => ({
   ...await original<typeof import('@clerk/nextjs/server')>(),
   auth,
-  clerkClient: async () => ({ organizations: { getOrganizationMembershipList: orgList }, users: { getOrganizationMembershipList: userList } }),
+  clerkClient: async () => ({ organizations: { getOrganizationMembershipList: orgList }, users: { getOrganizationMembershipList: userList, updateUser } }),
 }));
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat'
@@ -75,17 +76,17 @@ async function visitor() {
   return { slot, token, actor: grant.actor_id as string };
 }
 
-let counter = 0;
+// Sign-in identification needs only the site: no slot, cookie or conversation.
+const identify = (bearer?: string) => post({ action: 'customer-identify' }, { bearer });
+const fresh = () => `user_${randomBytes(6).toString('hex')}`;
+const calls = () => ({ memberships: userList.mock.calls.length, restricted: updateUser.mock.calls.length });
+
 async function boundSubject() {
-  const row = await observer.query('INSERT INTO customers(organization_id,name,email) VALUES(1,$1,$2) RETURNING id', [`c${++counter}`, `c${counter}@example.org`]);
-  auth.mockResolvedValue({ orgId: 'one', userId: 'staff', orgRole: 'org:member' });
-  const claim = (await issueClaim(row.rows[0].id))!;
-  const subject = `user_${randomBytes(6).toString('hex')}`;
-  const v = await visitor();
+  const subject = fresh();
 
-  expect((await post({ action: 'customer-bind', code: claim.code }, { ...v, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(200);
+  expect((await identify(jwt(subject, `sess_${randomUUID()}`))).status).toBe(200);
 
-  return { subject, customerId: row.rows[0].id as number };
+  return { subject, bindingId: (await findBinding(1, 'clerk', subject))! };
 }
 
 const revoked = async (actor: string) => (await observer.query('SELECT revoked_at IS NOT NULL AS r FROM chat_visitor_grants WHERE actor_id=$1', [actor])).rows[0].r;
@@ -126,7 +127,7 @@ afterAll(async () => {
   await observer.end();
 });
 
-it.skipIf(!isolated)('opens on first issue, binds with a claim, upgrades, reads verified history, shares the slot and ends', async () => {
+it.skipIf(!isolated)('opens on first issue, identifies without a chat, upgrades on explicit use, reads verified history, shares the slot and ends', async () => {
   expect((await observer.query('SELECT 1 FROM chat_visitor_grants WHERE organization_id=1')).rowCount).toBe(0);
 
   const fetcher = vi.spyOn(globalThis, 'fetch');
@@ -135,22 +136,30 @@ it.skipIf(!isolated)('opens on first issue, binds with a claim, upgrades, reads 
   const session = `sess_${randomUUID()}`;
   const bearer = jwt(subject, session);
 
-  // Signed in but not linked: stays anonymous.
+  // Signed in but not identified for this business: the chat stays anonymous.
   expect(await (await post({ action: 'customer-start' }, { ...v, bearer })).json()).toEqual({ customer: false });
 
-  const row = await observer.query('INSERT INTO customers(organization_id,name) VALUES(1,\'linked\') RETURNING id');
-  auth.mockResolvedValue({ orgId: 'one', userId: 'staff', orgRole: 'org:member' });
-  const claim = (await issueClaim(row.rows[0].id))!;
+  const before = calls();
   const operatorCalls = orgList.mock.calls.length;
+  const customers = (await observer.query('SELECT count(*)::int AS n FROM customers')).rows[0].n;
 
-  expect((await post({ action: 'customer-bind', code: claim.code }, { ...v, bearer })).status).toBe(200);
-  // One counted live membership check at redemption, no operator calls, no network from JWT verification.
-  expect(userList).toHaveBeenCalledTimes(1);
+  // Identification needs no conversation and no Commerce customer: one membership read and one restriction.
+  expect((await identify(bearer)).status).toBe(200);
+  expect(calls()).toEqual({ memberships: before.memberships + 1, restricted: before.restricted + 1 });
+  expect(updateUser).toHaveBeenLastCalledWith(subject, { createOrganizationEnabled: false, publicMetadata: { dialogcartAccount: 'customer' } });
   expect(orgList.mock.calls.length).toBe(operatorCalls);
+  expect((await observer.query('SELECT count(*)::int AS n FROM customers')).rows[0].n).toBe(customers);
+  expect(await revoked(v.actor)).toBe(false);
+
+  // Identifying again with a binding costs no Clerk call.
+  expect((await identify(jwt(subject, `sess_${randomUUID()}`))).status).toBe(200);
+  expect(calls()).toEqual({ memberships: before.memberships + 1, restricted: before.restricted + 1 });
 
   const started = await post({ action: 'customer-start' }, { ...v, bearer });
 
   expect(await started.json()).toEqual({ customer: true });
+  // Explicit use for this chat re-checks memberships: one counted call.
+  expect(calls()).toEqual({ memberships: before.memberships + 2, restricted: before.restricted + 1 });
   expect(fetcher).not.toHaveBeenCalled();
 
   fetcher.mockRestore();
@@ -213,19 +222,143 @@ it.skipIf(!isolated)('denies missing cookie, foreign origin, missing, stale, for
   expect((await post({ action: 'check' }, v)).status).toBe(200);
 });
 
-it.skipIf(!isolated)('denies redemption by a Clerk staff subject and rate-limits binding attempts', async () => {
-  const row = await observer.query('INSERT INTO customers(organization_id,name) VALUES(1,\'target\') RETURNING id');
-  auth.mockResolvedValue({ orgId: 'one', userId: 'staff', orgRole: 'org:member' });
-  const claim = (await issueClaim(row.rows[0].id))!;
+it.skipIf(!isolated)('denies business accounts of any tenant and leaves no customer identity behind', async () => {
+  const session = () => `sess_${randomUUID()}`;
+  const markers = (await observer.query('SELECT count(*)::int AS n FROM customer_accounts')).rows[0].n;
+  const nothing = async (who: string) => {
+    expect(await findBinding(1, 'clerk', who)).toBeNull();
+    expect((await observer.query('SELECT count(*)::int AS n FROM customer_accounts')).rows[0].n).toBe(markers);
+  };
+  const before = calls();
+
+  // A token carrying any active organization; a database membership in another tenant; an operator record;
+  // a legacy business owner; the tenant owner. None reaches Clerk.
+  const foreign = fresh();
+  await observer.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(2,$1,\'member\')', [foreign]);
+  const legacy = fresh();
+  await observer.query('INSERT INTO organizations(id,user_id,business_name) VALUES(10,$1,\'legacy\')', [legacy]);
+  const token = fresh();
+  for (const [who, bearer] of [
+    [token, jwt(token, session(), { o: { id: 'two', rol: 'member' } })],
+    [token, jwt(token, session(), { org_id: 'two' })],
+    [foreign, jwt(foreign, session())],
+    ['staff', jwt('staff', session())],
+    [legacy, jwt(legacy, session())],
+    ['owner', jwt('owner', session())],
+  ] as const) {
+    expect((await identify(bearer)).status, who).toBe(403);
+
+    await nothing(who);
+  }
+
+  expect(calls()).toEqual(before);
+
+  // A live membership the database does not know: one read, no restriction.
+  expect((await identify(jwt('clerkstaff_2', session()))).status).toBe(403);
+  expect(calls()).toEqual({ memberships: before.memberships + 1, restricted: before.restricted });
+
+  await nothing('clerkstaff_2');
+
+  // A failed provider restriction leaves no marker and no binding.
+  const failing = fresh();
+  updateUser.mockRejectedValueOnce(new Error('unavailable'));
+
+  expect((await identify(jwt(failing, session()))).status).toBe(403);
+
+  await nothing(failing);
+
+  expect((await identify(jwt(failing, session()))).status).toBe(200);
+
+  await observer.query('DELETE FROM organization_members WHERE organization_id=2 AND clerk_user_id=$1', [foreign]);
+  await observer.query('DELETE FROM organizations WHERE user_id=$1', [legacy]);
+});
+
+it.skipIf(!isolated)('identification racing a legacy business creation re-checks under the account lock', async () => {
+  const subject = fresh();
+  const holder = await connection.connect();
+  try {
+    // Legacy creation holds the account lock with its business row not yet committed.
+    await holder.query('BEGIN');
+    await lockAccount(holder, 'clerk', subject);
+    await holder.query('INSERT INTO organizations(id,user_id,business_name) VALUES(11,$1,\'racing\')', [subject]);
+    const before = calls();
+    const pending = identify(jwt(subject, `sess_${randomUUID()}`));
+    await vi.waitFor(async () => {
+      const waits = await observer.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND wait_event_type='Lock' AND query LIKE 'SELECT pg_advisory_xact_lock%'`);
+
+      expect(waits.rowCount).toBe(1);
+    });
+    await holder.query('COMMIT');
+
+    expect((await pending).status).toBe(403);
+    expect(calls()).toEqual({ memberships: before.memberships + 1, restricted: before.restricted });
+    expect(await findBinding(1, 'clerk', subject)).toBeNull();
+  } finally {
+    holder.release();
+    await observer.query('DELETE FROM organizations WHERE id=11');
+  }
+});
+
+it.skipIf(!isolated)('a second tenant costs one membership read; a membership gained after sign-in blocks explicit use', async () => {
+  // Already a customer elsewhere: the account marker exists, so no second restriction.
+  const subject = fresh();
+  const client = await connection.connect();
+  try {
+    await client.query('BEGIN');
+    await lockAccount(client, 'clerk', subject);
+    await establishBinding(client, 2, 'clerk', subject);
+    await client.query('COMMIT');
+  } finally {
+    client.release();
+  }
+  const before = calls();
+
+  expect((await identify(jwt(subject, `sess_${randomUUID()}`))).status).toBe(200);
+  expect(calls()).toEqual({ memberships: before.memberships + 1, restricted: before.restricted });
+
+  // An invitation accepted after sign-in: the next explicit use is refused and nothing is upgraded.
   const v = await visitor();
+  userList.mockResolvedValueOnce({ data: [{ organization: { id: 'one' } }], totalCount: 1 });
 
-  expect((await post({ action: 'customer-bind', code: claim.code }, { ...v, bearer: jwt('clerkstaff_1', `sess_${randomUUID()}`) })).status).toBe(403);
-  expect((await observer.query('SELECT consumed_at FROM customer_identity_claims WHERE id=$1', [claim.claimId])).rows[0].consumed_at).toBeNull();
+  expect((await post({ action: 'customer-start' }, { ...v, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(403);
+  expect(await revoked(v.actor)).toBe(false);
+  expect((await post({ action: 'check' }, v)).status).toBe(200);
+});
 
-  const subject = `user_${randomBytes(6).toString('hex')}`;
+it.skipIf(!isolated)('operator revocation ends a live generation; signing in again inherits nothing', async () => {
+  const { subject, bindingId } = await boundSubject();
+  const v = await visitor();
+  const session = `sess_${randomUUID()}`;
+  const started = await post({ action: 'customer-start' }, { ...v, bearer: jwt(subject, session) });
+
+  expect(await started.json()).toEqual({ customer: true });
+
+  const successor = issued(started)!;
+  auth.mockResolvedValue({ orgId: 'one', userId: 'staff', orgRole: 'org:member' });
+
+  expect(await revokeBinding(bindingId)).toBe(true);
+  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(subject, session) })).status).toBe(403);
+  expect(await revoked(v.actor)).toBe(true);
+
+  // A new chat before signing in again stays anonymous.
+  const w = await visitor();
+
+  expect(await (await post({ action: 'customer-start' }, { ...w, bearer: jwt(subject, `sess_${randomUUID()}`) })).json()).toEqual({ customer: false });
+  expect((await identify(jwt(subject, `sess_${randomUUID()}`))).status).toBe(200);
+
+  const renewed = await findBinding(1, 'clerk', subject);
+
+  expect(renewed).not.toBeNull();
+  expect(renewed).not.toBe(bindingId);
+  expect(await (await post({ action: 'customer-start' }, { ...w, bearer: jwt(subject, `sess_${randomUUID()}`) })).json()).toEqual({ customer: true });
+});
+
+it.skipIf(!isolated)('rate-limits identification per subject', async () => {
+  // Only establishment attempts count; a refused live-membership read is one.
   const statuses = [];
   for (let i = 0; i < 6; i++) {
-    statuses.push((await post({ action: 'customer-bind', code: randomBytes(16).toString('base64url') }, { ...v, bearer: jwt(subject, `sess_${randomUUID()}`) })).status);
+    statuses.push((await identify(jwt('clerkstaff_3', `sess_${randomUUID()}`))).status);
   }
 
   expect(statuses).toEqual([403, 403, 403, 403, 403, 429]);
@@ -241,20 +374,20 @@ it.skipIf(!isolated)('ends a live generation on erasure, denies unlink by a non-
 
   const successor = issued(started)!;
 
-  expect(await eraseCustomerIdentity(1, erased.customerId, 'test')).toBe(true);
+  expect(await eraseCustomerIdentity(1, erased.bindingId, 'test')).toBe(true);
   expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(erased.subject, session) })).status).toBe(403);
   expect(await revoked(v.actor)).toBe(true);
 
   const w = await visitor();
 
-  expect((await post({ action: 'customer-unlink' }, { ...w, bearer: jwt(`user_${randomBytes(6).toString('hex')}`, `sess_${randomUUID()}`) })).status).toBe(403);
+  expect((await post({ action: 'customer-unlink' }, { ...w, bearer: jwt(fresh(), `sess_${randomUUID()}`) })).status).toBe(403);
 
   const linked = await boundSubject();
   const unlinked = await post({ action: 'customer-unlink' }, { ...w, bearer: jwt(linked.subject, `sess_${randomUUID()}`) });
 
   expect(unlinked.status).toBe(200);
   expect(unlinked.headers.get('set-cookie')).toBeNull();
-  expect(await findCustomer(1, 'clerk', linked.subject)).toBeNull();
+  expect(await findBinding(1, 'clerk', linked.subject)).toBeNull();
   expect((await post({ action: 'check' }, w)).status).toBe(200);
 });
 

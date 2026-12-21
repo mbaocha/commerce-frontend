@@ -8,6 +8,7 @@ import { findBusinessCategoryIdByDisplayName } from '@/config/globalConfig';
 import { db } from '@/libs/DB';
 import { stripeKey } from '@/libs/stripeMode.mjs';
 import { holidaysSchema, organizationEntityPublicationsSchema, organizationMembersSchema, organizationsSchema } from '@/models/Schema';
+import { customerAccountForBusiness } from '@/services/customerBinding';
 import { establishStripeConnectAccount, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 import { getOrganization } from '@/utils/organization';
 import { validateOrganizationTimezone } from '@/utils/whatsapp-formatting';
@@ -207,22 +208,30 @@ export async function saveOrganization(formData: FormData, settingsOrganizationI
         return { success: false, error: 'Submit the organization profile before continuing.' };
       }
 
-      const [created] = await db
-        .insert(organizationsSchema)
-        .values({
-          clerkOrgId: orgId || undefined, // Store Clerk org ID if available
-          userId,
-          businessType,
-          businessName: clearedBusinessName,
-          firstName: clearedFirstName,
-          lastName: clearedLastName,
-          businessCategoryId: normalizedBusinessCategoryId,
-          businessAddress,
-          businessPhone,
-          businessAbout,
-          country: finalCountry,
-          timezone,
-        }).returning();
+      // ADR-011 D05-A.1: a customer account never becomes a business through legacy creation. The marker
+      // check and the insert share the customer-establishment lock.
+      const created = await db.transaction(async (tx) => {
+        if (!orgId && await customerAccountForBusiness(tx, 'clerk', userId)) {
+          throw new Error('Customer accounts cannot create a business');
+        }
+        const [row] = await tx
+          .insert(organizationsSchema)
+          .values({
+            clerkOrgId: orgId || undefined, // Store Clerk org ID if available
+            userId,
+            businessType,
+            businessName: clearedBusinessName,
+            firstName: clearedFirstName,
+            lastName: clearedLastName,
+            businessCategoryId: normalizedBusinessCategoryId,
+            businessAddress,
+            businessPhone,
+            businessAbout,
+            country: finalCountry,
+            timezone,
+          }).returning();
+        return row;
+      });
       if (!created) {
         throw new Error('Organization not found');
       }
