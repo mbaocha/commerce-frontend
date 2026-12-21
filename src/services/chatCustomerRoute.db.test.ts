@@ -98,7 +98,9 @@ beforeAll(async () => {
   vi.stubEnv('CLERK_JWT_KEY', keys.publicKey.export({ type: 'spki', format: 'pem' }).toString());
   vi.stubEnv('CUSTOMER_IDENTITY_KEY_ID', 'k1');
   vi.stubEnv('CUSTOMER_IDENTITY_DIGEST_KEY', randomBytes(32).toString('base64url'));
-  await observer.query('INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at) VALUES (1,$1,$2,true,now())', [site.installation, origin]);
+  // An installation verified earlier. verified_at=now() would race the wall clock: a host time
+  // step back makes clock_timestamp() < verified_at and every issue is denied until it catches up.
+  await observer.query('INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at) VALUES (1,$1,$2,true,now()-interval \'1 hour\')', [site.installation, origin]);
   await observer.query('UPDATE organizations SET clerk_org_id=CASE WHEN id=1 THEN \'one\' ELSE \'two\' END');
   await observer.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,\'owner\',\'owner\')');
   const current = [
@@ -315,6 +317,25 @@ it.skipIf(!isolated)('a wall clock stepping backwards never revives a lapsed gen
   } finally {
     monotonic.mockRestore();
   }
+});
+
+it.skipIf(!isolated)('a transient forward wall step never leaves fresh sessions looking stale', async () => {
+  // The wall clock jumps 120 s ahead for one request, then corrects. Expiry is judged on
+  // monotonic deadlines taken when each token is read, so later sessions stay usable.
+  const real = Date.now.bind(Date);
+  const ahead = vi.spyOn(Date, 'now').mockImplementation(() => real() + 120_000);
+  try {
+    const stranger = await visitor();
+
+    expect((await post({ action: 'customer-unlink' }, { ...stranger, bearer: jwt(`user_${randomBytes(6).toString('hex')}`, `sess_${randomUUID()}`, { exp: Math.floor(real() / 1000) + 600 }) })).status).toBe(403);
+  } finally {
+    ahead.mockRestore();
+  }
+  const { subject } = await boundSubject();
+  const next = await visitor();
+  const started = await post({ action: 'customer-start' }, { ...next, bearer: jwt(subject, `sess_${randomUUID()}`) });
+
+  expect([started.status, await started.json()]).toEqual([200, { customer: true }]);
 });
 
 it.skipIf(!isolated)('a failed upgrade whose withdrawal is pending is recoverable by end, same-slot start or a new chat', async () => {

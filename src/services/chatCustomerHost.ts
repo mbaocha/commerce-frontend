@@ -15,7 +15,7 @@ import { type CustomerIdentity, customerModeConfigured, verifyCustomerToken } fr
 type Associate = NonNullable<Awaited<ReturnType<typeof openCustomerAssociations>>>;
 type Handle = NonNullable<ReturnType<Associate>>;
 // tokens: digests of the slot credentials this generation may be ended with (original, then successor).
-type Live = { handle: Handle; subject: string; session: string; customerId: number; expires: number; fresh: () => boolean; tokens: Set<string>; upgraded: boolean; inflight: boolean };
+type Live = { handle: Handle; subject: string; session: string; customerId: number; until: number; fresh: () => boolean; tokens: Set<string>; upgraded: boolean; inflight: boolean };
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
 const ISSUER = 'clerk';
@@ -24,7 +24,7 @@ const WINDOW_MS = 10 * 60_000;
 let associate: Associate | undefined;
 let opening: Promise<Associate | null> | undefined;
 // Session facts, written only from a verified Clerk JWT on an incoming request.
-const facts = new Map<string, { subject: string; freshUntil: number }>();
+const facts = new Map<string, { subject: string; freshUntil: number; until: number }>();
 // One live generation per visitor slot cookie.
 const live = new Map<string, Live>();
 const attempts = new Map<string, number[]>();
@@ -62,18 +62,14 @@ export async function ensureOpen(): Promise<Associate | null> {
   return opened;
 }
 
-// Wall time that never runs behind: monotonic elapsed time plus the largest wall offset seen.
-// A wall clock stepping backwards (e.g. host time sync) must not revive lapsed session facts
-// or keep a dead generation looking alive. A forward step only makes expiry earlier.
-let wallOffset = Number.NEGATIVE_INFINITY;
-function hostNow() {
-  const elapsed = performance.now();
-  wallOffset = Math.max(wallOffset, Date.now() - elapsed);
-  return elapsed + wallOffset;
-}
+// Host liveness runs on monotonic time. A wall-clock expiry (JWT exp, grant expires_at) is
+// converted to a monotonic deadline once, when it is read (the instant Clerk also judged it),
+// so a later wall step (e.g. host time sync) can neither revive a lapsed fact or generation
+// nor, unlike a process-wide offset, keep fresh sessions looking stale until restart.
+const deadline = (wallMs: number) => performance.now() + (wallMs - Date.now());
 
 export function throttle(name: string, limit: number) {
-  const now = hostNow();
+  const now = performance.now();
   for (const [key, list] of attempts) {
     if (!list.some(at => at > now - WINDOW_MS)) {
       attempts.delete(key);
@@ -113,9 +109,9 @@ export async function verifiedCustomer(authorization: string | null): Promise<Cu
     }
     return null;
   }
-  const now = hostNow();
+  const now = performance.now();
   for (const [session, fact] of facts) {
-    if (fact.freshUntil <= now) {
+    if (fact.until <= now) {
       facts.delete(session);
     }
   }
@@ -124,14 +120,14 @@ export async function verifiedCustomer(authorization: string | null): Promise<Cu
     facts.delete(identity.session);
     return null;
   }
-  facts.set(identity.session, { subject: identity.subject, freshUntil: identity.expiresAt });
+  facts.set(identity.session, { subject: identity.subject, freshUntil: identity.expiresAt, until: deadline(identity.expiresAt) });
   return identity;
 }
 
 function currentSession(tenant: number, subject: string, session: string) {
   return () => {
     const fact = facts.get(session);
-    return fact && fact.subject === subject && fact.freshUntil > hostNow()
+    return fact && fact.subject === subject && fact.until > performance.now()
       ? { issuer: ISSUER, subject, session, organizationId: tenant, active: true, staff: false, freshUntil: fact.freshUntil }
       : null;
   };
@@ -189,7 +185,7 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
   // Withdrawal only reduces authority. End: a failed upgrade left on this slot, this account's
   // generations that lapsed or belong to the same Clerk session (one generation per account),
   // and any generation whose grant has expired. Throws 'Customer withdrawal pending' (503) to retry.
-  const now = hostNow();
+  const now = performance.now();
   for (const [other, entry] of live) {
     if (entry.inflight) {
       continue;
@@ -197,7 +193,7 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
     // A generation that never upgraded (its withdrawal was pending) can never be used: always end it.
     if (other === slot || (entry.subject === identity.subject && (entry.session === identity.session || !entry.fresh() || !entry.upgraded))) {
       await endCustomer(other);
-    } else if (entry.expires <= now || !entry.upgraded) {
+    } else if (entry.until <= now || !entry.upgraded) {
       // Another account's dead generation: best effort, never couple users through its failure.
       await endCustomer(other).catch(() => false);
     }
@@ -235,7 +231,7 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
     return 'busy';
   }
   // Register before upgrading so a failed withdrawal inside upgrade can be retried by end or start.
-  const entry: Live = { handle, subject: identity.subject, session: identity.session, customerId, expires: grant.expires, fresh: () => session() !== null, tokens: new Set([digest(visitor.token)]), upgraded: false, inflight: true };
+  const entry: Live = { handle, subject: identity.subject, session: identity.session, customerId, until: deadline(grant.expires), fresh: () => session() !== null, tokens: new Set([digest(visitor.token)]), upgraded: false, inflight: true };
   live.set(slot, entry);
   let upgraded;
   try {
