@@ -17,5 +17,9 @@ export const page = z.object({
   }).strict().refine(staffTranscript).refine(linkedAnswer)).max(50),
 }).strict();
 
+// Core's contract for a conversation with no messages yet (ADR-011 Phase 2 D1).
+export const emptyPage = z.object({ revision: z.null(), read: z.literal(0), unread: z.literal(false), messages: z.tuple([]) }).strict();
+export const historyPage = z.union([page, emptyPage]);
+
 export const verifiedPage = page.refine(({ messages }) => messages.length > 0 && messages.every((m, i, rows) =>
   m.kind !== 'customer' && m.body.trim() && (!i || m.ordinal > rows[i - 1]!.ordinal)));
