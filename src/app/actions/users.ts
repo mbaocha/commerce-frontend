@@ -1,70 +1,71 @@
 'use server';
 
 import { clerkClient } from '@clerk/nextjs/server';
+import { and, eq, inArray } from 'drizzle-orm';
+
+import { db } from '@/libs/DB';
+import { organizationMembersSchema } from '@/models/Schema';
+import { getOrganization } from '@/utils/organization';
+
+type UserInfo = { firstName: string | null; lastName: string | null; fullName: string; email: string | null };
+
+const MAX_IDS = 50;
 
 /**
- * Get user information from Clerk user IDs
- * Returns a map of userId -> { firstName, lastName, fullName, email }
+ * Resolve staff display names for the caller's active organisation (ADR-011 Phase 2 D4).
+ *
+ * Fails closed: an unauthenticated or organisation-less caller gets `{}`. Only ids that are members of the
+ * caller's organisation (local `organization_members`, plus the legacy owner `organizations.user_id` when
+ * that id was requested) are resolved; any other id is omitted so the UI falls back to a short id.
+ * `email` is always null: no consumer displays it.
  */
-export async function getUsersInfo(userIds: string[]): Promise<Record<string, { firstName: string | null; lastName: string | null; fullName: string; email: string | null }>> {
+export async function getUsersInfo(userIds: string[]): Promise<Record<string, UserInfo>> {
+  const requested = Array.isArray(userIds)
+    ? [...new Set(userIds.filter((id): id is string => typeof id === 'string' && id.length > 0))].slice(0, MAX_IDS)
+    : [];
+  if (requested.length === 0) {
+    return {};
+  }
+
   try {
-    if (!userIds || userIds.length === 0) {
+    const organization = await getOrganization().catch(() => null);
+    if (!organization) {
       return {};
     }
 
-    // Filter out null/undefined values
-    const validUserIds = userIds.filter((id): id is string => Boolean(id));
-
-    if (validUserIds.length === 0) {
+    const members = await db
+      .select({ clerkUserId: organizationMembersSchema.clerkUserId })
+      .from(organizationMembersSchema)
+      .where(and(
+        eq(organizationMembersSchema.organizationId, organization.id),
+        inArray(organizationMembersSchema.clerkUserId, requested),
+      ));
+    const allowed = new Set(members.map(member => member.clerkUserId).filter(id => requested.includes(id)));
+    if (organization.userId && requested.includes(organization.userId)) {
+      allowed.add(organization.userId);
+    }
+    if (allowed.size === 0) {
       return {};
     }
 
     const clerk = await clerkClient();
-    const users = await clerk.users.getUserList({ userId: validUserIds });
+    const users = await clerk.users.getUserList({ userId: [...allowed], limit: allowed.size });
 
-    const result: Record<string, { firstName: string | null; lastName: string | null; fullName: string; email: string | null }> = {};
-
+    const result: Record<string, UserInfo> = {};
     for (const user of users.data) {
+      if (!allowed.has(user.id)) {
+        continue;
+      }
       const firstName = user.firstName || null;
       const lastName = user.lastName || null;
       const fullName = firstName && lastName
         ? `${firstName} ${lastName}`
         : firstName || lastName || user.username || user.id.slice(0, 8);
-      const email = user.primaryEmailAddress?.emailAddress || null;
-
-      result[user.id] = {
-        firstName,
-        lastName,
-        fullName,
-        email,
-      };
+      result[user.id] = { firstName, lastName, fullName, email: null };
     }
-
-    // For any userIds not found, add a fallback entry
-    for (const userId of validUserIds) {
-      if (!result[userId]) {
-        result[userId] = {
-          firstName: null,
-          lastName: null,
-          fullName: userId.slice(0, 8), // Show first 8 chars of ID as fallback
-          email: null,
-        };
-      }
-    }
-
     return result;
   } catch (error) {
-    console.error('Error fetching user info from Clerk:', error);
-    // Return fallback entries for all userIds
-    const result: Record<string, { firstName: string | null; lastName: string | null; fullName: string; email: string | null }> = {};
-    for (const userId of userIds.filter((id): id is string => Boolean(id))) {
-      result[userId] = {
-        firstName: null,
-        lastName: null,
-        fullName: userId.slice(0, 8),
-        email: null,
-      };
-    }
-    return result;
+    console.error('Error resolving staff names:', error);
+    return {};
   }
 }
