@@ -546,19 +546,40 @@ it.skipIf(!isolated)('rate-limits customer-start per subject', async () => {
   expect(statuses).toEqual([...Array.from({ length: 10 }, () => 200), 429]);
 });
 
-it.skipIf(!isolated)('a reloaded module with live grants keeps customer mode closed while anonymous chat continues', async () => {
+// ADR-011 Phase 2 D2 (owner decision 2): a reloaded module reopens customer mode. Its open revokes the earlier
+// module's live customer generation (one 'customer-host' audit); anonymous chat continues.
+it.skipIf(!isolated)('a reloaded module ends earlier customer generations, reopens customer mode and keeps anonymous chat', async () => {
   const { subject } = await boundSubject();
+  const v = await visitor();
+  const session = `sess_${randomUUID()}`;
+  const started = await post({ action: 'customer-start' }, { ...v, bearer: jwt(subject, session) });
+
+  expect(await started.json()).toEqual({ customer: true });
+
+  const generation = issued(started)!;
+  const read = (send: typeof post) => send({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: generation, bearer: jwt(subject, session) });
+
+  expect((await read(post)).status).toBe(200);
+
   vi.resetModules();
   const reloaded = (await import('@/app/api/chat/route')).POST;
-  const slot = randomUUID();
-  const call = (body: object, token = '') => reloaded(new NextRequest(`${own}/api/chat`, {
+  const call = (body: object, options: { slot?: string; token?: string; bearer?: string } = {}) => reloaded(new NextRequest(`${own}/api/chat`, {
     method: 'POST',
-    body: JSON.stringify({ ...site, slot, ...body }),
-    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'origin': own, 'cookie': token && `${name(slot)}=${token}`, 'authorization': `Bearer ${jwt(subject, `sess_${randomUUID()}`)}` },
+    body: JSON.stringify({ ...site, ...body, ...(options.slot ? { slot: options.slot } : {}) }),
+    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'origin': own, 'cookie': options.slot && options.token ? `${name(options.slot)}=${options.token}` : '', ...(options.bearer ? { authorization: `Bearer ${options.bearer}` } : {}) },
   }));
-  const response = await call({ action: 'issue', consent: true });
+  const anonymous = randomUUID();
+  const kept = await call({ action: 'issue', consent: true }, { slot: anonymous });
+  const slot = randomUUID();
+  const response = await call({ action: 'issue', consent: true }, { slot });
 
+  expect(kept.status).toBe(200);
   expect(response.status).toBe(200);
-  expect((await call({ action: 'customer-start' }, issued(response)!)).status).toBe(503);
-  expect((await call({ action: 'check' }, issued(response)!)).status).toBe(200);
+  expect((await call({ action: 'customer-start' }, { slot, token: issued(response)!, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(200);
+  expect((await call({ action: 'check' }, { slot: anonymous, token: issued(kept)! })).status).toBe(200);
+  expect((await read(post)).status).toBe(403);
+  expect((await read(call)).status).toBe(403);
+  expect(await revoked(v.actor)).toBe(true);
+  expect((await observer.query(`SELECT metadata->>'principal' AS principal FROM audit_logs WHERE action='chat_revoked' AND metadata->>'actor'=$1`, [v.actor])).rows)
+    .toEqual([{ principal: 'customer-host' }]);
 });

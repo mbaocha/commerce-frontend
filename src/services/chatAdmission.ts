@@ -326,10 +326,14 @@ const customerSession = principal.extend({
   freshUntil: position.positive(),
 });
 
-// Dormant, server-only. A single quiescent host must open before issuing any
-// visitors. After a crash we cannot distinguish unresolved upgrades from other
-// grants without storing subject identifiers. Require trusted reconciliation
-// even for expired grants. Never modify other grants to make startup succeed.
+// Server-only. A host never inherits generations from an earlier process or module
+// instance (restart, deploy, module reload). Opening first revokes, with an audit
+// row each, every unrevoked grant of this tenant that a verified rotation marked
+// (customer_upgraded_at), expired or not; no handle can serve them any more.
+// Ordinary grants are never touched, so anonymous chat continues. Any failure
+// leaves customer mode closed; the next call retries. A second concurrent server
+// against one tenant is unsupported and fails closed: each open ends the other's
+// live generations.
 let opened = false;
 
 export async function openCustomerAssociations(tenant: number) {
@@ -338,13 +342,23 @@ export async function openCustomerAssociations(tenant: number) {
   }
   opened = true;
   try {
-    const pending = await connection.query(
-      'SELECT 1 FROM chat_visitor_grants WHERE organization_id=$1 AND revoked_at IS NULL LIMIT 1',
-      [tenant],
-    );
-    if (pending.rowCount !== 0) {
-      opened = false;
-      return null;
+    const client = await connection.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL lock_timeout = \'4s\'');
+      // Audit only rows this UPDATE revoked: a grant ended concurrently is excluded after its row lock.
+      await client.query(`
+        WITH changed AS (
+          UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()
+          WHERE organization_id=$1 AND customer_upgraded_at IS NOT NULL AND revoked_at IS NULL
+          RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
+        ${auditInsert},'chat_revoked',NULL,jsonb_build_object('principal','customer-host',${grantTarget}),${auditTime}`, [tenant]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
     }
   } catch {
     opened = false;
@@ -567,7 +581,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         return await deny();
       }
       const changed = await client.query(`
-        WITH changed AS (UPDATE chat_visitor_grants SET token_digest=$5 ${valid}
+        WITH changed AS (UPDATE chat_visitor_grants SET token_digest=$5${proof ? ',customer_upgraded_at=clock_timestamp()' : ''} ${valid}
           RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
         ${auditInsert},${proof ? '\'chat_upgraded\'' : '\'chat_rotated\''},NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, [...scope, replacement]);
       if (changed.rowCount !== 1) {
