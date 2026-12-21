@@ -71,8 +71,7 @@ export const authoringSchema = z.object({
     required: z.boolean().optional(),
     display_label: z.string().optional(),
     description: z.string().optional(),
-    // ADR-011 O-3: `committed` is true-only; absence means false. Configuration only (D-1).
-    values: z.array(z.object({ value: z.string(), description: z.string().optional(), committed: z.literal(true).optional() })).optional(),
+    values: z.array(z.object({ value: z.string(), description: z.string().optional() })).optional(),
     applicable_when: conditionSchema.nullish(),
     required_when: conditionSchema.nullish(),
   })),

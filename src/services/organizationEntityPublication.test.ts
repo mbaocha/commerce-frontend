@@ -31,19 +31,13 @@ describe('publicationDocument service_assistance (ADR-011 O-2)', () => {
   });
 });
 
-describe('authoringSchema committed marker (ADR-011 O-3)', () => {
+describe('authoringSchema value objects', () => {
   const view = (values: unknown[]) => ({
     definitions: [{ name: 'room', type: 'enum', origin: 'business', values }],
     limits: { custom_fields: 10, enum_values: 10, enum_value_bytes: 80, description_bytes: 300 },
   });
 
-  it('keeps a true marker and leaves unmarked values unchanged', () => {
-    const values = [{ value: 'Sea view', committed: true }, { value: 'Any room' }];
-
-    expect(authoringSchema.parse(view(values)).definitions[0]?.values).toEqual(values);
-  });
-
-  it.each([false, 'true', null])('rejects committed=%s (true-only)', (committed) => {
-    expect(authoringSchema.safeParse(view([{ value: 'Sea view', committed }])).success).toBe(false);
+  it('strips an unknown committed key rather than carrying it (booking enhancement deferred)', () => {
+    expect(authoringSchema.parse(view([{ value: 'Sea view', committed: true }])).definitions[0]?.values).toEqual([{ value: 'Sea view' }]);
   });
 });

@@ -22,8 +22,7 @@ type Change = {
   role?: 'booking_subject';
   display_label?: string;
   description?: string;
-  // `committed` is true-only: absent means the value is customer-supplied information.
-  values?: { value: string; description?: string; committed?: true }[];
+  values?: { value: string; description?: string }[];
   enabled?: boolean;
   applicable?: boolean;
   required?: boolean;
@@ -34,7 +33,7 @@ type Document = {
   schema_version: 1 | 2;
   entities: Record<string, Change>;
   service_overrides: Record<string, Record<string, Change>>;
-  // ADR-011 O-2. Neither this nor `committed` requires schema_version 2.
+  // ADR-011 O-2. This does not require schema_version 2.
   service_assistance?: Record<string, Assistance>;
 };
 type Assistance = { human_control: 'conversation' | 'action' };
@@ -1034,24 +1033,6 @@ export default function BookingRequirementsEditor() {
                                   <X size={14} />
                                 </button>
                               </div>
-                              <label className="flex items-start gap-2 text-xs">
-                                <input
-                                  type="checkbox"
-                                  className="mt-0.5 accent-gray-900"
-                                  aria-label={`Honoured term for answer option ${index + 1}`}
-                                  checked={choice.committed === true}
-                                  onChange={event => changeEditing({
-                                    values: values.map((item, n) => {
-                                      if (n !== index) {
-                                        return item;
-                                      }
-                                      const { committed: _committed, ...rest } = item;
-                                      return event.target.checked ? { ...rest, committed: true as const } : rest;
-                                    }),
-                                  })}
-                                />
-                                <span>Honoured term: your business commits to this choice for the booked service</span>
-                              </label>
                             </div>
                           ))}
                           <button
