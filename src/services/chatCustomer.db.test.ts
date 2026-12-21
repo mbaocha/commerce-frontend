@@ -25,7 +25,7 @@ vi.mock('@clerk/nextjs/server', () => ({ auth }));
 let bindings: string[] = [];
 let associateCustomer: NonNullable<Awaited<ReturnType<typeof openCustomerAssociations>>>;
 
-async function setup(tenant = 1, bindCustomer = associateCustomer) {
+async function setup(tenant = 1, bindCustomer = associateCustomer, seeded = true) {
   const site = { installation: randomUUID(), origin: `https://${randomUUID()}.example.org` };
   await connection.query(`
     INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at)
@@ -33,12 +33,17 @@ async function setup(tenant = 1, bindCustomer = associateCustomer) {
   const visitor = (await issueVisitor(site, true))!;
   const { token, ...grant } = visitor;
   const ids = [grant.conversationId, grant.actorId];
-  await core.query('INSERT INTO core_state.conversations(organization_id,conversation_id,last_ordinal,ownership_revision) VALUES($2,$1,1,3)', [ids[0], tenant]);
-  await core.query(`INSERT INTO core_state.conversation_actors(organization_id,conversation_id,actor_id,kind,expires_at)
-    VALUES ($3,$1,$2,'visitor',now()+interval '1 hour')`, [...ids, tenant]);
-  await core.query(`INSERT INTO core_state.conversation_messages
-    (organization_id,conversation_id,actor_id,retry_id,ordinal,body,request_digest,expires_at)
-    VALUES ($3,$1,$2,$2,1,'ordinary',decode(repeat('00',32),'hex'),now()+interval '1 day')`, [...ids, tenant]);
+  async function seed(revision = 3) {
+    await core.query('INSERT INTO core_state.conversations(organization_id,conversation_id,last_ordinal,ownership_revision) VALUES($2,$1,1,$3)', [ids[0], tenant, revision]);
+    await core.query(`INSERT INTO core_state.conversation_actors(organization_id,conversation_id,actor_id,kind,expires_at)
+      VALUES ($3,$1,$2,'visitor',now()+interval '1 hour')`, [...ids, tenant]);
+    await core.query(`INSERT INTO core_state.conversation_messages
+      (organization_id,conversation_id,actor_id,retry_id,ordinal,body,request_digest,expires_at)
+      VALUES ($3,$1,$2,$2,1,'ordinary',decode(repeat('00',32),'hex'),now()+interval '1 day')`, [...ids, tenant]);
+  }
+  if (seeded) {
+    await seed();
+  }
   const identity = { issuer: 'development', subject: randomUUID(), session: randomUUID(), organizationId: tenant };
   const session = { ...identity, active: true, staff: false, freshUntil: Date.now() + 30000 };
   const scope = { ...grant, ...site, purpose: 'ordinary-history', audience: 'dialogcart-web', expires: session.freshUntil, bindingId: tenant === 1 ? bindings[0]! : bindings[2]! };
@@ -65,7 +70,7 @@ async function setup(tenant = 1, bindCustomer = associateCustomer) {
     expect(after.usage).toBe(1 + Number(upgraded) + reads);
     expect((await core.query('SELECT read_ordinal::int FROM core_state.conversation_actors WHERE actor_id=$1', [grant.actorId])).rows).toEqual([{ read_ordinal: 0 }]);
   }
-  return { changeExpiry, bind, token, scope, identity, session, check, site };
+  return { changeExpiry, bind, token, scope, identity, session, check, site, seed };
 }
 
 function onCommit(callback: () => void, lost = false) {
@@ -148,6 +153,33 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
     await replacement.withdraw();
     await other.check(true);
     await f.check(true, 1);
+  });
+
+  it('reads an empty conversation as the exact empty page and fences it like any other (D1 R1, R2, R3)', async () => {
+    const f = await setup(1, associateCustomer, false);
+    const owner = f.bind();
+    const next = (await owner.upgrade(f.token))!;
+    const open = { revision: null, after: 0, read: null };
+
+    expect(await owner.history(next.token, open)).toEqual({ revision: null, read: 0, unread: false, messages: [] });
+    // A cursor cannot match an empty conversation; the anonymous token is not a verified credential.
+    expect(await owner.history(next.token, cursor)).toBeNull();
+    expect(await owner.history(f.token, open)).toBeNull();
+
+    await f.seed(1);
+
+    expect(await owner.history(next.token, open)).toMatchObject({ revision: 1, messages: [{ ordinal: 1, kind: 'visitor', body: 'ordinary' }] });
+    expect(await owner.history(next.token, cursor)).toBeNull();
+    expect(await owner.history(next.token, { ...open, revision: 1 })).toMatchObject({ revision: 1 });
+
+    // A replaced session fences the generation, as for a non-empty chat.
+    f.session.session = randomUUID();
+
+    expect(await owner.history(next.token, open)).toBeNull();
+
+    await owner.withdraw();
+
+    expect(await owner.history(next.token, open)).toBeNull();
   });
 
   it('rejects wrong purpose, tenant, scope and invalid session inputs', async () => {

@@ -58,7 +58,7 @@ function post(body: object, options: { slot?: string; token?: string; bearer?: s
 }
 const issued = (response: Response) => /^[^=]+=([0-9a-f]{64});/.exec(response.headers.get('set-cookie') ?? '')?.[1];
 
-async function visitor() {
+async function visitor(seed = true) {
   const slot = randomUUID();
   const response = await post({ action: 'issue', consent: true }, { slot });
 
@@ -67,6 +67,10 @@ async function visitor() {
   const token = issued(response)!;
   const grant = (await observer.query('SELECT conversation_id,actor_id FROM chat_visitor_grants WHERE installation_id=$1 ORDER BY issued_at DESC LIMIT 1', [site.installation])).rows[0];
   const ids = [grant.conversation_id, grant.actor_id];
+  if (!seed) {
+    // An empty chat: Core creates the conversation with the first message.
+    return { slot, token, actor: grant.actor_id as string, ids };
+  }
   await core.query('INSERT INTO core_state.conversations(organization_id,conversation_id,last_ordinal,ownership_revision) VALUES(1,$1,1,3)', [ids[0]]);
   await core.query(`INSERT INTO core_state.conversation_actors(organization_id,conversation_id,actor_id,kind,expires_at)
     VALUES (1,$1,$2,'visitor',now()+interval '1 hour')`, ids);
@@ -544,6 +548,75 @@ it.skipIf(!isolated)('rate-limits customer-start per subject', async () => {
   }
 
   expect(statuses).toEqual([...Array.from({ length: 10 }, () => 200), 429]);
+});
+
+it.skipIf(!isolated)('an empty verified chat reads as the exact empty page; the first message makes revision 1 (D1 R1, R2)', async () => {
+  const { subject } = await boundSubject();
+  const v = await visitor(false);
+  const session = `sess_${randomUUID()}`;
+  const started = await post({ action: 'customer-start' }, { ...v, bearer: jwt(subject, session) });
+
+  expect(await started.json()).toEqual({ customer: true });
+
+  const successor = issued(started)!;
+  const read = (revision: number | null = null) => post({ action: 'customer-history', revision, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(subject, session) });
+  const empty = await read();
+
+  expect(empty.status).toBe(200);
+  expect(await empty.json()).toEqual({ revision: null, read: 0, unread: false, messages: [] });
+  expect((await read(3)).status).toBe(403);
+
+  await core.query('INSERT INTO core_state.conversations(organization_id,conversation_id,last_ordinal,ownership_revision) VALUES(1,$1,1,1)', [v.ids![0]]);
+  await core.query(`INSERT INTO core_state.conversation_actors(organization_id,conversation_id,actor_id,kind,expires_at)
+    VALUES (1,$1,$2,'visitor',now()+interval '1 hour')`, v.ids!);
+  await core.query(`INSERT INTO core_state.conversation_messages
+    (organization_id,conversation_id,actor_id,retry_id,ordinal,body,request_digest,expires_at)
+    VALUES (1,$1,$2,$2,1,'first',decode(repeat('00',32),'hex'),now()+interval '1 day')`, v.ids!);
+
+  const first = await read();
+
+  expect(first.status).toBe(200);
+  expect(await first.json()).toMatchObject({ revision: 1, messages: [{ ordinal: 1, kind: 'visitor', body: 'first' }] });
+  expect((await read(3)).status).toBe(403);
+  expect((await read(1)).status).toBe(200);
+});
+
+it.skipIf(!isolated)('an empty chat is still denied for another session, a business account, the anonymous token, an ended generation and a revoked binding (D1 R3)', async () => {
+  const { subject, bindingId } = await boundSubject();
+  const v = await visitor(false);
+  const session = `sess_${randomUUID()}`;
+  const started = await post({ action: 'customer-start' }, { ...v, bearer: jwt(subject, session) });
+
+  expect(await started.json()).toEqual({ customer: true });
+
+  const successor = issued(started)!;
+  const read = (bearer: string, token = successor) => post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token, bearer });
+
+  expect((await read(jwt(subject, session))).status).toBe(200);
+  expect((await read(jwt(subject, `sess_${randomUUID()}`))).status).toBe(403);
+  expect((await read(jwt(subject, session, { o: { id: 'one', rol: 'member' } }))).status).toBe(403);
+  expect((await read(jwt('owner', session))).status).toBe(403);
+  expect((await read(jwt(subject, session), v.token)).status).toBe(403);
+
+  // The failed attempts above did not disturb the live generation.
+  expect((await read(jwt(subject, session))).status).toBe(200);
+
+  const other = await boundSubject();
+  const w = await visitor(false);
+  const again = `sess_${randomUUID()}`;
+  const next = await post({ action: 'customer-start' }, { ...w, bearer: jwt(other.subject, again) });
+  const token = issued(next)!;
+  const reread = () => post({ action: 'customer-history', revision: null, after: 0 }, { slot: w.slot, token, bearer: jwt(other.subject, again) });
+
+  expect((await reread()).status).toBe(200);
+  expect((await post({ action: 'customer-end' }, { slot: w.slot, token })).status).toBe(200);
+  expect((await reread()).status).toBe(403);
+
+  // Revoked binding.
+  auth.mockResolvedValue({ orgId: 'one', userId: 'staff', orgRole: 'org:member' });
+
+  expect(await revokeBinding(bindingId)).toBe(true);
+  expect((await read(jwt(subject, session))).status).toBe(403);
 });
 
 it.skipIf(!isolated)('a reloaded module with live grants keeps customer mode closed while anonymous chat continues', async () => {

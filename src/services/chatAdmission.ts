@@ -9,7 +9,7 @@ import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { boundedText, installed } from './chatEmbed';
 import { lockedChatCategories } from './chatOperators';
-import { page, verifiedPage } from './chatPage';
+import { emptyPage, historyPage, page, verifiedPage } from './chatPage';
 
 const position = z.number().int().safe().nonnegative();
 const cursor = z.object({
@@ -24,7 +24,7 @@ export const recoveryPage = (after: number) => z.union([
     return !value.discard || (value.control === 'ai' && value.revision !== 2 && !value.pending && value.messages.length < 50
       && (last ? last.kind === 'ai' && last.ordinal === value.discard.seen : value.discard.seen === after));
   }),
-  z.object({ revision: z.null(), read: z.literal(0), unread: z.literal(false), messages: z.tuple([]) }).strict(),
+  emptyPage,
 ]);
 
 const send = z.object({
@@ -696,7 +696,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         if (!response.ok) {
           return await deny();
         }
-        result = (sending ? receipt : ('recover' in request && !proof ? recoveryPage(request.after) : page)).parse(await response.json());
+        result = (sending ? receipt : ('recover' in request && !proof ? recoveryPage(request.after) : historyPage)).parse(await response.json());
       } catch {
         // Core may still have the cursor write in flight. Keep the locks until its authority ends.
         await client.query('SELECT pg_sleep(greatest(0, $1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);

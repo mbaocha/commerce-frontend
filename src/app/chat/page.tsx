@@ -215,8 +215,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
         }
         setCustomer(true);
       }
-      setPage(await customerHistory(active));
-      setStatus('Signed in. Showing your saved conversation.');
+      const history = await customerHistory(active);
+      setPage(history);
+      setStatus(history.messages.length ? 'Signed in. Showing your saved conversation.' : 'Signed in. This chat has no messages yet. Sign out to keep chatting without your account.');
     } catch (error) {
       if (error instanceof AccessDenied) {
         if (customer || action === 'refresh') {
