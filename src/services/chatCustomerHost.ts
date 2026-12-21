@@ -62,8 +62,18 @@ export async function ensureOpen(): Promise<Associate | null> {
   return opened;
 }
 
+// Wall time that never runs behind: monotonic elapsed time plus the largest wall offset seen.
+// A wall clock stepping backwards (e.g. host time sync) must not revive lapsed session facts
+// or keep a dead generation looking alive. A forward step only makes expiry earlier.
+let wallOffset = Number.NEGATIVE_INFINITY;
+function hostNow() {
+  const elapsed = performance.now();
+  wallOffset = Math.max(wallOffset, Date.now() - elapsed);
+  return elapsed + wallOffset;
+}
+
 export function throttle(name: string, limit: number) {
-  const now = Date.now();
+  const now = hostNow();
   for (const [key, list] of attempts) {
     if (!list.some(at => at > now - WINDOW_MS)) {
       attempts.delete(key);
@@ -103,7 +113,7 @@ export async function verifiedCustomer(authorization: string | null): Promise<Cu
     }
     return null;
   }
-  const now = Date.now();
+  const now = hostNow();
   for (const [session, fact] of facts) {
     if (fact.freshUntil <= now) {
       facts.delete(session);
@@ -121,7 +131,7 @@ export async function verifiedCustomer(authorization: string | null): Promise<Cu
 function currentSession(tenant: number, subject: string, session: string) {
   return () => {
     const fact = facts.get(session);
-    return fact && fact.subject === subject && fact.freshUntil > Date.now()
+    return fact && fact.subject === subject && fact.freshUntil > hostNow()
       ? { issuer: ISSUER, subject, session, organizationId: tenant, active: true, staff: false, freshUntil: fact.freshUntil }
       : null;
   };
@@ -179,11 +189,17 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
   // Withdrawal only reduces authority. End: a failed upgrade left on this slot, this account's
   // generations that lapsed or belong to the same Clerk session (one generation per account),
   // and any generation whose grant has expired. Throws 'Customer withdrawal pending' (503) to retry.
-  const now = Date.now();
+  const now = hostNow();
   for (const [other, entry] of live) {
-    if (!entry.inflight && (other === slot || entry.expires <= now || (entry.subject === identity.subject
-      && (entry.session === identity.session || !entry.fresh())))) {
+    if (entry.inflight) {
+      continue;
+    }
+    // A generation that never upgraded (its withdrawal was pending) can never be used: always end it.
+    if (other === slot || (entry.subject === identity.subject && (entry.session === identity.session || !entry.fresh() || !entry.upgraded))) {
       await endCustomer(other);
+    } else if (entry.expires <= now || !entry.upgraded) {
+      // Another account's dead generation: best effort, never couple users through its failure.
+      await endCustomer(other).catch(() => false);
     }
   }
   const scope = await authorizeVisitor(visitor, 'read', true);
@@ -255,11 +271,16 @@ export async function customerHistory(slot: string, identity: CustomerIdentity, 
 // Throws 'Customer withdrawal pending' when retirement could not be confirmed; keep the handle and retry.
 export async function endCustomer(slot: string, token?: string) {
   const current = live.get(slot);
-  if (!current || current.inflight || (token !== undefined && !current.tokens.has(digest(token)))) {
+  if (!current || (token !== undefined && !current.tokens.has(digest(token)))) {
     return false;
   }
+  if (current.inflight) {
+    return 'busy' as const;
+  }
   await current.handle.withdraw();
-  live.delete(slot);
+  if (live.get(slot) === current) {
+    live.delete(slot);
+  }
   return true;
 }
 

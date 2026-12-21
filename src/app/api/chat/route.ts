@@ -78,7 +78,9 @@ export async function POST(request: NextRequest) {
     }
     const visitor = { ...target, token };
     if (body.action === 'customer-end') {
-      await endCustomer(name, token);
+      if (await endCustomer(name, token) === 'busy') {
+        return reply(null, 409);
+      }
       const response = reply(true);
       response.cookies.set(name, '', cookie(0));
       return response;

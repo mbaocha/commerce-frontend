@@ -6,6 +6,7 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { POST } from '@/app/api/chat/route';
+import { connection } from '@/libs/DB';
 
 import { setOperator } from './chatOperators';
 import { eraseCustomerIdentity, findCustomer, issueClaim } from './customerBinding';
@@ -260,7 +261,7 @@ it.skipIf(!isolated)('a lapsed or same-session generation never locks the accoun
   const first = await visitor();
   const lapsing = await post({ action: 'customer-start' }, { ...first, bearer: jwt(subject, `sess_${randomUUID()}`, { exp: Math.floor(Date.now() / 1000) + 2 }) });
 
-  expect(await lapsing.json()).toEqual({ customer: true });
+  expect([lapsing.status, await lapsing.json()], 'lapsing').toEqual([200, { customer: true }]);
 
   const firstSuccessor = issued(lapsing)!;
   // A live generation of another session of the same account is still exclusive.
@@ -272,7 +273,7 @@ it.skipIf(!isolated)('a lapsed or same-session generation never locks the accoun
   const session = `sess_${randomUUID()}`;
   const second = await post({ action: 'customer-start' }, { ...blocked, bearer: jwt(subject, session) });
 
-  expect(await second.json()).toEqual({ customer: true });
+  expect([second.status, await second.json()], 'second').toEqual([200, { customer: true }]);
   expect(await revoked(first.actor)).toBe(true);
   expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: first.slot, token: firstSuccessor, bearer: jwt(subject, session) })).status).toBe(403);
 
@@ -280,7 +281,7 @@ it.skipIf(!isolated)('a lapsed or same-session generation never locks the accoun
   const third = await visitor();
   const moved = await post({ action: 'customer-start' }, { ...third, bearer: jwt(subject, session) });
 
-  expect(await moved.json()).toEqual({ customer: true });
+  expect([moved.status, await moved.json()], 'moved').toEqual([200, { customer: true }]);
   expect(await revoked(blocked.actor)).toBe(true);
 
   // Ending needs this generation's own credential, not just the slot name.
@@ -293,6 +294,91 @@ it.skipIf(!isolated)('a lapsed or same-session generation never locks the accoun
   expect(unlinked.status).toBe(200);
   expect(unlinked.headers.get('set-cookie')?.toLowerCase()).toContain('max-age=0');
   expect(await revoked(third.actor)).toBe(true);
+});
+
+it.skipIf(!isolated)('a wall clock stepping backwards never revives a lapsed generation', async () => {
+  const { subject } = await boundSubject();
+  const first = await visitor();
+  const lapsing = await post({ action: 'customer-start' }, { ...first, bearer: jwt(subject, `sess_${randomUUID()}`, { exp: Math.floor(Date.now() / 1000) + 2 }) });
+
+  expect([lapsing.status, await lapsing.json()]).toEqual([200, { customer: true }]);
+
+  // 3 s of monotonic time pass while the wall clock does not advance (it stepped back 3 s).
+  const real = performance.now.bind(performance);
+  const monotonic = vi.spyOn(performance, 'now').mockImplementation(() => real() + 3000);
+  try {
+    const next = await visitor();
+    const started = await post({ action: 'customer-start' }, { ...next, bearer: jwt(subject, `sess_${randomUUID()}`) });
+
+    expect([started.status, await started.json()]).toEqual([200, { customer: true }]);
+    expect(await revoked(first.actor)).toBe(true);
+  } finally {
+    monotonic.mockRestore();
+  }
+});
+
+it.skipIf(!isolated)('a failed upgrade whose withdrawal is pending is recoverable by end, same-slot start or a new chat', async () => {
+  // Fail the rotation, then the retirement's grant read, so upgrade's own withdrawal rejects ('Customer withdrawal pending').
+  let failing = false;
+  const patched = new WeakSet<object>();
+  const wrap = (client: { query: (...args: unknown[]) => unknown }) => {
+    if (patched.has(client)) {
+      return;
+    }
+    patched.add(client);
+    const original = client.query;
+    client.query = function (this: unknown, ...args: unknown[]) {
+      const text = typeof args[0] === 'string' ? args[0] : '';
+      if (failing && (/SET token_digest=\$5/.test(text) || /SELECT token_digest, revoked_at FROM chat_visitor_grants/.test(text))) {
+        return Promise.reject(new Error('injected'));
+      }
+      return Reflect.apply(original, this, args);
+    };
+  };
+  connection.on('acquire', wrap);
+  try {
+    const { subject } = await boundSubject();
+    const session = `sess_${randomUUID()}`;
+    const pending = async () => {
+      const v = await visitor();
+      failing = true;
+      const response = await post({ action: 'customer-start' }, { ...v, bearer: jwt(subject, session) });
+      failing = false;
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(await revoked(v.actor)).toBe(false);
+
+      return v;
+    };
+
+    // 1. The same slot's next start clears the leftover and upgrades.
+    const a = await pending();
+    const retried = await post({ action: 'customer-start' }, { ...a, bearer: jwt(subject, session) });
+
+    expect(await retried.json()).toEqual({ customer: true });
+    expect((await post({ action: 'customer-end' }, { slot: a.slot, token: issued(retried)! })).status).toBe(200);
+    expect(await revoked(a.actor)).toBe(true);
+
+    // 2. customer-end with the still-original cookie withdraws it; the rotation never committed, so the grant is unchanged.
+    const b = await pending();
+    const ended = await post({ action: 'customer-end' }, b);
+
+    expect(ended.status).toBe(200);
+    expect(ended.headers.get('set-cookie')?.toLowerCase()).toContain('max-age=0');
+    expect(await revoked(b.actor)).toBe(false);
+
+    // 3. A leftover on another slot never locks the account out of a new chat.
+    await pending();
+    const c = await visitor();
+    const fresh = await post({ action: 'customer-start' }, { ...c, bearer: jwt(subject, `sess_${randomUUID()}`) });
+
+    expect(fresh.status).toBe(200);
+    expect(await fresh.json()).toEqual({ customer: true });
+  } finally {
+    failing = false;
+    connection.off('acquire', wrap);
+  }
 });
 
 it.skipIf(!isolated)('rate-limits customer-start per subject', async () => {
