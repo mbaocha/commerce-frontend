@@ -1,15 +1,20 @@
 import { randomUUID } from 'node:crypto';
 
-import { expect, it, vi } from 'vitest';
+import { Client } from 'pg';
+import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { loadCategories, saveCategory } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
 import { connection } from '@/libs/DB';
 
 const { auth, list } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn() }));
 vi.mock('@clerk/nextjs/server', () => ({ auth, clerkClient: async () => ({ organizations: { getOrganizationMembershipList: list } }) }));
-const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
+const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/') && process.env.CHAT_FIXTURE_USER;
+// The application role may append audit rows but never read them.
+const observer = new Client({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.CHAT_FIXTURE_USER, database: 'dialogcart_test_chat' });
 
 it.skipIf(!isolated)('versioned tenant categories require an active admin and current reply members', async () => {
+  await observer.connect();
+  onTestFinished(() => observer.end());
   const orgId = 'shop';
   const actor = 'owner';
   const identity = { orgId, userId: actor, orgRole: 'org:admin' };
@@ -72,6 +77,15 @@ it.skipIf(!isolated)('versioned tenant categories require an active admin and cu
   const updated = await saveCategory({ ...edit, item: { ...item, id, name: 'Collection', members: [] } });
 
   expect(updated).toBeTruthy();
+
+  // Audit: one row per committed change, none for refused attempts.
+  const audit = () => observer.query('SELECT organization_id,entity_type,entity_id,user_id,metadata FROM audit_logs WHERE action=\'chat_category_changed\' ORDER BY id').then(r => r.rows);
+  const row = (metadata: object) => ({ organization_id: 1, entity_type: 'organization', entity_id: 1, user_id: actor, metadata });
+
+  expect(await audit()).toEqual([
+    row({ target: id, action: 'save', prior: null, revision: current.revision, added: ['m'], removed: [] }),
+    row({ target: id, action: 'save', prior: current.revision, revision: updated, added: [], removed: ['m'] }),
+  ]);
   expect((await loadCategories())?.items).toEqual([{ ...item, id, name: 'Collection', members: [] }]);
 
   const retire = { action: 'retire' as const, actor, orgId, id, revision: current.revision };
@@ -81,6 +95,11 @@ it.skipIf(!isolated)('versioned tenant categories require an active admin and cu
   const removed = await saveCategory({ ...retire, revision: updated });
 
   expect(removed).toBeTruthy();
+
+  const rows = await audit();
+
+  expect(rows).toHaveLength(3);
+  expect(rows[2]).toEqual(row({ target: id, action: 'retire', prior: updated, revision: removed, added: [], removed: [] }));
   expect((await loadCategories())?.items).toEqual([]);
   expect(await saveCategory({ ...edit, revision: removed, item: { ...item, id, members: [] } })).toBeNull();
   expect(await saveCategory({ ...edit, revision: removed, item: { ...item, members: [] } })).toBeTruthy();
