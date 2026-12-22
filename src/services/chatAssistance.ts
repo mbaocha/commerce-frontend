@@ -31,10 +31,3 @@ export function assistanceState(organization: number): AssistanceState {
   }
   return listed?.on.has(organization) ? 'on' : 'off';
 }
-
-// The local-development ordinary (no assistance) sender of a tenant in neither list.
-export function localSender(organization: number) {
-  return !!lists() && assistanceState(organization) === 'off'
-    && process.env.DIALOGCART_LOCAL_DEVELOPMENT === '1' && process.env.NODE_ENV !== 'production'
-    && process.env.DIALOGCART_LOCAL_CHAT_ORG === String(organization);
-}

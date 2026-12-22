@@ -741,46 +741,6 @@ it.skipIf(!isolated)('keeps the customer generations and bindings of two listed 
   }
 });
 
-it.skipIf(!isolated)('a draining tenant reads, ends and unlinks but starts nothing; an unlisted tenant is denied', async () => {
-  const subject = fresh();
-  const session = `sess_${randomUUID()}`;
-  await identified(site, subject);
-  const current = await upgraded(site, subject, session);
-  const leaving = await upgraded(site, subject, `sess_${randomUUID()}`);
-  const waiting = await visitor(false);
-  const start = () => post({ action: 'customer-start' }, { ...waiting, bearer: jwt(subject, `sess_${randomUUID()}`) });
-  const unlink = () => post({ action: 'customer-unlink' }, { ...waiting, bearer: jwt(subject, `sess_${randomUUID()}`) });
-  const signIn = () => identify(jwt(subject, `sess_${randomUUID()}`));
-  try {
-    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '1');
-
-    expect(await current.read()).toBe(200);
-    expect((await signIn()).status).toBe(503);
-    expect((await start()).status).toBe(503);
-    expect(await current.read()).toBe(200);
-    expect((await leaving.call({ action: 'customer-end' })).status).toBe(200);
-    expect(await leaving.read()).toBe(403);
-
-    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
-    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
-
-    expect(await current.read()).toBe(403);
-    expect((await signIn()).status).toBe(403);
-    expect((await start()).status).toBe(403);
-    expect((await unlink()).status).toBe(403);
-    expect(await findBinding(1, 'clerk', subject)).not.toBeNull();
-
-    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '1');
-
-    expect((await unlink()).status).toBe(200);
-    expect(await findBinding(1, 'clerk', subject)).toBeNull();
-    expect(await current.read()).toBe(403);
-  } finally {
-    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
-    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
-  }
-});
-
 // ADR-011 Phase 3: signed-in customers hand their own chat to staff and back.
 // These need a Core that runs assistance for the tenant; a runner without it skips them.
 const assisted = isolated && !!process.env.CHAT_CORE_ASSISTANCE;
@@ -1249,6 +1209,67 @@ it.skipIf(!isolated)('keeps the anonymous conversation and its earlier rows thro
   }
 });
 
+it.skipIf(!isolated).each([
+  ['draining', '1', '1'],
+  ['unlisted', '', ''],
+  ['malformed', '1,x', ''],
+])('a %s tenant keeps sign-in, chat, send and unlink, and takes no control', async (_state, tenants, drain) => {
+  const c = await signedIn();
+  const start = async (subject: string) => post({ action: 'customer-start' }, { ...await visitor(false), bearer: jwt(subject, `sess_${randomUUID()}`) });
+  try {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', tenants);
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
+
+    // An existing account signs in again, and a new one is identified and associated for the first time.
+    expect((await identify(jwt(c.subject, `sess_${randomUUID()}`))).status).toBe(200);
+
+    const subject = fresh();
+
+    expect((await identify(jwt(subject, `sess_${randomUUID()}`))).status).toBe(200);
+    expect((await start(subject)).status).toBe(200);
+    expect(await findBinding(1, 'clerk', subject)).not.toBeNull();
+    expect((await c.call(view())).status).toBe(200);
+
+    const stub = stubCore(() => Response.json(accepted));
+    try {
+      expect((await c.call(words())).status).toBe(200);
+      expect(stub.bodies).toMatchObject([{ actor: c.actor, text: 'hello' }]);
+
+      // Sign-in, session and binding checks still come before Core.
+      expect((await c.call(words(), {})).status).toBe(403);
+      expect((await c.call(words(), { bearer: jwt(c.subject, `sess_${randomUUID()}`) })).status).toBe(403);
+      expect((await c.control(takeover(3, 1))).status).toBe(403);
+      expect(stub.bodies).toHaveLength(1);
+    } finally {
+      stub.restore();
+    }
+
+    expect((await post({ action: 'customer-unlink' }, { ...await visitor(false), bearer: jwt(c.subject, `sess_${randomUUID()}`) })).status).toBe(200);
+    expect(await findBinding(1, 'clerk', c.subject)).toBeNull();
+    expect((await c.call(view())).status).toBe(403);
+  } finally {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+  }
+});
+
+it.skipIf(!assisted)('a staff-owned chat takes no ordinary send or return with assistance off', async () => {
+  const c = await signedIn();
+
+  expect((await c.control(takeover(3, 1))).status).toBe(200);
+
+  try {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+
+    expect((await c.call(words('for the assistant', 4))).status).toBe(409);
+    expect((await c.control(handBack(4, 2))).status).toBe(403);
+    expect((await c.call(view())).status).toBe(200);
+    expect(await owned(c.actor)).toEqual({ revision: 4, ordinal: 2 });
+  } finally {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+  }
+});
+
 it.skipIf(!isolated)('refuses a send before dispatch without a reservation or a Core call', async () => {
   const c = await signedIn();
   const before = await usage();
@@ -1259,18 +1280,6 @@ it.skipIf(!isolated)('refuses a send before dispatch without a reservation or a 
     expect((await c.call(words(), { bearer: jwt(c.subject, `sess_${randomUUID()}`) })).status).toBe(403);
     // A command the schema rejects is refused like a malformed control. The page never sends one.
     expect((await c.call(words(' '))).status).toBe(403);
-
-    // Only an enabled tenant sends.
-    for (const [tenants, drain] of [['1', '1'], ['', ''], ['2', '']]) {
-      vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', tenants);
-      vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
-
-      expect((await c.call(words())).status).toBe(403);
-    }
-
-    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
-    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
-
     expect(await usage()).toEqual(before);
 
     // The signed-in send has the visitor's inference limit.
@@ -1279,8 +1288,6 @@ it.skipIf(!isolated)('refuses a send before dispatch without a reservation or a 
     expect((await c.call(words())).status).toBe(429);
     expect(stub.bodies).toEqual([]);
   } finally {
-    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
-    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
     stub.restore();
     await observer.query('DELETE FROM chat_usage WHERE organization_id=1 AND installation_id=$1', [site.installation]);
   }

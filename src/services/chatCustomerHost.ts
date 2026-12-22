@@ -26,7 +26,8 @@ function configured() {
   return customerModeConfigured() && !!process.env.CUSTOMER_IDENTITY_KEY_ID && !!process.env.CUSTOMER_IDENTITY_DIGEST_KEY;
 }
 
-// The tenant of the site's enabled, verified installation, and only while it is listed.
+// The tenant of the site's enabled, verified installation. Sign-in, history, ordinary sends and unlinking do
+// not depend on the assistance setting; only human controls do.
 async function siteTenant(site: Site) {
   const found = await connection.query<{ organization_id: number }>(`SELECT organization_id FROM chat_installations
     WHERE id=$1 AND origin=$2 AND enabled AND verified_at<=clock_timestamp()`, [site.installation, site.origin]);
@@ -34,8 +35,7 @@ async function siteTenant(site: Site) {
   if (found.rowCount !== 1 || !tenant) {
     return null;
   }
-  const state = assistanceState(tenant);
-  return state === 'off' ? null : { tenant, state };
+  return { tenant };
 }
 
 // Token liveness runs on monotonic time. The JWT's wall-clock exp is converted to a monotonic deadline
@@ -117,8 +117,7 @@ export async function identifyCustomer(identity: CustomerIdentity, site: Site) {
   if (!found) {
     return null;
   }
-  // A draining tenant establishes and starts nothing.
-  if (found.state !== 'on' || !configured()) {
+  if (!configured()) {
     return 'closed' as const;
   }
   const { tenant } = found;
@@ -201,8 +200,7 @@ export async function startCustomer(identity: VerifiedCustomer, visitor: Visitor
   if (!found) {
     return null;
   }
-  // A draining tenant establishes and starts nothing.
-  if (found.state !== 'on' || !configured()) {
+  if (!configured()) {
     return 'closed';
   }
   const { tenant } = found;
@@ -247,7 +245,7 @@ export async function customerHistory(identity: VerifiedCustomer, visitor: Visit
 
 export async function customerSend(identity: VerifiedCustomer, visitor: Visitor, input: { retry: string; text: string; revision: number | null }) {
   const found = await siteTenant(visitor);
-  if (found?.state !== 'on' || !configured()) {
+  if (!found || !configured()) {
     return null;
   }
   const current = await associated(found.tenant, identity, visitor);
@@ -257,8 +255,9 @@ export async function customerSend(identity: VerifiedCustomer, visitor: Visitor,
 
 export async function customerControl(identity: VerifiedCustomer, visitor: Visitor, command: z.infer<typeof visitorControl>) {
   const found = await siteTenant(visitor);
+  const state = found && assistanceState(found.tenant);
   // A draining tenant changes no ownership: only a message on a thread that staff already own.
-  if (!found || !configured() || (found.state !== 'on' && !(found.state === 'drain' && command.action === 'message'))) {
+  if (!found || !configured() || (state !== 'on' && !(state === 'drain' && command.action === 'message'))) {
     return null;
   }
   const current = await associated(found.tenant, identity, visitor);

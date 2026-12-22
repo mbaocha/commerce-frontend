@@ -333,20 +333,20 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
   const none = { send: false, takeover: false, message: false, back: false };
   const all = { send: true, takeover: true, message: true, back: true };
   const ordinary = { ...none, send: true };
-  const draining = { ...none, message: true };
+  const draining = { ...ordinary, message: true };
 
   it.each<[string, Record<string, string>, typeof all, boolean]>([
     ['listed', { ASSISTANCE_TENANTS: '1' }, all, true],
     ['listed in production', { ASSISTANCE_TENANTS: '1', NODE_ENV: 'production' }, all, true],
     ['draining', { ASSISTANCE_DRAIN_TENANTS: '1' }, draining, false],
     ['in both lists with local settings', { ASSISTANCE_TENANTS: '1', ASSISTANCE_DRAIN_TENANTS: '1', ...local }, draining, false],
-    ['unlisted', { ASSISTANCE_TENANTS: '2' }, none, false],
-    ['unlisted local sender', { ASSISTANCE_TENANTS: '2', ...local }, ordinary, false],
-    ['malformed list', { ASSISTANCE_TENANTS: '1,x', ...local }, none, false],
-    ['malformed drain list', { ASSISTANCE_TENANTS: '1', ASSISTANCE_DRAIN_TENANTS: '0', ...local }, none, false],
-    ['local sender without the local flag', { LOCAL_CHAT_ORG: '1' }, none, false],
-    ['local sender for another organization', { ...local, LOCAL_CHAT_ORG: '2' }, none, false],
-    ['local sender in production', { ...local, NODE_ENV: 'production' }, none, false],
+    ['unlisted', { ASSISTANCE_TENANTS: '2' }, ordinary, false],
+    ['unlisted with local settings', { ASSISTANCE_TENANTS: '2', ...local }, ordinary, false],
+    ['malformed list', { ASSISTANCE_TENANTS: '1,x', ...local }, ordinary, false],
+    ['malformed drain list', { ASSISTANCE_TENANTS: '1', ASSISTANCE_DRAIN_TENANTS: '0', ...local }, ordinary, false],
+    ['local organization without the local flag', { LOCAL_CHAT_ORG: '1' }, ordinary, false],
+    ['local settings for another organization', { ...local, LOCAL_CHAT_ORG: '2' }, ordinary, false],
+    ['local settings in production', { ...local, NODE_ENV: 'production' }, ordinary, false],
   ])('admits by tenant policy: %s', async (_name, env, expected, assisted) => {
     for (const key of ['ASSISTANCE_TENANTS', 'ASSISTANCE_DRAIN_TENANTS', 'LOCAL_DEVELOPMENT', 'LOCAL_CHAT_ORG', 'NODE_ENV']) {
       const name = key === 'NODE_ENV' ? key : `DIALOGCART_${key}`;
@@ -389,11 +389,6 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     expect(await sendVisitor(visitor, { ...cmd, text: 'x'.repeat(4097) })).toBeNull();
     expect(await sendVisitor({ ...visitor, token: '0'.repeat(64) }, cmd)).toBeNull();
 
-    vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '');
-
-    expect(await sendVisitor(visitor, cmd)).toBeNull();
-
-    vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
     await authorizeVisitor(visitor, 'revoke');
 
     expect(await sendVisitor(visitor, cmd)).toBeNull();

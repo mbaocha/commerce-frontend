@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { connection } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
-import { assistanceState, localSender } from './chatAssistance';
+import { assistanceState } from './chatAssistance';
 import { boundedText, installed } from './chatEmbed';
 import { lockedChatCategories } from './chatOperators';
 import { emptyPage, historyPage, page, verifiedPage } from './chatPage';
@@ -596,9 +596,9 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     const { organization_id: organizationId, revision } = row;
     const scope = [organizationId, installation, revision, digest];
     const state = assistanceState(organizationId);
-    // Drain admits nothing new: only a visitor message on a thread that staff own.
-    if ((sending && state !== 'on' && !localSender(organizationId))
-      || (controlling && state !== 'on' && !(state === 'drain' && request.control.action === 'message'))) {
+    // Human controls need assistance; drain admits only a visitor message on a thread that staff own.
+    // Ordinary sends do not depend on the setting.
+    if (controlling && state !== 'on' && !(state === 'drain' && request.control.action === 'message')) {
       return await deny();
     }
 
