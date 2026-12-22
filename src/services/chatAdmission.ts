@@ -11,6 +11,7 @@ import { assistanceState, localSender } from './chatAssistance';
 import { boundedText, installed } from './chatEmbed';
 import { lockedChatCategories } from './chatOperators';
 import { emptyPage, historyPage, page, verifiedPage } from './chatPage';
+import { auditInsert, auditTime, businessAccount, grantTarget, lockAccount } from './customerBinding';
 
 const position = z.number().int().safe().nonnegative();
 const cursor = z.object({
@@ -109,6 +110,7 @@ const visitorScope = z.object({
   conversationId: z.string().uuid(),
 }).strict();
 
+const identifier = z.string().min(1).max(256).refine(value => value.trim() === value);
 const historyEvidence = visitorScope.extend({
   audience: z.literal('dialogcart-web'),
   purpose: z.literal('ordinary-history'),
@@ -116,6 +118,9 @@ const historyEvidence = visitorScope.extend({
   origin: z.string().refine(canonicalOrigin),
   bindingId: z.string().uuid(),
   expires: position.positive(),
+  // Keyed digests of the verified provider session, current key first, and the account that owns it.
+  providerSessions: z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(2),
+  account: z.object({ issuer: identifier, subject: identifier }).strict(),
 });
 
 type Evidence = z.infer<typeof historyEvidence>;
@@ -171,8 +176,62 @@ function timelyAuthority(proof: Assurance | undefined, deadline: number) {
     : Date.now() < deadline;
 }
 
-function verifiedDigest(token: string, evidence: Evidence) {
+function verifiedDigest(token: string, evidence: Pick<Evidence, 'organizationId' | 'bindingId'>) {
   return createHash('sha256').update(`verified-history-v2:${evidence.organizationId}:${evidence.bindingId}:${token}`).digest('hex');
+}
+
+// The unrevoked, unexpired grant of this site that the presented credential, binding and provider session
+// name. Locator only: admission revalidates all three under lock.
+export async function findAssociation(visitor: Visitor, organizationId: number, bindingId: string, providerSessions: string[]) {
+  const found = await connection.query<{ revision: string; actor_id: string; conversation_id: string; expires: number }>(`
+    SELECT g.installation_revision AS revision, g.actor_id, g.conversation_id,
+      floor(extract(epoch FROM g.expires_at)*1000)::float8 AS expires
+    FROM chat_visitor_grants g JOIN chat_installations i
+      ON i.organization_id=g.organization_id AND i.id=g.installation_id AND i.revision=g.installation_revision
+    WHERE g.organization_id=$1 AND i.id=$2 AND i.origin=$3 AND i.enabled AND i.verified_at<=clock_timestamp()
+      AND g.token_digest=$4 AND g.customer_binding_id=$5 AND g.provider_session_digest = ANY($6::text[])
+      AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()`, [organizationId, visitor.installation, visitor.origin, verifiedDigest(visitor.token, { organizationId, bindingId }), bindingId, providerSessions]);
+  const row = found.rows[0];
+  return row && Number.isSafeInteger(row.expires)
+    ? { scope: { organizationId, revision: row.revision, actorId: row.actor_id, conversationId: row.conversation_id }, expires: row.expires }
+    : null;
+}
+
+// Withdrawal only reduces authority, so possession of the slot credential is enough. The raw credential
+// never reaches the database: its digest is computed for each candidate binding (grants last one hour).
+// True when the presented grant was revoked; `only` restricts it to one binding.
+export async function withdrawAssociation(visitor: Visitor, only?: string) {
+  const site = [visitor.installation, visitor.origin];
+  const candidates = await connection.query<{ organization_id: number; binding: string }>(`
+    SELECT DISTINCT g.organization_id, g.customer_binding_id AS binding
+    FROM chat_visitor_grants g
+    JOIN chat_installations i ON i.organization_id=g.organization_id AND i.id=g.installation_id
+    JOIN customer_identity_bindings b ON b.organization_id=g.organization_id AND b.id=g.customer_binding_id AND b.state='active'
+    WHERE i.id=$1 AND i.origin=$2 AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()`, site);
+  const digests = candidates.rows.filter(row => only === undefined || row.binding === only)
+    .map(row => verifiedDigest(visitor.token, { organizationId: row.organization_id, bindingId: row.binding }));
+  if (!digests.length) {
+    return false;
+  }
+  const client = await connection.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL lock_timeout = \'4s\'');
+    await client.query('SELECT 1 FROM chat_installations WHERE id=$1 AND origin=$2 FOR NO KEY UPDATE', site);
+    const presented = 'installation_id=$1 AND token_digest = ANY($2::text[]) AND revoked_at IS NULL';
+    await client.query(`SELECT 1 FROM chat_visitor_grants WHERE ${presented} FOR UPDATE`, [visitor.installation, digests]);
+    const revoked = await client.query(`
+      WITH changed AS (UPDATE chat_visitor_grants SET revoked_at=clock_timestamp() WHERE ${presented}
+        RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
+      ${auditInsert},'chat_revoked',NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, [visitor.installation, digests]);
+    await client.query('COMMIT');
+    return !!revoked.rowCount;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function upgradeVisitor(visitor: Visitor, verify: () => unknown) {
@@ -305,14 +364,6 @@ async function reserve(client: import('pg').PoolClient, organizationId: number, 
 }
 
 // Append in the caller transaction. Audit metadata is an allowlist, never request JSON.
-const auditInsert = `
-  INSERT INTO public.audit_logs (organization_id,entity_type,entity_id,action,user_id,metadata,created_at)
-  SELECT organization_id,'organization',organization_id`;
-const grantTarget = `
-  'installation',installation_id,'revision',installation_revision,'conversation',conversation_id,'actor',actor_id`;
-const auditTime = 'clock_timestamp() AT TIME ZONE \'UTC\' FROM changed';
-
-const identifier = z.string().min(1).max(256).refine(value => value.trim() === value);
 const principal = z.object({
   issuer: identifier,
   subject: identifier,
@@ -331,63 +382,20 @@ const customerSession = principal.extend({
   freshUntil: position.positive(),
 });
 
-// Server-only. A host never inherits generations from an earlier process or module
-// instance (restart, deploy, module reload). Opening first revokes, with an audit
-// row each, every unrevoked grant of this tenant that a verified rotation marked
-// (customer_upgraded_at), expired or not; no handle can serve them any more.
-// Ordinary grants are never touched, so anonymous chat continues. Any failure
-// leaves customer mode closed; the next call retries. A second concurrent server
-// against one tenant is unsupported and fails closed: each open ends the other's
-// live generations.
-const opened = new Set<number>();
-
-export async function openCustomerAssociations(tenant: number) {
-  if (opened.has(tenant) || !position.positive().safeParse(tenant).success) {
-    return null;
-  }
-  opened.add(tenant);
-  try {
-    const client = await connection.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query('SET LOCAL lock_timeout = \'4s\'');
-      // Audit only rows this UPDATE revoked: a grant ended concurrently is excluded after its row lock.
-      await client.query(`
-        WITH changed AS (
-          UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()
-          WHERE organization_id=$1 AND customer_upgraded_at IS NOT NULL AND revoked_at IS NULL
-          RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
-        ${auditInsert},'chat_revoked',NULL,jsonb_build_object('principal','customer-host',${grantTarget}),${auditTime}`, [tenant]);
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
-  } catch {
-    opened.delete(tenant);
-    return null;
-  }
-  return associateCustomer.bind(null, tenant, new Set<string>());
-}
-
-// Never reconstruct an upgraded handle from a bearer token or accept a wire assignment.
-function associateCustomer(tenant: number, owners: Set<string>, input: unknown, currentSession: () => unknown) {
+// Server-only, one handle per request. The stored binding and session digest, not process state, decide
+// ownership: every operation revalidates them under lock. Never accept a wire assignment.
+export function associateCustomer(input: unknown, currentSession: () => unknown) {
   const parsed = assignment.safeParse(input);
   if (!parsed.success || typeof currentSession !== 'function') {
     return null;
   }
   const { identity, scope } = parsed.data;
   const { organizationId, actorId, conversationId, installation, revision, origin } = scope;
-  const account = JSON.stringify([organizationId, identity.issuer, identity.subject]);
-  const grant = JSON.stringify([organizationId, conversationId, actorId]);
-  if (tenant !== organizationId || identity.organizationId !== organizationId || owners.has(account) || owners.has(grant)) {
+  if (identity.organizationId !== organizationId || scope.account.issuer !== identity.issuer || scope.account.subject !== identity.subject) {
     return null;
   }
   let active = true;
   const clock = authorityClock();
-  let upgraded = false;
   let rotating: ReturnType<typeof rotateCustomer> | undefined;
   let replacement: string | undefined;
   let retirement: Promise<void> | undefined;
@@ -445,8 +453,6 @@ function associateCustomer(tenant: number, owners: Set<string>, input: unknown, 
         client.release();
       }
     }
-    owners.delete(account);
-    owners.delete(grant);
   }
 
   function withdraw() {
@@ -458,11 +464,7 @@ function associateCustomer(tenant: number, owners: Set<string>, input: unknown, 
     return retirement;
   }
 
-  owners.add(account);
-  owners.add(grant);
   if (!verify()) {
-    owners.delete(account);
-    owners.delete(grant);
     return null;
   }
   return {
@@ -477,18 +479,18 @@ function associateCustomer(tenant: number, owners: Set<string>, input: unknown, 
       try {
         const result = await rotating;
         if (result && timelyAuthority(result.proof, result.until)) {
-          upgraded = true;
           return { token: result.token };
         }
-      } finally {
-        if (!upgraded) {
-          await withdraw();
-        }
+      } catch (error) {
+        // Best-effort retirement; the caller sees the original failure.
+        await withdraw().catch(() => {});
+        throw error;
       }
+      await withdraw().catch(() => {});
       return null;
     },
     async history(token: string, input: z.infer<typeof cursor>) {
-      if (!upgraded || !verify() || typeof token !== 'string' || !marker.safeParse(token).success || verifiedDigest(token, scope) !== replacement) {
+      if (!verify() || typeof token !== 'string' || !marker.safeParse(token).success) {
         return null;
       }
       const result = await readCustomer({ installation, origin, token }, input, verify, clock, true);
@@ -502,7 +504,7 @@ function associateCustomer(tenant: number, owners: Set<string>, input: unknown, 
     // 'changed': Core or admission refused while this generation is still current. A throw is an unknown outcome.
     async control(token: string, input: z.infer<typeof customerCommand>) {
       const parsed = customerCommand.safeParse(input);
-      if (!parsed.success || !upgraded || !verify() || typeof token !== 'string' || !marker.safeParse(token).success || verifiedDigest(token, scope) !== replacement) {
+      if (!parsed.success || !verify() || typeof token !== 'string' || !marker.safeParse(token).success) {
         return null;
       }
       const visitor = { installation, origin, token };
@@ -545,6 +547,14 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       await client.query('ROLLBACK');
       return null;
     };
+    // Establishing ownership serializes with legacy business creation and rechecks strict separation.
+    if (proof && rotation) {
+      const { issuer, subject } = proof.evidence.account;
+      await lockAccount(client, issuer, subject);
+      if (await businessAccount(client, subject)) {
+        return await deny();
+      }
+    }
     const sites = await client.query<{ organization_id: number; revision: string }>(`
       SELECT organization_id, revision FROM chat_installations
       WHERE id=$1 AND origin=$2 AND enabled AND verified_at <= clock_timestamp()
@@ -581,10 +591,23 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       return { organizationId, revision, conversationId, actorId };
     }
 
+    // Lock order: installation, binding, grant.
+    if (proof) {
+      if (proof.evidence.organizationId !== organizationId) {
+        return await deny();
+      }
+      const customer = await client.query('SELECT 1 FROM customer_identity_bindings WHERE organization_id=$1 AND id=$2 AND state=\'active\' FOR SHARE', [organizationId, proof.evidence.bindingId]);
+      if (customer.rowCount !== 1) {
+        return await deny();
+      }
+    }
+    // An upgraded grant is usable only by the binding and provider session stored on it.
+    const owner = proof && !rotation ? [proof.evidence.bindingId, proof.evidence.providerSessions] : [];
     const grant = await client.query<{ conversation_id: string; actor_id: string }>(`
       SELECT conversation_id, actor_id FROM chat_visitor_grants
       WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3 AND token_digest=$4
-      FOR UPDATE`, scope);
+        ${owner.length ? 'AND customer_binding_id=$5 AND provider_session_digest = ANY($6::text[])' : ''}
+      FOR UPDATE`, [...scope, ...owner]);
     const actor = grant.rows[0];
     if (!actor) {
       return await deny();
@@ -604,13 +627,12 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     }
     if (proof) {
       const evidence = proof.evidence;
-      if (command !== (controlling && request.control.action === 'takeover' ? 'referral' : 'read') || evidence.organizationId !== organizationId || evidence.revision !== revision
+      if (command !== (controlling && request.control.action === 'takeover' ? 'referral' : 'read') || evidence.revision !== revision
         || evidence.conversationId !== actor.conversation_id || evidence.actorId !== actor.actor_id
         || evidence.installation !== installation || evidence.origin !== origin || !proof.current()) {
         return await deny();
       }
-      const customer = await client.query('SELECT 1 FROM customer_identity_bindings WHERE organization_id=$1 AND id=$2 AND state=\'active\' FOR SHARE', [organizationId, evidence.bindingId]);
-      if (customer.rowCount !== 1 || !proof.current() || !(await client.query(`
+      if (!proof.current() || !(await client.query(`
         SELECT 1 FROM chat_visitor_grants ${valid} AND clock_timestamp() < to_timestamp($5::double precision/1000)`, [...scope, evidence.expires])).rowCount) {
         return await deny();
       }
@@ -622,10 +644,11 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         || expected.conversationId !== actor.conversation_id || replacement === digest) {
         return await deny();
       }
+      const association = proof ? [proof.evidence.bindingId, proof.evidence.providerSessions[0]] : [];
       const changed = await client.query(`
-        WITH changed AS (UPDATE chat_visitor_grants SET token_digest=$5${proof ? ',customer_upgraded_at=clock_timestamp()' : ''} ${valid}
+        WITH changed AS (UPDATE chat_visitor_grants SET token_digest=$5${proof ? ',customer_upgraded_at=clock_timestamp(),customer_binding_id=$6,provider_session_digest=$7' : ''} ${valid}
           RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
-        ${auditInsert},${proof ? '\'chat_upgraded\'' : '\'chat_rotated\''},NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, [...scope, replacement]);
+        ${auditInsert},${proof ? '\'chat_upgraded\'' : '\'chat_rotated\''},NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, [...scope, replacement, ...association]);
       if (changed.rowCount !== 1) {
         return await deny();
       }
@@ -895,6 +918,9 @@ async function administer(request: z.infer<typeof installationCommand>, proof?: 
       if (updated.rowCount !== 1) {
         return await deny();
       }
+      // Shared-order pre-lock: erasure and retention lock the same grants by primary key.
+      await client.query(`SELECT 1 FROM chat_visitor_grants WHERE organization_id=$1 AND installation_id=$2 AND revoked_at IS NULL
+        ORDER BY organization_id, conversation_id, actor_id FOR UPDATE`, [id, request.installation]);
       await client.query(`
         WITH changed AS (UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()
         WHERE organization_id=$1 AND installation_id=$2 AND revoked_at IS NULL

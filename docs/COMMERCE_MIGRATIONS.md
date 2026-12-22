@@ -209,3 +209,13 @@ Apply before the updated settings panel. Existing consent remains unchanged.
 Output and default audio are off. To roll back, disable platform synthesis,
 turn off output preferences, then revert readers and writers together.
 Retain the columns and ledger.
+
+### 0019 customer chat associations
+
+Visitor grants gain the owning customer binding and a keyed provider session
+digest. Grants upgraded before this entry have no provable owner and are
+revoked; those customers start a new chat. Stop writers, apply the entry, then
+deploy the matching Commerce release: older code cannot upgrade a grant under
+these constraints. Adoption treats the previous release as 19 entries
+(`beforeCustomerAssociation`) and this one as 20. To roll back, revert the code
+and keep the columns and ledger.

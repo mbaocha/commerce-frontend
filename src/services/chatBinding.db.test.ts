@@ -1,12 +1,17 @@
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
 import { authorizeVisitor, changeVisitorBinding, controlVisitor, issueVisitor, readVisitorOptions, replaceLostDevice, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, verifiedVisitorView, visitorHistory, widgetHistory } from '@/services/chatAdmission';
+import { sessionDigests } from '@/services/customerBinding';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
+
+process.env.CUSTOMER_IDENTITY_KEY_ID = 'k1';
+process.env.CUSTOMER_IDENTITY_DIGEST_KEY = Buffer.alloc(32, 7).toString('base64url');
 
 async function install() {
   const installation = randomUUID();
@@ -45,7 +50,7 @@ async function setup(alerts = true, recovery = true) {
   const disable = { action: 'disable', token };
   const proof = { ...scope, installation, origin, generation, digest, mailbox, alerts, recovery, verified: Date.now() - 100, until: Date.now() + 7200000, purpose: 'enroll', consent: true, ordinary: true, protected: false, erased: false };
   const expires = Date.now() + 30000;
-  const history = () => ({ ...scope, installation, origin, purpose: 'ordinary-history', audience: 'dialogcart-web', bindingId: '00000000-0000-4000-8000-000000000000', expires });
+  const history = () => ({ ...scope, installation, origin, purpose: 'ordinary-history', audience: 'dialogcart-web', bindingId: '00000000-0000-4000-8000-000000000000', expires, account: { issuer: 'fixture', subject: 'subject' }, providerSessions: sessionDigests(1, 'fixture', 'subject', 'session') });
   const bind = async () => {
     const result = await changeVisitorBinding(visitor, enroll, () => proof);
 

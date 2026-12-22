@@ -738,7 +738,14 @@ export const chatVisitorGrants = pgTable('chat_visitor_grants', {
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   // Set once by the verified (customer) rotation, never cleared. No identity data (ADR-011 D05-A.1).
   customerUpgradedAt: timestamp('customer_upgraded_at', { withTimezone: true }),
+  // ADR-012 2A: the binding and provider session that own an upgraded grant. No FK; cleared by erasure and retention.
+  customerBindingId: uuid('customer_binding_id'),
+  providerSessionDigest: text('provider_session_digest'),
 }, table => ({
+  associationPair: check('chat_grant_association_pair', sql`(${table.customerBindingId} IS NULL) = (${table.providerSessionDigest} IS NULL)`),
+  sessionDigestFormat: check('chat_grant_session_digest_format', sql`${table.providerSessionDigest} ~ '^[0-9a-f]{64}$'`),
+  associationUpgraded: check('chat_grant_association_requires_upgrade', sql`${table.customerBindingId} IS NULL OR ${table.customerUpgradedAt} IS NOT NULL`),
+  activeUpgradeComplete: check('chat_grant_active_upgrade_complete', sql`${table.revokedAt} IS NOT NULL OR ${table.customerUpgradedAt} IS NULL OR (${table.customerBindingId} IS NOT NULL AND ${table.providerSessionDigest} IS NOT NULL)`),
   identity: primaryKey({ columns: [table.organizationId, table.conversationId, table.actorId] }),
   token: uniqueIndex('chat_visitor_token').on(table.tokenDigest),
   mailbox: uniqueIndex('chat_visitor_mailbox').on(table.mailboxId),

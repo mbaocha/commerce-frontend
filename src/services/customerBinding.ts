@@ -38,6 +38,31 @@ function keys(): Key[] {
   return previous && previous.id !== current.id ? [current, previous] : [current];
 }
 
+// Shared audit SQL for writes that change visitor grants through a `changed` CTE.
+export const auditInsert = `
+  INSERT INTO public.audit_logs (organization_id,entity_type,entity_id,action,user_id,metadata,created_at)
+  SELECT organization_id,'organization',organization_id`;
+export const grantTarget = `
+  'installation',installation_id,'revision',installation_revision,'conversation',conversation_id,'actor',actor_id`;
+export const auditTime = 'clock_timestamp() AT TIME ZONE \'UTC\' FROM changed';
+
+// Keyed digests of one provider session, current key first. A grant stores the current one only.
+export function sessionDigests(org: number, issuer: string, subject: string, session: string) {
+  return keys().map(key => createHmac('sha256', key.secret).update(JSON.stringify(['session-v1', org, issuer, subject, session])).digest('hex'));
+}
+
+// Ends every grant of one binding and forgets the association. The caller holds the binding FOR UPDATE.
+async function releaseGrants(client: Query, org: number, bindingId: string, actor: string | null, principal: 'erasure' | 'retention') {
+  const owned = 'organization_id=$1 AND customer_binding_id=$2';
+  await client.query(`SELECT 1 FROM chat_visitor_grants WHERE ${owned} ORDER BY organization_id, conversation_id, actor_id FOR UPDATE`, [org, bindingId]);
+  await client.query(`
+    WITH changed AS (UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()
+    WHERE ${owned} AND revoked_at IS NULL
+    RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
+    ${auditInsert},'chat_revoked',$3,jsonb_build_object('principal',$4::text,${grantTarget}),${auditTime}`, [org, bindingId, actor, principal]);
+  await client.query(`UPDATE chat_visitor_grants SET customer_binding_id=NULL, provider_session_digest=NULL WHERE ${owned}`, [org, bindingId]);
+}
+
 // Tenant-keyed: the same account yields unrelated digests in different tenants.
 export function subjectDigest(key: Key, org: number, issuer: string, subject: string) {
   return createHmac('sha256', key.secret).update(`binding-v2:${org}:${issuer.length}:${issuer}${subject}`).digest('hex');
@@ -209,15 +234,18 @@ export async function unlinkCustomer(org: number, issuer: string, subject: strin
   }
 }
 
-// Application-level erasure of one tenant binding: revoke, then delete in one transaction. Live upgraded
-// generations die on their next host lookup, which no longer finds the binding. The account-level marker
+// Application-level erasure of one tenant binding: revoke, end its grants and delete, in one transaction.
+// Lock order is binding, then grants. The account-level marker
 // stays: it records the provider restriction, not tenant data.
 export async function eraseCustomerIdentity(org: number, bindingId: string, actor: string) {
   const client = await connection.connect();
   try {
     await client.query('BEGIN');
+    // An already revoked binding is not locked by the update below.
+    await client.query('SELECT 1 FROM customer_identity_bindings WHERE organization_id=$1 AND id=$2 FOR UPDATE', [org, bindingId]);
     const bound = await client.query(`UPDATE customer_identity_bindings SET state='revoked',revoked_at=clock_timestamp(),revoked_by=$3,revoked_reason='erasure'
       WHERE organization_id=$1 AND id=$2 AND state='active' RETURNING id`, [org, bindingId, actor]);
+    await releaseGrants(client, org, bindingId, actor, 'erasure');
     const removed = await client.query('DELETE FROM customer_identity_bindings WHERE organization_id=$1 AND id=$2', [org, bindingId]);
     await audit(client, org, 'customer_identity_erased', actor, { binding: bindingId, revoked: bound.rowCount, deleted: removed.rowCount });
     await client.query('COMMIT');
@@ -230,7 +258,28 @@ export async function eraseCustomerIdentity(org: number, bindingId: string, acto
   }
 }
 
-// Retention: erase revoked digests after 30 days. Safe to call opportunistically.
+// Retention: erase revoked digests and grant associations after 30 days, one binding per transaction.
+// Safe to call opportunistically.
 export async function purgeCustomerIdentity() {
-  await connection.query(`UPDATE customer_identity_bindings SET subject_digest=NULL WHERE state='revoked' AND subject_digest IS NOT NULL AND revoked_at < clock_timestamp() - interval '30 days'`);
+  const due = `state='revoked' AND subject_digest IS NOT NULL AND revoked_at < clock_timestamp() - interval '30 days'`;
+  const rows = (await connection.query<{ organization_id: number; id: string }>(
+    `SELECT organization_id, id FROM customer_identity_bindings WHERE ${due} ORDER BY id`,
+  )).rows;
+  for (const { organization_id: org, id } of rows) {
+    const client = await connection.connect();
+    try {
+      await client.query('BEGIN');
+      const locked = await client.query(`SELECT 1 FROM customer_identity_bindings WHERE organization_id=$1 AND id=$2 AND ${due} FOR UPDATE`, [org, id]);
+      if (locked.rowCount === 1) {
+        await releaseGrants(client, org, id, null, 'retention');
+        await client.query('UPDATE customer_identity_bindings SET subject_digest=NULL WHERE organization_id=$1 AND id=$2', [org, id]);
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
 }

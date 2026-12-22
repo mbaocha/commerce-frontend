@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 import { authorizeVisitor, ChatLimit, controlVisitor, customerCommand, issueVisitor, sendVisitor, visitorControl, widgetHistory } from '@/services/chatAdmission';
-import { customerControl, customerHistory, endCustomer, ensureOpen, identifyCustomer, liveCustomer, startCustomer, unlinkVerified, verifiedCustomer } from '@/services/chatCustomerHost';
+import { customerControl, customerHistory, endCustomer, identifyCustomer, startCustomer, unlinkVerified, verifiedCustomer } from '@/services/chatCustomerHost';
 import { allowedSite, boundedText, commerceOrigin } from '@/services/chatEmbed';
 
 const site = z.object({ installation: z.string().uuid(), origin: z.string().max(512) });
@@ -73,8 +73,6 @@ export async function POST(request: NextRequest) {
       if (token) {
         return deny();
       }
-      // The customer host must open before this process creates any grant (ADR-011 D05-A, A02 R3).
-      await ensureOpen(target);
       const issued = await issueVisitor(target, body.consent, true);
       if (!issued) {
         return deny();
@@ -88,9 +86,7 @@ export async function POST(request: NextRequest) {
     }
     const visitor = { ...target, token };
     if (body.action === 'customer-end') {
-      if (await endCustomer(name, token) === 'busy') {
-        return reply(null, 409);
-      }
+      await endCustomer(visitor);
       const response = reply(true);
       response.cookies.set(name, '', cookie(0));
       return response;
@@ -101,12 +97,9 @@ export async function POST(request: NextRequest) {
         return deny();
       }
       if (body.action === 'customer-start') {
-        const started = await startCustomer(name, identity, visitor);
+        const started = await startCustomer(identity, visitor);
         if (started === 'closed') {
           return reply(null, 503);
-        }
-        if (started === 'busy') {
-          return reply(null, 409);
         }
         if (!started) {
           return deny();
@@ -119,19 +112,18 @@ export async function POST(request: NextRequest) {
         return reply({ customer: started.customer });
       }
       if (body.action === 'customer-history') {
-        const page = await customerHistory(name, identity, token, { revision: body.revision, after: body.after });
+        const page = await customerHistory(identity, visitor, { revision: body.revision, after: body.after });
         return page ? reply(page) : deny();
       }
       if (body.action === 'customer-control') {
-        const outcome = await customerControl(name, identity, token, body.command);
+        const outcome = await customerControl(identity, visitor, body.command);
         if (outcome === 'changed') {
           return reply(null, 409);
         }
         return outcome ? reply(outcome) : deny();
       }
       if (body.action === 'customer-unlink') {
-        const upgraded = liveCustomer(name);
-        const unlinked = await unlinkVerified(identity, target);
+        const unlinked = await unlinkVerified(identity, visitor);
         if (unlinked === 'closed') {
           return reply(null, 503);
         }
@@ -139,7 +131,7 @@ export async function POST(request: NextRequest) {
           return deny();
         }
         const response = reply(true);
-        if (upgraded) {
+        if (unlinked.cleared) {
           response.cookies.set(name, '', cookie(0));
         }
         return response;

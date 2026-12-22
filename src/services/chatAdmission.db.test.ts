@@ -1,12 +1,17 @@
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
 import { authorizeVisitor, controlVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory } from '@/services/chatAdmission';
+import { sessionDigests } from '@/services/customerBinding';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/');
+
+process.env.CUSTOMER_IDENTITY_KEY_ID = 'k1';
+process.env.CUSTOMER_IDENTITY_DIGEST_KEY = Buffer.alloc(32, 7).toString('base64url');
 
 async function install() {
   const installation = randomUUID();
@@ -880,7 +885,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
       VALUES(1,'fixture',md5(random()::text),'k'),(1,'fixture',md5(random()::text),'k'),(2,'fixture',md5(random()::text),'k')
       RETURNING id`)).rows.map(row => row.id);
     const { installation, origin } = visitor;
-    const proof = { ...grant, installation, origin, audience: 'dialogcart-web', purpose: 'ordinary-history', bindingId: ids[0], expires: Date.now() + 30000 };
+    const proof = { ...grant, installation, origin, audience: 'dialogcart-web', purpose: 'ordinary-history', bindingId: ids[0], expires: Date.now() + 30000, account: { issuer: 'fixture', subject: 'subject' }, providerSessions: sessionDigests(1, 'fixture', 'subject', 'session') };
     vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
     vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
     const fetcher = vi.fn(async (_url: string, _config: RequestInit) => Response.json(history));
@@ -991,7 +996,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
 
-      await expect(connection.query('SELECT 1 FROM chat_visitor_grants WHERE actor_id=$1 FOR UPDATE NOWAIT', [grant.actorId])).rejects.toMatchObject({ code: '55P03' });
+      expect((await connection.query('SELECT 1 FROM chat_visitor_grants WHERE actor_id=$1 FOR UPDATE NOWAIT', [grant.actorId])).rowCount).toBe(1);
 
       active = false;
       await client.query('COMMIT');

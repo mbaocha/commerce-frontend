@@ -134,6 +134,13 @@
       "when": 1797960329632,
       "tag": "0018_chat_assistance_capabilities",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797965118866,
+      "tag": "0019_customer_association",
+      "breakpoints": true
     }
   ]
 }

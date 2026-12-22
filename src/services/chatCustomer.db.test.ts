@@ -1,14 +1,19 @@
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, issueVisitor, manageInstallation, openCustomerAssociations, replaceVisitorCredential, upgradeVisitor, verifiedHistory } from '@/services/chatAdmission';
+import { associateCustomer, authorizeVisitor, findAssociation, issueVisitor, manageInstallation, replaceVisitorCredential, upgradeVisitor, verifiedHistory, withdrawAssociation } from '@/services/chatAdmission';
+import { eraseCustomerIdentity, establishBinding, lockAccount, purgeCustomerIdentity, sessionDigests, unlinkCustomer } from '@/services/customerBinding';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat'
   && process.env.DB_HOST?.startsWith('/') && process.env.CHAT_FIXTURE_USER
   && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.CORE_BASE_URL ?? '');
+process.env.CUSTOMER_IDENTITY_KEY_ID = 'k1';
+process.env.CUSTOMER_IDENTITY_DIGEST_KEY = Buffer.alloc(32, 7).toString('base64url');
 const cursor = { revision: 3, after: 0, read: null };
 const fixture = {
   host: process.env.DB_HOST,
@@ -23,13 +28,16 @@ vi.mock('@clerk/nextjs/server', () => ({ auth }));
 
 // Fixture bindings: two in tenant 1, one in tenant 2 (ADR-011 D05-A.1: no Commerce customer).
 let bindings: string[] = [];
-let associateCustomer: NonNullable<Awaited<ReturnType<typeof openCustomerAssociations>>>;
 
-async function setup(tenant = 1, bindCustomer = associateCustomer, seeded = true) {
-  const site = { installation: randomUUID(), origin: `https://${randomUUID()}.example.org` };
-  await connection.query(`
+type Site = { installation: string; origin: string };
+
+async function setup(tenant = 1, bindCustomer = associateCustomer, seeded = true, shared?: Site) {
+  const site = shared ?? { installation: randomUUID(), origin: `https://${randomUUID()}.example.org` };
+  if (!shared) {
+    await connection.query(`
     INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at)
     VALUES ($3,$1,$2,true,now())`, [site.installation, site.origin, tenant]);
+  }
   const visitor = (await issueVisitor(site, true))!;
   const { token, ...grant } = visitor;
   const ids = [grant.conversationId, grant.actorId];
@@ -46,11 +54,16 @@ async function setup(tenant = 1, bindCustomer = associateCustomer, seeded = true
   }
   const identity = { issuer: 'development', subject: randomUUID(), session: randomUUID(), organizationId: tenant };
   const session = { ...identity, active: true, staff: false, freshUntil: Date.now() + 30000 };
-  const scope = { ...grant, ...site, purpose: 'ordinary-history', audience: 'dialogcart-web', expires: session.freshUntil, bindingId: tenant === 1 ? bindings[0]! : bindings[2]! };
-  const bind = () => bindCustomer({ identity, scope }, () => session)!;
+  // The proof fields the host derives from the verified token.
+  const proofs = () => ({
+    providerSessions: sessionDigests(tenant, identity.issuer, identity.subject, identity.session),
+    account: { issuer: identity.issuer, subject: identity.subject },
+  });
+  const scope = { ...grant, ...site, purpose: 'ordinary-history', audience: 'dialogcart-web', expires: session.freshUntil, bindingId: tenant === 1 ? bindings[0]! : bindings[2]!, ...proofs() };
+  const bind = (via = bindCustomer) => via({ identity, scope: { ...scope, ...proofs() } }, () => session)!;
   async function state() {
-    const row = (await connection.query(`SELECT to_jsonb(g)-'token_digest'-'revoked_at'-'customer_upgraded_at' AS fixed,
-      token_digest,revoked_at IS NOT NULL AS revoked,customer_upgraded_at IS NOT NULL AS marked FROM chat_visitor_grants g WHERE actor_id=$1`, [grant.actorId])).rows[0];
+    const row = (await connection.query(`SELECT to_jsonb(g)-'token_digest'-'revoked_at'-'customer_upgraded_at'-'customer_binding_id'-'provider_session_digest' AS fixed,
+      customer_binding_id,provider_session_digest,token_digest,revoked_at IS NOT NULL AS revoked,customer_upgraded_at IS NOT NULL AS marked FROM chat_visitor_grants g WHERE actor_id=$1`, [grant.actorId])).rows[0];
     const actions = (await observer.query('SELECT action FROM audit_logs WHERE metadata->>\'actor\'=$1 ORDER BY id', [grant.actorId])).rows.map(r => r.action);
     const usage = (await connection.query('SELECT sum(consumed)::int AS total FROM chat_usage WHERE installation_id=$1', [site.installation])).rows[0].total;
     return { ...row, actions, usage };
@@ -69,6 +82,8 @@ async function setup(tenant = 1, bindCustomer = associateCustomer, seeded = true
     expect(after.revoked).toBe(upgraded);
     // D2 marker: set exactly when the grant was upgraded (never by ordinary issue or rotation).
     expect(after.marked).toBe(upgraded);
+    // The association: stored by the verified upgrade only, naming this binding and provider session.
+    expect([after.customer_binding_id, after.provider_session_digest]).toEqual(upgraded ? [scope.bindingId, proofs().providerSessions[0]] : [null, null]);
     expect(after.usage).toBe(1 + Number(upgraded) + reads);
     expect((await core.query('SELECT read_ordinal::int FROM core_state.conversation_actors WHERE actor_id=$1', [grant.actorId])).rows).toEqual([{ read_ordinal: 0 }]);
   }
@@ -99,17 +114,6 @@ function onCommit(callback: () => void, lost = false) {
 
 describe.skipIf(!isolated)('sole customer association owner with isolated Core history', () => {
   beforeAll(async () => {
-    // One open and one sweep transaction for concurrent first callers.
-    const sweeps = vi.spyOn(connection, 'connect');
-    const [first, second] = await Promise.all([openCustomerAssociations(1), openCustomerAssociations(1)]);
-
-    expect(first).toBeTypeOf('function');
-    expect(second).toBeNull();
-    expect(sweeps).toHaveBeenCalledTimes(1);
-
-    sweeps.mockRestore();
-
-    associateCustomer = first!;
     await core.connect();
     await observer.connect();
     bindings = (await connection.query(`INSERT INTO customer_identity_bindings(organization_id,issuer,subject_digest,key_id)
@@ -126,7 +130,7 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
     const f = await setup();
     const owner = f.bind();
 
-    expect(f.bind()).toBeNull();
+    expect(f.bind()).toBeTruthy();
 
     f.scope.bindingId = bindings[1]!;
     const results = await Promise.all([owner.upgrade(f.token), owner.upgrade(f.token)]);
@@ -152,13 +156,14 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
     const replacement = other.bind();
     await owner.withdraw();
 
-    expect(other.bind()).toBeNull();
+    expect(other.bind()).toBeTruthy();
     expect(await owner.history(next.token, cursor)).toBeNull();
     expect(await replacement.upgrade(other.token)).toBeTruthy();
     expect(await replacement.history(next.token, cursor)).toBeNull();
 
     await replacement.withdraw();
     await other.check(true);
+    f.scope.bindingId = bindings[0]!;
     await f.check(true, 1);
   });
 
@@ -260,8 +265,6 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
       }
       const retiring = mode === 'expiry' ? null : owner.withdraw();
 
-      expect(f.bind()).toBeNull();
-
       await db.query('COMMIT');
 
       expect(await pending).toBeNull();
@@ -327,7 +330,8 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
       expect(locked.rowCount).toBe(1);
       await expect(owner.withdraw()).rejects.toThrow('Customer withdrawal pending');
 
-      expect(f.bind()).toBeNull();
+      // The failed handle stays dead; a new request gets its own handle.
+      expect(f.bind()).toBeTruthy();
     } finally {
       await db.query('ROLLBACK');
       db.release();
@@ -451,8 +455,7 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
     expect(await administer({ action: 'disable', ...f.site, revision: f.scope.revision })).toMatchObject({ enabled: false });
   }
 
-  // ADR-011 Phase 2 D2 (owner decision 2): a restarted or reloaded host reopens. It revokes this tenant's
-  // customer-upgraded grants left by an earlier instance, one 'customer-host' audit each; nothing else.
+  // ADR-012 continuity: the association is stored on the grant, so a reloaded or second instance serves it.
   const fresh = async () => {
     vi.resetModules();
     return import('./chatAdmission');
@@ -460,112 +463,67 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
   const revokers = async (actor: string) => (await observer.query(`SELECT metadata->>'principal' AS principal FROM audit_logs
     WHERE metadata->>'actor'=$1 AND action='chat_revoked' ORDER BY id`, [actor])).rows.map(r => r.principal);
   const lapse = `UPDATE chat_visitor_grants SET expires_at=issued_at+interval '1 millisecond' WHERE actor_id=$1`;
+  const unrevoked = async (grants: { scope: { actorId: string } }[]) => (await connection.query(`SELECT count(*)::int AS n FROM chat_visitor_grants
+    WHERE actor_id = ANY($1) AND revoked_at IS NULL`, [grants.map(g => g.scope.actorId)])).rows[0].n;
+  const newBinding = async (tenant: number): Promise<string> => (await connection.query(`INSERT INTO customer_identity_bindings(organization_id,issuer,subject_digest,key_id)
+    VALUES($1,'fixture',md5(random()::text),'k') RETURNING id`, [tenant])).rows[0].id;
+  const waiting = (pattern: string, count = 1) => vi.waitFor(async () => {
+    const waits = await connection.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND wait_event_type='Lock' AND query LIKE $1`, [pattern]);
 
-  it('reopens after restart, revoking only orphaned upgraded grants of this tenant', async () => {
-    const other = await setup();
-    // R11: a live upgraded grant of another tenant (tenant 1) is untouched by tenant 2 opens.
+    expect(waits.rowCount).toBe(count);
+  });
+
+  it('keeps associations across a module reload and revokes nothing', async () => {
     const foreign = await setup();
-    const foreignOwner = foreign.bind();
-    const foreignNext = (await foreignOwner.upgrade(foreign.token))!;
-
-    const old = await fresh();
-    const bind = (await old.openCustomerAssociations(2))!;
-
-    expect(bind({ identity: other.identity, scope: other.scope }, () => other.session)).toBeNull();
-
-    // R10: an orphan whose binding is revoked while the host is down.
-    const lapsing = (await connection.query(`INSERT INTO customer_identity_bindings(organization_id,issuer,subject_digest,key_id)
-      VALUES(2,'fixture',md5(random()::text),'k') RETURNING id`)).rows[0].id;
-    const f = await setup(2, bind);
-    f.scope.bindingId = lapsing;
-    const owner = f.bind();
-    const next = (await owner.upgrade(f.token))!;
-
-    expect(next).toBeTruthy();
-
-    // R7: orphan left by a failed withdrawal.
-    await failWithdrawal(f, owner);
-    // R7: orphan that was a live, readable generation of the earlier instance.
-    const live = await setup(2, bind);
-    const liveOwner = live.bind();
-    const liveNext = (await liveOwner.upgrade(live.token))!;
-
-    expect(await liveOwner.history(liveNext.token, cursor)).toMatchObject({ revision: 3 });
-
-    // Advisory 1: an upgraded grant that has already expired is revoked too.
-    const lapsed = await setup(2, bind);
-
-    expect(await lapsed.bind().upgrade(lapsed.token)).toBeTruthy();
-
+    const foreignNext = (await foreign.bind().upgrade(foreign.token))!;
+    const live = await setup(2);
+    const liveNext = (await live.bind().upgrade(live.token))!;
+    const lapsing = await newBinding(2);
+    const revokedBinding = await setup(2);
+    revokedBinding.scope.bindingId = lapsing;
+    const revokedNext = (await revokedBinding.bind().upgrade(revokedBinding.token))!;
+    const lapsed = await setup(2);
+    const lapsedNext = (await lapsed.bind().upgrade(lapsed.token))!;
     await lapsed.changeExpiry(lapse);
-    // Ordinary and expired ordinary grants are untouched.
-    const ordinary = await setup(2, bind);
-    const expired = await setup(2, bind);
+    const ordinary = await setup(2);
+    const expired = await setup(2);
     await expired.changeExpiry(lapse);
     await connection.query(`UPDATE customer_identity_bindings SET state='revoked',revoked_at=clock_timestamp(),
       revoked_by='fixture',revoked_reason='operator' WHERE id=$1`, [lapsing]);
 
     const cold = await fresh();
-    const reopened = (await cold.openCustomerAssociations(2))!;
 
-    expect(reopened).toBeTypeOf('function');
-    expect(await liveOwner.history(liveNext.token, cursor)).toBeNull();
+    expect(await live.bind(cold.associateCustomer).history(liveNext.token, cursor)).toMatchObject({ revision: 3 });
+    expect(await foreign.bind(cold.associateCustomer).history(foreignNext.token, cursor)).toMatchObject({ revision: 3 });
+    expect(await revokedBinding.bind(cold.associateCustomer).history(revokedNext.token, cursor)).toBeNull();
+    expect(await lapsed.bind(cold.associateCustomer).history(lapsedNext.token, cursor)).toBeNull();
+    expect(await foreign.bind(cold.associateCustomer).history(liveNext.token, cursor)).toBeNull();
     expect(await cold.authorizeVisitor({ ...ordinary.site, token: ordinary.token }, 'read')).toBeTruthy();
-    expect(await foreignOwner.history(foreignNext.token, cursor)).toMatchObject({ revision: 3 });
+    expect(await unrevoked([foreign, live, revokedBinding, lapsed, ordinary, expired])).toBe(6);
 
-    // R10: a new association needs an active binding; the revoked one cannot upgrade.
-    const successor = await setup(2, reopened);
-    Object.assign(successor.identity, f.identity);
-    Object.assign(successor.session, f.session);
+    // A new association needs an active binding; the revoked one cannot upgrade.
+    const successor = await setup(2, cold.associateCustomer);
     successor.scope.bindingId = lapsing;
 
     expect(await successor.bind().upgrade(successor.token)).toBeNull();
 
-    successor.scope.bindingId = bindings[2]!;
-    const replacement = successor.bind();
-
-    expect(await replacement.upgrade(successor.token)).toBeTruthy();
-    expect(await replacement.history(next.token, cursor)).toBeNull();
-
-    await replacement.withdraw();
-    await foreignOwner.withdraw();
-    for (const [grant, reads] of [[f, 0], [live, 1], [lapsed, 0]] as const) {
-      await grant.check(true, reads);
-
-      expect(await revokers(grant.scope.actorId)).toEqual(['customer-host']);
-    }
+    await successor.check(false);
     await ordinary.check(false, 1);
     await expired.check(false);
-    await other.check(false);
-    await successor.check(true);
-    await foreign.check(true, 1);
-
-    expect(await revokers(foreign.scope.actorId)).toEqual(['visitor']);
   }, 15000);
-
-  it('reopens when only ordinary grants are unrevoked', async () => {
-    const old = await fresh();
-    const bind = (await old.openCustomerAssociations(2))!;
-    const ordinary = await setup(2, bind);
-    const cold = await fresh();
-
-    expect(await cold.openCustomerAssociations(2)).toBeTypeOf('function');
-
-    await ordinary.check(false);
-  });
 
   it('marks a grant only on the verified upgrade, never on ordinary rotation', async () => {
     const f = await setup();
     const { organizationId, revision, actorId, conversationId } = f.scope;
 
     expect(await replaceVisitorCredential({ ...f.site, token: f.token }, { organizationId, revision, actorId, conversationId })).toBeTruthy();
-    expect((await connection.query('SELECT customer_upgraded_at FROM chat_visitor_grants WHERE actor_id=$1', [actorId])).rows)
-      .toEqual([{ customer_upgraded_at: null }]);
+    expect((await connection.query('SELECT customer_upgraded_at,customer_binding_id,provider_session_digest FROM chat_visitor_grants WHERE actor_id=$1', [actorId])).rows)
+      .toEqual([{ customer_upgraded_at: null, customer_binding_id: null, provider_session_digest: null }]);
   });
 
-  it('a second module instance ends the first instance live generation', async () => {
-    const a = await fresh();
-    const f = await setup(2, (await a.openCustomerAssociations(2))!);
+  it('continues one association on a second module instance', async () => {
+    const f = await setup(2);
     const owner = f.bind();
     const next = (await owner.upgrade(f.token))!;
 
@@ -573,115 +531,342 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
 
     const b = await fresh();
 
-    expect(await b.openCustomerAssociations(2)).toBeTypeOf('function');
-    expect(await owner.history(next.token, cursor)).toBeNull();
+    expect(await f.bind(b.associateCustomer).history(next.token, cursor)).toMatchObject({ revision: 3 });
+    expect(await owner.history(next.token, cursor)).toMatchObject({ revision: 3 });
 
-    await owner.withdraw();
-    await f.check(true, 1);
-
-    expect(await revokers(f.scope.actorId)).toEqual(['customer-host']);
+    expect(await revokers(f.scope.actorId)).toEqual([]);
+    expect(await unrevoked([f])).toBe(1);
   });
 
-  it('rolling overlap: an upgrade by the retiring instance is unusable by the new one and revoked at the next open', async () => {
+  it('rolling overlap: both instances serve and a spent token is never upgraded twice', async () => {
     const a = await fresh();
-    const bindA = (await a.openCustomerAssociations(2))!;
-    const f = await setup(2, bindA);
-    const ownerA = f.bind();
-    const ordinary = await setup(2, bindA);
     const b = await fresh();
-    const bindB = (await b.openCustomerAssociations(2))!;
+    const f = await setup(2, a.associateCustomer);
+    const ownerA = f.bind();
     const next = (await ownerA.upgrade(f.token))!;
 
     expect(next).toBeTruthy();
-
-    const ownerB = bindB({ identity: f.identity, scope: f.scope }, () => f.session)!;
-
-    expect(await ownerB.history(next.token, cursor)).toBeNull();
-    expect(await ownerB.upgrade(f.token)).toBeNull();
-
-    const c = await fresh();
-
-    expect(await c.openCustomerAssociations(2)).toBeTypeOf('function');
-    expect(await ownerA.history(next.token, cursor)).toBeNull();
-
-    await f.check(true);
-
-    expect(await revokers(f.scope.actorId)).toEqual(['customer-host']);
-
-    await ordinary.check(false);
+    expect(await f.bind(b.associateCustomer).history(next.token, cursor)).toMatchObject({ revision: 3 });
+    expect(await f.bind(b.associateCustomer).upgrade(f.token)).toBeNull();
+    expect(await ownerA.history(next.token, cursor)).toMatchObject({ revision: 3 });
+    expect(await revokers(f.scope.actorId)).toEqual([]);
+    expect(await unrevoked([f])).toBe(1);
   });
 
-  it('stays closed under lock contention without partial revocation, then retries', async () => {
-    const a = await fresh();
-    const bind = (await a.openCustomerAssociations(2))!;
-    const grants = [await setup(2, bind), await setup(2, bind)];
-    for (const grant of grants) {
+  async function shared(tenant: number) {
+    const binding = await newBinding(tenant);
+    const first = await setup(tenant);
+    const second = await setup(tenant, associateCustomer, true, first.site);
+    for (const grant of [first, second]) {
+      grant.scope.bindingId = binding;
+
       expect(await grant.bind().upgrade(grant.token)).toBeTruthy();
     }
-    const b = await fresh();
+    return { binding, grants: [first, second] as const };
+  }
+
+  it('disable under a held grant lock fails without partial revocation, then succeeds', async () => {
+    const { grants } = await shared(2);
     const db = await connection.connect();
     try {
       await db.query('BEGIN');
-      await db.query('SELECT 1 FROM chat_visitor_grants WHERE actor_id=$1 FOR UPDATE', [grants[1]!.scope.actorId]);
+      await db.query('SELECT 1 FROM chat_visitor_grants WHERE actor_id=$1 FOR UPDATE', [grants[1].scope.actorId]);
 
-      expect(await b.openCustomerAssociations(2)).toBeNull();
-      expect((await connection.query('SELECT count(*)::int AS n FROM chat_visitor_grants WHERE actor_id = ANY($1) AND revoked_at IS NULL', [grants.map(g => g.scope.actorId)])).rows[0].n).toBe(2);
+      await expect(disable(grants[0], manageInstallation)).rejects.toThrow('Installation unavailable');
+      expect(await unrevoked([...grants])).toBe(2);
     } finally {
       await db.query('ROLLBACK');
       db.release();
     }
-
-    expect(await b.openCustomerAssociations(2)).toBeTypeOf('function');
-
+    await disable(grants[0], manageInstallation);
     for (const grant of grants) {
-      await grant.check(true);
-
-      expect(await revokers(grant.scope.actorId)).toEqual(['customer-host']);
+      expect(await revokers(grant.scope.actorId)).toEqual(['administrator']);
     }
   }, 15000);
 
-  it.each(['sweep', 'disable'])('audits each grant once when the %s takes the row lock first', async (winner) => {
-    const a = await fresh();
-    const f = await setup(2, (await a.openCustomerAssociations(2))!);
-
-    expect(await f.bind().upgrade(f.token)).toBeTruthy();
-
-    const b = await fresh();
+  it.each(['erasure', 'disable'])('audits each shared grant once when %s takes the row lock first', async (winner) => {
+    const { binding, grants } = await shared(2);
     const db = await connection.connect();
-    const waiting = (pattern: string) => vi.waitFor(async () => {
-      const waits = await connection.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-        AND wait_event_type='Lock' AND query LIKE $1`, [pattern]);
-
-      expect(waits.rowCount).toBe(1);
-    });
-    const sweep = '%customer_upgraded_at IS NOT NULL AND revoked_at IS NULL%';
+    const erasing = '%customer_binding_id=$2 ORDER BY%FOR UPDATE';
     const disabling = '%installation_id=$2 AND revoked_at IS NULL%';
-    let opening: Promise<unknown> | undefined;
+    let erased: Promise<boolean> | undefined;
     let administering: Promise<void> | undefined;
+    const erase = () => eraseCustomerIdentity(2, binding, 'fixture');
     try {
       await db.query('BEGIN');
-      await db.query('SELECT 1 FROM chat_visitor_grants WHERE actor_id=$1 FOR UPDATE', [f.scope.actorId]);
-      if (winner === 'sweep') {
-        opening = b.openCustomerAssociations(2);
-        await waiting(sweep);
-        administering = disable(f, b.manageInstallation);
+      await db.query('SELECT 1 FROM chat_visitor_grants WHERE actor_id = ANY($1) FOR UPDATE', [grants.map(g => g.scope.actorId)]);
+      if (winner === 'erasure') {
+        erased = erase();
+        await waiting(erasing);
+        administering = disable(grants[0], manageInstallation);
         await waiting(disabling);
       } else {
-        administering = disable(f, b.manageInstallation);
+        administering = disable(grants[0], manageInstallation);
         await waiting(disabling);
-        opening = b.openCustomerAssociations(2);
-        await waiting(sweep);
+        erased = erase();
+        await waiting(erasing);
       }
     } finally {
       await db.query('ROLLBACK');
       db.release();
     }
 
-    expect(await opening).toBeTypeOf('function');
+    expect(await erased).toBe(true);
 
     await administering;
-    await f.check(true);
+    for (const grant of grants) {
+      expect(await revokers(grant.scope.actorId)).toEqual([winner === 'erasure' ? 'erasure' : 'administrator']);
+    }
+  }, 15000);
 
-    expect(await revokers(f.scope.actorId)).toEqual([winner === 'sweep' ? 'customer-host' : 'administrator']);
+  // An upgraded grant, its stored association and the credential that names it.
+  async function associated(bindingId?: string, tenant = 2) {
+    const f = await setup(tenant);
+    f.scope.bindingId = bindingId ?? await newBinding(tenant);
+    const owner = f.bind();
+    const next = (await owner.upgrade(f.token))!;
+    const digests = () => sessionDigests(tenant, f.identity.issuer, f.identity.subject, f.identity.session);
+    const find = (visitor = next.token, binding = f.scope.bindingId, sessions = digests(), site = f.site) =>
+      findAssociation({ ...site, token: visitor }, tenant, binding, sessions);
+    return { ...f, owner, next, digests, find };
+  }
+
+  const established = async (f: Awaited<ReturnType<typeof setup>>) => {
+    const db = await connection.connect();
+    try {
+      return (await establishBinding(db, 2, f.identity.issuer, f.identity.subject))!;
+    } finally {
+      db.release();
+    }
+  };
+
+  const columns = async (actor: string) => (await connection.query(`SELECT customer_binding_id AS binding, provider_session_digest AS session,
+    customer_upgraded_at IS NOT NULL AS marked, revoked_at IS NOT NULL AS revoked FROM chat_visitor_grants WHERE actor_id=$1`, [actor])).rows[0];
+  const forgotten = { binding: null, session: null, marked: true, revoked: true };
+
+  it('names a grant only by its own token, binding, provider session and site', async () => {
+    const f = await associated();
+
+    expect(await f.find()).toMatchObject({ scope: { actorId: f.scope.actorId } });
+
+    const other = await associated();
+
+    expect(await f.find(f.token)).toBeNull();
+    expect(await f.find(other.next.token)).toBeNull();
+    expect(await f.find(f.next.token, other.scope.bindingId)).toBeNull();
+    expect(await f.find(f.next.token, f.scope.bindingId, other.digests())).toBeNull();
+    expect(await f.find(f.next.token, f.scope.bindingId, f.digests(), other.site)).toBeNull();
+    expect(await findAssociation({ ...f.site, token: f.next.token }, 1, f.scope.bindingId, f.digests())).toBeNull();
+
+    f.identity.session = randomUUID();
+    f.session.session = f.identity.session;
+
+    expect(await f.bind().history(f.next.token, cursor)).toBeNull();
+  });
+
+  it.each(['customer_binding_id', 'provider_session_digest', 'state'])('rechecks %s under lock at admission', async (column) => {
+    const f = await associated();
+
+    expect(await f.owner.history(f.next.token, cursor)).toMatchObject({ revision: 3 });
+
+    if (column === 'state') {
+      await connection.query(`UPDATE customer_identity_bindings SET state='revoked',revoked_at=clock_timestamp(),
+        revoked_by='fixture',revoked_reason='operator' WHERE id=$1`, [f.scope.bindingId]);
+    } else {
+      await connection.query(`UPDATE chat_visitor_grants SET ${column}=$2 WHERE actor_id=$1`, [f.scope.actorId, column === 'customer_binding_id' ? await newBinding(2) : '0'.repeat(64)]);
+    }
+
+    expect(await f.owner.history(f.next.token, cursor)).toBeNull();
+    expect(await unrevoked([f])).toBe(1);
+  });
+
+  it('verifies a session under the previous digest key, and not once that key is retired', async () => {
+    const f = await associated();
+    const { CUSTOMER_IDENTITY_KEY_ID: id, CUSTOMER_IDENTITY_DIGEST_KEY: key } = process.env;
+    try {
+      process.env.CUSTOMER_IDENTITY_KEY_ID = 'k2';
+      process.env.CUSTOMER_IDENTITY_DIGEST_KEY = Buffer.alloc(32, 9).toString('base64url');
+      process.env.CUSTOMER_IDENTITY_PREVIOUS_KEY_ID = id;
+      process.env.CUSTOMER_IDENTITY_PREVIOUS_DIGEST_KEY = key;
+
+      expect(await f.find()).toBeTruthy();
+      expect(await f.bind().history(f.next.token, cursor)).toMatchObject({ revision: 3 });
+
+      delete process.env.CUSTOMER_IDENTITY_PREVIOUS_KEY_ID;
+      delete process.env.CUSTOMER_IDENTITY_PREVIOUS_DIGEST_KEY;
+
+      expect(await f.find()).toBeNull();
+      expect(await f.bind().history(f.next.token, cursor)).toBeNull();
+    } finally {
+      process.env.CUSTOMER_IDENTITY_KEY_ID = id;
+      process.env.CUSTOMER_IDENTITY_DIGEST_KEY = key;
+      delete process.env.CUSTOMER_IDENTITY_PREVIOUS_KEY_ID;
+      delete process.env.CUSTOMER_IDENTITY_PREVIOUS_DIGEST_KEY;
+    }
+  });
+
+  it.each(['unlink', 'erasure'])('admits a read that holds the binding before %s, and none after it', async (mode) => {
+    const g = await setup(2);
+    g.scope.bindingId = await established(g);
+    const owner = g.bind();
+    const next = (await owner.upgrade(g.token))!;
+    const db = await connection.connect();
+    let read: ReturnType<typeof owner.history> | undefined;
+    let ended: Promise<boolean> | undefined;
+    try {
+      await db.query('BEGIN');
+      await db.query('SELECT 1 FROM chat_visitor_grants WHERE actor_id=$1 FOR UPDATE', [g.scope.actorId]);
+      read = owner.history(next.token, cursor);
+      await waiting('%FROM chat_visitor_grants%AND customer_binding_id=$5%FOR UPDATE');
+      ended = mode === 'unlink'
+        ? unlinkCustomer(2, g.identity.issuer, g.identity.subject)
+        : eraseCustomerIdentity(2, g.scope.bindingId, 'fixture');
+      await waiting(mode === 'unlink' ? 'UPDATE customer_identity_bindings SET state=%' : 'SELECT 1 FROM customer_identity_bindings%FOR UPDATE');
+    } finally {
+      await db.query('ROLLBACK');
+      db.release();
+    }
+
+    expect(await read).toMatchObject({ revision: 3 });
+    expect(await ended).toBe(true);
+    expect(await owner.history(next.token, cursor)).toBeNull();
+  }, 15000);
+
+  it('orders erasure behind an establishment that found the binding', async () => {
+    const f = await setup(2);
+    const binding = await established(f);
+    const db = await connection.connect();
+    let erased: Promise<boolean> | undefined;
+    try {
+      await db.query('BEGIN');
+
+      expect(await establishBinding(db, 2, f.identity.issuer, f.identity.subject)).toBe(binding);
+
+      erased = eraseCustomerIdentity(2, binding, 'fixture');
+      await waiting('SELECT 1 FROM customer_identity_bindings%FOR UPDATE');
+      await db.query('COMMIT');
+    } finally {
+      await db.query('ROLLBACK');
+      db.release();
+    }
+
+    expect(await erased).toBe(true);
+    expect(await established(f)).not.toBe(binding);
+  });
+
+  it('rechecks for a business account under the account lock before upgrading', async () => {
+    const f = await setup(2);
+    const owner = f.bind();
+    const db = await connection.connect();
+    let upgraded: ReturnType<typeof owner.upgrade> | undefined;
+    try {
+      await db.query('BEGIN');
+      await lockAccount(db, f.identity.issuer, f.identity.subject);
+      upgraded = owner.upgrade(f.token);
+      await waiting('SELECT pg_advisory_xact_lock%');
+      await db.query(`INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,$1,'owner')`, [f.identity.subject]);
+      await db.query('COMMIT');
+    } finally {
+      await db.query('ROLLBACK');
+      db.release();
+    }
+
+    expect(await upgraded).toBeNull();
+
+    await f.check(false);
+  });
+
+  it('erasure forgets the association and keeps the upgrade marker', async () => {
+    const f = await associated();
+
+    expect(await eraseCustomerIdentity(2, f.scope.bindingId, 'fixture')).toBe(true);
+    expect(await columns(f.scope.actorId)).toEqual(forgotten);
+  });
+
+  it.each(['retention', 'erasure'])('keeps one revocation when purge and erasure meet and %s runs first', async (first) => {
+    const f = await associated();
+    await connection.query(`UPDATE customer_identity_bindings SET state='revoked',revoked_at=clock_timestamp()-interval '31 days',
+      revoked_by='fixture',revoked_reason='operator' WHERE id=$1`, [f.scope.bindingId]);
+    const db = await connection.connect();
+    const started: Promise<unknown>[] = [];
+    const run = {
+      retention: () => purgeCustomerIdentity(),
+      erasure: () => eraseCustomerIdentity(2, f.scope.bindingId, 'fixture'),
+    } as const;
+    try {
+      await db.query('BEGIN');
+      await db.query('SELECT 1 FROM customer_identity_bindings WHERE id=$1 FOR UPDATE', [f.scope.bindingId]);
+      for (const name of first === 'retention' ? ['retention', 'erasure'] as const : ['erasure', 'retention'] as const) {
+        started.push(run[name]());
+        await waiting('SELECT 1 FROM customer_identity_bindings%FOR UPDATE', started.length);
+      }
+    } finally {
+      await db.query('ROLLBACK');
+      db.release();
+    }
+    await Promise.all(started);
+
+    expect(await columns(f.scope.actorId)).toEqual(forgotten);
+    expect(await revokers(f.scope.actorId)).toEqual([first]);
+  }, 15000);
+
+  it('ends an association once against a concurrent read, and ordinary rotation never moves it', async () => {
+    const f = await associated();
+    const { organizationId, revision, actorId, conversationId } = f.scope;
+
+    expect(await replaceVisitorCredential({ ...f.site, token: f.next.token }, { organizationId, revision, actorId, conversationId })).toBeNull();
+
+    const db = await connection.connect();
+    let ended: Promise<boolean> | undefined;
+    let read: ReturnType<typeof f.owner.history> | undefined;
+    try {
+      await db.query('BEGIN');
+      await db.query('SELECT 1 FROM chat_installations WHERE id=$1 FOR UPDATE', [f.site.installation]);
+      ended = withdrawAssociation({ ...f.site, token: f.next.token });
+      await waiting('%FROM chat_installations%FOR NO KEY UPDATE');
+      read = f.owner.history(f.next.token, cursor);
+      await waiting('%FROM chat_installations%FOR NO KEY UPDATE', 2);
+    } finally {
+      await db.query('ROLLBACK');
+      db.release();
+    }
+
+    expect(await ended).toBe(true);
+    expect(await read).toBeNull();
+    expect(await revokers(actorId)).toEqual(['visitor']);
+  }, 15000);
+
+  it('rejects every half-written association', async () => {
+    const f = await associated();
+    const refused = async (set: string, constraint: string) => {
+      await expect(connection.query(`UPDATE chat_visitor_grants SET ${set} WHERE actor_id=$1`, [f.scope.actorId])).rejects.toMatchObject({ constraint });
+    };
+
+    await refused('provider_session_digest=NULL, revoked_at=clock_timestamp()', 'chat_grant_association_pair');
+    await refused('provider_session_digest=\'short\', revoked_at=clock_timestamp()', 'chat_grant_session_digest_format');
+    await refused('customer_upgraded_at=NULL, revoked_at=clock_timestamp()', 'chat_grant_association_requires_upgrade');
+    await refused('customer_binding_id=NULL, provider_session_digest=NULL', 'chat_grant_active_upgrade_complete');
+  });
+
+  it('revokes a live grant upgraded before associations were stored, and no other', async () => {
+    const legacy = await setup(2);
+    const ordinary = await setup(2);
+    // Schema changes need the table owner; the transaction is rolled back.
+    const db = observer;
+    try {
+      await db.query('BEGIN');
+      await db.query('ALTER TABLE chat_visitor_grants DROP COLUMN customer_binding_id CASCADE, DROP COLUMN provider_session_digest CASCADE');
+      await db.query('UPDATE chat_visitor_grants SET customer_upgraded_at=clock_timestamp() WHERE actor_id=$1', [legacy.scope.actorId]);
+      const sql = readFileSync('migrations/release/0019_customer_association.sql', 'utf8');
+      for (const statement of sql.split('--> statement-breakpoint')) {
+        await db.query(statement);
+      }
+      const revoked = async (actor: string) => (await db.query('SELECT revoked_at IS NOT NULL AS revoked FROM chat_visitor_grants WHERE actor_id=$1', [actor])).rows[0].revoked;
+
+      expect(await revoked(legacy.scope.actorId)).toBe(true);
+      expect(await revoked(ordinary.scope.actorId)).toBe(false);
+    } finally {
+      await db.query('ROLLBACK');
+    }
   });
 });

@@ -42,9 +42,9 @@ function jwt(sub: string, sid: string, change: Record<string, unknown> = {}, key
 }
 
 const name = (slot: string) => `__Host-dc-${site.installation}-${slot}`;
-function post(body: object, options: { slot?: string; token?: string; bearer?: string; from?: string } = {}) {
+function post(body: object, options: { slot?: string; token?: string; bearer?: string; from?: string } = {}, route = POST) {
   const cookie = options.slot && options.token ? `${name(options.slot)}=${options.token}` : '';
-  return POST(new NextRequest(`${own}/api/chat`, {
+  return route(new NextRequest(`${own}/api/chat`, {
     method: 'POST',
     body: JSON.stringify({ ...site, ...(options.slot ? { slot: options.slot } : {}), ...body }),
     headers: {
@@ -344,7 +344,7 @@ it.skipIf(!isolated)('operator revocation ends a live generation; signing in aga
 
   expect(await revokeBinding(bindingId)).toBe(true);
   expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(subject, session) })).status).toBe(403);
-  expect(await revoked(v.actor)).toBe(true);
+  expect(await revoked(v.actor)).toBe(false);
 
   // A new chat before signing in again stays anonymous.
   const w = await visitor();
@@ -396,33 +396,45 @@ it.skipIf(!isolated)('ends a live generation on erasure, denies unlink by a non-
   expect((await post({ action: 'check' }, w)).status).toBe(200);
 });
 
-it.skipIf(!isolated)('a lapsed or same-session generation never locks the account out of a new chat', async () => {
+it.skipIf(!isolated)('sessions and slots of one account are independent and a lapsed one never locks the account out', async () => {
   const { subject } = await boundSubject();
   const first = await visitor();
-  const lapsing = await post({ action: 'customer-start' }, { ...first, bearer: jwt(subject, `sess_${randomUUID()}`, { exp: Math.floor(Date.now() / 1000) + 2 }) });
+  const earlier = `sess_${randomUUID()}`;
+  const lapsing = await post({ action: 'customer-start' }, { ...first, bearer: jwt(subject, earlier, { exp: Math.floor(Date.now() / 1000) + 2 }) });
 
   expect([lapsing.status, await lapsing.json()], 'lapsing').toEqual([200, { customer: true }]);
 
   const firstSuccessor = issued(lapsing)!;
-  // A live generation of another session of the same account is still exclusive.
-  const blocked = await visitor();
+  const beside = await visitor();
+  const later = `sess_${randomUUID()}`;
+  const alongside = await post({ action: 'customer-start' }, { ...beside, bearer: jwt(subject, later) });
 
-  expect((await post({ action: 'customer-start' }, { ...blocked, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(409);
+  expect([alongside.status, await alongside.json()], 'alongside').toEqual([200, { customer: true }]);
+  expect([await revoked(first.actor), await revoked(beside.actor)]).toEqual([false, false]);
+
+  const read = (slot: string, token: string, session: string) => post({ action: 'customer-history', revision: null, after: 0 }, { slot, token, bearer: jwt(subject, session) });
+
+  // Each session reads its own chat while both are live, and neither reads the other's.
+  expect((await read(first.slot, firstSuccessor, earlier)).status).toBe(200);
+  expect((await read(beside.slot, issued(alongside)!, later)).status).toBe(200);
+  expect((await read(first.slot, firstSuccessor, later)).status).toBe(403);
+  expect((await read(beside.slot, issued(alongside)!, earlier)).status).toBe(403);
 
   await new Promise(resolve => setTimeout(resolve, 3000));
   const session = `sess_${randomUUID()}`;
+  const blocked = await visitor();
   const second = await post({ action: 'customer-start' }, { ...blocked, bearer: jwt(subject, session) });
 
   expect([second.status, await second.json()], 'second').toEqual([200, { customer: true }]);
-  expect(await revoked(first.actor)).toBe(true);
-  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: first.slot, token: firstSuccessor, bearer: jwt(subject, session) })).status).toBe(403);
+  expect(await revoked(first.actor)).toBe(false);
+  expect((await read(first.slot, firstSuccessor, session)).status).toBe(403);
 
-  // The same Clerk session moving to a new chat replaces its generation.
+  // The same Clerk session moving to a new chat leaves its earlier chat in place.
   const third = await visitor();
   const moved = await post({ action: 'customer-start' }, { ...third, bearer: jwt(subject, session) });
 
   expect([moved.status, await moved.json()], 'moved').toEqual([200, { customer: true }]);
-  expect(await revoked(blocked.actor)).toBe(true);
+  expect(await revoked(blocked.actor)).toBe(false);
 
   // Ending needs this generation's own credential, not just the slot name.
   expect((await post({ action: 'customer-end' }, { slot: third.slot, token: randomBytes(32).toString('hex') })).status).toBe(200);
@@ -436,22 +448,30 @@ it.skipIf(!isolated)('a lapsed or same-session generation never locks the accoun
   expect(await revoked(third.actor)).toBe(true);
 });
 
-it.skipIf(!isolated)('a wall clock stepping backwards never revives a lapsed generation', async () => {
+it.skipIf(!isolated)('a wall clock stepping backwards never revives a lapsed token', async () => {
   const { subject } = await boundSubject();
   const first = await visitor();
-  const lapsing = await post({ action: 'customer-start' }, { ...first, bearer: jwt(subject, `sess_${randomUUID()}`, { exp: Math.floor(Date.now() / 1000) + 2 }) });
+  const session = `sess_${randomUUID()}`;
+  const bearer = jwt(subject, session, { exp: Math.floor(Date.now() / 1000) + 10 });
+  const lapsing = await post({ action: 'customer-start' }, { ...first, bearer });
 
   expect([lapsing.status, await lapsing.json()]).toEqual([200, { customer: true }]);
 
-  // 3 s of monotonic time pass while the wall clock does not advance (it stepped back 3 s).
+  const read = () => post({ action: 'customer-history', revision: null, after: 0 }, { slot: first.slot, token: issued(lapsing)!, bearer });
+
+  expect((await read()).status).toBe(200);
+
+  // 12 s of monotonic time pass while the wall clock does not advance (it stepped back).
   const real = performance.now.bind(performance);
-  const monotonic = vi.spyOn(performance, 'now').mockImplementation(() => real() + 3000);
+  const monotonic = vi.spyOn(performance, 'now').mockImplementation(() => real() + 12_000);
   try {
+    expect((await read()).status).toBe(403);
+
     const next = await visitor();
     const started = await post({ action: 'customer-start' }, { ...next, bearer: jwt(subject, `sess_${randomUUID()}`) });
 
     expect([started.status, await started.json()]).toEqual([200, { customer: true }]);
-    expect(await revoked(first.actor)).toBe(true);
+    expect(await revoked(first.actor)).toBe(false);
   } finally {
     monotonic.mockRestore();
   }
@@ -620,9 +640,8 @@ it.skipIf(!isolated)('an empty chat is still denied for another session, a busin
   expect((await read(jwt(subject, session))).status).toBe(403);
 });
 
-// ADR-011 Phase 2 D2 (owner decision 2): a reloaded module reopens customer mode. Its open revokes the earlier
-// module's live customer generation (one 'customer-host' audit); anonymous chat continues.
-it.skipIf(!isolated)('a reloaded module ends earlier customer generations, reopens customer mode and keeps anonymous chat', async () => {
+// ADR-012 B1: associations are durable. A reloaded module serves them and revokes nothing.
+it.skipIf(!isolated)('a reloaded module serves existing associations, revokes nothing and keeps anonymous chat', async () => {
   const { subject } = await boundSubject();
   const v = await visitor();
   const session = `sess_${randomUUID()}`;
@@ -651,11 +670,11 @@ it.skipIf(!isolated)('a reloaded module ends earlier customer generations, reope
   expect(response.status).toBe(200);
   expect((await call({ action: 'customer-start' }, { slot, token: issued(response)!, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(200);
   expect((await call({ action: 'check' }, { slot: anonymous, token: issued(kept)! })).status).toBe(200);
-  expect((await read(post)).status).toBe(403);
-  expect((await read(call)).status).toBe(403);
-  expect(await revoked(v.actor)).toBe(true);
-  expect((await observer.query(`SELECT metadata->>'principal' AS principal FROM audit_logs WHERE action='chat_revoked' AND metadata->>'actor'=$1`, [v.actor])).rows)
-    .toEqual([{ principal: 'customer-host' }]);
+  expect((await read(post)).status).toBe(200);
+  expect((await read(call)).status).toBe(200);
+  expect(await revoked(v.actor)).toBe(false);
+  expect((await observer.query(`SELECT 1 FROM audit_logs WHERE action='chat_revoked' AND metadata->>'actor'=$1`, [v.actor])).rows)
+    .toEqual([]);
 });
 
 // ADR-011 Phase 3: customer generations follow the tenant that owns the request site.
@@ -727,6 +746,7 @@ it.skipIf(!isolated)('a draining tenant reads, ends and unlinks but starts nothi
   const session = `sess_${randomUUID()}`;
   await identified(site, subject);
   const current = await upgraded(site, subject, session);
+  const leaving = await upgraded(site, subject, `sess_${randomUUID()}`);
   const waiting = await visitor(false);
   const start = () => post({ action: 'customer-start' }, { ...waiting, bearer: jwt(subject, `sess_${randomUUID()}`) });
   const unlink = () => post({ action: 'customer-unlink' }, { ...waiting, bearer: jwt(subject, `sess_${randomUUID()}`) });
@@ -738,6 +758,8 @@ it.skipIf(!isolated)('a draining tenant reads, ends and unlinks but starts nothi
     expect((await signIn()).status).toBe(503);
     expect((await start()).status).toBe(503);
     expect(await current.read()).toBe(200);
+    expect((await leaving.call({ action: 'customer-end' })).status).toBe(200);
+    expect(await leaving.read()).toBe(403);
 
     vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
     vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
@@ -918,18 +940,26 @@ it.skipIf(!assisted)('a customer token that lapses during dispatch reports an un
   expect(await owned(c.actor)).toEqual({ revision: 4, ordinal: 2 });
 });
 
-it.skipIf(!assisted)('unlinking while a control is in flight never reports that control as successful', async () => {
+it.skipIf(!assisted)('unlinking waits for an in-flight control and ends all later ones', async () => {
   const c = await signedIn();
   let unlinked: Promise<Response> | undefined;
+  let settled = false;
+  let waited = false;
 
   const response = await whileDispatched(async () => {
-    unlinked = c.call({ action: 'customer-unlink' });
+    unlinked = c.call({ action: 'customer-unlink' }).finally(() => {
+      settled = true;
+    });
     await new Promise(resolve => setTimeout(resolve, 300));
+    waited = !settled;
   }, () => c.control(takeover(3, 1)));
 
-  expect([response.status, (await unlinked!).status]).toEqual([503, 200]);
+  expect([response.status, (await unlinked!).status]).toEqual([200, 200]);
+  expect(waited).toBe(true);
+  expect(await owned(c.actor)).toEqual({ revision: 4, ordinal: 2 });
   expect(await revoked(c.actor)).toBe(true);
   expect(await findBinding(1, 'clerk', c.subject)).toBeNull();
+  expect((await c.control(handBack(4, 2))).status).toBe(403);
 });
 
 it.skipIf(!assisted)('a customer controls no other customer\'s chat', async () => {
@@ -937,11 +967,11 @@ it.skipIf(!assisted)('a customer controls no other customer\'s chat', async () =
   const command = takeover(3, 1);
   const bearer = (c: typeof one) => jwt(c.subject, c.session);
 
-  // Another customer's own valid sign-in on this chat, and each half of this chat crossed with theirs.
+  // Another customer's own valid sign-in on this chat, and their credential in this chat's slot. The slot
+  // name itself only selects the cookie and is not authority (V7 line 135).
   for (const options of [
     { ...one.chat, bearer: bearer(two) },
     { slot: one.chat.slot, token: two.chat.token, bearer: bearer(one) },
-    { slot: two.chat.slot, token: one.chat.token, bearer: bearer(one) },
   ]) {
     expect((await post({ action: 'customer-control', command }, options)).status).toBe(403);
   }
@@ -1009,4 +1039,97 @@ it.skipIf(!assisted)('never hands a signed-in customer a draft discard or a pend
   } finally {
     fetcher.mockRestore();
   }
+});
+
+// Another process or replica: its own module state, the same database.
+async function replica() {
+  vi.resetModules();
+  const route = (await import('@/app/api/chat/route')).POST;
+  return (body: object, options: Parameters<typeof post>[1] = {}) => post(body, options, route);
+}
+
+// Holds the next `count` membership checks, the last step of a start before its upgrade.
+function holdStarts(count: number) {
+  let release = () => {};
+  const held = new Promise<void>(resolve => release = resolve);
+  const before = userList.mock.calls.length;
+  for (let index = 0; index < count; index++) {
+    userList.mockImplementationOnce(() => held.then(() => ({ data: [], totalCount: 0 })));
+  }
+  return {
+    arrived: () => vi.waitFor(() => expect(userList.mock.calls.length).toBe(before + count)),
+    release,
+  };
+}
+
+it.skipIf(!isolated)('two processes starting on one grant: exactly one wins and keeps its association', async () => {
+  const { subject } = await boundSubject();
+  const v = await visitor(false);
+  const session = `sess_${randomUUID()}`;
+  const [one, two] = [await replica(), await replica()];
+  const hold = holdStarts(2);
+  const starts = [one, two].map(send => send({ action: 'customer-start' }, { ...v, bearer: jwt(subject, session) }));
+  await hold.arrived();
+  hold.release();
+  const responses = await Promise.all(starts);
+
+  expect(responses.map(response => response.status).sort()).toEqual([200, 403]);
+
+  const winner = responses.find(response => response.status === 200)!;
+
+  expect(responses.find(response => response !== winner)!.headers.get('set-cookie')).toBeNull();
+  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: issued(winner)!, bearer: jwt(subject, session) })).status).toBe(200);
+  expect(await revoked(v.actor)).toBe(false);
+  expect((await observer.query('SELECT 1 FROM audit_logs WHERE action=\'chat_revoked\' AND metadata->>\'actor\'=$1', [v.actor])).rows)
+    .toEqual([]);
+});
+
+it.skipIf(!isolated).each(['CUSTOMER_IDENTITY_KEY_ID', 'CUSTOMER_IDENTITY_DIGEST_KEY'])('without %s a start is unavailable and leaves the grant unchanged', async (key) => {
+  const { subject } = await boundSubject();
+  const v = await visitor(false);
+  const grant = async () => (await observer.query('SELECT token_digest,revoked_at,customer_binding_id,provider_session_digest FROM chat_visitor_grants WHERE actor_id=$1', [v.actor])).rows;
+  const before = await grant();
+  const configured = process.env[key]!;
+  try {
+    vi.stubEnv(key, '');
+    const response = await post({ action: 'customer-start' }, { ...v, bearer: jwt(subject, `sess_${randomUUID()}`) });
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(await grant()).toEqual(before);
+  } finally {
+    vi.stubEnv(key, configured);
+  }
+});
+
+// Recorded disposition: End holds only the pre-upgrade credential, so it cannot cancel a first
+// start already in flight. The page offers Sign out only after an association exists.
+it.skipIf(!isolated)('ending while a first start is in flight does not cancel that start', async () => {
+  // Read limits are per installation and minute; earlier cases must not count against this one.
+  await observer.query('DELETE FROM chat_usage WHERE organization_id=1 AND installation_id=$1', [site.installation]);
+  const { subject } = await boundSubject();
+  const v = await visitor(false);
+  const session = `sess_${randomUUID()}`;
+  const hold = holdStarts(1);
+  const starting = post({ action: 'customer-start' }, { ...v, bearer: jwt(subject, session) });
+  await hold.arrived();
+  const ended = await post({ action: 'customer-end' }, v);
+
+  expect(ended.status).toBe(200);
+  expect(ended.headers.get('set-cookie')?.toLowerCase()).toContain('max-age=0');
+
+  hold.release();
+  const started = await starting;
+
+  expect(started.status).toBe(200);
+  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: issued(started)!, bearer: jwt(subject, session) })).status).toBe(200);
+});
+
+it.skipIf(!assisted)('a second process serves a control on an association it did not start', async () => {
+  const c = await signedIn();
+  const send = await replica();
+  const response = await send({ action: 'customer-control', command: takeover(3, 1) }, { ...c.chat, bearer: jwt(c.subject, c.session) });
+
+  expect(response.status).toBe(200);
+  expect(await owned(c.actor)).toEqual({ revision: 4, ordinal: 2 });
 });

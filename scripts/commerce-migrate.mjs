@@ -233,10 +233,10 @@ const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f
 
 // 0002 changes privileges only. Reapply those grants when adopting an untracked schema.
 function matchesRelease(fingerprint, applied) {
-  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, beforeOptionImages, beforeKnowledgeMedia, beforeSpeechSettings, beforeSpeechOutput, beforeChatAdmission, beforeChatOperators, beforeChatCategories, beforeChatAlerts, beforeChatBinding, beforeActivation, beforeCustomerIdentity, beforeCustomerUpgrade, beforeAssistanceCapabilities, release } = JSON.parse(read('schema-fingerprints.json'));
+  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, beforeOptionImages, beforeKnowledgeMedia, beforeSpeechSettings, beforeSpeechOutput, beforeChatAdmission, beforeChatOperators, beforeChatCategories, beforeChatAlerts, beforeChatBinding, beforeActivation, beforeCustomerIdentity, beforeCustomerUpgrade, beforeAssistanceCapabilities, beforeCustomerAssociation, release } = JSON.parse(read('schema-fingerprints.json'));
   return (applied === 2 || applied === 3)
     ? fingerprint === beforeTypedPublications
-    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 ? fingerprint === beforeOptionImages : applied === 7 ? fingerprint === beforeKnowledgeMedia : applied === 8 ? fingerprint === beforeSpeechSettings : applied === 9 ? fingerprint === beforeSpeechOutput : applied === 10 ? fingerprint === beforeChatAdmission : applied === 11 ? fingerprint === beforeChatOperators : applied === 12 ? fingerprint === beforeChatCategories : applied === 13 ? fingerprint === beforeChatAlerts : applied === 14 ? fingerprint === beforeChatBinding : applied === 15 ? fingerprint === beforeActivation : applied === 16 ? fingerprint === beforeCustomerIdentity : applied === 17 ? fingerprint === beforeCustomerUpgrade : applied === 18 ? fingerprint === beforeAssistanceCapabilities : applied === 19 && fingerprint === release;
+    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 ? fingerprint === beforeOptionImages : applied === 7 ? fingerprint === beforeKnowledgeMedia : applied === 8 ? fingerprint === beforeSpeechSettings : applied === 9 ? fingerprint === beforeSpeechOutput : applied === 10 ? fingerprint === beforeChatAdmission : applied === 11 ? fingerprint === beforeChatOperators : applied === 12 ? fingerprint === beforeChatCategories : applied === 13 ? fingerprint === beforeChatAlerts : applied === 14 ? fingerprint === beforeChatBinding : applied === 15 ? fingerprint === beforeActivation : applied === 16 ? fingerprint === beforeCustomerIdentity : applied === 17 ? fingerprint === beforeCustomerUpgrade : applied === 18 ? fingerprint === beforeAssistanceCapabilities : applied === 19 ? fingerprint === beforeCustomerAssociation : applied === 20 && fingerprint === release;
 }
 
 async function adoptOperational(client, settings, migrations, rows) {
@@ -335,6 +335,8 @@ async function main() {
           throw new Error('Nonempty Commerce schema requires explicit adoption');
         }
       } else if (fingerprint === fingerprints.release) {
+        applied = 20;
+      } else if (fingerprint === fingerprints.beforeCustomerAssociation) {
         applied = 19;
       } else if (fingerprint === fingerprints.beforeAssistanceCapabilities) {
         applied = 18;
@@ -400,9 +402,17 @@ async function main() {
     // A separate transaction observes only committed generations after upgrade or interrupted observation.
     await client.query(`
       UPDATE public.chat_operator_access SET alert_observed_at=clock_timestamp()
-        WHERE alert_activated_at IS NOT NULL AND alert_observed_at IS NULL;
+        WHERE alert_activated_at IS NOT NULL AND alert_observed_at IS NULL`);
+    // Multi-row grant writers lock in primary-key order, so they cannot deadlock with erasure or installation disable.
+    await client.query('BEGIN');
+    await client.query(`
+      SELECT 1 FROM public.chat_visitor_grants
+        WHERE alert_activated_at IS NOT NULL AND alert_observed_at IS NULL
+        ORDER BY organization_id, conversation_id, actor_id FOR UPDATE`);
+    await client.query(`
       UPDATE public.chat_visitor_grants SET alert_observed_at=clock_timestamp()
         WHERE alert_activated_at IS NOT NULL AND alert_observed_at IS NULL`);
+    await client.query('COMMIT');
     console.log(`${target.db}: Commerce release ledger matches ${migrations.length} migration(s)`);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
