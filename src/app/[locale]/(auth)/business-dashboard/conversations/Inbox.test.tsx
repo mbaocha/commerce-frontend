@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Summary } from '@/services/chatInbox';
 
-import { browseInbox } from './actions';
+import { browseInbox, loadAssistance, loadCategories } from './actions';
+import Categories from './Categories';
 import Inbox, { reviewDetail, reviewLabel } from './Inbox';
 
-vi.mock('./actions', () => ({ browseInbox: vi.fn(), chatAlerts: vi.fn() }));
-vi.mock('./Enquiries', () => ({ default: () => null }));
+vi.mock('./actions', () => ({ browseInbox: vi.fn(), chatAlerts: vi.fn(), loadAssistance: vi.fn(), loadCategories: vi.fn(), saveCategory: vi.fn() }));
+vi.mock('./Enquiries', () => ({ default: () => <p>Enquiry panel</p> }));
 vi.mock('./VoiceDraft', () => ({ default: () => null }));
 
 const browse = vi.mocked(browseInbox);
@@ -48,6 +49,7 @@ describe('ADR-011 review status (A06)', () => {
 describe('ADR-011 review status in the inbox (A06, A07)', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(loadAssistance).mockResolvedValue(false);
   });
 
   it('labels reviewed chats, including a closed one, under All, Reviews and Closed', async () => {
@@ -74,5 +76,40 @@ describe('ADR-011 review status in the inbox (A06, A07)', () => {
     expect(screen.getByRole('radio', { name: /Closed/ })).toBeChecked();
     expect(browse).toHaveBeenLastCalledWith({ action: 'open', user: 'user', org: 'org', listing: 'closed' });
     expect(within(chat(2)!).getByText('AI can\'t resume this chat right now')).toBeVisible();
+  });
+});
+
+describe('ADR-011 tenant enablement in the dashboard', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it('shows the enquiry panel only when the server says the business has assistance, also in production', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.mocked(loadAssistance).mockResolvedValueOnce(true);
+    const listed = render(<Inbox user="user" org="org" />);
+
+    expect(await screen.findByText('Enquiry panel')).toBeVisible();
+
+    listed.unmount();
+    vi.unstubAllEnvs();
+    vi.mocked(loadAssistance).mockResolvedValueOnce(false);
+    render(<Inbox user="user" org="org" />);
+    await waitFor(() => expect(loadAssistance).toHaveBeenCalledTimes(2));
+
+    expect(screen.queryByText('Enquiry panel')).not.toBeInTheDocument();
+  });
+
+  it.each([[true, 0], [false, 1]])('with routing %s shows the inactive notice %i times', async (routing, notices) => {
+    vi.mocked(loadCategories).mockResolvedValueOnce({ orgId: 'org', actor: 'user', revision: null, items: [], responders: [], routing });
+    render(<Categories />);
+
+    expect(screen.queryByText('Routing is not active yet.')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load categories' }));
+    await screen.findByText('No categories configured.');
+
+    expect(screen.queryAllByText('Routing is not active yet.')).toHaveLength(notices);
   });
 });

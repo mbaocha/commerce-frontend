@@ -48,7 +48,8 @@ export default function Categories() {
   return (
     <section aria-labelledby="categories-title" className="space-y-3 rounded-xl border p-5 [overflow-wrap:anywhere]">
       <h2 id="categories-title" className="font-semibold">Assistance categories</h2>
-      <p className="text-sm">Describe the questions each team handles. Only members with reply permission can be selected. Routing is not active yet.</p>
+      <p className="text-sm">Describe the questions each team handles. Only members with reply permission can be selected.</p>
+      {data && !data.routing && <p className="text-sm">Routing is not active yet.</p>}
       <Button disabled={busy || !!draft} onClick={() => update()}>{data ? 'Refresh categories' : 'Load categories'}</Button>
       <p role="status">{status}</p>
       {data && !draft && (

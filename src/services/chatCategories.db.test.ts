@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
-import { loadCategories, saveCategory } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
+import { loadAssistance, loadCategories, saveCategory } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
 import { connection } from '@/libs/DB';
 
 const { auth, list } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn() }));
@@ -36,6 +36,17 @@ it.skipIf(!isolated)('versioned tenant categories require an active admin and cu
   await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,triage) VALUES(1,\'responder\',\'m\',true)');
 
   expect(await loadCategories()).toMatchObject({ items: [], responders: [] });
+
+  // The dashboard flags follow the tenant lists (ADR-011): off, listed, draining.
+  for (const [on, drain, enabled] of [['', '', false], ['2', '', false], ['1', '', true], ['', '1', true]] as const) {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', on);
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
+
+    expect(await loadAssistance()).toBe(enabled);
+    expect(await loadCategories()).toMatchObject({ routing: enabled });
+  }
+  vi.unstubAllEnvs();
+
   expect(await saveCategory(create)).toBeNull();
 
   await connection.query('UPDATE chat_operator_access SET reply=true');

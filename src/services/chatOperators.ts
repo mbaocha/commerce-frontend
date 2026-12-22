@@ -241,6 +241,11 @@ const edit = z.discriminatedUnion('action', [
 ]);
 export type CategoryEdit = z.infer<typeof edit>;
 
+// Only decides what the dashboard shows. Every operation checks the tenant again.
+export async function assistanceEnabled() {
+  return transaction(false, async ({ id }) => assistanceState(id) !== 'off');
+}
+
 export async function listCategories() {
   return transaction(true, async ({ client, id, actor, orgId }) => {
     const members = await directory(orgId);
@@ -251,7 +256,7 @@ export async function listCategories() {
       return member?.membership === row.membership_id ? [{ name: member.name, user: row.user_id, membership: member.membership }] : [];
     });
     const stored = (await client.query('SELECT revision,categories FROM chat_categories WHERE organization_id=$1', [id])).rows[0];
-    return { orgId, actor, revision: (stored?.revision ?? null) as string | null, items: catalog.parse(stored?.categories ?? []), responders };
+    return { orgId, actor, revision: (stored?.revision ?? null) as string | null, items: catalog.parse(stored?.categories ?? []), responders, routing: assistanceState(id) !== 'off' };
   });
 }
 export async function editCategory(input: CategoryEdit) {

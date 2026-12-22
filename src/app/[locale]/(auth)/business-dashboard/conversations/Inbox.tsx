@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { VoiceTranscript } from '@/components/VoiceTranscript';
 import type { Entry, InboxInput, StaffControl, Summary } from '@/services/chatInbox';
 
-import { browseInbox, chatAlerts } from './actions';
+import { browseInbox, chatAlerts, loadAssistance } from './actions';
 import Enquiries, { type WorkPanel } from './Enquiries';
 import VoiceDraft, { type VoiceHost } from './VoiceDraft';
 
@@ -52,6 +52,10 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
   const [staleEnquiries, setStaleEnquiries] = useState(false);
   const [working, setWorking] = useState(false);
   const trial = process.env.NODE_ENV !== 'production';
+  const [assistance, setAssistance] = useState(false);
+  useEffect(() => {
+    loadAssistance().then(enabled => setAssistance(!!enabled), () => {});
+  }, []);
   const [filter, setFilter] = useState('All');
   const [withheld, setWithheld] = useState(false);
   const [recipients, setRecipients] = useState<{ name: string; revision: string }[]>([]);
@@ -287,7 +291,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
   }
   const last = rows.at(-1);
   return (
-    <div className={trial ? 'grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]' : ''}>
+    <div className={assistance ? 'grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]' : ''}>
       <fieldset disabled={working} className="min-w-0">
         <section aria-label="Staff inbox" className="space-y-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -415,7 +419,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                           </small>
                         </div>
                         <div className="flex flex-wrap gap-2">
-                          {trial && <Button variant="outline" disabled={busy} onClick={() => panel.current?.show(selected.conversation)}>View chat enquiries</Button>}
+                          {assistance && <Button variant="outline" disabled={busy} onClick={() => panel.current?.show(selected.conversation)}>View chat enquiries</Button>}
                           <Button variant="outline" disabled={busy} onClick={back}>Back to list</Button>
                         </div>
                       </header>
@@ -499,12 +503,12 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
           )}
         </section>
       </fieldset>
-      {trial && (
+      {assistance && (
         <fieldset disabled={busy} className="min-w-0">
           <Enquiries
             user={user}
             org={org}
-            voice={voiceHost && !busy ? { host: voiceHost, lock } : undefined}
+            voice={trial && voiceHost && !busy ? { host: voiceHost, lock } : undefined}
             panel={panel}
             onBusy={setWorking}
             onMutation={() => setStaleEnquiries(true)}
