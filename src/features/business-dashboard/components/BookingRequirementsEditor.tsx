@@ -33,7 +33,10 @@ type Document = {
   schema_version: 1 | 2;
   entities: Record<string, Change>;
   service_overrides: Record<string, Record<string, Change>>;
+  // ADR-011 O-2. This does not require schema_version 2.
+  service_assistance?: Record<string, Assistance>;
 };
+type Assistance = { human_control: 'conversation' | 'action' };
 type Editor = { key: string; label: string; change: Change };
 type Assignment = {
   scope: 'all' | 'selected';
@@ -124,6 +127,12 @@ function typed(type: Change['type']) {
 }
 
 const empty = (): Document => ({ schema_version: 1, entities: {}, service_overrides: {} });
+
+// An empty mandate map is never written: absence means no mandate.
+function withAssistance(document: Document, assistance?: Record<string, Assistance>): Document {
+  const { service_assistance: _previous, ...rest } = document;
+  return assistance && Object.keys(assistance).length ? { ...rest, service_assistance: assistance } : rest;
+}
 
 function labelFor(name: string) {
   const label = name.replaceAll('_', ' ');
@@ -297,11 +306,12 @@ export default function BookingRequirementsEditor() {
         return;
       }
       const configuration = result.data.entity_configuration as Partial<Document> | null;
-      const current: Document = {
+      // Keep every published key, including mandates for retired services, so a save never drops them.
+      const current = withAssistance({
         schema_version: configuration?.schema_version === 2 ? 2 : 1,
         entities: configuration?.entities ?? {},
         service_overrides: configuration?.service_overrides ?? {},
-      };
+      }, configuration?.service_assistance);
       setOperations({});
       setSnapshot(result.data);
       setBaseline(current);
@@ -832,6 +842,35 @@ export default function BookingRequirementsEditor() {
                   >
                     <option value="appointment">Scheduled appointment</option>
                     <option value="information">Non-scheduled information</option>
+                  </select>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {activeServices.length > 0 && (
+            <fieldset disabled={saving || busy} className="space-y-2">
+              <legend className="font-bold">Chat handling</legend>
+              {activeServices.map(service => (
+                <label key={service.id} className="flex items-center justify-between gap-3 text-sm">
+                  {serviceLabel(service)}
+                  <select
+                    className={input}
+                    aria-label={`Chat handling for ${serviceLabel(service)}`}
+                    value={document.service_assistance?.[String(service.id)]?.human_control ?? ''}
+                    onChange={(event) => {
+                      const next = { ...document.service_assistance };
+                      const value = event.target.value;
+                      if (value === 'conversation' || value === 'action') {
+                        next[String(service.id)] = { human_control: value };
+                      } else {
+                        delete next[String(service.id)];
+                      }
+                      modify(withAssistance(document, next));
+                    }}
+                  >
+                    <option value="">AI assistant (default)</option>
+                    <option value="conversation">Staff handle every conversation about this service</option>
+                    <option value="action">Staff complete bookings and changes for this service</option>
                   </select>
                 </label>
               ))}

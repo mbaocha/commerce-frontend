@@ -427,3 +427,74 @@ it('edits the canonical choice on its published service only', async () => {
   }));
   expect(save).not.toHaveBeenCalled();
 });
+
+// ADR-011 P3-4: service assistance mandates (O-2).
+// The wire payloads are mirrored by hand in Core's commerce_editor_payloads.json; this test does not read or generate that fixture.
+const assisted = {
+  ...configuration,
+  entities: {
+    ...configuration.entities,
+    patient_type: { type: 'enum', values: [{ value: 'New patient' }, { value: 'Existing patient' }] },
+  },
+  service_assistance: { 1: { human_control: 'conversation' }, 99: { human_control: 'action' } },
+};
+
+it('preserves mandates, including a retired service, across an unrelated edit at schema version 1', async () => {
+  read.mockResolvedValue({ ok: true, data: { ...snapshot, entity_configuration: assisted } });
+  render(<BookingRequirementsEditor />);
+
+  expect(await screen.findByRole('combobox', { name: 'Chat handling for Consultation (General)' })).toHaveValue('conversation');
+  expect(screen.getByRole('combobox', { name: 'Chat handling for Cleaning' })).toHaveValue('');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Delete Shared service field' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+  const { shared_service_field: _removed, ...entities } = assisted.entities;
+
+  expect(save).toHaveBeenCalledWith({
+    ...assisted,
+    entities,
+    service_overrides: { 1: { patient_name: { required: true } } },
+  }, 'original');
+});
+
+it('never writes an empty mandate map', async () => {
+  read.mockResolvedValue({ ok: true, data: { ...snapshot, entity_configuration: { ...configuration, service_assistance: {} } } });
+  render(<BookingRequirementsEditor />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete Shared service field' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+
+  expect(save.mock.calls[0]?.[0]).not.toHaveProperty('service_assistance');
+});
+
+it('saves the exact chat handling wire shape and removes a mandate reset to the default', async () => {
+  render(<BookingRequirementsEditor />);
+  const cleaning = await screen.findByRole('combobox', { name: 'Chat handling for Cleaning' });
+  const consultation = screen.getByRole('combobox', { name: 'Chat handling for Consultation (General)' });
+  const fieldset = cleaning.closest('fieldset')!;
+
+  for (const select of within(fieldset).getAllByRole('combobox')) {
+    expect(within(select).getAllByRole('option').map(option => [option.getAttribute('value'), option.textContent])).toEqual([
+      ['', 'AI assistant (default)'],
+      ['conversation', 'Staff handle every conversation about this service'],
+      ['action', 'Staff complete bookings and changes for this service'],
+    ]);
+  }
+
+  expect(fieldset).not.toHaveTextContent(/condition|satisf|approved/i);
+
+  fireEvent.change(cleaning, { target: { value: 'action' } });
+  fireEvent.change(consultation, { target: { value: 'conversation' } });
+  fireEvent.change(consultation, { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+
+  expect(save).toHaveBeenCalledWith({ ...configuration, service_assistance: { 2: { human_control: 'action' } } }, 'original');
+
+  fireEvent.change(cleaning, { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+
+  expect(save.mock.calls[1]).toEqual([configuration, 'b12889ff-8518-4f4d-8ed3-77cc297b61ee']);
+});

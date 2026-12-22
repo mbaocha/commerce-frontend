@@ -29,6 +29,11 @@ export const publicationDocument = z.object({
   schema_version: z.union([z.literal(1), z.literal(2)]),
   entities: jsonMap,
   service_overrides: jsonMap,
+  // ADR-011 O-2: per-service assistance mandate. Absence means no mandate.
+  service_assistance: z.record(
+    z.string().regex(/^[1-9]\d{0,18}$/),
+    z.object({ human_control: z.enum(['conversation', 'action']) }).strict(),
+  ).optional(),
 }).strict();
 export const serviceOperations = z.array(z.object({
   service_id: z.number().int().positive().max(2147483647),
@@ -54,7 +59,7 @@ const manifestSchema = z.object({
   serving_artifacts: z.array(fingerprint).min(1),
 }).strict();
 const conditionSchema = z.record(z.array(z.string()));
-const authoringSchema = z.object({
+export const authoringSchema = z.object({
   definitions: z.array(z.object({
     name: z.string(),
     type: z.enum(['text', 'enum', 'catalog', 'boolean', 'integer', 'decimal', 'money', 'calendar_date']),

@@ -435,6 +435,7 @@ export async function staffWork(input: WorkInput) {
       await check([...visible]);
       return { deadline, page: { rows, more: result.more, grant: grant.revision, catalogue, categories: grant.triage ? items.map(({ id, name }) => ({ id, name })) : [] } };
     }
+    required(cmd.action === 'reclassify' ? grant.triage : cmd.action === 'assign' ? assignment : grant.reply);
     const target = cmd.action === 'assign' ? current.find(g => g.revision === cmd.recipient && names.has(g)) : undefined;
     required(cmd.action !== 'assign' || target);
     const command = { action: cmd.action, conversation: cmd.conversation, enquiry: cmd.enquiry, revision: cmd.revision, seen: cmd.seen, version: cmd.version, retry: cmd.retry, ...(target ? { target: scope(target) } : {}), ...(cmd.action === 'reclassify' ? { category: cmd.category, reason: cmd.reason } : {}), ...(cmd.action === 'reply' ? { text: cmd.text } : {}) };

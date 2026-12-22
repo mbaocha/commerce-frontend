@@ -24,6 +24,7 @@ const summaries = z.object({ rows: z.array(row).max(20), more: z.boolean() }).st
 const thread = z.object({ control: status, exclude: z.string().regex(/^[a-f0-9]{64}$/).optional(), archive: archive.optional(), owner, revision: positive, messages: z.array(message).min(1).max(20), more: z.boolean() }).strict();
 const ack = z.object({ read: positive }).strict();
 const open = z.object({ user: z.string().min(1).max(255), org: z.string().min(1).max(255), grant: uuid });
+const listing = z.enum(['open', 'closed']).optional();
 const detail = open.extend({ conversation: uuid, revision: positive });
 const control = detail.extend({ seen: positive, retry: uuid });
 const staffControl = z.discriminatedUnion('action', [
@@ -36,8 +37,8 @@ const staffControl = z.discriminatedUnion('action', [
 export type StaffControl = z.infer<typeof staffControl>;
 export const inboxInput = z.discriminatedUnion('action', [
   ...staffControl.options,
-  open.omit({ grant: true }).extend({ action: z.literal('open') }).strict(),
-  open.extend({ action: z.literal('next'), before: positive, cursor: uuid }).strict(),
+  open.omit({ grant: true }).extend({ action: z.literal('open'), listing }).strict(),
+  open.extend({ action: z.literal('next'), before: positive, cursor: uuid, listing }).strict(),
   detail.extend({ action: z.literal('detail'), after: z.number().int().nonnegative().safe() }).strict(),
   detail.extend({ action: z.literal('archive'), version, closed: z.boolean(), ordinal: positive, retry: uuid }).strict(),
   detail.extend({ action: z.literal('read'), read: positive }).strict(),
@@ -96,16 +97,17 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
       return result;
     });
   }
-  if (input.action === 'archive' && !local) {
+  const listed = (input.action === 'open' || input.action === 'next') && input.listing;
+  if ((input.action === 'archive' || listed) && !local) {
     throw new Error('Archive unavailable');
   }
   const counts = local && rights.triage && (input.action === 'open' || input.action === 'next');
   const query = input.action === 'archive'
     ? { conversation: input.conversation, revision: input.revision, retry: input.retry, closed: input.closed, version: input.version, ordinal: input.ordinal }
     : input.action === 'open'
-      ? { before: Number.MAX_SAFE_INTEGER, cursor: 'ffffffff-ffff-ffff-ffff-ffffffffffff' }
+      ? { before: Number.MAX_SAFE_INTEGER, cursor: 'ffffffff-ffff-ffff-ffff-ffffffffffff', ...(listed ? { listing: listed } : {}) }
       : input.action === 'next'
-        ? { before: input.before, cursor: input.cursor }
+        ? { before: input.before, cursor: input.cursor, ...(listed ? { listing: listed } : {}) }
         : { conversation: input.conversation, revision: input.revision, read: input.action === 'read' ? input.read : null, after: input.action === 'detail' ? input.after : 0 };
   return dispatchInbox(client, organization, actor, { ...(counts ? { attention: true } : {}), ...(local && input.action === 'detail' && rights.triage && rights.reassign ? { routing: true } : {}), ...(local && input.action !== 'read' ? { archive: true, trial_grant: rights.revision } : {}), ...query }, input.action === 'read' || input.action === 'archive', (data) => {
     if (input.action === 'archive') {
@@ -130,7 +132,7 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
       return result;
     }
     const result = summaries.parse(data);
-    if (result.rows.some(item => !!item.archive !== local || !!item.attention !== counts) || (result.more && result.rows.length !== 20)) {
+    if (result.rows.some(item => !!item.archive !== local || !!item.attention !== counts || (listed && item.archive?.closed !== (listed === 'closed'))) || (result.more && result.rows.length !== 20)) {
       throw new Error('Invalid page');
     }
     return result;
