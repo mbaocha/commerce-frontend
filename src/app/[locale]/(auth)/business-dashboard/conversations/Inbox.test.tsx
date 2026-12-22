@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useImperativeHandle } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Summary } from '@/services/chatInbox';
@@ -8,7 +9,13 @@ import Categories from './Categories';
 import Inbox, { reviewDetail, reviewLabel } from './Inbox';
 
 vi.mock('./actions', () => ({ browseInbox: vi.fn(), chatAlerts: vi.fn(), loadAssistance: vi.fn(), loadCategories: vi.fn(), saveCategory: vi.fn() }));
-vi.mock('./Enquiries', () => ({ default: () => <p>Enquiry panel</p> }));
+const gate = vi.hoisted(() => ({ leave: (): boolean => true }));
+vi.mock('./Enquiries', () => ({
+  default: function Panel({ panel }: { panel: import('react').Ref<{ show: (id: string) => void; leave: () => boolean }> }) {
+    useImperativeHandle(panel, () => ({ show: () => {}, leave: () => gate.leave() }));
+    return <p>Enquiry panel</p>;
+  },
+}));
 vi.mock('./VoiceDraft', () => ({ default: () => null }));
 
 const browse = vi.mocked(browseInbox);
@@ -24,7 +31,7 @@ const row = (n: number, review?: 'human' | 'action' | 'unknown', closed = false)
   archive: { closed, version: 1 },
   attention: { ...(review ? { review } : {}), alerts, open: 0, unassigned: 0 },
 });
-const page = (rows: Summary[]) => ({ grant: 'b12889ff-8518-4f4d-8ed3-77cc297b61ee', triage: true, reply: true, result: { rows, more: false } });
+const page = (rows: Summary[], more = false) => ({ grant: 'b12889ff-8518-4f4d-8ed3-77cc297b61ee', triage: true, reply: true, result: { rows, more } });
 
 describe('ADR-011 review status (A06)', () => {
   it('gives each code a distinct label and detail and shows nothing when clear', () => {
@@ -76,6 +83,156 @@ describe('ADR-011 review status in the inbox (A06, A07)', () => {
     expect(screen.getByRole('radio', { name: /Closed/ })).toBeChecked();
     expect(browse).toHaveBeenLastCalledWith({ action: 'open', user: 'user', org: 'org', listing: 'closed' });
     expect(within(chat(2)!).getByText('AI can\'t resume this chat right now')).toBeVisible();
+  });
+});
+
+describe('ADR-011 inbox tab transitions (P3-5)', () => {
+  const grant = 'b12889ff-8518-4f4d-8ed3-77cc297b61ee';
+  const base = { action: 'open', user: 'user', org: 'org' };
+  const chat = (n: number) => screen.queryByRole('button', { name: new RegExp(`Preview ${n}`) });
+  const tab = (name: RegExp) => screen.getByRole('radio', { name });
+  const choose = (name: RegExp) => fireEvent.click(tab(name));
+  async function opened(rows: Summary[], more = false) {
+    browse.mockResolvedValueOnce(page(rows, more));
+    render(<Inbox user="user" org="org" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open inbox' }));
+    await screen.findByRole('button', { name: /Preview 1/ });
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {} disconnect() {} unobserve() {}
+    });
+    vi.mocked(loadAssistance).mockResolvedValue(false);
+    gate.leave = () => true;
+  });
+
+  it('moves between Active and Closed with server listings and replaces the rows each time', async () => {
+    await opened([row(1), row(2, undefined, true)]);
+    browse.mockResolvedValueOnce(page([row(1), row(3)]));
+    choose(/Active/);
+    await waitFor(() => expect(chat(3)).toBeVisible());
+
+    expect(browse).toHaveBeenLastCalledWith({ ...base, listing: 'open' });
+    expect(tab(/Active/)).toBeChecked();
+    expect(chat(2)).not.toBeInTheDocument();
+
+    browse.mockResolvedValueOnce(page([row(2, undefined, true)]));
+    choose(/Closed/);
+    await waitFor(() => expect(chat(2)).toBeVisible());
+
+    expect(browse).toHaveBeenLastCalledWith({ ...base, listing: 'closed' });
+    expect(tab(/Closed/)).toBeChecked();
+    expect(chat(1)).not.toBeInTheDocument();
+    expect(chat(3)).not.toBeInTheDocument();
+
+    browse.mockResolvedValueOnce(page([row(1)]));
+    choose(/Active/);
+    await waitFor(() => expect(chat(1)).toBeVisible());
+
+    expect(browse).toHaveBeenLastCalledWith({ ...base, listing: 'open' });
+    expect(tab(/Active/)).toBeChecked();
+    expect(chat(2)).not.toBeInTheDocument();
+    expect(browse).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([['Active', 'open', 'Reviews', /Reviews/], ['Closed', 'closed', 'Takeover', /Takeover/]] as const)(
+    'leaves the %s listing for the chosen client tab %s without a listing and then returns to Active',
+    async (from, listing, to, toName) => {
+      await opened([row(1, 'action'), row(2, 'unknown', true), row(3)]);
+      browse.mockResolvedValueOnce(page([row(1, 'action', listing === 'closed'), row(3, undefined, listing === 'closed')]));
+      choose(new RegExp(from));
+      await waitFor(() => expect(browse).toHaveBeenLastCalledWith({ ...base, listing }));
+      await screen.findByRole('button', { name: /Preview 3/ });
+
+      browse.mockResolvedValueOnce(page([row(1, 'action'), row(2, 'unknown', true), row(3)]));
+      choose(toName);
+      await waitFor(() => expect(tab(toName)).toBeChecked());
+
+      expect(browse).toHaveBeenLastCalledWith(base);
+      expect(browse.mock.calls.at(-1)![0]).not.toHaveProperty('listing');
+      expect(screen.getByRole('radio', { name: new RegExp(to) })).toBeChecked();
+      expect(tab(/All/)).not.toBeChecked();
+
+      await waitFor(() => expect(chat(2)).toBeVisible());
+
+      browse.mockResolvedValueOnce(page([row(1, 'action'), row(3)]));
+      choose(/Active/);
+      await waitFor(() => expect(browse).toHaveBeenLastCalledWith({ ...base, listing: 'open' }));
+      await waitFor(() => expect(tab(/Active/)).toBeChecked());
+
+      expect(chat(2)).not.toBeInTheDocument();
+    },
+  );
+
+  it.each([['Active', 'open'], ['Closed', 'closed']] as const)('carries the %s listing when loading more chats and appends the rows', async (name, listing) => {
+    await opened([row(1)]);
+    const first = row(1, undefined, listing === 'closed');
+    browse.mockResolvedValueOnce(page([first], true));
+    choose(new RegExp(name));
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more chats' }));
+    await waitFor(() => expect(browse).toHaveBeenCalledTimes(3));
+
+    expect(browse).toHaveBeenLastCalledWith({ action: 'next', user: 'user', org: 'org', grant, before: first.stamp, cursor: first.conversation, listing });
+  });
+
+  it('appends the next page to the loaded rows', async () => {
+    await opened([row(1)], true);
+    browse.mockResolvedValueOnce(page([row(1), row(4)]));
+    fireEvent.click(screen.getByRole('button', { name: 'Load more chats' }));
+
+    expect(await screen.findByRole('button', { name: /Preview 4/ })).toBeVisible();
+    expect(chat(1)).toBeVisible();
+    expect(browse.mock.calls.at(-1)![0]).not.toHaveProperty('listing');
+  });
+
+  it('refreshes after marking a chat as read in the current listing', async () => {
+    await opened([row(1), row(2, undefined, true)]);
+    browse.mockResolvedValueOnce(page([row(1)]));
+    choose(/Active/);
+    await waitFor(() => expect(tab(/Active/)).toBeChecked());
+    await waitFor(() => expect(chat(2)).not.toBeInTheDocument());
+    browse.mockResolvedValueOnce({
+      grant,
+      triage: true,
+      reply: true,
+      result: { control: 'ai', owner: 'ai', revision: 1, recipients: [], withheld: false, archive: { closed: false, version: 1 }, more: false, messages: [{ ordinal: 1, kind: 'customer', body: 'Hello there', stamp: 1_700_000_000_000_000 }] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /Preview 1/ }));
+    const marker = await screen.findByRole('button', { name: 'Mark through here as read' });
+    browse.mockResolvedValueOnce({ grant, triage: true, reply: true, result: { read: 1 } }).mockResolvedValueOnce(page([row(1), row(5)]));
+    fireEvent.click(marker);
+    await screen.findByText('Read progress saved. Inbox refreshed.');
+
+    expect(browse).toHaveBeenNthCalledWith(4, expect.objectContaining({ action: 'read', read: 1 }));
+    expect(browse).toHaveBeenNthCalledWith(5, { ...base, listing: 'open' });
+    expect(await screen.findByRole('button', { name: /Preview 5/ })).toBeVisible();
+  });
+
+  it('shows the filter controls on an empty listing tab', async () => {
+    await opened([row(1)]);
+    browse.mockResolvedValueOnce(page([]));
+    choose(/Closed/);
+    await screen.findByText('No conversations to show.');
+
+    expect(screen.getByRole('group', { name: 'Filter loaded chats' })).toBeVisible();
+    expect(tab(/Closed/)).toBeChecked();
+    expect(tab(/Active/)).toBeVisible();
+    expect(tab(/All/)).toBeVisible();
+  });
+
+  it.each([[/Active/], [/Reviews/]])('keeps the current tab when leaving the open panel is refused (%s)', async (target) => {
+    vi.mocked(loadAssistance).mockResolvedValue(true);
+    await opened([row(1, 'action'), row(2)]);
+    await screen.findByText('Enquiry panel');
+    gate.leave = vi.fn(() => false);
+    choose(target);
+
+    expect(gate.leave).toHaveBeenCalled();
+    expect(tab(/All/)).toBeChecked();
+    expect(browse).toHaveBeenCalledTimes(1);
+    expect(chat(2)).toBeVisible();
   });
 });
 
