@@ -660,7 +660,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         return await deny();
       }
       const referrals = !!sending && state === 'on';
-      const categories = referrals ? await lockedChatCategories(client, organizationId) : undefined;
+      const assistance = referrals ? await lockedChatCategories(client, organizationId) : undefined;
+      const categories = assistance?.categories;
       if (sending || controlling) {
         const debit = await connection.connect();
         try {
@@ -704,7 +705,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         deadline,
         ...(sending ? { expires: expiry, purpose: 'ordinary-v1' } : {}),
         ...request,
-        ...(categories ? { assistance_categories: categories } : {}),
+        // ADR-012 1E: capabilities travel only with categories (Core accepts them only there).
+        ...(assistance ? { assistance_categories: assistance.categories, human_interaction: assistance.capabilities } : {}),
         ...(controlling ? { control: { ...request.control, expires: expiry } } : {}),
       };
       let result;

@@ -477,6 +477,8 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
 
       expect(probe.rows[0].acquired).toBe(false);
       expect(JSON.parse(String(config.body)).assistance_categories).toEqual([category]);
+      // ADR-012 1E: an existing row without explicit flags sends both disabled.
+      expect(JSON.parse(String(config.body)).human_interaction).toEqual({ enquiry_enabled: false, takeover_enabled: false });
       expect(config.body).not.toContain('private-member');
 
       return Response.json(receipt);
@@ -501,15 +503,44 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     expect(fetcher).toHaveBeenCalledOnce();
   });
 
+  it.each([['beauty_and_wellness', 'service'], ['hospitality', 'reservation']])('sends capability flags with categories for a %s (%s domain) business', async (businessCategory) => {
+    const visitor = await participant();
+    const cmd = configure();
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+    await connection.query('UPDATE organizations SET business_category_id=$1 WHERE id=1', [businessCategory]);
+    const sent: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, config: RequestInit) => {
+      sent.push(JSON.parse(String(config.body)).human_interaction);
+      return Response.json({ revision: 1, input: 1, reply: 2 });
+    }));
+    // Each stored combination is sent as stored (absent row => disabled: chatCapabilities.db.test.ts).
+    for (const [enquiry, takeover] of [[false, false], [true, false], [false, true], [true, true]]) {
+      await connection.query('INSERT INTO chat_categories(organization_id,categories,enquiry_enabled,takeover_enabled) VALUES(1,\'[]\',$1,$2) ON CONFLICT (organization_id) DO UPDATE SET enquiry_enabled=$1,takeover_enabled=$2', [enquiry, takeover]);
+
+      expect(await sendVisitor(visitor, { ...cmd, retry: randomUUID() })).toBeTruthy();
+    }
+    await connection.query('UPDATE chat_categories SET enquiry_enabled=false,takeover_enabled=false WHERE organization_id=1');
+    await connection.query('UPDATE organizations SET business_category_id=NULL WHERE id=1');
+
+    expect(sent).toEqual([
+      { enquiry_enabled: false, takeover_enabled: false },
+      { enquiry_enabled: true, takeover_enabled: false },
+      { enquiry_enabled: false, takeover_enabled: true },
+      { enquiry_enabled: true, takeover_enabled: true },
+    ]);
+  });
+
   it('withholds oversized catalog hints while preserving both referral debits', async () => {
     const visitor = await participant();
     const cmd = { ...configure(), text: 'a'.repeat(4096) };
     vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
     const items = Array.from({ length: 16 }, (_, i) => ({ id: randomUUID(), name: '界'.repeat(58) + i, description: '界'.repeat(240), members: [] }));
-    await connection.query('INSERT INTO chat_categories(organization_id,categories) VALUES(1,$1) ON CONFLICT (organization_id) DO UPDATE SET categories=$1', [JSON.stringify(items)]);
+    await connection.query('INSERT INTO chat_categories(organization_id,categories,enquiry_enabled) VALUES(1,$1,true) ON CONFLICT (organization_id) DO UPDATE SET categories=$1,enquiry_enabled=true', [JSON.stringify(items)]);
     const receipt = { revision: 1, input: 1, reply: 2 };
     const fetcher = vi.fn(async (_url: string, config: RequestInit) => {
       expect(JSON.parse(String(config.body)).assistance_categories).toEqual([]);
+      // The oversize fallback withholds only the catalog hints, never the capability flags.
+      expect(JSON.parse(String(config.body)).human_interaction).toEqual({ enquiry_enabled: true, takeover_enabled: false });
       expect(String(config.body).length).toBeLessThanOrEqual(16384);
 
       return Response.json(receipt);
@@ -539,6 +570,7 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
 
     expect(body).toMatchObject({ ...cmd, organization: 1, purpose: 'ordinary-v1' });
     expect(body).not.toHaveProperty('assistance_categories');
+    expect(body).not.toHaveProperty('human_interaction');
     expect(config.body).not.toContain(visitor.token);
     expect(await usage(visitor.installation)).toBe(1);
 

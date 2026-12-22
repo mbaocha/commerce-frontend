@@ -261,7 +261,7 @@ describe('ADR-011 tenant enablement in the dashboard', () => {
   });
 
   it.each([[true, 0], [false, 1]])('with routing %s shows the inactive notice %i times', async (routing, notices) => {
-    vi.mocked(loadCategories).mockResolvedValueOnce({ orgId: 'org', actor: 'user', revision: null, items: [], responders: [], routing });
+    vi.mocked(loadCategories).mockResolvedValueOnce({ orgId: 'org', actor: 'user', revision: null, items: [], responders: [], routing, capabilities: { enquiry_enabled: false, takeover_enabled: false } });
     render(<Categories />);
 
     expect(screen.queryByText('Routing is not active yet.')).not.toBeInTheDocument();

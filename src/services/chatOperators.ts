@@ -228,10 +228,17 @@ const category = z.object({
 const catalog = z.array(category).max(16).refine(items =>
   new Set(items.map(item => item.id)).size === items.length
     && new Set(items.map(item => item.name.normalize('NFKC').toLowerCase())).size === items.length);
+// ADR-012 business capabilities share the category row and revision. An absent row means both disabled.
+function capabilities(stored?: { enquiry_enabled?: boolean; takeover_enabled?: boolean }) {
+  return { enquiry_enabled: stored?.enquiry_enabled === true, takeover_enabled: stored?.takeover_enabled === true };
+}
 export async function lockedChatCategories(client: PoolClient, organization: number) {
   await client.query('SELECT pg_advisory_xact_lock_shared(11007, $1)', [organization]);
-  const stored = (await client.query('SELECT categories FROM chat_categories WHERE organization_id=$1 FOR SHARE', [organization])).rows[0];
-  return catalog.parse(stored?.categories ?? []).map(({ id, name, description }) => ({ id, name, description }));
+  const stored = (await client.query('SELECT categories,enquiry_enabled,takeover_enabled FROM chat_categories WHERE organization_id=$1 FOR SHARE', [organization])).rows[0];
+  return {
+    categories: catalog.parse(stored?.categories ?? []).map(({ id, name, description }) => ({ id, name, description })),
+    capabilities: capabilities(stored),
+  };
 }
 
 const version = z.object({ orgId: key, actor: key, revision: z.string().uuid().nullable() });
@@ -255,8 +262,40 @@ export async function listCategories() {
       const member = members.get(row.user_id);
       return member?.membership === row.membership_id ? [{ name: member.name, user: row.user_id, membership: member.membership }] : [];
     });
-    const stored = (await client.query('SELECT revision,categories FROM chat_categories WHERE organization_id=$1', [id])).rows[0];
-    return { orgId, actor, revision: (stored?.revision ?? null) as string | null, items: catalog.parse(stored?.categories ?? []), responders, routing: assistanceState(id) !== 'off' };
+    const stored = (await client.query('SELECT revision,categories,enquiry_enabled,takeover_enabled FROM chat_categories WHERE organization_id=$1', [id])).rows[0];
+    return { orgId, actor, revision: (stored?.revision ?? null) as string | null, items: catalog.parse(stored?.categories ?? []), responders, routing: assistanceState(id) !== 'off', capabilities: capabilities(stored) };
+  });
+}
+
+const capabilityEdit = version.extend({ enquiry_enabled: z.boolean(), takeover_enabled: z.boolean() }).strict();
+export type CapabilityEdit = z.infer<typeof capabilityEdit>;
+
+// ADR-012 Phase 1 (1E): records the business preference only. Nothing consumes it until Phase 3,
+// so it is not gated on the operational tenant lists. Shares the category revision (lost-update guard).
+export async function setCapabilities(input: CapabilityEdit) {
+  const parsed = capabilityEdit.safeParse(input);
+  if (!parsed.success) {
+    return null;
+  }
+  const cmd = parsed.data;
+  return transaction(true, async ({ client, id, actor, orgId }) => {
+    required(actor === cmd.actor && orgId === cmd.orgId);
+    await client.query('SELECT pg_advisory_xact_lock(11007, $1)', [id]);
+    const stored = (await client.query('SELECT revision,enquiry_enabled,takeover_enabled FROM chat_categories WHERE organization_id=$1 FOR UPDATE', [id])).rows[0];
+    required((stored?.revision ?? null) === cmd.revision);
+    async function check() {
+      required((await directory(orgId)).get(actor)?.role === 'org:admin');
+    }
+    await check();
+    const saved = await client.query<{ revision: string }>(stored
+      ? 'UPDATE chat_categories SET enquiry_enabled=$2,takeover_enabled=$3,revision=gen_random_uuid() WHERE organization_id=$1 RETURNING revision'
+      : 'INSERT INTO chat_categories(organization_id,categories,enquiry_enabled,takeover_enabled) VALUES($1,\'[]\',$2,$3) ON CONFLICT DO NOTHING RETURNING revision', [id, cmd.enquiry_enabled, cmd.takeover_enabled]);
+    const revision = saved.rows[0]?.revision;
+    required(revision);
+    await client.query(`INSERT INTO audit_logs(organization_id,entity_type,entity_id,action,user_id,metadata,created_at)
+   VALUES($1,'organization',$1,'chat_capabilities_changed',$2,$3,clock_timestamp() AT TIME ZONE 'UTC')`, [id, actor, { prior: cmd.revision, revision, before: capabilities(stored), after: { enquiry_enabled: cmd.enquiry_enabled, takeover_enabled: cmd.takeover_enabled } }]);
+    await check();
+    return revision;
   });
 }
 export async function editCategory(input: CategoryEdit) {

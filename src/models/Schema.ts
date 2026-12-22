@@ -850,6 +850,9 @@ export const chatCategories = pgTable('chat_categories', {
   organizationId: integer('organization_id').primaryKey().references(() => organizationsSchema.id),
   revision: uuid('revision').defaultRandom().notNull(),
   categories: jsonb('categories').notNull(),
+  // ADR-012 business capabilities: shared revision with categories; consumed from Phase 3 only.
+  enquiryEnabled: boolean('enquiry_enabled').default(false).notNull(),
+  takeoverEnabled: boolean('takeover_enabled').default(false).notNull(),
 }, t => ({
   bounded: check('chat_categories_bounded', sql`jsonb_typeof(${t.categories}) = 'array' AND jsonb_array_length(${t.categories}) <= 16`),
 }));

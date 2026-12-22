@@ -127,6 +127,13 @@
       "when": 1797884151512,
       "tag": "0017_customer_upgrade",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797960329632,
+      "tag": "0018_chat_assistance_capabilities",
+      "breakpoints": true
     }
   ]
 }
