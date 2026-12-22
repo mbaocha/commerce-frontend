@@ -189,6 +189,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
       if (action === 'end') {
         await request(site, { action: 'customer-end', slot: active });
         popup.current?.close();
+        popup.current = null;
+        jwt.current = null;
+        setIdentified(false);
         anonymous('Signed out of this conversation. Start a new chat to continue.');
         return;
       }
