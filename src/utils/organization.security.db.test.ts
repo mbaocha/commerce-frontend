@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
+import { Client } from 'pg';
 import Stripe from 'stripe';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { saveOrganization } from '@/app/actions/organization';
 import { seedTestAppointmentData } from '@/app/actions/seed-test-data';
@@ -18,12 +19,19 @@ vi.mock('@clerk/nextjs/server', () => ({ auth }));
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && /^dialogcart_test[a-z0-9_]*$/.test(process.env.DB_NAME ?? '')
-  && process.env.DB_HOST?.startsWith('/');
+  && process.env.DB_HOST?.startsWith('/') && process.env.CHAT_FIXTURE_USER;
+// Fixture setup/teardown runs as the privileged fixture role; code under test keeps dcart_app.
+const fixture = new Client({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.CHAT_FIXTURE_USER, database: process.env.DB_NAME });
+const removeOrganizations = (ids: number[]) => fixture.query('DELETE FROM organizations WHERE id = ANY($1::int[])', [ids]);
 
 describe.skipIf(!isolated)('Commerce organization authorization', () => {
-  it.each(['legacy duplicate owner', 'distinct owners'])('requires the active tenant and live membership with %s', async (ownership) => {
+  beforeAll(() => fixture.connect());
+
+  afterAll(() => fixture.end());
+
+  it('requires the active tenant and live membership with distinct owners', async () => {
     const actor = `operator_${randomUUID()}`;
-    const owner = () => ownership === 'distinct owners' ? randomUUID() : actor;
+    const owner = () => randomUUID();
     const [first, second, unowned] = await db.insert(organizationsSchema).values([
       { userId: owner(), businessName: 'First', clerkOrgId: `org_${randomUUID()}` },
       { userId: owner(), businessName: 'Second', clerkOrgId: `org_${randomUUID()}` },
@@ -33,6 +41,8 @@ describe.skipIf(!isolated)('Commerce organization authorization', () => {
       await db.insert(organizationMembersSchema).values([
         { organizationId: first!.id, clerkUserId: actor, role: 'owner' },
         { organizationId: second!.id, clerkUserId: actor, role: 'owner' },
+        // Another user's live membership must never admit this actor to the tenant.
+        { organizationId: unowned!.id, clerkUserId: `other_${randomUUID()}`, role: 'owner' },
       ]);
       auth.mockResolvedValue({ userId: actor, orgId: first!.clerkOrgId });
 
@@ -50,13 +60,12 @@ describe.skipIf(!isolated)('Commerce organization authorization', () => {
 
       expect(await getOrganization()).toBeNull();
 
-      await db.delete(organizationMembersSchema)
-        .where(eq(organizationMembersSchema.organizationId, first!.id));
+      await fixture.query('DELETE FROM organization_members WHERE organization_id = $1', [first!.id]);
       auth.mockResolvedValue({ userId: actor, orgId: first!.clerkOrgId });
 
       expect(await getOrganization()).toBeNull();
     } finally {
-      await db.delete(organizationsSchema).where(inArray(organizationsSchema.id, [first!.id, second!.id, unowned!.id]));
+      await removeOrganizations([first!.id, second!.id, unowned!.id]);
     }
   });
 
@@ -87,11 +96,11 @@ describe.skipIf(!isolated)('Commerce organization authorization', () => {
     } finally {
       log.mockRestore();
       error.mockRestore();
-      await db.delete(organizationsSchema).where(eq(organizationsSchema.userId, actor));
+      await fixture.query('DELETE FROM organizations WHERE user_id = $1', [actor]);
     }
   });
 
-  it.each(['legacy duplicate owner', 'distinct owners'])('applies a profile patch only to the matching tenant and preserves other persisted fields with %s', async (ownership) => {
+  it('applies a profile patch only to the matching tenant and preserves other persisted fields with distinct owners', async () => {
     const actor = `profile_${randomUUID()}`;
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const [target, other] = await db.insert(organizationsSchema).values([
@@ -108,7 +117,7 @@ describe.skipIf(!isolated)('Commerce organization authorization', () => {
         timezone: 'Europe/London',
         onboardingCompletedAt: new Date(),
       },
-      { userId: ownership === 'distinct owners' ? randomUUID() : actor, clerkOrgId: `org_${randomUUID()}`, businessName: 'Other profile' },
+      { userId: randomUUID(), clerkOrgId: `org_${randomUUID()}`, businessName: 'Other profile' },
     ]).returning();
     try {
       await db.insert(organizationMembersSchema).values([
@@ -159,16 +168,19 @@ describe.skipIf(!isolated)('Commerce organization authorization', () => {
       expect(untouched).toEqual(other);
     } finally {
       error.mockRestore();
-      await db.delete(organizationsSchema).where(inArray(organizationsSchema.id, [target!.id, other!.id]));
+      await removeOrganizations([target!.id, other!.id]);
     }
   });
 
   it('denies an ambiguous owner before Stripe dispatch but permits genuine pre-tenant checkout', async () => {
     const actor = `operator_${randomUUID()}`;
     const firstTime = `new_${randomUUID()}`;
+    // UNIQUE(user_id) forbids two owned rows; an owned tenant whose Clerk link has no live membership,
+    // and a membership-only actor, are the release-schema states that leave the actor without a resolvable tenant.
+    const member = `member_${randomUUID()}`;
     const [first, second] = await db.insert(organizationsSchema).values([
-      { userId: actor, businessName: 'First' },
-      { userId: actor, businessName: 'Second' },
+      { userId: actor, businessName: 'First', clerkOrgId: `org_${randomUUID()}` },
+      { userId: randomUUID(), businessName: 'Second', clerkOrgId: `org_${randomUUID()}` },
     ]).returning();
     const stripe = new Stripe('sk_test_checkout_fixture');
     const price = vi.spyOn(Object.getPrototypeOf(stripe.prices), 'retrieve').mockResolvedValue({ id: 'price_Fixture', currency: 'gbp', active: true, livemode: false, recurring: { interval: 'month', interval_count: 1 } });
@@ -180,8 +192,19 @@ describe.skipIf(!isolated)('Commerce organization authorization', () => {
       body: JSON.stringify({ plan: 'basic', priceId: 'price_Fixture' }),
     });
     try {
+      await db.insert(organizationMembersSchema).values([
+        { organizationId: second!.id, clerkUserId: member, role: 'admin' },
+        // Another user's membership on the actor's owned tenant must not stand in for the actor's own.
+        { organizationId: first!.id, clerkUserId: `other_${randomUUID()}`, role: 'admin' },
+      ]);
       vi.stubEnv('NEXT_PUBLIC_STRIPE_PRICES', 'basic-gbp=price_Fixture');
       auth.mockResolvedValue({ userId: actor });
+
+      expect((await checkout(request())).status).toBe(403);
+      expect(price).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+
+      auth.mockResolvedValue({ userId: member });
 
       expect((await checkout(request())).status).toBe(403);
       expect(price).not.toHaveBeenCalled();
@@ -195,7 +218,7 @@ describe.skipIf(!isolated)('Commerce organization authorization', () => {
     } finally {
       vi.unstubAllEnvs();
       vi.restoreAllMocks();
-      await db.delete(organizationsSchema).where(inArray(organizationsSchema.id, [first!.id, second!.id]));
+      await removeOrganizations([first!.id, second!.id]);
     }
   });
 
@@ -230,7 +253,7 @@ describe.skipIf(!isolated)('Commerce organization authorization', () => {
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
-      await db.delete(organizationsSchema).where(inArray(organizationsSchema.id, tenants));
+      await removeOrganizations(tenants);
     }
   });
 });
