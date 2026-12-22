@@ -34,19 +34,21 @@ const row = (n: number, review?: 'human' | 'action' | 'unknown', closed = false)
 const page = (rows: Summary[], more = false) => ({ grant: 'b12889ff-8518-4f4d-8ed3-77cc297b61ee', triage: true, reply: true, result: { rows, more } });
 
 describe('ADR-011 review status (A06)', () => {
-  it('gives each code a distinct label and detail and shows nothing when clear', () => {
-    const codes = ['human', 'action', 'unknown'] as const;
+  it('gives each emitted code a distinct label and detail and shows nothing when clear', () => {
+    const codes = ['action', 'unknown'] as const;
     const labels = codes.map(code => reviewLabel(row(1, code)));
     const details = codes.map(code => reviewDetail(row(1, code)));
 
-    expect(labels).toEqual(['Staff handle this chat', 'Booking action needs staff', 'AI can\'t resume this chat right now']);
+    expect(labels).toEqual(['Booking action needs staff', 'AI can\'t resume this chat right now']);
     expect(details).toEqual([
-      'This service requires your team to handle the conversation.',
       'AI can help with other questions. The booking action stays with your team until it is resolved.',
       'Review status couldn’t be confirmed, so your team keeps this chat.',
     ]);
-    expect(new Set([...labels, ...details]).size).toBe(6);
+    expect(new Set([...labels, ...details]).size).toBe(4);
     expect([...labels, ...details].join(' ')).not.toMatch(/condition|satisf|approved|committed/i);
+    // ADR-012 D03: a legacy 'human' value (never emitted by Core) fails safe with the unknown wording.
+    expect(reviewLabel(row(1, 'human'))).toBe(labels[1]);
+    expect(reviewDetail(row(1, 'human'))).toBe(details[1]);
     expect(reviewLabel(row(1))).toBe('');
     expect(reviewDetail(row(1))).toBe('');
     expect(reviewLabel({ ...row(1), attention: undefined })).toBe('');

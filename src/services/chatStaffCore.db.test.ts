@@ -10,9 +10,8 @@ import { staffActor } from './chatInbox';
 
 // ADR-011 Phase 3 W10b (SEC-16 G5, SEC-10 S3): staff server actions through mocked Clerk auth against a real Core.
 // Every Core-owned write is checked against its authoritative Core row, not the dispatch payload.
-// Runs only under a02run-assist.py, whose Core substitutions are: lifespan off, TenantAssistance installed by
-// hand, and assistance_policy._controls stubbed to {}. Return outcomes are therefore credited only within that
-// policy-stub scope. Setup is copied from chatCustomerRoute.db.test.ts and chatHistoryBoundary.db.test.ts.
+// Runs only under a02run-assist.py, whose Core substitutions are: lifespan off and TenantAssistance installed by
+// hand. ADR-012 D03: return review reads no configuration, so the former assistance_policy._controls stub is gone. Setup is copied from chatCustomerRoute.db.test.ts and chatHistoryBoundary.db.test.ts.
 const { auth, list } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn() }));
 vi.mock('@clerk/nextjs/server', () => ({ auth, clerkClient: async () => ({ organizations: { getOrganizationMembershipList: list } }) }));
 

@@ -17,8 +17,9 @@ const authors = { ai: 'DialogCart assistant', visitor: 'Visitor', customer: 'Cus
 // ADR-011 review codes. `clear` is never sent, so an absent code shows nothing.
 export function reviewLabel(row: Summary) {
   switch (row.attention?.review) {
-    case 'human': return 'Staff handle this chat';
     case 'action': return 'Booking action needs staff';
+    // ADR-012 D03: 'human' is retired and never emitted; a legacy value fails safe as unknown.
+    case 'human':
     case 'unknown': return 'AI can\'t resume this chat right now';
     default: return '';
   }
@@ -26,8 +27,8 @@ export function reviewLabel(row: Summary) {
 
 export function reviewDetail(row: Summary) {
   switch (row.attention?.review) {
-    case 'human': return 'This service requires your team to handle the conversation.';
     case 'action': return 'AI can help with other questions. The booking action stays with your team until it is resolved.';
+    case 'human':
     case 'unknown': return 'Review status couldn’t be confirmed, so your team keeps this chat.';
     default: return '';
   }
