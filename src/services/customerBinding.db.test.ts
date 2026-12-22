@@ -7,7 +7,7 @@ import { saveOrganization } from '@/app/actions/organization';
 import { connection } from '@/libs/DB';
 
 import { setOperator } from './chatOperators';
-import { customerAccount, eraseCustomerIdentity, establishBinding, findBinding, listBindings, lockAccount, purgeCustomerIdentity, revokeBinding, unlinkCustomer } from './customerBinding';
+import { businessAccount, customerAccount, eraseCustomerIdentity, establishBinding, findBinding, isCustomerAccount, listBindings, lockAccount, purgeCustomerIdentity, revokeBinding, unlinkCustomer } from './customerBinding';
 
 // ADR-011 D05-A.1: tenant-scoped customer identity established by a verified sign-in, without claims.
 const { auth, list } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn() }));
@@ -232,6 +232,45 @@ it.skipIf(!isolated)('finds bindings and re-keys the account marker across a dig
     process.env.CUSTOMER_IDENTITY_KEY_ID = previous.id;
     process.env.CUSTOMER_IDENTITY_DIGEST_KEY = previous.secret;
   }
+});
+
+it.skipIf(!isolated)('D-P4: isCustomerAccount is strictly read-only, across a key rotation too', async () => {
+  const who = subject();
+  await establish(1, who);
+  const snapshot = async () => (await observer.query('SELECT issuer, subject_digest, key_id FROM customer_accounts ORDER BY 1,2,3')).rows;
+  const before = await snapshot();
+
+  expect(await isCustomerAccount('clerk', who)).toBe(true);
+  expect(await isCustomerAccount('clerk', subject())).toBe(false);
+  expect(await isCustomerAccount('other', who)).toBe(false);
+  expect(await isCustomerAccount('bad issuer!', who)).toBe(false);
+  expect(await isCustomerAccount('clerk', '')).toBe(false);
+  // A business account (legacy owner fixture 'a', member 'owner') carries no marker.
+  expect(await businessAccount(connection, 'owner')).toBe(true);
+  expect(await isCustomerAccount('clerk', 'owner')).toBe(false);
+
+  const previous = { id: process.env.CUSTOMER_IDENTITY_KEY_ID!, secret: process.env.CUSTOMER_IDENTITY_DIGEST_KEY! };
+  try {
+    process.env.CUSTOMER_IDENTITY_PREVIOUS_KEY_ID = previous.id;
+    process.env.CUSTOMER_IDENTITY_PREVIOUS_DIGEST_KEY = previous.secret;
+    process.env.CUSTOMER_IDENTITY_KEY_ID = 'k9';
+    process.env.CUSTOMER_IDENTITY_DIGEST_KEY = key();
+
+    // Found under the previous key, and not re-keyed (customerAccount would rewrite it).
+    expect(await isCustomerAccount('clerk', who)).toBe(true);
+
+    delete process.env.CUSTOMER_IDENTITY_KEY_ID;
+    delete process.env.CUSTOMER_IDENTITY_DIGEST_KEY;
+
+    await expect(isCustomerAccount('clerk', who)).rejects.toThrow('not configured');
+  } finally {
+    delete process.env.CUSTOMER_IDENTITY_PREVIOUS_KEY_ID;
+    delete process.env.CUSTOMER_IDENTITY_PREVIOUS_DIGEST_KEY;
+    process.env.CUSTOMER_IDENTITY_KEY_ID = previous.id;
+    process.env.CUSTOMER_IDENTITY_DIGEST_KEY = previous.secret;
+  }
+
+  expect(await snapshot()).toEqual(before);
 });
 
 function profile() {

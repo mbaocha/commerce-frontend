@@ -1,13 +1,16 @@
-'use client';
+import { redirect } from 'next/navigation';
+import type { ReactNode } from 'react';
 
-import { useAuth } from '@clerk/nextjs';
-import { Fragment, type ReactNode } from 'react';
+import { customerDashboardRedirect } from '@/services/customerDashboardRoute';
 
-export default function BusinessDashboardLayout({ children }: { children: ReactNode }) {
-  const { isLoaded, userId, orgId } = useAuth();
-  if (!isLoaded) {
-    return null;
+import { AccountKeyed } from './AccountKeyed';
+
+// ADR-011 D-P4: customer accounts are sent to the public landing page; everyone else is unchanged.
+export default async function BusinessDashboardLayout(props: { children: ReactNode; params: Promise<{ locale: string }> }) {
+  const target = await customerDashboardRedirect((await props.params).locale);
+  if (target) {
+    redirect(target);
   }
 
-  return <Fragment key={JSON.stringify([userId, orgId])}>{children}</Fragment>;
+  return <AccountKeyed>{props.children}</AccountKeyed>;
 }

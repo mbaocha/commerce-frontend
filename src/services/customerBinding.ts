@@ -110,6 +110,17 @@ export async function customerAccount(client: Query, issuer: string, subject: st
   return true;
 }
 
+// ADR-011 D-P4: strictly read-only marker check for page routing (no re-key, no lock, no write).
+// Throws when no digest key is configured; callers that only route must fail open.
+export async function isCustomerAccount(issuer: string, subject: string, client: Query = connection) {
+  if (!valid(issuer, subject)) {
+    return false;
+  }
+  const digests = keys().map(key => accountDigest(key, issuer, subject));
+  const found = await client.query('SELECT 1 FROM customer_accounts WHERE issuer=$1 AND subject_digest = ANY($2::text[]) LIMIT 1', [issuer, digests]);
+  return found.rowCount !== 0;
+}
+
 // Customer path, in the caller's transaction after lockAccount and the provider restriction.
 // Marks the account and finds or creates the tenant binding. Never reassigns; idempotent.
 export async function establishBinding(client: Query, org: number, issuer: string, subject: string): Promise<string | null> {
