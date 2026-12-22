@@ -26,8 +26,7 @@ it.skipIf(!isolated)('accepts only the exact blocked return receipt and withhold
   await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,history,triage,reassign,reply) VALUES(1,$1,$1,$2,true,true,false,false)', [user, grant]);
   vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
   vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'c'.repeat(64));
-  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
-  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
   let receipt: object = { blocked: true };
   const send = vi.fn(async (_url: string, options: RequestInit) => {
     expect(JSON.parse(String(options.body)).control).toMatchObject({ action: 'return', triage: true, seen: 3 });

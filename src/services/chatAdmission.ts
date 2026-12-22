@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { connection } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
+import { assistanceState, localSender } from './chatAssistance';
 import { boundedText, installed } from './chatEmbed';
 import { lockedChatCategories } from './chatOperators';
 import { emptyPage, historyPage, page, verifiedPage } from './chatPage';
@@ -249,7 +250,6 @@ let activeSends = 0;
 export async function sendVisitor(visitor: Visitor, input: z.infer<typeof send>, reportLimit = false) {
   const parsed = send.safeParse(input);
   if (!parsed.success || typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)
-    || process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1' || process.env.NODE_ENV === 'production'
     || activeSends >= 4) {
     return null;
   }
@@ -265,7 +265,7 @@ export async function sendVisitor(visitor: Visitor, input: z.infer<typeof send>,
 export async function controlVisitor(visitor: Visitor, input: Human) {
   const parsed = visitorControl.safeParse(input);
   if (!parsed.success || typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)
-    || process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1' || process.env.NODE_ENV === 'production' || activeSends >= 4) {
+    || activeSends >= 4) {
     return null;
   }
   activeSends++;
@@ -334,13 +334,13 @@ const customerSession = principal.extend({
 // leaves customer mode closed; the next call retries. A second concurrent server
 // against one tenant is unsupported and fails closed: each open ends the other's
 // live generations.
-let opened = false;
+const opened = new Set<number>();
 
 export async function openCustomerAssociations(tenant: number) {
-  if (opened || !position.positive().safeParse(tenant).success) {
+  if (opened.has(tenant) || !position.positive().safeParse(tenant).success) {
     return null;
   }
-  opened = true;
+  opened.add(tenant);
   try {
     const client = await connection.connect();
     try {
@@ -361,7 +361,7 @@ export async function openCustomerAssociations(tenant: number) {
       client.release();
     }
   } catch {
-    opened = false;
+    opened.delete(tenant);
     return null;
   }
   return associateCustomer.bind(null, tenant, new Set<string>());
@@ -519,6 +519,12 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     }
     const { organization_id: organizationId, revision } = row;
     const scope = [organizationId, installation, revision, digest];
+    const state = assistanceState(organizationId);
+    // Drain admits nothing new: only a visitor message on a thread that staff own.
+    if ((sending && state !== 'on' && !localSender(organizationId))
+      || (controlling && state !== 'on' && !(state === 'drain' && request.control.action === 'message'))) {
+      return await deny();
+    }
 
     if (!sending && !controlling && command !== 'revoke' && !await reserve(client, organizationId, installation, command)) {
       if (reportLimit) {
@@ -617,12 +623,9 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           && process.env.NODE_ENV !== 'production' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(base ?? '')))) {
         return await deny();
       }
-      const referrals = !!sending && process.env.DIALOGCART_LOCAL_REFERRALS === '1';
+      const referrals = !!sending && state === 'on';
       const categories = referrals ? await lockedChatCategories(client, organizationId) : undefined;
       if (sending || controlling) {
-        if (String(organizationId) !== process.env.DIALOGCART_LOCAL_CHAT_ORG) {
-          return await deny();
-        }
         const debit = await connection.connect();
         try {
           await debit.query('BEGIN');

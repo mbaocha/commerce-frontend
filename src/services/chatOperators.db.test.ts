@@ -25,6 +25,7 @@ it.skipIf(!isolated || !!process.env.CHAT_RESTART)('binds grants to live members
     return { data: data.slice(offset, offset + 1), totalCount: data.length };
   }
   list.mockImplementation(read);
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
   await connection.query('UPDATE organizations SET clerk_org_id=CASE WHEN id=1 THEN \'one\' ELSE \'two\' END');
   await connection.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,\'owner\',\'owner\')');
   const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };

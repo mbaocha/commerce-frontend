@@ -5,6 +5,7 @@ import { clerkClient } from '@clerk/nextjs/server';
 import { connection } from '@/libs/DB';
 
 import { authorizeVisitor, ChatLimit, openCustomerAssociations } from './chatAdmission';
+import { assistanceState } from './chatAssistance';
 import { businessAccount, customerAccount, establishBinding, findBinding, lockAccount, unlinkCustomer } from './customerBinding';
 import { type CustomerIdentity, customerModeConfigured, verifyCustomerToken } from './customerSession';
 
@@ -13,52 +14,61 @@ import { type CustomerIdentity, customerModeConfigured, verifyCustomerToken } fr
 // first open revokes, with audit, the tenant's customer-upgraded grants left by an earlier
 // instance (those chats end; anonymous chat continues). A second concurrent server against the
 // same tenant is unsupported and fails closed: each open ends the other's live generations.
+// Each tenant has its own generations; the tenant is always the one that owns the request site.
 type Associate = NonNullable<Awaited<ReturnType<typeof openCustomerAssociations>>>;
 type Handle = NonNullable<ReturnType<Associate>>;
 // tokens: digests of the slot credentials this generation may be ended with (original, then successor).
-type Live = { handle: Handle; subject: string; session: string; bindingId: string; until: number; fresh: () => boolean; tokens: Set<string>; upgraded: boolean; inflight: boolean };
+type Live = { handle: Handle; tenant: number; subject: string; session: string; bindingId: string; until: number; fresh: () => boolean; tokens: Set<string>; upgraded: boolean; inflight: boolean };
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
 const ISSUER = 'clerk';
 const WINDOW_MS = 10 * 60_000;
 
-let associate: Associate | undefined;
-let opening: Promise<Associate | null> | undefined;
+const associates = new Map<number, Associate>();
+const opening = new Map<number, Promise<Associate | null>>();
 // Session facts, written only from a verified Clerk JWT on an incoming request.
 const facts = new Map<string, { subject: string; freshUntil: number; until: number }>();
 // One live generation per visitor slot cookie.
 const live = new Map<string, Live>();
 const attempts = new Map<string, number[]>();
 
-// Same local-development gate as the existing chat send and control paths.
-export function customerTenant() {
-  if (process.env.DIALOGCART_LOCAL_DEVELOPMENT !== '1' || process.env.NODE_ENV === 'production') {
-    return null;
-  }
-  const tenant = Number(process.env.DIALOGCART_LOCAL_CHAT_ORG);
-  return Number.isSafeInteger(tenant) && tenant > 0 ? tenant : null;
+function configured() {
+  return customerModeConfigured() && !!process.env.CUSTOMER_IDENTITY_KEY_ID && !!process.env.CUSTOMER_IDENTITY_DIGEST_KEY;
 }
 
-function configured() {
-  return customerModeConfigured() && !!process.env.CUSTOMER_IDENTITY_KEY_ID
-    && !!process.env.CUSTOMER_IDENTITY_DIGEST_KEY && customerTenant() !== null;
+// The tenant of the site's enabled, verified installation, and only while it is listed.
+async function siteTenant(site: Site) {
+  const found = await connection.query<{ organization_id: number }>(`SELECT organization_id FROM chat_installations
+    WHERE id=$1 AND origin=$2 AND enabled AND verified_at<=clock_timestamp()`, [site.installation, site.origin]);
+  const tenant = found.rows[0]?.organization_id;
+  if (found.rowCount !== 1 || !tenant) {
+    return null;
+  }
+  const state = assistanceState(tenant);
+  return state === 'off' ? null : { tenant, state };
 }
 
 // Memoize only a successful open. Concurrent first callers share one attempt.
-export async function ensureOpen(): Promise<Associate | null> {
-  if (associate) {
-    return associate;
-  }
-  const tenant = customerTenant();
-  if (!configured() || !tenant) {
+export async function ensureOpen(site: Site): Promise<Associate | null> {
+  const found = await siteTenant(site);
+  if (found?.state !== 'on' || !configured()) {
     return null;
   }
-  const attempt = opening ??= openCustomerAssociations(tenant).finally(() => {
-    opening = undefined;
-  });
+  const { tenant } = found;
+  const existing = associates.get(tenant);
+  if (existing) {
+    return existing;
+  }
+  let attempt = opening.get(tenant);
+  if (!attempt) {
+    attempt = openCustomerAssociations(tenant).finally(() => {
+      opening.delete(tenant);
+    });
+    opening.set(tenant, attempt);
+  }
   const opened = await attempt;
   if (opened) {
-    associate = opened;
+    associates.set(tenant, opened);
   }
   return opened;
 }
@@ -91,9 +101,8 @@ async function business(subject: string) {
 
 // Verify the Bearer JWT without network access and refresh the session facts.
 export async function verifiedCustomer(authorization: string | null): Promise<CustomerIdentity | null> {
-  const tenant = customerTenant();
   const match = /^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/.exec(authorization ?? '');
-  if (!tenant || !match) {
+  if (!match) {
     return null;
   }
   const identity = await verifyCustomerToken(match[1]);
@@ -145,13 +154,16 @@ type Visitor = Site & { token: string };
 // tenant and a verified customer token only. An existing active binding costs no Clerk call. Establishing one
 // costs a membership read and, once per account, the provider restriction (organization creation off).
 export async function identifyCustomer(identity: CustomerIdentity, site: Site) {
-  const tenant = customerTenant();
-  if (!tenant || !configured()) {
+  const found = await siteTenant(site);
+  if (!found) {
+    return null;
+  }
+  // A draining tenant establishes and starts nothing.
+  if (found.state !== 'on' || !configured()) {
     return 'closed' as const;
   }
-  const installed = await connection.query(`SELECT 1 FROM chat_installations
-    WHERE id=$1 AND origin=$2 AND organization_id=$3 AND enabled AND verified_at<=clock_timestamp()`, [site.installation, site.origin, tenant]);
-  if (installed.rowCount !== 1 || await business(identity.subject)) {
+  const { tenant } = found;
+  if (await business(identity.subject)) {
     return null;
   }
   if (await findBinding(tenant, ISSUER, identity.subject)) {
@@ -194,9 +206,13 @@ export async function identifyCustomer(identity: CustomerIdentity, site: Site) {
 export type Started = { customer: true; token: string; expires: number } | { customer: true; reused: true } | { customer: false };
 
 export async function startCustomer(slot: string, identity: CustomerIdentity, visitor: Visitor): Promise<Started | 'closed' | 'busy' | null> {
-  const tenant = customerTenant();
-  const host = await ensureOpen();
-  if (!tenant || !host) {
+  const found = await siteTenant(visitor);
+  if (!found) {
+    return null;
+  }
+  const { tenant } = found;
+  const host = await ensureOpen(visitor);
+  if (!host) {
     return 'closed';
   }
   const existing = live.get(slot);
@@ -217,7 +233,7 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
       continue;
     }
     // A generation that never upgraded (its withdrawal was pending) can never be used: always end it.
-    if (other === slot || (entry.subject === identity.subject && (entry.session === identity.session || !entry.fresh() || !entry.upgraded))) {
+    if (other === slot || (entry.tenant === tenant && entry.subject === identity.subject && (entry.session === identity.session || !entry.fresh() || !entry.upgraded))) {
       await endCustomer(other);
     } else if (entry.until <= now || !entry.upgraded) {
       // Another account's dead generation: best effort, never couple users through its failure.
@@ -262,7 +278,7 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
     return 'busy';
   }
   // Register before upgrading so a failed withdrawal inside upgrade can be retried by end or start.
-  const entry: Live = { handle, subject: identity.subject, session: identity.session, bindingId, until: deadline(grant.expires), fresh: () => session() !== null, tokens: new Set([digest(visitor.token)]), upgraded: false, inflight: true };
+  const entry: Live = { handle, tenant, subject: identity.subject, session: identity.session, bindingId, until: deadline(grant.expires), fresh: () => session() !== null, tokens: new Set([digest(visitor.token)]), upgraded: false, inflight: true };
   live.set(slot, entry);
   let upgraded;
   try {
@@ -281,11 +297,12 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
 }
 
 export async function customerHistory(slot: string, identity: CustomerIdentity, token: string, input: { revision: number | null; after: number }) {
-  const tenant = customerTenant();
   const current = live.get(slot);
-  if (!tenant || !current?.upgraded || current.session !== identity.session || current.subject !== identity.subject) {
+  if (!current?.upgraded || current.session !== identity.session || current.subject !== identity.subject
+    || assistanceState(current.tenant) === 'off') {
     return null;
   }
+  const { tenant } = current;
   // Operator revocation, customer unlink or erasure ends the generation on its next use.
   if (await findBinding(tenant, ISSUER, identity.subject) !== current.bindingId) {
     await endCustomer(slot);
@@ -315,14 +332,18 @@ export function liveCustomer(slot: string) {
   return live.has(slot);
 }
 
-export async function unlinkVerified(identity: CustomerIdentity) {
-  const tenant = customerTenant();
-  if (!tenant || !configured()) {
+export async function unlinkVerified(identity: CustomerIdentity, site: Site) {
+  const found = await siteTenant(site);
+  if (!found) {
+    return false;
+  }
+  if (!configured()) {
     return 'closed' as const;
   }
+  const { tenant } = found;
   throttle(`unlink:${identity.subject}`, 5);
   for (const [slot, current] of live) {
-    if (current.subject === identity.subject) {
+    if (current.tenant === tenant && current.subject === identity.subject) {
       await endCustomer(slot);
     }
   }

@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { browseInbox, chatAlerts } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
 import { connection } from '@/libs/DB';
+import { fetchInbox } from '@/services/chatInbox';
 
 const { auth, list } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn() }));
 vi.mock('@clerk/nextjs/server', () => ({ auth, clerkClient: async () => ({ organizations: { getOrganizationMembershipList: list } }) }));
@@ -153,22 +154,23 @@ it.skipIf(!isolated)('checks current triage and holds revocation through an unce
   vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
   const send = vi.fn(async () => Response.json({ version: 1, closed: true }));
   vi.stubGlobal('fetch', send);
-  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
-  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
 
   expect(await browseInbox(cmd)).toBeNull();
 
   await connection.query('UPDATE chat_operator_access SET triage=true WHERE user_id=\'triage\'');
-  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '2');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '2');
 
   expect(await browseInbox(cmd)).toBeNull();
 
-  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
-  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '0');
-
-  expect(await browseInbox(cmd)).toBeNull();
-
+  // The local sender settings alone never open staff operations.
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
   vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+
+  expect(await browseInbox(cmd)).toBeNull();
+
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
 
   expect(await browseInbox({ ...cmd, grant: randomUUID() })).toBeNull();
   expect(await browseInbox({ ...cmd, version: -1 })).toBeNull();
@@ -210,8 +212,7 @@ it.skipIf(!isolated)('binds transfer to a locked current recipient and withholds
   await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,history,triage,reassign,reply) VALUES(1,\'router\',\'router\',$1,true,true,false,false),(1,\'target\',\'target\',$2,false,false,false,true)', [grant, recipient]);
   vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
   vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'b'.repeat(64));
-  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
-  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '1');
   const send = vi.fn(async () => {
     membership = 'replaced';
     return Response.json({ revision: 4, ordinal: 5 });
@@ -240,6 +241,20 @@ it.skipIf(!isolated)('binds transfer to a locked current recipient and withholds
   expect(send).toHaveBeenCalledTimes(1);
   expect(await browseInbox(cmd)).toBeNull();
   expect(send).toHaveBeenCalledTimes(1);
+
+  // Routing data is offered only for a listed (on or draining) tenant.
+  membership = 'target';
+  const thread = { control: 'waiting', owner: 'human', revision: 4, messages: [{ ordinal: 1, kind: 'visitor', body: 'Hello', stamp: 1 }], more: false };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...thread, archive: { closed: false, version: 0 } })));
+  const detail = { action: 'detail' as const, user, org, grant, conversation: cmd.conversation, revision: 4, after: 0 };
+
+  expect((await browseInbox(detail))?.result).toMatchObject({ recipients: [{ revision: recipient }] });
+
+  vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(thread)));
+
+  expect((await browseInbox(detail))?.result).toMatchObject({ recipients: [] });
 });
 
 it.skipIf(!isolated)('limits counted summaries to history with active triage and validates both pages', async () => {
@@ -255,8 +270,7 @@ it.skipIf(!isolated)('limits counted summaries to history with active triage and
   await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,history) VALUES(1,$1,$1,$2,true)', [user, grant]);
   vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
   vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
-  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
-  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
   let counts: unknown;
   const send = vi.fn(async (_url: string, _options: RequestInit) => Response.json({
     rows: [{ conversation, revision: 1, owner: 'ai', stamp: 1, preview: 'hello', kind: 'visitor', unread: true, attention: counts, archive: { closed: true, version: 1 } }],
@@ -307,8 +321,7 @@ it.skipIf(!isolated)('passes the Active or Closed listing to Core only for the l
   await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,history) VALUES(2,$1,$1,$2,true)', [user, grant]);
   vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
   vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
-  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
-  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '2');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '2');
   const send = vi.fn(async (_url: string, options: RequestInit) => {
     const { archive } = JSON.parse(String(options.body));
     return Response.json({ rows: [{ conversation, revision: 1, owner: 'ai', stamp: 1, preview: 'hello', kind: 'visitor', unread: true, ...(archive ? { archive: { closed: true, version: 1 } } : {}) }], more: false });
@@ -329,7 +342,7 @@ it.skipIf(!isolated)('passes the Active or Closed listing to Core only for the l
 
   expect(await browseInbox({ ...open, listing: 'all' } as never)).toBeNull();
 
-  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '0');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
 
   expect(await browseInbox({ ...open, listing: 'closed' })).toBeNull();
   expect(await browseInbox({ ...next, listing: 'open' })).toBeNull();
@@ -338,3 +351,45 @@ it.skipIf(!isolated)('passes the Active or Closed listing to Core only for the l
   expect(body()).not.toHaveProperty('listing');
   expect(body()).not.toHaveProperty('archive');
 });
+
+it.skipIf(!isolated)('drains staff actions without starting a takeover or return, and closes everything when unlisted', async () => {
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+  const send = vi.fn(async () => Response.json({}));
+  vi.stubGlobal('fetch', send);
+  const rights = { revision: randomUUID(), reply: true, triage: true, reassign: true };
+  const base = { org: 'drain', user: 'staff', grant: rights.revision, conversation: randomUUID(), revision: 1 };
+  const client = await connection.connect();
+  const attempt = async (action: 'takeover' | 'return' | 'claim' | 'reply' | 'transfer' | 'archive') => {
+    send.mockClear();
+    const input = { ...base, action, seen: 2, retry: randomUUID(), text: 'Yes.', recipient: randomUUID(), ordinal: 2, version: 0, closed: true };
+    await fetchInbox(client, 1, 'member', input as never, rights, 'recipient').catch(() => null);
+    return send.mock.calls.length === 1;
+  };
+  const matrix = async () => {
+    const allowed: string[] = [];
+    for (const action of ['takeover', 'return', 'claim', 'reply', 'transfer', 'archive'] as const) {
+      if (await attempt(action)) {
+        allowed.push(action);
+      }
+    }
+    return allowed;
+  };
+
+  try {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+
+    expect(await matrix()).toEqual(['takeover', 'return', 'claim', 'reply', 'transfer', 'archive']);
+
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '1');
+
+    expect(await matrix()).toEqual(['claim', 'reply', 'transfer', 'archive']);
+
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+
+    expect(await matrix()).toEqual([]);
+  } finally {
+    client.release();
+  }
+}, 30000);

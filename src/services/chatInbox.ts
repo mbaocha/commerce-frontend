@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
+import { assistanceState } from './chatAssistance';
 import { boundedText } from './chatEmbed';
 import { linkedAnswer, question } from './chatReply';
 import { staffTranscript, voiceStatus } from './chatVoice';
@@ -83,9 +84,10 @@ export async function dispatchInbox<T>(client: PoolClient, organization: number,
 
 export async function fetchInbox(client: PoolClient, organization: number, membership: string, input: InboxInput, rights: { revision: string;reply: boolean;triage: boolean;reassign: boolean }, recipient?: string) {
   const actor = staffActor(input.org, input.user, membership);
-  const local = localInbox(organization);
+  const state = assistanceState(organization);
+  const open = state !== 'off';
   if (input.action === 'transfer' || input.action === 'takeover' || input.action === 'return' || input.action === 'claim' || input.action === 'reply') {
-    if (!local || (input.action === 'transfer' ? !(rights.triage && rights.reassign && recipient) : !(input.action === 'reply' ? rights.reply : rights.triage && (input.action === 'return' || rights.reply)))) {
+    if (!open || (state === 'drain' && (input.action === 'takeover' || input.action === 'return')) || (input.action === 'transfer' ? !(rights.triage && rights.reassign && recipient) : !(input.action === 'reply' ? rights.reply : rights.triage && (input.action === 'return' || rights.reply)))) {
       throw new Error('Control unavailable');
     }
     const query = { conversation: input.conversation, revision: input.revision, control: { action: input.action, grant: input.grant, ...(input.action === 'transfer' ? { recipient, recipient_grant: input.recipient, reassign: rights.reassign } : {}), reply: rights.reply, triage: rights.triage, seen: input.seen, retry: input.retry, ...(input.action === 'reply' ? { text: input.text } : {}) } };
@@ -98,10 +100,10 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
     });
   }
   const listed = (input.action === 'open' || input.action === 'next') && input.listing;
-  if ((input.action === 'archive' || listed) && !local) {
+  if ((input.action === 'archive' || listed) && !open) {
     throw new Error('Archive unavailable');
   }
-  const counts = local && rights.triage && (input.action === 'open' || input.action === 'next');
+  const counts = open && rights.triage && (input.action === 'open' || input.action === 'next');
   const query = input.action === 'archive'
     ? { conversation: input.conversation, revision: input.revision, retry: input.retry, closed: input.closed, version: input.version, ordinal: input.ordinal }
     : input.action === 'open'
@@ -109,7 +111,7 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
       : input.action === 'next'
         ? { before: input.before, cursor: input.cursor, ...(listed ? { listing: listed } : {}) }
         : { conversation: input.conversation, revision: input.revision, read: input.action === 'read' ? input.read : null, after: input.action === 'detail' ? input.after : 0 };
-  return dispatchInbox(client, organization, actor, { ...(counts ? { attention: true } : {}), ...(local && input.action === 'detail' && rights.triage && rights.reassign ? { routing: true } : {}), ...(local && input.action !== 'read' ? { archive: true, trial_grant: rights.revision } : {}), ...query }, input.action === 'read' || input.action === 'archive', (data) => {
+  return dispatchInbox(client, organization, actor, { ...(counts ? { attention: true } : {}), ...(open && input.action === 'detail' && rights.triage && rights.reassign ? { routing: true } : {}), ...(open && input.action !== 'read' ? { archive: true, trial_grant: rights.revision } : {}), ...query }, input.action === 'read' || input.action === 'archive', (data) => {
     if (input.action === 'archive') {
       const result = archive.parse(data);
       if (result.closed !== input.closed || result.version !== input.version + 1) {
@@ -126,13 +128,13 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
     }
     if (input.action === 'detail') {
       const result = thread.parse(data);
-      if (!!result.archive !== local || result.revision !== input.revision || result.messages.some((m, i, items) => m.ordinal <= (items[i - 1]?.ordinal ?? input.after))) {
+      if (!!result.archive !== open || result.revision !== input.revision || result.messages.some((m, i, items) => m.ordinal <= (items[i - 1]?.ordinal ?? input.after))) {
         throw new Error('Invalid page');
       }
       return result;
     }
     const result = summaries.parse(data);
-    if (result.rows.some(item => !!item.archive !== local || !!item.attention !== counts || (listed && item.archive?.closed !== (listed === 'closed'))) || (result.more && result.rows.length !== 20)) {
+    if (result.rows.some(item => !!item.archive !== open || !!item.attention !== counts || (listed && item.archive?.closed !== (listed === 'closed'))) || (result.more && result.rows.length !== 20)) {
       throw new Error('Invalid page');
     }
     return result;

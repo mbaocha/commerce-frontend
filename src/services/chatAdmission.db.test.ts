@@ -281,11 +281,11 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     const control = { action: 'takeover' as const, revision: 1, seen: 2, retry: randomUUID() };
     const send = vi.fn(async (_url: string, _request: RequestInit) => Response.json({ revision: 2, ordinal: 3 }));
     vi.stubGlobal('fetch', send);
-    vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '2');
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '2');
 
     expect(await controlVisitor(visitor, control)).toBeNull();
 
-    vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
 
     expect(await controlVisitor(visitor, { ...control, seen: 0 })).toBeNull();
     expect(send).not.toHaveBeenCalled();
@@ -322,6 +322,52 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     expect(Date.now() - before).toBeGreaterThanOrEqual(1900);
     expect(await usage(visitor.installation)).toBe(0);
     expect((await connection.query('SELECT sum(consumed)::int AS n FROM chat_usage WHERE installation_id=$1 AND capability=\'referral\'', [visitor.installation])).rows[0].n).toBe(2);
+  });
+
+  const local = { LOCAL_DEVELOPMENT: '1', LOCAL_CHAT_ORG: '1' };
+  const none = { send: false, takeover: false, message: false, back: false };
+  const all = { send: true, takeover: true, message: true, back: true };
+  const ordinary = { ...none, send: true };
+  const draining = { ...none, message: true };
+
+  it.each<[string, Record<string, string>, typeof all, boolean]>([
+    ['listed', { ASSISTANCE_TENANTS: '1' }, all, true],
+    ['listed in production', { ASSISTANCE_TENANTS: '1', NODE_ENV: 'production' }, all, true],
+    ['draining', { ASSISTANCE_DRAIN_TENANTS: '1' }, draining, false],
+    ['in both lists with local settings', { ASSISTANCE_TENANTS: '1', ASSISTANCE_DRAIN_TENANTS: '1', ...local }, draining, false],
+    ['unlisted', { ASSISTANCE_TENANTS: '2' }, none, false],
+    ['unlisted local sender', { ASSISTANCE_TENANTS: '2', ...local }, ordinary, false],
+    ['malformed list', { ASSISTANCE_TENANTS: '1,x', ...local }, none, false],
+    ['malformed drain list', { ASSISTANCE_TENANTS: '1', ASSISTANCE_DRAIN_TENANTS: '0', ...local }, none, false],
+    ['local sender without the local flag', { LOCAL_CHAT_ORG: '1' }, none, false],
+    ['local sender for another organization', { ...local, LOCAL_CHAT_ORG: '2' }, none, false],
+    ['local sender in production', { ...local, NODE_ENV: 'production' }, none, false],
+  ])('admits by tenant policy: %s', async (_name, env, expected, assisted) => {
+    for (const key of ['ASSISTANCE_TENANTS', 'ASSISTANCE_DRAIN_TENANTS', 'LOCAL_DEVELOPMENT', 'LOCAL_CHAT_ORG', 'NODE_ENV']) {
+      const name = key === 'NODE_ENV' ? key : `DIALOGCART_${key}`;
+      vi.stubEnv(name, env[key] ?? (key === 'NODE_ENV' ? 'test' : ''));
+    }
+    vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+    let categorised: boolean | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, config: RequestInit) => {
+      const payload = JSON.parse(String(config.body));
+      if (!payload.control) {
+        categorised = 'assistance_categories' in payload;
+        return Response.json({ revision: 1, input: 1, reply: 2 });
+      }
+      return Response.json({ revision: payload.control.action === 'message' ? 1 : 2, ordinal: 3 });
+    }));
+    const attempt = async (run: (visitor: Awaited<ReturnType<typeof participant>>) => Promise<unknown>) => !!await run(await participant());
+    const control = { revision: 1, seen: 2 };
+
+    expect({
+      send: await attempt(visitor => sendVisitor(visitor, { text: 'Hello', revision: null, retry: randomUUID() })),
+      takeover: await attempt(visitor => controlVisitor(visitor, { ...control, action: 'takeover', retry: randomUUID() })),
+      message: await attempt(visitor => controlVisitor(visitor, { ...control, action: 'message', text: 'Hello', retry: randomUUID() })),
+      back: await attempt(visitor => controlVisitor(visitor, { ...control, action: 'return', retry: randomUUID() })),
+    }).toEqual(expected);
+    expect(categorised).toBe(expected.send ? assisted : undefined);
   });
 
   it('requires consent and charges no inference on local denial', async () => {
@@ -422,7 +468,7 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
   it('locks the category projection and debits both referral positions atomically', async () => {
     const visitor = await participant();
     const cmd = configure();
-    vi.stubEnv('DIALOGCART_LOCAL_REFERRALS', '1');
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
     const category = { id: randomUUID(), name: 'Access', description: 'Entry questions' };
     await connection.query('INSERT INTO chat_categories(organization_id,categories) VALUES(1,$1)', [JSON.stringify([{ ...category, members: ['private-member'] }])]);
     const receipt = { revision: 1, input: 1, reply: 2 };
@@ -458,7 +504,7 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
   it('withholds oversized catalog hints while preserving both referral debits', async () => {
     const visitor = await participant();
     const cmd = { ...configure(), text: 'a'.repeat(4096) };
-    vi.stubEnv('DIALOGCART_LOCAL_REFERRALS', '1');
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
     const items = Array.from({ length: 16 }, (_, i) => ({ id: randomUUID(), name: '界'.repeat(58) + i, description: '界'.repeat(240), members: [] }));
     await connection.query('INSERT INTO chat_categories(organization_id,categories) VALUES(1,$1) ON CONFLICT (organization_id) DO UPDATE SET categories=$1', [JSON.stringify(items)]);
     const receipt = { revision: 1, input: 1, reply: 2 };

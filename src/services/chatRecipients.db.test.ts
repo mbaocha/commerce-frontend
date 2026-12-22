@@ -14,6 +14,7 @@ type Target = Parameters<Parameters<typeof projectRecipients>[2]>[0];
 it.skipIf(!isolated)('projects only currently observed preferences under lock', async () => {
   vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
   vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
   const installation = randomUUID();
   const origin = 'https://mail.invalid';
   const revision = randomUUID();

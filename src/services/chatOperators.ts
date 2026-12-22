@@ -7,6 +7,7 @@ import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 
+import { assistanceState } from './chatAssistance';
 import { dispatchInbox, fetchInbox, type InboxInput, inboxInput, localInbox, staffActor } from './chatInbox';
 
 const key = z.string().trim().min(1).max(255);
@@ -182,7 +183,7 @@ export async function staffInbox(input: InboxInput) {
   const page = await authorized('history', async ({ client, id, actor, orgId }, grant) => {
     required(cmd.user === actor && cmd.org === orgId && (cmd.action === 'open' || cmd.grant === grant.revision));
     required(cmd.action !== 'archive' || grant.triage);
-    const routing = localInbox(id) && grant.triage && grant.reassign;
+    const routing = assistanceState(id) !== 'off' && grant.triage && grant.reassign;
     const transfer = cmd.action === 'transfer';
     required(!transfer || routing);
     const targets = routing && (transfer || cmd.action === 'detail')
@@ -383,7 +384,7 @@ export async function staffWork(input: WorkInput) {
   }
   const cmd = parsed.data;
   const response = await authorized('work', async ({ client, id, actor, orgId }, grant) => {
-    required(localInbox(id) && cmd.user === actor && cmd.org === orgId);
+    required(assistanceState(id) !== 'off' && cmd.user === actor && cmd.org === orgId);
     await client.query('SELECT pg_advisory_xact_lock_shared(11007,$1)', [id]);
     const stored = (await client.query<{ revision: string;categories: unknown }>('SELECT revision,categories FROM chat_categories WHERE organization_id=$1 FOR SHARE', [id])).rows[0];
     const catalogue = stored?.revision ?? null;

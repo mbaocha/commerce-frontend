@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
         return deny();
       }
       // The customer host must open before this process creates any grant (ADR-011 D05-A, A02 R3).
-      await ensureOpen();
+      await ensureOpen(target);
       const issued = await issueVisitor(target, body.consent, true);
       if (!issued) {
         return deny();
@@ -123,7 +123,7 @@ export async function POST(request: NextRequest) {
       }
       if (body.action === 'customer-unlink') {
         const upgraded = liveCustomer(name);
-        const unlinked = await unlinkVerified(identity);
+        const unlinked = await unlinkVerified(identity, target);
         if (unlinked === 'closed') {
           return reply(null, 503);
         }

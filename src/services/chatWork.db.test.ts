@@ -28,7 +28,6 @@ it.skipIf(!isolated)('uses current operator and recipient membership, grant and 
   await connection.query('INSERT INTO chat_categories VALUES(1,$1,$2)', [catalogue, JSON.stringify([{ id: category, name: 'Access', description: 'Access questions', members: ['mv'] }])]);
   vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
   vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
-  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
   const open = { action: 'queue' as const, user, org };
   const row = { conversation: randomUUID(), enquiry: randomUUID(), revision: 1, version: 0, seen: 2, stamp: 1, category, question: 'Width?', assigned: false, mine: false, claimable: false, receipt: null };
   const assign = { action: 'assign' as const, user, org, grant, catalogue, recipient, conversation: row.conversation, enquiry: row.enquiry, revision: 1, seen: 2, version: 0, retry: randomUUID() };
@@ -48,7 +47,7 @@ it.skipIf(!isolated)('uses current operator and recipient membership, grant and 
 
   expect(await handleEnquiry(open)).toBeNull();
 
-  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
   for (const change of [{ org: 'other' }, { grant: randomUUID() }, { recipient: randomUUID() }, { catalogue: null }, { actor: user }]) {
     expect(await handleEnquiry({ ...assign, ...change })).toBeNull();
   }
@@ -140,8 +139,7 @@ it.skipIf(!isolated)('denies claim, reply, resolve, assign and reclassify before
   await connection.query('INSERT INTO chat_categories VALUES(2,$1,$2)', [catalogue, JSON.stringify([{ id: category, name: 'Access', description: 'Access questions', members: ['mr'] }])]);
   vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
   vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
-  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '2');
-  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '2');
   // Stands in for Core, which denies the same commands. The pre-check must stop them before dispatch.
   const send = vi.fn(async (_url: string, init: RequestInit) => {
     const { work: { operator, command } } = JSON.parse(String(init.body));

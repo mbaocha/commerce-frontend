@@ -21,8 +21,7 @@ beforeEach(async () => {
   await connection.query('UPDATE organizations SET clerk_org_id=$1 WHERE id=1', [org]);
   vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
   vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
-  vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
-  vi.stubEnv('DIALOGCART_LOCAL_CHAT_ORG', '1');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
 });
 
 afterEach(() => {
@@ -42,8 +41,7 @@ function as(user: string) {
 }
 
 async function insert(user: string, revision: string, rights: Partial<Record<'reply' | 'triage' | 'history' | 'reassign', boolean>>) {
-  await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,reply,triage,history,reassign) VALUES(1,$1,$2,$3,$4,$5,$6,$7)',
-    [user, `m${user}`, revision, !!rights.reply, !!rights.triage, !!rights.history, !!rights.reassign]);
+  await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,reply,triage,history,reassign) VALUES(1,$1,$2,$3,$4,$5,$6,$7)', [user, `m${user}`, revision, !!rights.reply, !!rights.triage, !!rights.history, !!rights.reassign]);
 }
 
 // Stands in for Core on the history inbox endpoint.
@@ -139,6 +137,7 @@ it.skipIf(!isolated)('the same grant without history uses the staffWork queue, c
   expect(page?.page?.rows).toHaveLength(2);
   expect(Object.keys(page!.page!.rows[0]!).sort()).toEqual(projection.split(' '));
   expect(Object.keys(page!.page!.rows[1]!).sort()).toEqual([...projection.split(' '), 'restricted'].sort());
+
   for (const key of ['body', 'preview', 'messages', 'text']) {
     expect(page!.page!.rows.every(r => !(key in r))).toBe(true);
   }

@@ -101,6 +101,7 @@ beforeAll(async () => {
   vi.stubEnv('CHAT_COMMERCE_ORIGIN', own);
   vi.stubEnv('CHAT_INSTALL_ORIGINS', origin);
   vi.stubEnv('CLERK_JWT_KEY', keys.publicKey.export({ type: 'spki', format: 'pem' }).toString());
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
   vi.stubEnv('CUSTOMER_IDENTITY_KEY_ID', 'k1');
   vi.stubEnv('CUSTOMER_IDENTITY_DIGEST_KEY', randomBytes(32).toString('base64url'));
   // An installation verified earlier. verified_at=now() would race the wall clock: a host time
@@ -655,4 +656,105 @@ it.skipIf(!isolated)('a reloaded module ends earlier customer generations, reope
   expect(await revoked(v.actor)).toBe(true);
   expect((await observer.query(`SELECT metadata->>'principal' AS principal FROM audit_logs WHERE action='chat_revoked' AND metadata->>'actor'=$1`, [v.actor])).rows)
     .toEqual([{ principal: 'customer-host' }]);
+});
+
+// ADR-011 Phase 3: customer generations follow the tenant that owns the request site.
+const second = { installation: randomUUID(), origin: 'https://other-shop.example.net' };
+
+async function secondSite() {
+  vi.stubEnv('CHAT_INSTALL_ORIGINS', `${origin},${second.origin}`);
+  await observer.query(`INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at)
+    VALUES (2,$1,$2,true,now()-interval '1 hour') ON CONFLICT DO NOTHING`, [second.installation, second.origin]);
+}
+
+// A signed-in customer's live generation on an empty chat of one site.
+async function upgraded(at: typeof site, subject: string, session: string) {
+  const slot = randomUUID();
+  const cookieName = `__Host-dc-${at.installation}-${slot}`;
+  const call = (body: object, token?: string) => POST(new NextRequest(`${own}/api/chat`, {
+    method: 'POST',
+    body: JSON.stringify({ ...at, slot, ...body }),
+    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'origin': own, 'cookie': token ? `${cookieName}=${token}` : '', 'authorization': `Bearer ${jwt(subject, session)}` },
+  }));
+  const visitorToken = issued(await call({ action: 'issue', consent: true }))!;
+  const started = await call({ action: 'customer-start' }, visitorToken);
+
+  expect([started.status, await started.json()]).toEqual([200, { customer: true }]);
+
+  const token = issued(started)!;
+  return {
+    call: (body: object) => call(body, token),
+    read: async () => (await call({ action: 'customer-history', revision: null, after: 0 }, token)).status,
+  };
+}
+
+async function identified(at: typeof site, subject: string) {
+  expect((await post({ action: 'customer-identify', ...at }, { bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(200);
+}
+
+it.skipIf(!isolated)('keeps the customer generations and bindings of two listed tenants independent', async () => {
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1,2');
+  await secondSite();
+  try {
+    const subject = fresh();
+    const session = `sess_${randomUUID()}`;
+    await identified(site, subject);
+    await identified(second, subject);
+    const one = await upgraded(site, subject, session);
+    const two = await upgraded(second, subject, session);
+
+    // The same account and Clerk session on another tenant replaces nothing.
+    expect([await one.read(), await two.read()]).toEqual([200, 200]);
+
+    expect((await two.call({ action: 'customer-end' })).status).toBe(200);
+    expect([await one.read(), await two.read()]).toEqual([200, 403]);
+
+    const again = await upgraded(second, subject, session);
+
+    // Unlinking from the ended second-tenant chat withdraws that tenant's other chat only.
+    expect((await two.call({ action: 'customer-unlink' })).status).toBe(200);
+    expect([await one.read(), await again.read()]).toEqual([200, 403]);
+    expect(await findBinding(2, 'clerk', subject)).toBeNull();
+    expect(await findBinding(1, 'clerk', subject)).not.toBeNull();
+    expect((await one.call({ action: 'customer-end' })).status).toBe(200);
+  } finally {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+  }
+});
+
+it.skipIf(!isolated)('a draining tenant reads, ends and unlinks but starts nothing; an unlisted tenant is denied', async () => {
+  const subject = fresh();
+  const session = `sess_${randomUUID()}`;
+  await identified(site, subject);
+  const current = await upgraded(site, subject, session);
+  const waiting = await visitor(false);
+  const start = () => post({ action: 'customer-start' }, { ...waiting, bearer: jwt(subject, `sess_${randomUUID()}`) });
+  const unlink = () => post({ action: 'customer-unlink' }, { ...waiting, bearer: jwt(subject, `sess_${randomUUID()}`) });
+  const signIn = () => identify(jwt(subject, `sess_${randomUUID()}`));
+  try {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '1');
+
+    expect(await current.read()).toBe(200);
+    expect((await signIn()).status).toBe(503);
+    expect((await start()).status).toBe(503);
+    expect(await current.read()).toBe(200);
+
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+
+    expect(await current.read()).toBe(403);
+    expect((await signIn()).status).toBe(403);
+    expect((await start()).status).toBe(403);
+    expect((await unlink()).status).toBe(403);
+    expect(await findBinding(1, 'clerk', subject)).not.toBeNull();
+
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '1');
+
+    expect((await unlink()).status).toBe(200);
+    expect(await findBinding(1, 'clerk', subject)).toBeNull();
+    expect(await current.read()).toBe(403);
+  } finally {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+  }
 });
