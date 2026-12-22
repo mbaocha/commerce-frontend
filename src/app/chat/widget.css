@@ -123,6 +123,14 @@
   color: #475569;
   padding: 0 10px 10px;
 }
+.dc-widget :is(.customer-note) {
+  border-top: 1px solid #e3eaf2;
+  margin: 0;
+  padding: 12px 14px;
+  text-align: center;
+  font-size: 13px;
+  color: #475569;
+}
 .launcher {
   position: fixed;
   bottom: 14px;

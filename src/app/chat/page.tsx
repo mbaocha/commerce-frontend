@@ -660,7 +660,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       </ol>
       <p role="status">{busy ? 'Connecting…' : invalid ? 'Shorten your message to send it.' : status}</p>
       {customer
-        ? <p>You’re signed in. This conversation is saved to your account. Sign out to start a new chat.</p>
+        ? <p className="customer-note">You’re signed in. This conversation is saved to your account. Sign out to start a new chat.</p>
         : (!slot || denied)
             ? (
                 <section>
@@ -696,7 +696,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
                   </form>
                 </>
               )}
-      <footer id="voice">Voice input is unavailable. You can still type.</footer>
+      {!customer && <footer id="voice">Voice input is unavailable. You can still type.</footer>}
     </main>
   );
 }
