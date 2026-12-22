@@ -181,6 +181,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
     }
   }
 
+  // A staff reply advances the last message without changing ownership.
+  const movedOn = (command: Handover, latest: Page) => latest.revision !== command.revision || latest.messages.at(-1)?.ordinal !== command.seen;
+
   async function account(action: 'start' | 'refresh' | 'end' | 'unlink') {
     const active = slot;
     if (running.current || !active) {
@@ -224,7 +227,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       const history = await customerHistory(active);
       setPage(history);
       // A chat that has moved on makes an unconfirmed handover or return obsolete.
-      if (handover && history.revision !== handover.revision) {
+      if (handover && movedOn(handover, history)) {
         setHandover(undefined);
       }
       setStatus(history.messages.length ? 'Signed in. Showing your saved conversation.' : 'Signed in. This chat has no messages yet. Sign out to keep chatting without your account.');
@@ -286,6 +289,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
         const latest = await customerHistory(active).catch(() => undefined);
         if (latest) {
           setPage(latest);
+          if (movedOn(command, latest)) {
+            setHandover(undefined);
+          }
         }
         setStatus('The chat changed. Check the messages, then retry or refresh.');
       } else if (error instanceof Throttled) {

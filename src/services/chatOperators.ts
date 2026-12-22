@@ -266,7 +266,7 @@ export async function editCategory(input: CategoryEdit) {
   }
   const cmd = parsed.data;
   return transaction(true, async ({ client, id, actor, orgId }) => {
-    required(actor === cmd.actor && orgId === cmd.orgId);
+    required(assistanceState(id) === 'on' && actor === cmd.actor && orgId === cmd.orgId);
     await client.query('SELECT pg_advisory_xact_lock(11007, $1)', [id]);
     const stored = (await client.query('SELECT revision,categories FROM chat_categories WHERE organization_id=$1 FOR UPDATE', [id])).rows[0];
     required((stored?.revision ?? null) === cmd.revision);

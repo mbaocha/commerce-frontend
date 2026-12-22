@@ -45,7 +45,18 @@ it.skipIf(!isolated)('versioned tenant categories require an active admin and cu
     expect(await loadAssistance()).toBe(enabled);
     expect(await loadCategories()).toMatchObject({ routing: enabled });
   }
-  vi.unstubAllEnvs();
+  // Only a listed tenant edits categories: not an unlisted one, and not while draining.
+  await connection.query('UPDATE chat_operator_access SET reply=true');
+  for (const [on, drain] of [['', ''], ['2', ''], ['', '1'], ['1', '1']] as const) {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', on);
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
+
+    expect(await saveCategory(create)).toBeNull();
+    expect(await saveCategory({ action: 'retire', actor, orgId, id: randomUUID(), revision: null })).toBeNull();
+  }
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+  await connection.query('UPDATE chat_operator_access SET reply=false');
 
   expect(await saveCategory(create)).toBeNull();
 

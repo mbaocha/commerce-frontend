@@ -932,6 +932,56 @@ it.skipIf(!assisted)('unlinking while a control is in flight never reports that 
   expect(await findBinding(1, 'clerk', c.subject)).toBeNull();
 });
 
+it.skipIf(!assisted)('a customer controls no other customer\'s chat', async () => {
+  const [one, two] = [await signedIn(), await signedIn()];
+  const command = takeover(3, 1);
+  const bearer = (c: typeof one) => jwt(c.subject, c.session);
+
+  // Another customer's own valid sign-in on this chat, and each half of this chat crossed with theirs.
+  for (const options of [
+    { ...one.chat, bearer: bearer(two) },
+    { slot: one.chat.slot, token: two.chat.token, bearer: bearer(one) },
+    { slot: two.chat.slot, token: one.chat.token, bearer: bearer(one) },
+  ]) {
+    expect((await post({ action: 'customer-control', command }, options)).status).toBe(403);
+  }
+
+  expect([await owned(one.actor), await owned(two.actor)]).toEqual([{ revision: 3, ordinal: 1 }, { revision: 3, ordinal: 1 }]);
+  // Both chats are still usable by their own customer.
+  expect((await one.control(command)).status).toBe(200);
+  expect((await two.control(takeover(3, 1))).status).toBe(200);
+});
+
+it.skipIf(!assisted)('a binding revoked between the ownership read and admission reaches no dispatch', async () => {
+  const c = await signedIn();
+  const real = globalThis.fetch;
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation((...args) => real(...args));
+  const blocker = new Client({ ...fixture, database: 'dialogcart_test_chat' });
+  await blocker.connect();
+  try {
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT 1 FROM chat_installations WHERE id=$1 FOR UPDATE', [site.installation]);
+    const control = c.control(takeover(3, 1));
+    // Admission is waiting on the installation, so the binding has already been read as live.
+    await vi.waitFor(async () => {
+      const waiting = await observer.query('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type=\'Lock\' AND query LIKE \'%FOR NO KEY UPDATE%\'');
+
+      expect(waiting.rowCount).toBe(1);
+    }, { timeout: 900, interval: 10 });
+
+    expect(await revokeBinding(c.bindingId)).toBe(true);
+
+    await blocker.query('COMMIT');
+
+    expect((await control).status).not.toBe(200);
+    expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith(process.env.CORE_BASE_URL!))).toEqual([]);
+    expect(await owned(c.actor)).toEqual({ revision: 3, ordinal: 1 });
+  } finally {
+    await blocker.end();
+    fetcher.mockRestore();
+  }
+});
+
 it.skipIf(!assisted)('two customers of one installation hand over at the same time', async () => {
   const [one, two] = [await signedIn(), await signedIn()];
   const responses = await Promise.all([one.control(takeover(3, 1)), two.control(takeover(3, 1))]);
