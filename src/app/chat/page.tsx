@@ -34,6 +34,24 @@ class AccessDenied extends Error {}
 class ControlChanged extends Error {}
 class Conflict extends Error {}
 class Unavailable extends Error {}
+// A verified history request refused with a current token: this sign-in no longer reaches the chat.
+class SignInEnded extends Error {}
+class TokenNeeded extends Error {}
+class Stale extends Error {}
+
+const signInAgain = 'Sign in again in the sign-in window.';
+const unconfirmed = 'Your message wasn’t confirmed. Retry the same action or refresh.';
+const waiting = 'Message saved. A reply is still pending. Retry to check its status.';
+
+// `exp` is read only to avoid relying on a lapsed token; the server does the verification.
+function lifetime(token: string | null) {
+  try {
+    const { exp } = JSON.parse(atob(token!.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof exp === 'number' ? exp * 1000 - Date.now() : null;
+  } catch {
+    return null;
+  }
+}
 type Handover = { action: 'takeover' | 'return'; retry: string; revision: number; seen: number };
 
 async function request(site: Site, data: object, bearer?: string) {
@@ -123,6 +141,19 @@ function Widget({ site, name }: { site: Site; name: string }) {
   const popup = useRef<Window | null>(null);
   const jwt = useRef<string | null>(null);
   const wanted = useRef(false);
+  // When each retry identity last went unanswered. Longer than the 60 s send deadline, that attempt can no longer
+  // be applied, so history loaded afterwards is final.
+  const unanswered = useRef(new Map<string, number>());
+  const settled = (command: { retry: string }) => Date.now() - (unanswered.current.get(command.retry) ?? -Infinity) >= 65000;
+  const usable = () => (lifetime(jwt.current) ?? 0) > 5000;
+  const expired = () => !jwt.current || (lifetime(jwt.current) ?? Infinity) <= 5000;
+
+  // 403, 409 and 429 are the only answers that prove this attempt was not applied later.
+  function failed(command: { retry: string }, error: unknown) {
+    if (!(error instanceof AccessDenied || error instanceof Conflict || error instanceof Throttled)) {
+      unanswered.current.set(command.retry, Date.now());
+    }
+  }
 
   function anonymous(message: string) {
     localStorage.removeItem(key);
@@ -135,23 +166,50 @@ function Widget({ site, name }: { site: Site; name: string }) {
     setStatus(message);
   }
 
-  async function customerHistory(active: string) {
-    let after = 0;
-    let revision: number | null = null;
-    const messages: Row[] = [];
-    let result: Page;
-    do {
-      result = await request(site, { action: 'customer-history', slot: active, after, revision }, jwt.current ?? undefined);
-      revision = result.revision;
-      for (const row of result.messages) {
-        if (row.ordinal <= after || !row.body.trim() || !Object.hasOwn(labels, row.kind)) {
-          throw new Error('Invalid history');
+  async function customerHistory(active: string, held: boolean, read: number | null = null) {
+    async function load(revision: number | null, mark: number | null) {
+      let after = 0;
+      const messages: Row[] = [];
+      let result: Page;
+      do {
+        try {
+          result = await request(site, { action: 'customer-history', slot: active, after, revision, read: after ? null : mark }, jwt.current ?? undefined);
+        } catch (error) {
+          if (error instanceof AccessDenied) {
+            throw revision !== null ? new Stale() : expired() ? new TokenNeeded() : new SignInEnded();
+          }
+          throw error;
         }
-        messages.push(row);
-        after = row.ordinal;
+        revision = result.revision;
+        for (const row of result.messages) {
+          if (row.ordinal <= after || !row.body.trim() || !Object.hasOwn(labels, row.kind)) {
+            throw new Error('Invalid history');
+          }
+          messages.push(row);
+          after = row.ordinal;
+        }
+      } while (result.messages.length === 50);
+      if (result.discard && (messages.at(-1)?.kind !== 'ai' || messages.at(-1)?.ordinal !== result.discard.seen)) {
+        throw new Error('Invalid presentation');
       }
-    } while (result.messages.length === 50);
-    return { ...result, messages };
+      return { ...result, messages, reread: false };
+    }
+    try {
+      return await load(read ? page?.revision ?? null : null, read);
+    } catch (error) {
+      if (!(error instanceof Stale)) {
+        throw error;
+      }
+    }
+    // The chat moved on, or the read position expired: load once more from the start and never resend `read`.
+    if (held && !usable()) {
+      throw new TokenNeeded();
+    }
+    try {
+      return { ...await load(null, null), reread: !!read };
+    } catch (error) {
+      throw error instanceof Stale ? new Unavailable() : error;
+    }
   }
 
   function popupSignIn() {
@@ -191,6 +249,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     }
     running.current = true;
     setBusy(true);
+    let loading = false;
     try {
       if (action === 'end') {
         await request(site, { action: 'customer-end', slot: active });
@@ -201,8 +260,8 @@ function Widget({ site, name }: { site: Site; name: string }) {
         anonymous('Signed out of this conversation. Start a new chat to continue.');
         return;
       }
-      if (!jwt.current) {
-        setStatus('Sign in again in the sign-in window.');
+      if (!jwt.current || (action === 'refresh' && (pending || handover) && !usable())) {
+        setStatus(signInAgain);
         return;
       }
       if (action === 'unlink') {
@@ -224,25 +283,36 @@ function Widget({ site, name }: { site: Site; name: string }) {
         }
         setCustomer(true);
       }
-      const history = await customerHistory(active);
-      setPage(history);
-      // A chat that has moved on makes an unconfirmed handover or return obsolete.
-      if (handover && movedOn(handover, history)) {
-        setHandover(undefined);
+      loading = true;
+      const history = await customerHistory(active, !!(pending || handover));
+      setDenied(false);
+      if (page && page.revision !== history.revision) {
+        setDraft('');
       }
-      setStatus(history.messages.length ? 'Signed in. Showing your saved conversation.' : 'Signed in. This chat has no messages yet. Sign out to keep chatting without your account.');
+      const { unresolved, recovered, dropped } = settle(active, history, pending, handover, true);
+      if (!recovered) {
+        setStatus(dropped
+          ? 'Check the messages before sending it again.'
+          : unresolved
+            ? unresolved.accepted ? waiting : unconfirmed
+            : history.messages.length ? 'Signed in. Showing your saved conversation.' : 'Signed in. This chat has no messages yet.');
+      }
     } catch (error) {
-      if (error instanceof AccessDenied) {
-        if (customer || action === 'refresh') {
+      if (error instanceof SignInEnded || error instanceof AccessDenied) {
+        if (error instanceof AccessDenied && customer && expired()) {
+          setStatus(signInAgain);
+        } else if (customer || action === 'refresh') {
           await request(site, { action: 'customer-end', slot: active }).catch(() => {});
           anonymous('Your sign-in ended. Start a new chat to continue.');
         } else {
           setStatus('Sign-in could not be used for this chat.');
         }
+      } else if (error instanceof TokenNeeded) {
+        setStatus(signInAgain);
       } else if (error instanceof Conflict) {
         setStatus('This account is already open in another chat. Sign out there first.');
       } else if (error instanceof Unavailable) {
-        setStatus('Sign-in is unavailable right now. You can keep chatting without it.');
+        setStatus(loading ? 'History unavailable. Refresh to check for replies.' : 'Sign-in is unavailable right now. You can keep chatting without it.');
       } else if (error instanceof Throttled) {
         setStatus('Too many attempts. Please wait a few minutes and try again.');
       } else {
@@ -260,8 +330,8 @@ function Widget({ site, name }: { site: Site; name: string }) {
     if (running.current || !active) {
       return;
     }
-    if (!jwt.current) {
-      setStatus('Sign in again in the sign-in window.');
+    if (!jwt.current || ((pending || handover) && !usable())) {
+      setStatus(signInAgain);
       return;
     }
     running.current = true;
@@ -276,17 +346,24 @@ function Widget({ site, name }: { site: Site; name: string }) {
       }
       setHandover(undefined);
       try {
-        setPage(await customerHistory(active));
+        setPage(await customerHistory(active, !!pending));
         setStatus(blocked ? 'AI can’t resume this chat right now.' : '');
       } catch {
         setStatus('Saved. Refresh to see the latest messages.');
       }
     } catch (error) {
+      failed(command, error);
       if (error instanceof AccessDenied) {
-        setHandover(undefined);
-        setStatus('That isn’t available for this chat right now.');
+        // Drop the command only once history shows where the chat stands.
+        try {
+          setPage(await customerHistory(active, true));
+          setHandover(undefined);
+          setStatus('That isn’t available for this chat right now.');
+        } catch (reload) {
+          setStatus(reload instanceof TokenNeeded || expired() ? signInAgain : 'We couldn’t confirm that. Retry the same action or refresh.');
+        }
       } else if (error instanceof Conflict) {
-        const latest = await customerHistory(active).catch(() => undefined);
+        const latest = await customerHistory(active, true).catch(() => undefined);
         if (latest) {
           setPage(latest);
           if (movedOn(command, latest)) {
@@ -361,8 +438,6 @@ function Widget({ site, name }: { site: Site; name: string }) {
     return { ...result, messages };
   }
 
-  const waiting = 'Message saved. A reply is still pending. Retry to check its status.';
-
   function recover(active: string, latest: Page, prior?: Submission) {
     const marker = latest.pending;
     if (!marker) {
@@ -382,8 +457,42 @@ function Widget({ site, name }: { site: Site; name: string }) {
     return true;
   }
 
+  // Applies an already loaded history; makes no request.
+  function settle(active: string, latest: Page, prior: Submission | undefined, held: Handover | undefined, signedIn: boolean) {
+    setPage(latest);
+    let unresolved = prior;
+    let dropped = false;
+    // An acknowledged turn can finish in another tab. Never infer delivery
+    // from matching prose alone or clear a command whose ACK was lost.
+    if (unresolved?.accepted && unresolved.slot === active && latest.revision === unresolved.revision
+      && latest.pending?.retry !== unresolved.retry
+      && latest.messages.some(row => row.ordinal === prior!.accepted && row.kind === 'visitor' && row.body === prior!.text)
+      && latest.messages.some(row => row.ordinal > prior!.accepted! && (row.kind === 'ai' || row.kind === 'system'))) {
+      unresolved = undefined;
+      setPending(undefined);
+    }
+    // Signed in, a request no attempt can still apply is dropped; `recover` restores what the server holds.
+    if (signedIn && unresolved && settled(unresolved)) {
+      dropped = !unresolved.accepted;
+      unresolved = undefined;
+      setPending(undefined);
+    }
+    // A chat that has moved on makes an unconfirmed handover or return obsolete.
+    if (held && movedOn(held, latest)) {
+      setHandover(undefined);
+    } else if (signedIn && held && settled(held)) {
+      setHandover(undefined);
+      dropped = true;
+    }
+    return { unresolved, recovered: recover(active, latest, unresolved), dropped };
+  }
+
   async function run(action: 'connect' | 'issue' | 'refresh' | 'read' | 'send', command?: Submission) {
     if (running.current) {
+      return;
+    }
+    if (customer && (pending || handover) && !usable()) {
+      setStatus(signInAgain);
       return;
     }
     setReview(undefined);
@@ -432,6 +541,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
           return;
         }
         setSlot(active);
+        const load = async (read: number | null = null) => customer
+          ? customerHistory(active, !!(unresolved || handover), read)
+          : { ...await history(active, read), reread: false };
         if (action === 'connect' || action === 'issue') {
           await request(site, { action: 'check', slot: active });
         }
@@ -441,7 +553,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           }
           if (command.control) {
             if (!pending) {
-              const fresh = await history(active);
+              const fresh = await load();
               setPage(fresh);
               if (fresh.revision !== command.revision || fresh.messages.at(-1)?.ordinal !== command.seen || !fresh.control || fresh.pending
                 || (command.control === 'discard' && (!command.marker || fresh.discard?.marker !== command.marker))) {
@@ -453,27 +565,35 @@ function Widget({ site, name }: { site: Site; name: string }) {
               setDraft('');
             }
             dispatched = true;
-            const result = await request(site, { action: 'control', slot: active, command: { action: command.control, retry: command.retry, revision: command.revision, seen: command.seen, ...(command.control === 'message' ? { text: command.text } : {}), ...(command.control === 'discard' ? { marker: command.marker, confirmed: true } : {}) } });
+            const body = { slot: active, command: { action: command.control, retry: command.retry, revision: command.revision, seen: command.seen, ...(command.control === 'message' ? { text: command.text } : {}), ...(command.control === 'discard' ? { marker: command.marker, confirmed: true } : {}) } };
+            const result = await (customer
+              ? request(site, { action: 'customer-control', ...body }, jwt.current ?? undefined)
+              : request(site, { action: 'control', ...body })
+            ).catch((error) => {
+              failed(command, error);
+              throw error;
+            });
             if (result?.blocked === true && command.control === 'return') {
               setPending(undefined);
               unresolved = undefined;
-              setPage(await history(active));
+              setPage(await load());
               setStatus('AI can’t resume this chat right now. You can keep messaging here.');
               return;
             }
             if (!command.seen || !command.revision || result?.ordinal !== command.seen + (command.control === 'discard' ? 2 : 1) || result?.revision !== command.revision + (command.control === 'message' || command.control === 'discard' ? 0 : 1)) {
+              unanswered.current.set(command.retry, Date.now());
               throw new Error('Unknown outcome');
             }
             setPending(undefined);
             unresolved = undefined;
             confirmed = true;
-            setPage(await history(active));
+            setPage(await load());
             setStatus('');
             return;
           }
           let next = command;
           if (!pending) {
-            const latest = await history(active);
+            const latest = await load();
             setPage(latest);
             if (command.revision !== latest.revision
               && !(command.revision === null && latest.revision === 1)) {
@@ -489,32 +609,55 @@ function Widget({ site, name }: { site: Site; name: string }) {
             setDraft('');
           }
           dispatched = true;
-          const receipt = await request(site, { action: 'send', slot: active, text: next.text, retry: next.retry, revision: next.revision });
+          const body = { slot: active, text: next.text, retry: next.retry, revision: next.revision };
+          const receipt = await (customer
+            ? request(site, { action: 'customer-send', ...body }, jwt.current ?? undefined)
+            : request(site, { action: 'send', ...body })
+          ).catch((error) => {
+            failed(next, error);
+            throw error;
+          });
           unresolved = receipt.reply === null ? { ...next, revision: receipt.revision, accepted: receipt.input } : undefined;
           confirmed = !!receipt.reply;
           setPending(unresolved);
         }
-        const latest = await history(active, action === 'read' ? rows.at(-1)?.ordinal ?? null : null);
+        const latest = await load(action === 'read' ? rows.at(-1)?.ordinal ?? null : null);
         if (page && page.revision !== latest.revision && !(page.revision === null && latest.revision === 1)) {
           setDraft('');
         }
-        setPage(latest);
         setDenied(false);
-        // An acknowledged turn can finish in another tab. Never infer delivery
-        // from matching prose alone or clear a command whose ACK was lost.
-        const acknowledged = unresolved;
-        if (acknowledged?.accepted && acknowledged.slot === active && latest.revision === acknowledged.revision
-          && latest.pending?.retry !== acknowledged.retry
-          && latest.messages.some(row => row.ordinal === acknowledged.accepted && row.kind === 'visitor' && row.body === acknowledged.text)
-          && latest.messages.some(row => row.ordinal > acknowledged.accepted! && (row.kind === 'ai' || row.kind === 'system'))) {
-          unresolved = undefined;
-          setPending(undefined);
+        const outcome = settle(active, latest, unresolved, customer ? handover : undefined, customer);
+        unresolved = outcome.unresolved;
+        if (!outcome.recovered) {
+          setStatus(outcome.dropped
+            ? 'Check the messages before sending it again.'
+            : unresolved?.accepted ? waiting : unresolved ? customer ? unconfirmed : 'Delivery unknown. Retry the same message.' : '');
         }
-        if (!recover(active, latest, unresolved)) {
-          setStatus(unresolved?.accepted ? waiting : unresolved ? 'Delivery unknown. Retry the same message.' : '');
+        if (latest.reread) {
+          setStatus('The chat changed. Review it, then mark replies as read again.');
         }
       });
     } catch (error) {
+      if (customer) {
+        // A signed-in failure keeps the sign-in, the page and any unresolved request.
+        if (error instanceof SignInEnded) {
+          await request(site, { action: 'customer-end', slot }).catch(() => {});
+          anonymous('Your sign-in ended. Start a new chat to continue.');
+        } else if (error instanceof TokenNeeded || (error instanceof AccessDenied && expired())) {
+          setStatus(signInAgain);
+        } else if (error instanceof Throttled) {
+          setStatus(confirmed
+            ? 'Message saved. Please wait a minute before refreshing replies.'
+            : 'Chat limit reached. Please wait a minute and try again.');
+        } else {
+          setStatus(confirmed
+            ? 'Message saved. Refresh to see replies.'
+            : unresolved?.accepted
+              ? waiting
+              : dispatched ? unconfirmed : 'History unavailable. Refresh to check for replies.');
+        }
+        return;
+      }
       // Keep only the original owner revision for an undispatched AI draft.
       if (page && command && !command.control && !pending && !dispatched
         && !(error instanceof AccessDenied) && !(error instanceof ControlChanged)) {
@@ -570,10 +713,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
     messages: rows,
     convertMessage,
     isRunning: false,
-    isDisabled: !page || !open || !slot || busy || denied || !!pending || customer,
+    isDisabled: !page || !open || !slot || busy || denied || !!pending,
     async onNew(message) {
       const part = message.content[0];
-      if (!page || !slot || denied || customer || pending || running.current || message.role !== 'user'
+      if (!page || !slot || denied || pending || running.current || message.role !== 'user'
         || message.content.length !== 1 || part?.type !== 'text' || !part.text.trim()) {
         return;
       }
@@ -647,7 +790,12 @@ function Widget({ site, name }: { site: Site; name: string }) {
           </button>
         </div>
       )}
-      {slot && !denied && customer && (
+      {!customer && denied && slot && identified && (
+        <div>
+          <button type="button" disabled={busy} onClick={() => account('start')}>Continue with your account</button>
+        </div>
+      )}
+      {slot && customer && (
         <div>
           <button type="button" disabled={busy} onClick={() => account('refresh')}>Refresh messages</button>
           <button type="button" disabled={busy} onClick={() => account('end')}>Sign out</button>
@@ -659,6 +807,8 @@ function Widget({ site, name }: { site: Site; name: string }) {
                 {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
               </button>
             )}
+          {page?.unread && <button type="button" disabled={busy || !synced} onClick={() => run('read')}>Mark replies as read</button>}
+          {(pending || handover || status === signInAgain) && <button type="button" disabled={busy} onClick={popupSignIn}>Sign in again</button>}
         </div>
       )}
       {slot && !denied && !customer && (
@@ -730,50 +880,49 @@ function Widget({ site, name }: { site: Site; name: string }) {
         ))}
       </ol>
       <p role="status">{busy ? 'Connecting…' : invalid ? 'Shorten your message to send it.' : status}</p>
-      {customer
+      {customer && (
+        <p className="customer-note">
+          {page?.control && page.control !== 'ai'
+            ? 'This chat is with our staff. Replies from them appear here, and you can reply below.'
+            : 'You’re signed in. This conversation is saved to your account. Sign out to start a new chat.'}
+        </p>
+      )}
+      {!customer && (!slot || denied)
         ? (
-            <p className="customer-note">
-              {page?.control && page.control !== 'ai'
-                ? 'This chat is with our staff. Replies from them appear here. You can’t send messages while signed in.'
-                : 'You’re signed in. This conversation is saved to your account. Sign out to start a new chat.'}
-            </p>
+            <section>
+              <p>We save ordinary chat messages for up to seven days. Please leave out private account or payment details.</p>
+              {!busy && !pending && <RecoveryView key={slot} site={site} labels={labels} />}
+              <button type="button" disabled={busy} onClick={() => run('issue')}>{denied ? 'Start new chat' : 'Agree and start chat'}</button>
+            </section>
           )
-        : (!slot || denied)
-            ? (
-                <section>
-                  <p>We save ordinary chat messages for up to seven days. Please leave out private account or payment details.</p>
-                  {!busy && !pending && <RecoveryView key={slot} site={site} labels={labels} />}
-                  <button type="button" disabled={busy} onClick={() => run('issue')}>{denied ? 'Start new chat' : 'Agree and start chat'}</button>
-                </section>
-              )
-            : (
-                <>
-                  {pending && <button type="button" disabled={busy} ref={retry} onClick={() => run('send', pending)}>{pending.control ? 'Retry same action' : 'Retry same message'}</button>}
-                  <form onSubmit={(event) => {
-                    event.preventDefault();
-                    if (page && !busy && !pending && !invalid && draft.trim()) {
-                      thread.append(draft);
-                    }
+        : (
+            <>
+              {pending && <button type="button" disabled={busy} ref={retry} onClick={() => run('send', pending)}>{pending.control ? 'Retry same action' : 'Retry same message'}</button>}
+              <form onSubmit={(event) => {
+                event.preventDefault();
+                if (page && !busy && !denied && !pending && !invalid && draft.trim()) {
+                  thread.append(draft);
+                }
+              }}
+              >
+                <input
+                  ref={input}
+                  aria-label="Message"
+                  aria-describedby="voice"
+                  placeholder="Write a message…"
+                  maxLength={4096}
+                  value={draft}
+                  readOnly={!page || busy || denied || !!pending}
+                  onChange={(event) => {
+                    setReview(undefined);
+                    setDraft(event.target.value);
                   }}
-                  >
-                    <input
-                      ref={input}
-                      aria-label="Message"
-                      aria-describedby="voice"
-                      placeholder="Write a message…"
-                      maxLength={4096}
-                      value={draft}
-                      readOnly={!page || busy || !!pending}
-                      onChange={(event) => {
-                        setReview(undefined);
-                        setDraft(event.target.value);
-                      }}
-                    />
-                    <button type="submit" disabled={!page || busy || !!pending || invalid || !draft.trim()}>Send</button>
-                  </form>
-                </>
-              )}
-      {!customer && <footer id="voice">Voice input is unavailable. You can still type.</footer>}
+                />
+                <button type="submit" disabled={!page || busy || denied || !!pending || invalid || !draft.trim()}>Send</button>
+              </form>
+            </>
+          )}
+      <footer id="voice">Voice input is unavailable. You can still type.</footer>
     </main>
   );
 }

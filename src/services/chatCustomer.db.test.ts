@@ -6,7 +6,7 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { associateCustomer, authorizeVisitor, findAssociation, issueVisitor, manageInstallation, replaceVisitorCredential, upgradeVisitor, verifiedHistory, withdrawAssociation } from '@/services/chatAdmission';
+import { associateCustomer, authorizeVisitor, ChatLimit, findAssociation, issueVisitor, manageInstallation, replaceVisitorCredential, upgradeVisitor, verifiedHistory, withdrawAssociation } from '@/services/chatAdmission';
 import { eraseCustomerIdentity, establishBinding, lockAccount, purgeCustomerIdentity, sessionDigests, unlinkCustomer } from '@/services/customerBinding';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat'
@@ -73,7 +73,7 @@ async function setup(tenant = 1, bindCustomer = associateCustomer, seeded = true
     await connection.query(sql, [grant.actorId]);
     before.fixed.expires_at = (await state()).fixed.expires_at;
   }
-  async function check(upgraded: boolean, reads = 0) {
+  async function check(upgraded: boolean, reads = 0, seen = 0) {
     const after = await state();
 
     expect(after.fixed).toEqual(before.fixed);
@@ -85,7 +85,7 @@ async function setup(tenant = 1, bindCustomer = associateCustomer, seeded = true
     // The association: stored by the verified upgrade only, naming this binding and provider session.
     expect([after.customer_binding_id, after.provider_session_digest]).toEqual(upgraded ? [scope.bindingId, proofs().providerSessions[0]] : [null, null]);
     expect(after.usage).toBe(1 + Number(upgraded) + reads);
-    expect((await core.query('SELECT read_ordinal::int FROM core_state.conversation_actors WHERE actor_id=$1', [grant.actorId])).rows).toEqual([{ read_ordinal: 0 }]);
+    expect((await core.query('SELECT read_ordinal::int FROM core_state.conversation_actors WHERE actor_id=$1', [grant.actorId])).rows).toEqual([{ read_ordinal: seen }]);
   }
   return { changeExpiry, bind, token, scope, identity, session, check, site, seed };
 }
@@ -141,13 +141,15 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
 
     expect(await authorizeVisitor({ ...f.site, token: f.token }, 'read')).toBeNull();
     expect(await owner.history(f.token, cursor)).toBeNull();
-    expect(await owner.history(next.token, { ...cursor, read: 1 })).toBeNull();
     expect(await owner.history(next.token, cursor)).toEqual({
       revision: 3,
       read: 0,
       unread: false,
       messages: [{ ordinal: 1, kind: 'visitor', body: 'ordinary' }],
     });
+    // ADR-012 B2: the verified customer advances their own read cursor; no other credential does.
+    expect(await owner.history(f.token, { ...cursor, read: 1 })).toBeNull();
+    expect(await owner.history(next.token, { ...cursor, read: 1 })).toMatchObject({ revision: 3, read: 1 });
 
     await owner.withdraw();
     const other = await setup();
@@ -164,7 +166,7 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
     await replacement.withdraw();
     await other.check(true);
     f.scope.bindingId = bindings[0]!;
-    await f.check(true, 1);
+    await f.check(true, 2, 1);
   });
 
   it('reads an empty conversation as the exact empty page and fences it like any other (D1 R1, R2, R3)', async () => {
@@ -868,5 +870,70 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
     } finally {
       await db.query('ROLLBACK');
     }
+  });
+
+  // ADR-012 B2: signed-in history separates a refusal (null, 403) from an unknown outcome (throw, 503).
+  async function reading(lifetime?: number) {
+    const f = await setup();
+    const owner = f.bind();
+    const next = (await owner.upgrade(f.token))!;
+    // Associations are durable: a second handle of the same session may hold a shorter-lived token.
+    if (lifetime) {
+      f.scope.expires = Date.now() + lifetime;
+    }
+    const handle = lifetime ? f.bind() : owner;
+    const cursorAt = async () => (await core.query('SELECT read_ordinal::int FROM core_state.conversation_actors WHERE actor_id=$1', [f.scope.actorId])).rows[0].read_ordinal;
+    return { f, cursorAt, history: (input: Parameters<typeof owner.history>[1] = cursor) => handle.history(next.token, input) };
+  }
+
+  // Core answers only after `delay`; `status` replaces its answer.
+  async function slowCore<T>(delay: number, status: number | undefined, action: () => Promise<T>) {
+    const real = globalThis.fetch;
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+      const response = status ? new Response(null, { status }) : await real(...args);
+      await new Promise(resolve => setTimeout(resolve, delay));
+      return response;
+    });
+    try {
+      return await action();
+    } finally {
+      fetcher.mockRestore();
+    }
+  }
+
+  it.each([403, undefined])('reports a history answer past the request window as unknown (Core %s)', async (status) => {
+    const r = await reading();
+
+    await expect(slowCore(2200, status, () => r.history())).rejects.toThrow('Visitor admission unavailable');
+  });
+
+  it('denies a timely Core refusal and a lapsed proof, and reports a Core failure as unknown', async () => {
+    const r = await reading();
+
+    expect(await slowCore(0, 403, () => r.history())).toBeNull();
+    await expect(slowCore(0, 500, () => r.history())).rejects.toThrow('Visitor admission unavailable');
+
+    const short = await reading(700);
+
+    expect(await slowCore(900, 403, () => short.history())).toBeNull();
+
+    const late = await reading(700);
+
+    expect(await slowCore(900, undefined, () => late.history())).toBeNull();
+  });
+
+  it('refuses a stale revision without moving the read cursor, and reports the read limit', async () => {
+    const r = await reading();
+
+    expect(await r.history({ revision: 4, after: 0, read: 1 })).toBeNull();
+    // A Core answer for another revision is refused even when Core accepts the request.
+    expect(await slowCore(0, undefined, () => r.history({ revision: 4, after: 0, read: null }))).toBeNull();
+    expect(await r.cursorAt()).toBe(0);
+
+    await connection.query(`INSERT INTO chat_usage (organization_id,installation_id,capability,window_start,consumed)
+      SELECT 1,$1,'input',date_trunc('minute',clock_timestamp())+n*interval '1 minute',120 FROM generate_series(0,1) n
+      ON CONFLICT (organization_id,installation_id,capability,window_start) DO UPDATE SET consumed=120`, [r.f.site.installation]);
+
+    await expect(r.history()).rejects.toThrow(ChatLimit);
   });
 });

@@ -905,7 +905,8 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
       pending: { retry: randomUUID(), input: 1 },
     }));
 
-    expect(await verifiedHistory(successor, cursor, () => proof)).toBeNull();
+    // ADR-012 B2: an unreadable Core answer is an unknown outcome, not a refusal; nothing of it is returned.
+    await expect(verifiedHistory(successor, cursor, () => proof)).rejects.toThrow('Visitor admission unavailable');
     expect(JSON.parse(String(fetcher.mock.calls[0]![1].body))).not.toHaveProperty('recover');
     expect(await verifiedHistory(successor, cursor, () => proof)).toEqual(history);
   });
@@ -938,7 +939,8 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     }
 
     expect(await verifiedHistory(visitor, cursor, verify)).toBeNull();
-    expect(await verifiedHistory(successor, { ...cursor, read: 1 }, verify)).toBeNull();
+    // A read cursor is valid only together with the revision it was taken from.
+    expect(await verifiedHistory(successor, { ...cursor, revision: null, read: 1 }, verify)).toBeNull();
 
     for (const change of [...invalid, { bindingId: ids[1] }]) {
       expect(await verifiedHistory(successor, cursor, () => ({ ...proof, ...change }))).toBeNull();

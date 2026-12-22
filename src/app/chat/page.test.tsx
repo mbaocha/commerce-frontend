@@ -13,7 +13,8 @@ vi.mock('./ReviewEntry', () => ({ ReviewEntry: () => null }));
 
 const shop = 'https://shop.example';
 const slot = 'dc-slot-inst-1';
-const token = 'aaa.bbb.ccc';
+const jwtFor = (seconds: number) => `aaa.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + seconds }))}.ccc`.replace(/=/g, '');
+const token = jwtFor(3600);
 type Control = 'ai' | 'waiting' | 'joined';
 type Message = { ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'staff' | 'system'; body: string };
 type Answer = [number, object];
@@ -214,7 +215,7 @@ describe('customer widget handover and return (P3-5, W1-W6)', () => {
 describe('customer-mode notice (D-P3, N1-N4)', () => {
   it('describes staff control and AI control differently, in the customer-note paragraph', async () => {
     await customer('joined', staffChat());
-    const staff = screen.getByText('This chat is with our staff. Replies from them appear here. You can’t send messages while signed in.');
+    const staff = screen.getByText('This chat is with our staff. Replies from them appear here, and you can reply below.');
 
     expect(staff).toHaveClass('customer-note');
     expect(screen.queryByText(/You’re signed in\. This conversation is saved/)).not.toBeInTheDocument();
@@ -228,7 +229,7 @@ describe('customer-mode notice (D-P3, N1-N4)', () => {
     expect(screen.queryByText(/This chat is with our staff/)).not.toBeInTheDocument();
   });
 
-  it('offers no typing, send or voice hint in customer mode but does for an anonymous visitor', async () => {
+  it('offers typing, send and the voice hint to anonymous visitors and signed-in customers', async () => {
     render(<ChatFrame />);
     deliver('dc-embed', shop, window.parent);
     fireEvent.click(await screen.findByRole('button', { name: 'Open chat' }));
@@ -240,14 +241,342 @@ describe('customer-mode notice (D-P3, N1-N4)', () => {
     await signIn();
     await screen.findByText(/You’re signed in\./);
 
-    expect(screen.queryByLabelText('Message')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument();
-    expect(screen.queryByText('Voice input is unavailable. You can still type.')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Message')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeVisible();
+    expect(screen.getByText('Voice input is unavailable. You can still type.')).toBeVisible();
   });
 
   it('defines the customer-note style in the widget stylesheet (jsdom does not apply it; the visual check stays in browser acceptance)', () => {
     const css = readFileSync(join(__dirname, 'widget.css'), 'utf8');
 
     expect(css).toMatch(/\.dc-widget :is\([^)]*\.customer-note(?![\w-])[^)]*\)\s*\{[^}]*padding:[^}]*\}/);
+  });
+});
+
+type Pending = { retry: string; input: number };
+const refused = (status: number) => (): Answer => [status, {}];
+const actions = (name: string) => sent.filter(item => item.action === name);
+const unconfirmed = 'Your message wasn’t confirmed. Retry the same action or refresh.';
+const again = 'Sign in again in the sign-in window.';
+const checkFirst = 'Check the messages before sending it again.';
+const retryMessage = () => screen.queryByRole('button', { name: 'Retry same message' });
+
+async function press(name: string) {
+  const button = await screen.findByRole('button', { name });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
+
+async function type(text: string) {
+  const input = screen.getByLabelText('Message');
+  await waitFor(() => expect(input).not.toHaveAttribute('readonly'));
+  fireEvent.change(input, { target: { value: text } });
+  await press('Send');
+}
+
+async function sendRefused(status: number) {
+  await customer('ai');
+  handlers['customer-send'] = refused(status);
+  await type('Book me in');
+  await screen.findByRole('button', { name: 'Retry same message' });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh messages' })).toBeEnabled());
+}
+
+async function refresh() {
+  const before = actions('customer-history').length;
+  await press('Refresh messages');
+  await waitFor(() => expect(actions('customer-history').length).toBeGreaterThan(before));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh messages' })).toBeEnabled());
+}
+
+const later = (ms: number) => {
+  const now = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(now + ms);
+};
+
+describe('signed-in conversation (ADR-012 B2)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('sends with the current revision and token, and forgets the retry identity on a receipt', async () => {
+    await customer('ai');
+    handlers['customer-send'] = (body) => {
+      chat = { ...chat, revision: 4, messages: [...chat.messages, { ordinal: 3, kind: 'customer', body: body.text }, { ordinal: 4, kind: 'ai', body: 'Booked' }] };
+      return [200, { reply: 'Booked', revision: 4, input: 3 }];
+    };
+    await type('Book me in');
+    await screen.findByText('Booked');
+
+    expect(actions('customer-send')[0]!.body).toMatchObject({ slot: 'slot-1', text: 'Book me in', revision: 3 });
+    expect(actions('customer-send')[0]!.auth).toBe(`Bearer ${token}`);
+    expect(retryMessage()).not.toBeInTheDocument();
+    expect(actions('send')).toHaveLength(0);
+  });
+
+  it('posts a message to staff and a draft discard as signed-in controls', async () => {
+    await customer('joined', staffChat());
+    handlers['customer-control'] = (body) => {
+      chat.messages = [...chat.messages, { ordinal: 4, kind: 'customer', body: body.command.text }];
+      return [200, { revision: 3, ordinal: 4 }];
+    };
+    await type('Thanks');
+    await screen.findByText('Thanks');
+
+    expect(controls()[0]!.body.command).toMatchObject({ action: 'message', text: 'Thanks', revision: 3, seen: 3 });
+    expect(actions('control')).toHaveLength(0);
+  });
+
+  it.each([403, 409, 429, 503, 500])('keeps the sign-in and the retry identity after a %s, and repeats it on retry', async (status) => {
+    await sendRefused(status);
+
+    expect(screen.getByText(status === 429 ? 'Chat limit reached. Please wait a minute and try again.' : unconfirmed)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible();
+
+    await press('Retry same message');
+    await waitFor(() => expect(actions('customer-send')).toHaveLength(2));
+
+    expect(actions('customer-send')[1]!.body).toEqual(actions('customer-send')[0]!.body);
+    expect(actions('customer-end')).toHaveLength(0);
+  });
+
+  it.each([403, 409, 429])('drops a send answered %s on the next successful history load', async (status) => {
+    await sendRefused(status);
+    await refresh();
+
+    await waitFor(() => expect(retryMessage()).not.toBeInTheDocument());
+
+    expect(screen.getByText(checkFirst)).toBeVisible();
+  });
+
+  it.each([500, 503])('keeps a send that answered %s until 65 seconds have passed', async (status) => {
+    await sendRefused(status);
+    await refresh();
+
+    expect(retryMessage()).toBeVisible();
+
+    later(66000);
+    await refresh();
+
+    await waitFor(() => expect(retryMessage()).not.toBeInTheDocument());
+  });
+
+  it('keeps an unanswered send even when a later retry is answered', async () => {
+    await sendRefused(500);
+    handlers['customer-send'] = refused(429);
+    await press('Retry same message');
+    await waitFor(() => expect(actions('customer-send')).toHaveLength(2));
+    await refresh();
+
+    expect(retryMessage()).toBeVisible();
+  });
+
+  it('restores the pending turn the server still holds after dropping the retry identity', async () => {
+    await sendRefused(409);
+    const marker: Pending = { retry: actions('customer-send')[0]!.body.retry, input: 3 };
+    chat.messages = [...ai(), { ordinal: 3, kind: 'visitor', body: 'Book me in' }];
+    handlers['customer-history'] = () => [200, { ...snapshot(), pending: marker }];
+    await refresh();
+
+    expect(await screen.findByText('Message saved. A reply is still pending. Retry to check its status.')).toBeVisible();
+    expect(retryMessage()).toBeVisible();
+  });
+
+  it.each([[429, 'Too many attempts. Please wait a few minutes and try again.'], [503, 'History unavailable. Refresh to check for replies.']])('keeps everything when history answers %s', async (status, text) => {
+    await sendRefused(409);
+    handlers['customer-history'] = refused(status);
+    await refresh();
+
+    expect(await screen.findByText(text)).toBeVisible();
+    expect(retryMessage()).toBeVisible();
+    expect(actions('customer-end')).toHaveLength(0);
+
+    handlers['customer-history'] = () => [200, snapshot()];
+    await refresh();
+
+    await waitFor(() => expect(retryMessage()).not.toBeInTheDocument());
+  });
+
+  it('makes no history call with a lapsed token while a send is unresolved, and offers sign-in again', async () => {
+    await sendRefused(500);
+    const calls = sent.length;
+    later(3600000);
+    await press('Refresh messages');
+
+    expect(await screen.findByText(again)).toBeVisible();
+
+    await press('Retry same message');
+
+    expect(sent).toHaveLength(calls);
+    expect(retryMessage()).toBeVisible();
+
+    await press('Sign in again');
+    const fresh = jwtFor(7200);
+    deliver({ type: 'dc-customer-token', jwt: fresh }, window.location.origin, popup);
+    await refresh();
+
+    expect(actions('customer-history').at(-1)!.auth).toBe(`Bearer ${fresh}`);
+
+    await waitFor(() => expect(retryMessage()).not.toBeInTheDocument());
+  });
+
+  it('asks to sign in again, without ending the sign-in, when an idle chat has a lapsed token', async () => {
+    await customer('ai');
+    later(3600000);
+    handlers['customer-history'] = refused(403);
+    await refresh();
+
+    expect(await screen.findByText(again)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Sign in again' })).toBeVisible();
+    expect(actions('customer-end')).toHaveLength(0);
+  });
+
+  it('lets a refused takeover go on the next refresh', async () => {
+    handlers['customer-control'] = refused(409);
+    fireEvent.click(await customer('ai'));
+    await screen.findByRole('button', { name: 'Retry same action' });
+    await refresh();
+
+    expect(await screen.findByRole('button', { name: 'Talk to a person' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Retry same action' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the sign-in when a refused handover cannot yet reload history', async () => {
+    handlers['customer-control'] = refused(403);
+    const handover = await customer('joined', staffChat());
+    handlers['customer-history'] = refused(503);
+    fireEvent.click(handover);
+
+    expect(await screen.findByRole('button', { name: 'Retry same action' })).toBeVisible();
+    expect(actions('customer-end')).toHaveLength(0);
+  });
+});
+
+describe('signed-in history refused on a stale request (ADR-012 B2)', () => {
+  const unread = () => ({ ...snapshot(), unread: true });
+  const reread = 'The chat changed. Review it, then mark replies as read again.';
+
+  async function markRead(answer: (body: Record<string, any>) => Answer) {
+    handlers['customer-history'] = () => [200, unread()];
+    await sendRefused(500);
+    handlers['customer-history'] = answer;
+    const before = actions('customer-history').length;
+    await press('Mark replies as read');
+    await waitFor(() => expect(actions('customer-history').length).toBeGreaterThan(before + 1));
+    await waitFor(() => expect(screen.queryByText('Connecting…')).not.toBeInTheDocument());
+    return () => actions('customer-history').slice(before).map(item => [item.body.revision, item.body.read]);
+  }
+
+  it('loads once more from the start, without resending the read position', async () => {
+    const reads = await markRead(body => body.revision === null ? [200, unread()] : [403, {}]);
+
+    expect(await screen.findByText(reread)).toBeVisible();
+    expect(reads()).toEqual([[3, 2], [null, null]]);
+    expect(retryMessage()).toBeVisible();
+    expect(actions('customer-end')).toHaveLength(0);
+  });
+
+  it('ends the sign-in when the fresh load is refused too', async () => {
+    await markRead(refused(403));
+
+    expect(await screen.findByText('Your sign-in ended. Start a new chat to continue.')).toBeVisible();
+    expect(actions('customer-end')).toHaveLength(1);
+  });
+
+  it('does not restart, or end the sign-in, when the token lapsed and a send is unresolved', async () => {
+    handlers['customer-history'] = () => [200, unread()];
+    await sendRefused(500);
+    handlers['customer-history'] = () => {
+      later(3600000);
+      return [403, {}];
+    };
+    const before = actions('customer-history').length;
+    await press('Mark replies as read');
+
+    expect(await screen.findByText(again)).toBeVisible();
+    expect(actions('customer-history')).toHaveLength(before + 1);
+    expect(actions('customer-end')).toHaveLength(0);
+    expect(retryMessage()).toBeVisible();
+  });
+
+  const long = (): Message[] => Array.from({ length: 51 }, (_, index) => ({ ordinal: index + 1, kind: 'staff', body: `Note ${index + 1}` }));
+  const paged = (body: Record<string, any>): Answer => [200, { ...snapshot(), messages: chat.messages.slice(body.after, body.after + 50) }];
+
+  async function longChat() {
+    chat = { control: 'joined', revision: 3, messages: [...ai()] };
+    handlers['customer-history'] = paged;
+    await embedded();
+    await screen.findByText(/This chat is with our staff/);
+    chat.messages = long();
+  }
+
+  it('keeps the sign-in when a later page is refused once', async () => {
+    await longChat();
+    let refusals = 1;
+    handlers['customer-history'] = body => body.after && refusals-- ? [403, {}] : paged(body);
+    await refresh();
+
+    expect(await screen.findByText('Note 51')).toBeVisible();
+    expect(actions('customer-end')).toHaveLength(0);
+  });
+
+  it('stops and keeps the sign-in when a later page is refused twice', async () => {
+    await longChat();
+    handlers['customer-history'] = body => body.after ? [403, {}] : paged(body);
+    const before = actions('customer-history').length;
+    await refresh();
+
+    expect(await screen.findByText('History unavailable. Refresh to check for replies.')).toBeVisible();
+    expect(actions('customer-history')).toHaveLength(before + 4);
+    expect(actions('customer-end')).toHaveLength(0);
+  });
+});
+
+describe('resuming a signed-in chat after reload (ADR-012 B2)', () => {
+  async function reload() {
+    handlers.check = refused(403);
+    handlers.history = refused(403);
+    render(<ChatFrame />);
+    deliver('dc-embed', shop, window.parent);
+    await press('Open chat');
+    await press('Sign in');
+    deliver({ type: 'dc-customer-token', jwt: token }, window.location.origin, popup);
+  }
+
+  it('continues the same thread with the account', async () => {
+    await reload();
+    await press('Continue with your account');
+
+    expect(await screen.findByText('Hi, how can I help?')).toBeVisible();
+    expect(screen.getByLabelText('Message')).not.toHaveAttribute('readonly');
+    expect(actions('customer-start')[0]!.body.slot).toBe('slot-1');
+    expect(actions('issue')).toHaveLength(0);
+  });
+
+  it('keeps refresh and sign-out, with typing disabled, until history loads', async () => {
+    handlers['customer-history'] = refused(503);
+    await reload();
+    await press('Continue with your account');
+
+    expect(await screen.findByText('History unavailable. Refresh to check for replies.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible();
+    expect(screen.getByLabelText('Message')).toHaveAttribute('readonly');
+
+    handlers['customer-history'] = () => [200, snapshot()];
+    await refresh();
+
+    expect(await screen.findByText('Hi, how can I help?')).toBeVisible();
+
+    await waitFor(() => expect(screen.getByLabelText('Message')).not.toHaveAttribute('readonly'));
+  });
+
+  it('stays denied for another account', async () => {
+    handlers['customer-start'] = refused(403);
+    await reload();
+    await press('Continue with your account');
+
+    expect(await screen.findByText('Sign-in could not be used for this chat.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Sign out' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start new chat' })).toBeVisible();
   });
 });

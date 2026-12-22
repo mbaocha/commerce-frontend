@@ -173,10 +173,10 @@ it.skipIf(!isolated)('opens on first issue, identifies without a chat, upgrades 
   expect(successor).not.toBe(v.token);
   // Old-token replay is denied on both history paths; the successor is not an anonymous credential.
   expect((await post({ action: 'history', revision: null, after: 0, read: null }, v)).status).toBe(403);
-  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { ...v, bearer })).status).toBe(403);
+  expect((await post({ action: 'customer-history', revision: null, after: 0, read: null }, { ...v, bearer })).status).toBe(403);
   expect((await post({ action: 'history', revision: null, after: 0, read: null }, { slot: v.slot, token: successor })).status).toBe(403);
 
-  const page = await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(subject, session) });
+  const page = await post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: v.slot, token: successor, bearer: jwt(subject, session) });
 
   expect(page.status).toBe(200);
   expect(await page.json()).toMatchObject({ revision: 3, messages: [{ ordinal: 1, kind: 'visitor', body: 'ordinary' }] });
@@ -188,14 +188,14 @@ it.skipIf(!isolated)('opens on first issue, identifies without a chat, upgrades 
   expect(shared.headers.get('set-cookie')).toBeNull();
   // Another session of the same account cannot take over the slot.
   expect((await post({ action: 'customer-start' }, { slot: v.slot, token: successor, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(403);
-  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(403);
+  expect((await post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: v.slot, token: successor, bearer: jwt(subject, `sess_${randomUUID()}`) })).status).toBe(403);
 
   const ended = await post({ action: 'customer-end' }, { slot: v.slot, token: successor });
 
   expect(ended.status).toBe(200);
   expect(ended.headers.get('set-cookie')?.toLowerCase()).toContain('max-age=0');
   expect(await revoked(v.actor)).toBe(true);
-  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer })).status).toBe(403);
+  expect((await post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: v.slot, token: successor, bearer })).status).toBe(403);
   expect((await observer.query('SELECT action FROM audit_logs WHERE metadata->>\'actor\'=$1 ORDER BY id', [v.actor])).rows.map(r => r.action))
     .toEqual(['chat_issued', 'chat_upgraded', 'chat_revoked']);
 });
@@ -343,7 +343,7 @@ it.skipIf(!isolated)('operator revocation ends a live generation; signing in aga
   auth.mockResolvedValue({ orgId: 'one', userId: 'staff', orgRole: 'org:member' });
 
   expect(await revokeBinding(bindingId)).toBe(true);
-  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(subject, session) })).status).toBe(403);
+  expect((await post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: v.slot, token: successor, bearer: jwt(subject, session) })).status).toBe(403);
   expect(await revoked(v.actor)).toBe(false);
 
   // A new chat before signing in again stays anonymous.
@@ -380,7 +380,7 @@ it.skipIf(!isolated)('ends a live generation on erasure, denies unlink by a non-
   const successor = issued(started)!;
 
   expect(await eraseCustomerIdentity(1, erased.bindingId, 'test')).toBe(true);
-  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(erased.subject, session) })).status).toBe(403);
+  expect((await post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: v.slot, token: successor, bearer: jwt(erased.subject, session) })).status).toBe(403);
   expect(await revoked(v.actor)).toBe(true);
 
   const w = await visitor();
@@ -412,7 +412,7 @@ it.skipIf(!isolated)('sessions and slots of one account are independent and a la
   expect([alongside.status, await alongside.json()], 'alongside').toEqual([200, { customer: true }]);
   expect([await revoked(first.actor), await revoked(beside.actor)]).toEqual([false, false]);
 
-  const read = (slot: string, token: string, session: string) => post({ action: 'customer-history', revision: null, after: 0 }, { slot, token, bearer: jwt(subject, session) });
+  const read = (slot: string, token: string, session: string) => post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot, token, bearer: jwt(subject, session) });
 
   // Each session reads its own chat while both are live, and neither reads the other's.
   expect((await read(first.slot, firstSuccessor, earlier)).status).toBe(200);
@@ -457,7 +457,7 @@ it.skipIf(!isolated)('a wall clock stepping backwards never revives a lapsed tok
 
   expect([lapsing.status, await lapsing.json()]).toEqual([200, { customer: true }]);
 
-  const read = () => post({ action: 'customer-history', revision: null, after: 0 }, { slot: first.slot, token: issued(lapsing)!, bearer });
+  const read = () => post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: first.slot, token: issued(lapsing)!, bearer });
 
   expect((await read()).status).toBe(200);
 
@@ -580,7 +580,7 @@ it.skipIf(!isolated)('an empty verified chat reads as the exact empty page; the 
   expect(await started.json()).toEqual({ customer: true });
 
   const successor = issued(started)!;
-  const read = (revision: number | null = null) => post({ action: 'customer-history', revision, after: 0 }, { slot: v.slot, token: successor, bearer: jwt(subject, session) });
+  const read = (revision: number | null = null) => post({ action: 'customer-history', revision, after: 0, read: null }, { slot: v.slot, token: successor, bearer: jwt(subject, session) });
   const empty = await read();
 
   expect(empty.status).toBe(200);
@@ -611,7 +611,7 @@ it.skipIf(!isolated)('an empty chat is still denied for another session, a busin
   expect(await started.json()).toEqual({ customer: true });
 
   const successor = issued(started)!;
-  const read = (bearer: string, token = successor) => post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token, bearer });
+  const read = (bearer: string, token = successor) => post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: v.slot, token, bearer });
 
   expect((await read(jwt(subject, session))).status).toBe(200);
   expect((await read(jwt(subject, `sess_${randomUUID()}`))).status).toBe(403);
@@ -627,7 +627,7 @@ it.skipIf(!isolated)('an empty chat is still denied for another session, a busin
   const again = `sess_${randomUUID()}`;
   const next = await post({ action: 'customer-start' }, { ...w, bearer: jwt(other.subject, again) });
   const token = issued(next)!;
-  const reread = () => post({ action: 'customer-history', revision: null, after: 0 }, { slot: w.slot, token, bearer: jwt(other.subject, again) });
+  const reread = () => post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: w.slot, token, bearer: jwt(other.subject, again) });
 
   expect((await reread()).status).toBe(200);
   expect((await post({ action: 'customer-end' }, { slot: w.slot, token })).status).toBe(200);
@@ -650,7 +650,7 @@ it.skipIf(!isolated)('a reloaded module serves existing associations, revokes no
   expect(await started.json()).toEqual({ customer: true });
 
   const generation = issued(started)!;
-  const read = (send: typeof post) => send({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: generation, bearer: jwt(subject, session) });
+  const read = (send: typeof post) => send({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: v.slot, token: generation, bearer: jwt(subject, session) });
 
   expect((await read(post)).status).toBe(200);
 
@@ -703,7 +703,7 @@ async function upgraded(at: typeof site, subject: string, session: string) {
   const token = issued(started)!;
   return {
     call: (body: object) => call(body, token),
-    read: async () => (await call({ action: 'customer-history', revision: null, after: 0 }, token)).status,
+    read: async () => (await call({ action: 'customer-history', revision: null, after: 0, read: null }, token)).status,
   };
 }
 
@@ -817,14 +817,14 @@ async function signedIn(before?: (v: Awaited<ReturnType<typeof visitor>>) => Pro
     chat,
     call: (body: object, change: { bearer?: string } = { bearer: bearer() }) => post(body, { ...chat, ...change }),
     control: (command: object) => post({ action: 'customer-control', command }, { ...chat, bearer: bearer() }),
-    history: async () => (await post({ action: 'customer-history', revision: null, after: 0 }, { ...chat, bearer: bearer() })).json(),
+    history: async () => (await post({ action: 'customer-history', revision: null, after: 0, read: null }, { ...chat, bearer: bearer() })).json(),
   };
 }
 
 const takeover = (revision: number, seen: number) => ({ action: 'takeover', revision, seen, retry: randomUUID() });
 const handBack = (revision: number, seen: number) => ({ action: 'return', revision, seen, retry: randomUUID() });
 
-it.skipIf(!assisted)('a signed-in customer asks for staff and hands the chat back, and may send or discard nothing', async () => {
+it.skipIf(!assisted)('a signed-in customer asks for staff and hands the chat back with the visitor command shapes', async () => {
   const c = await signedIn();
   const first = await c.history();
 
@@ -832,13 +832,21 @@ it.skipIf(!assisted)('a signed-in customer asks for staff and hands the chat bac
   expect(first).not.toHaveProperty('discard');
   expect(first).not.toHaveProperty('pending');
 
-  // Only takeover and return exist for a customer; neither the customer nor the visitor path accepts anything else.
+  // ADR-012 B2: a signed-in customer has the visitor's commands, with the same shapes.
   for (const command of [
-    { action: 'message', revision: 3, seen: 1, retry: randomUUID(), text: 'hello' },
     { action: 'discard', revision: 3, seen: 1, retry: randomUUID() },
     { ...takeover(3, 1), text: 'hello' },
   ]) {
     expect((await c.control(command)).status).toBe(403);
+    expect((await c.call({ action: 'control', command }, {})).status).toBe(403);
+  }
+  // A well-formed staff message is refused by Core while the assistant owns the chat.
+  const message = { action: 'message', revision: 3, seen: 1, retry: randomUUID(), text: 'hello' };
+
+  expect((await c.control(message)).status).toBe(409);
+
+  // The anonymous path accepts none of them with the upgraded credential.
+  for (const command of [message, takeover(3, 1), handBack(3, 1)]) {
     expect((await c.call({ action: 'control', command }, {})).status).toBe(403);
   }
 
@@ -1020,7 +1028,7 @@ it.skipIf(!assisted)('two customers of one installation hand over at the same ti
   expect([await owned(one.actor), await owned(two.actor)]).toEqual([{ revision: 4, ordinal: 2 }, { revision: 4, ordinal: 2 }]);
 });
 
-it.skipIf(!assisted)('never hands a signed-in customer a draft discard or a pending retry', async () => {
+it.skipIf(!assisted)('hands a signed-in customer the draft discard Core offers', async () => {
   const c = await signedIn();
   const real = globalThis.fetch;
   let offered: object | undefined;
@@ -1031,11 +1039,11 @@ it.skipIf(!assisted)('never hands a signed-in customer a draft discard or a pend
     return Response.json(offered);
   });
   try {
-    const page = await (await post({ action: 'customer-history', revision: 3, after: 1 }, { ...c.chat, bearer: jwt(c.subject, c.session) })).json();
+    const page = await (await post({ action: 'customer-history', revision: 3, after: 1, read: null }, { ...c.chat, bearer: jwt(c.subject, c.session) })).json();
 
     expect(offered).toHaveProperty('discard');
     expect(page).toMatchObject({ revision: 3, control: 'ai', messages: [] });
-    expect(page).not.toHaveProperty('discard');
+    expect(page).toHaveProperty('discard', { marker: 'a'.repeat(64), seen: 1 });
   } finally {
     fetcher.mockRestore();
   }
@@ -1078,7 +1086,7 @@ it.skipIf(!isolated)('two processes starting on one grant: exactly one wins and 
   const winner = responses.find(response => response.status === 200)!;
 
   expect(responses.find(response => response !== winner)!.headers.get('set-cookie')).toBeNull();
-  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: issued(winner)!, bearer: jwt(subject, session) })).status).toBe(200);
+  expect((await post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: v.slot, token: issued(winner)!, bearer: jwt(subject, session) })).status).toBe(200);
   expect(await revoked(v.actor)).toBe(false);
   expect((await observer.query('SELECT 1 FROM audit_logs WHERE action=\'chat_revoked\' AND metadata->>\'actor\'=$1', [v.actor])).rows)
     .toEqual([]);
@@ -1122,7 +1130,7 @@ it.skipIf(!isolated)('ending while a first start is in flight does not cancel th
   const started = await starting;
 
   expect(started.status).toBe(200);
-  expect((await post({ action: 'customer-history', revision: null, after: 0 }, { slot: v.slot, token: issued(started)!, bearer: jwt(subject, session) })).status).toBe(200);
+  expect((await post({ action: 'customer-history', revision: null, after: 0, read: null }, { slot: v.slot, token: issued(started)!, bearer: jwt(subject, session) })).status).toBe(200);
 });
 
 it.skipIf(!assisted)('a second process serves a control on an association it did not start', async () => {
@@ -1132,4 +1140,321 @@ it.skipIf(!assisted)('a second process serves a control on an association it did
 
   expect(response.status).toBe(200);
   expect(await owned(c.actor)).toEqual({ revision: 4, ordinal: 2 });
+});
+
+// ADR-012 B2 acceptance. Commerce sends to an assistant-owned chat stub Core: Core's own scripted tests
+// prove the turn, and no model runs here.
+type CoreBody = { conversation: string; actor: string; deadline: number; retry?: string; text?: string; control?: { action: string } };
+function stubCore(answer: (body: CoreBody, real: () => Promise<Response>) => Response | Promise<Response>) {
+  const real = globalThis.fetch;
+  const bodies: CoreBody[] = [];
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+    const body = JSON.parse(String(args[1]!.body)) as CoreBody;
+    bodies.push(body);
+    return answer(body, () => real(...args));
+  });
+  return { bodies, restore: () => fetcher.mockRestore() };
+}
+const accepted = { revision: 3, input: 2, reply: 3 };
+const words = (text = 'hello', revision = 3, retry: string = randomUUID()) => ({ action: 'customer-send', retry, text, revision });
+const view = (change: object = {}) => ({ action: 'customer-history', revision: null, after: 0, read: null, ...change });
+const shortLived = (c: { subject: string; session: string }, seconds: number) =>
+  jwt(c.subject, c.session, { exp: Math.floor(Date.now() / 1000) + seconds });
+const usage = async () => (await observer.query('SELECT capability,sum(consumed)::int AS n FROM chat_usage WHERE organization_id=1 AND installation_id=$1 GROUP BY 1 ORDER BY 1', [site.installation])).rows;
+const fill = (capability: string, consumed: number) => observer.query(`INSERT INTO chat_usage (organization_id,installation_id,capability,window_start,consumed)
+  SELECT 1,$1,$2,date_trunc('minute',clock_timestamp())+n*interval '1 minute',$3::int FROM generate_series(0,1) n
+  ON CONFLICT (organization_id,installation_id,capability,window_start) DO UPDATE SET consumed=$3::int`, [site.installation, capability, consumed]);
+const readCursor = async (actor: string) => (await core.query('SELECT read_ordinal::int AS n FROM core_state.conversation_actors WHERE actor_id=$1', [actor])).rows[0].n;
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+it.skipIf(!assisted)('a signed-in customer sends, reaches staff, reads, returns and discards on one thread', async () => {
+  const c = await signedIn();
+
+  expect((await c.control(takeover(3, 1))).status).toBe(200);
+
+  const note = await c.control({ action: 'message', revision: 4, seen: 2, retry: randomUUID(), text: 'for staff' });
+
+  expect([note.status, await note.json()]).toEqual([200, { revision: 4, ordinal: 3 }]);
+
+  // Real Core refuses an ordinary send on a staff-owned thread: nothing is recorded and no assistant turn starts.
+  expect((await c.call(words('still for staff', 4))).status).toBe(409);
+  expect(await owned(c.actor)).toEqual({ revision: 4, ordinal: 3 });
+
+  const page = await (await c.call(view({ revision: 4, read: 3 }))).json();
+
+  expect(page).toMatchObject({ revision: 4, read: 3, control: 'waiting' });
+  expect(page.messages.map((m: { ordinal: number; kind: string }) => [m.ordinal, m.kind === 'ai'])).toEqual([[1, false], [2, false], [3, false]]);
+  expect(await readCursor(c.actor)).toBe(3);
+  expect((await c.control(handBack(4, 3))).status).toBe(200);
+
+  const marker = 'a'.repeat(64);
+  const stub = stubCore(body => Response.json(body.control ? { revision: 5, ordinal: 7 } : { revision: 5, input: 6, reply: 7 }));
+  try {
+    const answered = await c.call(words('book it', 5));
+
+    expect([answered.status, await answered.json()]).toEqual([200, { revision: 5, input: 6, reply: 7 }]);
+
+    const discarded = await c.control({ action: 'discard', revision: 5, seen: 5, retry: randomUUID(), marker, confirmed: true });
+
+    expect([discarded.status, await discarded.json()]).toEqual([200, { revision: 5, ordinal: 7 }]);
+    expect(stub.bodies.map(body => [body.actor, body.control?.action ?? body.text])).toEqual([[c.actor, 'book it'], [c.actor, 'discard']]);
+  } finally {
+    stub.restore();
+  }
+});
+
+it.skipIf(!isolated)('restores a pending message from a second process and with a renewed sign-in token', async () => {
+  const c = await signedIn();
+  const retry = randomUUID();
+  await core.query(`INSERT INTO core_state.conversation_messages
+    (organization_id,conversation_id,actor_id,retry_id,ordinal,body,request_digest,expires_at)
+    SELECT organization_id,conversation_id,actor_id,$2,2,'unanswered',decode(repeat('00',32),'hex'),now()+interval '1 day'
+    FROM core_state.conversation_actors WHERE actor_id=$1`, [c.actor, retry]);
+  await core.query(`UPDATE core_state.conversations c SET last_ordinal=2 FROM core_state.conversation_actors a
+    WHERE a.actor_id=$1 AND c.organization_id=a.organization_id AND c.conversation_id=a.conversation_id`, [c.actor]);
+  await core.query(`INSERT INTO core_state.conversation_turns
+    (organization_id,conversation_id,actor_id,retry_id,request_digest,ownership_revision,input_ordinal,publication_cutoff,trial_revision)
+    SELECT organization_id,conversation_id,actor_id,$2,decode(repeat('00',32),'hex'),3,2,now()+interval '1 minute',0
+    FROM core_state.conversation_actors WHERE actor_id=$1`, [c.actor, retry]);
+  const send = await replica();
+  const restored = await (await send(view(), { ...c.chat, bearer: jwt(c.subject, c.session) })).json();
+  const renewed = await (await c.call(view(), { bearer: shortLived(c, 30) })).json();
+
+  expect(restored.pending).toEqual({ retry, input: 2 });
+  expect(renewed.pending).toEqual({ retry, input: 2 });
+});
+
+it.skipIf(!isolated)('keeps the anonymous conversation and its earlier rows through sign-in and accepts a send', async () => {
+  await observer.query('DELETE FROM chat_usage WHERE organization_id=1 AND installation_id=$1', [site.installation]);
+  const { subject } = await boundSubject();
+  const v = await visitor();
+  const grant = async () => (await observer.query('SELECT conversation_id FROM chat_visitor_grants WHERE actor_id=$1', [v.actor])).rows[0].conversation_id;
+  const conversation = await grant();
+  const before = await (await post({ action: 'history', revision: null, after: 0, read: null }, v)).json();
+  const session = `sess_${randomUUID()}`;
+  const started = await post({ action: 'customer-start' }, { ...v, bearer: jwt(subject, session) });
+  const chat = { slot: v.slot, token: issued(started)!, bearer: jwt(subject, session) };
+  const after = await (await post(view(), chat)).json();
+
+  expect(before.messages).toHaveLength(1);
+  expect(after.messages).toEqual(before.messages);
+  expect(await grant()).toBe(conversation);
+
+  const stub = stubCore(() => Response.json(accepted));
+  try {
+    expect((await post(words(), chat)).status).toBe(200);
+    expect(stub.bodies).toMatchObject([{ conversation, actor: v.actor }]);
+  } finally {
+    stub.restore();
+  }
+});
+
+it.skipIf(!isolated)('refuses a send before dispatch without a reservation or a Core call', async () => {
+  const c = await signedIn();
+  const before = await usage();
+  const stub = stubCore(() => Response.json(accepted));
+  try {
+    // Verification fails: 403. A refusal with sign-in still good: 409.
+    expect((await c.call(words(), {})).status).toBe(403);
+    expect((await c.call(words(), { bearer: jwt(c.subject, `sess_${randomUUID()}`) })).status).toBe(403);
+    // A command the schema rejects is refused like a malformed control. The page never sends one.
+    expect((await c.call(words(' '))).status).toBe(403);
+
+    // Only an enabled tenant sends.
+    for (const [tenants, drain] of [['1', '1'], ['', ''], ['2', '']]) {
+      vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', tenants);
+      vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
+
+      expect((await c.call(words())).status).toBe(403);
+    }
+
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+
+    expect(await usage()).toEqual(before);
+
+    // The signed-in send has the visitor's inference limit.
+    await fill('inference', 30);
+
+    expect((await c.call(words())).status).toBe(429);
+    expect(stub.bodies).toEqual([]);
+  } finally {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+    stub.restore();
+    await observer.query('DELETE FROM chat_usage WHERE organization_id=1 AND installation_id=$1', [site.installation]);
+  }
+});
+
+it.skipIf(!isolated)('never dispatches a fifth concurrent signed-in send', async () => {
+  const c = await signedIn();
+  let release = () => {};
+  const held = new Promise<void>(resolve => release = resolve);
+  const stub = stubCore(async () => {
+    await held;
+    return Response.json(accepted);
+  });
+  try {
+    const four = ['one', 'two', 'three', 'four'].map(text => c.call(words(text)));
+    // One holds the grant at Core and three wait for it, so all four count.
+    await vi.waitFor(async () => {
+      const waiting = await observer.query('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type=\'Lock\'');
+
+      expect([stub.bodies.length, waiting.rowCount]).toEqual([1, 3]);
+    }, { timeout: 1500, interval: 10 });
+
+    expect((await c.call(words('five'))).status).toBe(409);
+
+    release();
+    await Promise.all(four);
+
+    expect(stub.bodies.map(body => body.text)).not.toContain('five');
+  } finally {
+    release();
+    stub.restore();
+  }
+}, 15000);
+
+it.skipIf(!assisted)('keeps a committed control unresolved when Core then answers 403, and repeats its receipt', async () => {
+  const c = await signedIn();
+  const ask = takeover(3, 1);
+  const stub = stubCore(async (_body, real) => {
+    await real();
+    return new Response(null, { status: 403 });
+  });
+  try {
+    expect((await c.control(ask)).status).toBe(409);
+  } finally {
+    stub.restore();
+  }
+  const again = await c.control(ask);
+
+  expect([again.status, await again.json()]).toEqual([200, { revision: 4, ordinal: 2 }]);
+  expect(await owned(c.actor)).toEqual({ revision: 4, ordinal: 2 });
+});
+
+it.skipIf(!isolated).each([200, 403])('does not report a dispatched command as refused when the sign-in lapses first (Core %s)', async (status) => {
+  const c = await signedIn();
+  const real = performance.now.bind(performance);
+  let clock: { mockRestore: () => void } | undefined;
+  const stub = stubCore((body) => {
+    clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + 120_000);
+    return status === 200 ? Response.json(body.control ? { revision: 4, ordinal: 2 } : accepted) : new Response(null, { status });
+  });
+  try {
+    expect((await c.call(words())).status).toBe(409);
+
+    clock!.mockRestore();
+
+    // A control with a receipt has an unknown outcome; a refused one stays unresolved.
+    expect((await c.control(takeover(3, 1))).status).toBe(status === 200 ? 503 : 409);
+    expect(stub.bodies).toHaveLength(2);
+  } finally {
+    clock?.mockRestore();
+    stub.restore();
+  }
+});
+
+it.skipIf(!isolated)('reports a failed send as unknown, repeats its retry id and holds end until the deadline', async () => {
+  const c = await signedIn();
+  const retry = randomUUID();
+  // A failed send keeps the grant locked until its deadline: the grant's expiry when that is sooner than 60 s.
+  const lifetime = (interval: string) => observer.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+$2::interval WHERE actor_id=$1', [c.actor, interval]);
+  let mode: 'status' | 'network' | 'ok' = 'status';
+  const stub = stubCore(() => {
+    if (mode === 'network') {
+      throw new TypeError('fetch failed');
+    }
+    return mode === 'status' ? new Response(null, { status: 500 }) : Response.json(accepted);
+  });
+  const failed = async () => {
+    const before = stub.bodies.length;
+    await lifetime('3 seconds');
+    const response = await c.call(words('hello', 3, retry));
+
+    expect(stub.bodies).toHaveLength(before + 1);
+    expect(Date.now()).toBeGreaterThanOrEqual(stub.bodies[before]!.deadline - 50);
+
+    await lifetime('1 hour');
+    return response.status;
+  };
+  try {
+    expect(await failed()).toBe(503);
+
+    mode = 'network';
+
+    expect(await failed()).toBe(503);
+
+    mode = 'ok';
+
+    expect((await c.call(words('hello', 3, retry))).status).toBe(200);
+    expect(stub.bodies.map(body => body.retry)).toEqual([retry, retry, retry]);
+
+    mode = 'status';
+    await lifetime('4 seconds');
+    const last = c.call(words('again'));
+    await vi.waitFor(() => expect(stub.bodies).toHaveLength(4));
+    await c.call({ action: 'customer-end' });
+
+    expect(Date.now()).toBeGreaterThanOrEqual(stub.bodies[3]!.deadline - 50);
+    expect((await last).status).toBe(503);
+  } finally {
+    stub.restore();
+  }
+}, 40000);
+
+it.skipIf(!isolated)('separates refused signed-in history from temporary failures', async () => {
+  const c = await signedIn();
+  const page = { revision: 3, read: 0, unread: false, messages: [] };
+  const answer = async (status: number, delay: number, body: object = view(), bearer = jwt(c.subject, c.session)) => {
+    const stub = stubCore(async () => {
+      await sleep(delay);
+      return status === 200 ? Response.json(page) : new Response(null, { status });
+    });
+    try {
+      const response = await c.call(body, { bearer });
+
+      expect(stub.bodies).toHaveLength(1);
+
+      return response.status;
+    } finally {
+      stub.restore();
+    }
+  };
+
+  expect(await answer(403, 0)).toBe(403);
+  expect(await answer(500, 0)).toBe(503);
+  // Past the 2 s window with sign-in and grant still valid, the answer is unknown either way.
+  expect(await answer(403, 2200)).toBe(503);
+  expect(await answer(200, 2200)).toBe(503);
+  // A lapsed sign-in is a refusal; so is an answer for another revision.
+  expect(await answer(200, 2300, view(), shortLived(c, 2))).toBe(403);
+  expect(await answer(200, 0, view({ revision: 4 }))).toBe(403);
+
+  // Real Core refuses a stale read and moves no cursor.
+  expect((await c.call(view({ revision: 2, read: 1 }))).status).toBe(403);
+  expect(await readCursor(c.actor)).toBe(0);
+
+  await fill('input', 120);
+  try {
+    expect((await c.call(view())).status).toBe(429);
+  } finally {
+    await observer.query('DELETE FROM chat_usage WHERE organization_id=1 AND installation_id=$1', [site.installation]);
+  }
+}, 30000);
+
+it.skipIf(!assisted)('a draining tenant still delivers a message to a thread staff already own', async () => {
+  const c = await signedIn();
+
+  expect((await c.control(takeover(3, 1))).status).toBe(200);
+
+  try {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '1');
+    const note = await c.control({ action: 'message', revision: 4, seen: 2, retry: randomUUID(), text: 'for staff' });
+
+    expect([note.status, await note.json()]).toEqual([200, { revision: 4, ordinal: 3 }]);
+    expect((await c.control(handBack(4, 3))).status).toBe(403);
+  } finally {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+  }
 });

@@ -42,11 +42,6 @@ export const visitorControl = z.discriminatedUnion('action', [
   human.extend({ action: z.literal('message'), text: send.shape.text }).strict(),
 ]);
 type Human = z.infer<typeof visitorControl>;
-// Signed-in customers may only hand the chat to staff or back: no message, discard or free text.
-export const customerCommand = z.discriminatedUnion('action', [
-  human.extend({ action: z.literal('takeover') }).strict(),
-  human.extend({ action: z.literal('return') }).strict(),
-]);
 export function matchesControl(action: Human['action'], seen: number, revision: number, result: { ordinal: number; revision: number }) {
   return result.ordinal === seen + (action === 'discard' ? 2 : 1)
     && result.revision === revision + (action === 'message' || action === 'discard' ? 0 : 1);
@@ -124,7 +119,7 @@ const historyEvidence = visitorScope.extend({
 });
 
 type Evidence = z.infer<typeof historyEvidence>;
-type Assurance = { evidence: Evidence; current: () => boolean; clock: ReturnType<typeof authorityClock> };
+type Assurance = { evidence: Evidence; current: () => boolean; clock: ReturnType<typeof authorityClock>; dispatched: boolean };
 
 // Never let a lagging wall clock extend an assurance. Pair DB time with the
 // earlier query start, charging query latency conservatively against the grant.
@@ -166,7 +161,7 @@ function assurance(visitor: Visitor, verify: () => unknown, clock = authorityClo
     return null;
   }
   const pinned = JSON.stringify(evidence);
-  return { evidence, clock, current: () => JSON.stringify(read()) === pinned };
+  return { evidence, clock, current: () => JSON.stringify(read()) === pinned, dispatched: false };
 }
 
 // Read the clock last. Even a synchronous host callback can outlive a grant.
@@ -174,6 +169,21 @@ function timelyAuthority(proof: Assurance | undefined, deadline: number) {
   return proof
     ? proof.current() && proof.clock.now() < Math.min(deadline, proof.evidence.expires)
     : Date.now() < deadline;
+}
+
+// Signed-in history: past only the request's 2s window the outcome is unknown (throws, 503);
+// past the grant or the proof, authority has lapsed (false, 403).
+function timelyRead(proof: Assurance, deadline: number, limit: number) {
+  // One session read, then the clock, so both limits judge the same instant.
+  const current = proof.current();
+  const now = proof.clock.now();
+  if (!current || now >= Math.min(limit, proof.evidence.expires)) {
+    return false;
+  }
+  if (now >= deadline) {
+    throw new Error('History uncertain');
+  }
+  return true;
 }
 
 function verifiedDigest(token: string, evidence: Pick<Evidence, 'organizationId' | 'bindingId'>) {
@@ -255,18 +265,18 @@ async function rotateCustomer(visitor: Visitor, verify: () => unknown, token: st
 
 export async function verifiedHistory(visitor: Visitor, input: z.infer<typeof cursor>, verify: () => unknown) {
   const result = await readCustomer(visitor, input, verify);
-  return result && timelyAuthority(result.proof, result.until) ? result.page : null;
+  return result && timelyRead(result.proof, result.until, result.limit) ? result.page : null;
 }
 
 async function readCustomer(visitor: Visitor, input: z.infer<typeof cursor>, verify: () => unknown, clock = authorityClock(), recover?: true) {
   const proof = assurance(visitor, verify, clock);
   const parsed = cursor.safeParse(input);
-  if (!proof || !parsed.success || parsed.data.read !== null) {
+  if (!proof || !parsed.success || (parsed.data.read !== null && parsed.data.revision === null)) {
     return null;
   }
-  const result = await admit(visitor, 'read', visitor.token, recover ? { ...parsed.data, recover } : parsed.data, undefined, proof);
-  return result && 'page' in result && timelyAuthority(proof, result.until)
-    ? { page: result.page, until: result.until, proof }
+  const result = await admit(visitor, 'read', visitor.token, recover ? { ...parsed.data, recover } : parsed.data, undefined, proof, true);
+  return result && 'page' in result && timelyRead(proof, result.until, result.limit)
+    ? { page: result.page, until: result.until, limit: result.limit, proof }
     : null;
 }
 
@@ -317,9 +327,14 @@ export async function sendVisitor(visitor: Visitor, input: z.infer<typeof send>,
     || activeSends >= 4) {
     return null;
   }
+  return dispatchSend(visitor, parsed.data, reportLimit);
+}
+
+// Anonymous and signed-in sends share one concurrency bound and admission call.
+async function dispatchSend(visitor: Visitor, input: z.infer<typeof send>, reportLimit: boolean, proof?: Assurance) {
   activeSends++;
   try {
-    const result = await admit(visitor, 'inference', visitor.token, parsed.data, undefined, undefined, reportLimit);
+    const result = await admit(visitor, 'inference', visitor.token, input, undefined, proof, reportLimit);
     return result && 'receipt' in result ? result.receipt : null;
   } finally {
     activeSends--;
@@ -494,16 +509,31 @@ export function associateCustomer(input: unknown, currentSession: () => unknown)
         return null;
       }
       const result = await readCustomer({ installation, origin, token }, input, verify, clock, true);
-      if (!result || !timelyAuthority(result.proof, result.until)) {
+      return result && timelyRead(result.proof, result.until, result.limit) ? result.page : null;
+    },
+    // Send and control return 'changed' when refused while this generation is still current, or after
+    // Core was reached without a receipt. A throw is an unknown outcome.
+    async send(token: string, input: z.infer<typeof send>) {
+      const parsed = send.safeParse(input);
+      if (!parsed.success || !verify() || typeof token !== 'string' || !marker.safeParse(token).success) {
         return null;
       }
-      // The control state comes with Core's recovery projection; draft discard and pending retry do not leave Commerce.
-      const { discard: _discard, pending: _pending, ...page } = result.page as typeof result.page & { discard?: unknown; pending?: unknown };
-      return page;
+      const visitor = { installation, origin, token };
+      const proof = assurance(visitor, verify, clock);
+      if (!proof) {
+        return null;
+      }
+      if (activeSends >= 4) {
+        return 'changed' as const;
+      }
+      const result = await dispatchSend(visitor, parsed.data, true, proof);
+      if (result) {
+        return result;
+      }
+      return proof.dispatched || verify() ? 'changed' as const : null;
     },
-    // 'changed': Core or admission refused while this generation is still current. A throw is an unknown outcome.
-    async control(token: string, input: z.infer<typeof customerCommand>) {
-      const parsed = customerCommand.safeParse(input);
+    async control(token: string, input: Human) {
+      const parsed = visitorControl.safeParse(input);
       if (!parsed.success || !verify() || typeof token !== 'string' || !marker.safeParse(token).success) {
         return null;
       }
@@ -522,7 +552,7 @@ export function associateCustomer(input: unknown, currentSession: () => unknown)
         if (result && 'control' in result) {
           return result.control;
         }
-        return verify() ? 'changed' as const : null;
+        return proof.dispatched || verify() ? 'changed' as const : null;
       } finally {
         activeSends--;
       }
@@ -627,7 +657,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     }
     if (proof) {
       const evidence = proof.evidence;
-      if (command !== (controlling && request.control.action === 'takeover' ? 'referral' : 'read') || evidence.revision !== revision
+      const expected = sending ? 'inference' : controlling && request.control.action === 'takeover' ? 'referral' : 'read';
+      if (command !== expected || evidence.revision !== revision
         || evidence.conversationId !== actor.conversation_id || evidence.actorId !== actor.actor_id
         || evidence.installation !== installation || evidence.origin !== origin || !proof.current()) {
         return await deny();
@@ -716,9 +747,18 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         FROM chat_visitor_grants WHERE token_digest=$1`, [digest]);
       const { issued, expiry } = clock.rows[0];
       proof?.clock.observe(issued, sampled);
-      const deadline = Math.min(issued + (sending ? 60000 : 2000), expiry, proof?.evidence.expires ?? expiry);
+      const limit = Math.min(expiry, proof?.evidence.expires ?? expiry);
+      const deadline = Math.min(issued + (sending ? 60000 : 2000), limit);
+      // Signed-in history only: a refusal that merely outlived the 2s window is unknown, not a lapse.
+      const reading = !!proof && !sending && !controlling;
+      const refuse = () => {
+        if (reading && timelyAuthority(proof, limit)) {
+          throw new Error('History uncertain');
+        }
+        return deny();
+      };
       if (deadline <= issued || !timelyAuthority(proof, deadline)) {
-        return await deny();
+        return await refuse();
       }
       const payload = {
         organization: organizationId,
@@ -741,6 +781,9 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         return await deny();
       }
       try {
+        if (proof) {
+          proof.dispatched = true;
+        }
         const response = await fetch(`${base}/api/conversations/${sending ? 'send' : 'history'}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key },
@@ -781,30 +824,33 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           }
           return null;
         }
-        if (referrals && !response.ok && response.status !== 400 && response.status !== 403 && response.status !== 401) {
-          throw new Error('Uncertain referral outcome');
+        if ((referrals || proof) && !response.ok && response.status !== 400 && response.status !== 403 && response.status !== 401) {
+          throw new Error('Uncertain outcome');
         }
         if (!response.ok) {
-          return await deny();
+          return timelyAuthority(proof, deadline) ? await deny() : await refuse();
         }
         result = (sending ? receipt : ('recover' in request ? recoveryPage(request.after) : historyPage)).parse(await response.json());
       } catch {
         // Core may still have the cursor write in flight. Keep the locks until its authority ends.
         await client.query('SELECT pg_sleep(greatest(0, $1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
-        if (controlling) {
-          throw new Error('Control uncertain');
+        if (controlling || proof) {
+          throw new Error('Outcome uncertain');
         }
         return await deny();
       }
       const timely = await client.query('SELECT 1 WHERE clock_timestamp() < to_timestamp($1::double precision/1000)', [deadline]);
-      if (!timely.rowCount || !timelyAuthority(proof, deadline) || (request.revision !== null && result.revision !== request.revision)) {
+      if (request.revision !== null && result.revision !== request.revision) {
         return await deny();
       }
+      if (!timely.rowCount || !timelyAuthority(proof, deadline)) {
+        return await refuse();
+      }
       await client.query('COMMIT');
-      if (!timelyAuthority(proof, deadline)) {
+      if (reading ? !timelyRead(proof, deadline, limit) : !timelyAuthority(proof, deadline)) {
         return null;
       }
-      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, ...('input' in result ? { receipt: result } : { page: result, until: deadline }) };
+      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, ...('input' in result ? { receipt: result } : { page: result, until: deadline, limit }) };
     }
     await client.query('COMMIT');
     return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id };

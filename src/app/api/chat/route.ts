@@ -3,8 +3,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, ChatLimit, controlVisitor, customerCommand, issueVisitor, sendVisitor, visitorControl, widgetHistory } from '@/services/chatAdmission';
-import { customerControl, customerHistory, endCustomer, identifyCustomer, startCustomer, unlinkVerified, verifiedCustomer } from '@/services/chatCustomerHost';
+import { authorizeVisitor, ChatLimit, controlVisitor, issueVisitor, sendVisitor, visitorControl, widgetHistory } from '@/services/chatAdmission';
+import { customerControl, customerHistory, customerSend, endCustomer, identifyCustomer, startCustomer, unlinkVerified, verifiedCustomer } from '@/services/chatCustomerHost';
 import { allowedSite, boundedText, commerceOrigin } from '@/services/chatEmbed';
 
 const site = z.object({ installation: z.string().uuid(), origin: z.string().max(512) });
@@ -19,8 +19,9 @@ const command = z.discriminatedUnion('action', [
   scoped.extend({ action: z.literal('history'), revision: position.nullable(), after: position, read: position.nullable() }).strict(),
   site.extend({ action: z.literal('customer-identify') }).strict(),
   scoped.extend({ action: z.literal('customer-start') }).strict(),
-  scoped.extend({ action: z.literal('customer-history'), revision: position.positive().nullable(), after: position }).strict(),
-  scoped.extend({ action: z.literal('customer-control'), command: customerCommand }).strict(),
+  scoped.extend({ action: z.literal('customer-history'), revision: position.positive().nullable(), after: position, read: position.nullable() }).strict(),
+  scoped.extend({ action: z.literal('customer-send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096) }).strict(),
+  scoped.extend({ action: z.literal('customer-control'), command: visitorControl }).strict(),
   scoped.extend({ action: z.literal('customer-end') }).strict(),
   scoped.extend({ action: z.literal('customer-unlink') }).strict(),
 ]);
@@ -112,8 +113,15 @@ export async function POST(request: NextRequest) {
         return reply({ customer: started.customer });
       }
       if (body.action === 'customer-history') {
-        const page = await customerHistory(identity, visitor, { revision: body.revision, after: body.after });
+        const page = await customerHistory(identity, visitor, { revision: body.revision, after: body.after, read: body.read });
         return page ? reply(page) : deny();
+      }
+      if (body.action === 'customer-send') {
+        const receipt = await customerSend(identity, visitor, { retry: body.retry, text: body.text, revision: body.revision });
+        if (receipt === 'changed') {
+          return reply(null, 409);
+        }
+        return receipt ? reply(receipt) : deny();
       }
       if (body.action === 'customer-control') {
         const outcome = await customerControl(identity, visitor, body.command);

@@ -3,7 +3,7 @@ import type { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 
-import { associateCustomer, authorizeVisitor, ChatLimit, type customerCommand, findAssociation, withdrawAssociation } from './chatAdmission';
+import { associateCustomer, authorizeVisitor, ChatLimit, findAssociation, type visitorControl, withdrawAssociation } from './chatAdmission';
 import { assistanceState } from './chatAssistance';
 import { businessAccount, customerAccount, establishBinding, findBinding, lockAccount, sessionDigests, unlinkCustomer } from './customerBinding';
 import { type CustomerIdentity, customerModeConfigured, verifyCustomerToken } from './customerSession';
@@ -235,20 +235,30 @@ export async function startCustomer(identity: VerifiedCustomer, visitor: Visitor
   return upgraded ? { customer: true, token: upgraded.token, expires: grant.expires } : null;
 }
 
-export async function customerHistory(identity: VerifiedCustomer, visitor: Visitor, input: { revision: number | null; after: number }) {
+export async function customerHistory(identity: VerifiedCustomer, visitor: Visitor, input: { revision: number | null; after: number; read: number | null }) {
   const found = await siteTenant(visitor);
   if (!found || !configured()) {
     return null;
   }
   const current = await associated(found.tenant, identity, visitor);
   const handle = current && handleFor(identity, visitor, current.bindingId, current);
-  return handle && handle.history(visitor.token, { revision: input.revision, after: input.after, read: null });
+  return handle && handle.history(visitor.token, input);
 }
 
-export async function customerControl(identity: VerifiedCustomer, visitor: Visitor, command: z.infer<typeof customerCommand>) {
+export async function customerSend(identity: VerifiedCustomer, visitor: Visitor, input: { retry: string; text: string; revision: number | null }) {
   const found = await siteTenant(visitor);
-  // A draining tenant changes no ownership for signed-in customers.
   if (found?.state !== 'on' || !configured()) {
+    return null;
+  }
+  const current = await associated(found.tenant, identity, visitor);
+  const handle = current && handleFor(identity, visitor, current.bindingId, current);
+  return handle && handle.send(visitor.token, input);
+}
+
+export async function customerControl(identity: VerifiedCustomer, visitor: Visitor, command: z.infer<typeof visitorControl>) {
+  const found = await siteTenant(visitor);
+  // A draining tenant changes no ownership: only a message on a thread that staff already own.
+  if (!found || !configured() || (found.state !== 'on' && !(found.state === 'drain' && command.action === 'message'))) {
     return null;
   }
   const current = await associated(found.tenant, identity, visitor);
