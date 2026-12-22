@@ -758,3 +758,205 @@ it.skipIf(!isolated)('a draining tenant reads, ends and unlinks but starts nothi
     vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
   }
 });
+
+// ADR-011 Phase 3: signed-in customers hand their own chat to staff and back.
+// These need a Core that runs assistance for the tenant; a runner without it skips them.
+const assisted = isolated && !!process.env.CHAT_CORE_ASSISTANCE;
+const owned = async (actor: string) => (await core.query(`SELECT c.ownership_revision::int AS revision,c.last_ordinal::int AS ordinal
+  FROM core_state.conversations c JOIN core_state.conversation_actors a USING (organization_id,conversation_id) WHERE a.actor_id=$1`, [actor])).rows[0];
+
+// The seeded chat as a widget send leaves it: its first message was leased and answered. Core transfers
+// ownership only for such a chat.
+const answered = (actor: string) => core.query(`INSERT INTO core_state.conversation_turns
+  (organization_id,conversation_id,actor_id,retry_id,request_digest,ownership_revision,input_ordinal,reply_ordinal,publication_cutoff,trial_revision)
+  SELECT organization_id,conversation_id,actor_id,actor_id,decode(repeat('00',32),'hex'),3,1,2,now(),0
+  FROM core_state.conversation_actors WHERE actor_id=$1`, [actor]);
+
+async function signedIn(before?: (v: Awaited<ReturnType<typeof visitor>>) => Promise<void>) {
+  // Issue and referral limits are per installation and minute; earlier cases must not count against this one.
+  await observer.query('DELETE FROM chat_usage WHERE organization_id=1 AND installation_id=$1', [site.installation]);
+  const { subject, bindingId } = await boundSubject();
+  const v = await visitor();
+  await answered(v.actor);
+  await before?.(v);
+  const session = `sess_${randomUUID()}`;
+  const bearer = () => jwt(subject, session);
+  const started = await post({ action: 'customer-start' }, { ...v, bearer: bearer() });
+
+  expect(started.status).toBe(200);
+
+  const chat = { slot: v.slot, token: issued(started)! };
+  return {
+    subject,
+    bindingId,
+    session,
+    actor: v.actor,
+    anonymous: v,
+    chat,
+    call: (body: object, change: { bearer?: string } = { bearer: bearer() }) => post(body, { ...chat, ...change }),
+    control: (command: object) => post({ action: 'customer-control', command }, { ...chat, bearer: bearer() }),
+    history: async () => (await post({ action: 'customer-history', revision: null, after: 0 }, { ...chat, bearer: bearer() })).json(),
+  };
+}
+
+const takeover = (revision: number, seen: number) => ({ action: 'takeover', revision, seen, retry: randomUUID() });
+const handBack = (revision: number, seen: number) => ({ action: 'return', revision, seen, retry: randomUUID() });
+
+it.skipIf(!assisted)('a signed-in customer asks for staff and hands the chat back, and may send or discard nothing', async () => {
+  const c = await signedIn();
+  const first = await c.history();
+
+  expect(first).toMatchObject({ revision: 3, control: 'ai' });
+  expect(first).not.toHaveProperty('discard');
+  expect(first).not.toHaveProperty('pending');
+
+  // Only takeover and return exist for a customer; neither the customer nor the visitor path accepts anything else.
+  for (const command of [
+    { action: 'message', revision: 3, seen: 1, retry: randomUUID(), text: 'hello' },
+    { action: 'discard', revision: 3, seen: 1, retry: randomUUID() },
+    { ...takeover(3, 1), text: 'hello' },
+  ]) {
+    expect((await c.control(command)).status).toBe(403);
+    expect((await c.call({ action: 'control', command }, {})).status).toBe(403);
+  }
+
+  expect(await owned(c.actor)).toEqual({ revision: 3, ordinal: 1 });
+
+  const ask = takeover(3, 1);
+  const asked = await c.control(ask);
+
+  expect([asked.status, await asked.json()]).toEqual([200, { revision: 4, ordinal: 2 }]);
+
+  // A lost acknowledgement is retried with the same identity and changes nothing more.
+  const again = await c.control(ask);
+
+  expect([again.status, await again.json()]).toEqual([200, { revision: 4, ordinal: 2 }]);
+  expect(await c.history()).toMatchObject({ revision: 4, control: 'waiting' });
+  // A second request against the old revision is told the chat changed.
+  expect((await c.control(takeover(3, 1))).status).toBe(409);
+
+  const release = handBack(4, 2);
+
+  // The command needs this session's own live token and chat generation.
+  expect((await c.call({ action: 'customer-control', command: release }, {})).status).toBe(403);
+  expect((await c.call({ action: 'customer-control', command: release }, { bearer: jwt(c.subject, `sess_${randomUUID()}`) })).status).toBe(403);
+  expect((await c.call({ action: 'customer-control', command: release }, { bearer: jwt(c.subject, c.session, { o: { id: 'one', rol: 'member' } }) })).status).toBe(403);
+  expect((await post({ action: 'customer-control', command: release }, { ...c.anonymous, bearer: jwt(c.subject, c.session) })).status).toBe(403);
+  expect(await owned(c.actor)).toEqual({ revision: 4, ordinal: 2 });
+
+  const released = await c.control(release);
+
+  expect([released.status, await released.json()]).toEqual([200, { revision: 5, ordinal: 3 }]);
+  expect(await c.history()).toMatchObject({ revision: 5, control: 'ai' });
+});
+
+it.skipIf(!assisted)('returns a takeover that the same chat opened before sign-in', async () => {
+  const c = await signedIn(async (v) => {
+    expect((await post({ action: 'control', command: takeover(3, 1) }, v)).status).toBe(200);
+  });
+
+  expect(await c.history()).toMatchObject({ revision: 4, control: 'waiting' });
+  expect((await c.control(handBack(4, 2))).status).toBe(200);
+  expect(await c.history()).toMatchObject({ revision: 5, control: 'ai' });
+});
+
+it.skipIf(!assisted)('charges a takeover to the referral limit', async () => {
+  const c = await signedIn();
+  try {
+    await observer.query(`INSERT INTO chat_usage (organization_id,installation_id,capability,window_start,consumed)
+      SELECT 1,$1,'referral',date_trunc('minute',clock_timestamp())+n*interval '1 minute',10 FROM generate_series(0,1) n
+      ON CONFLICT (organization_id,installation_id,capability,window_start) DO UPDATE SET consumed=10`, [site.installation]);
+
+    expect((await c.control(takeover(3, 1))).status).toBe(429);
+    expect(await owned(c.actor)).toEqual({ revision: 3, ordinal: 1 });
+  } finally {
+    await observer.query('DELETE FROM chat_usage WHERE organization_id=1 AND installation_id=$1 AND capability=\'referral\'', [site.installation]);
+  }
+});
+
+it.skipIf(!assisted)('a draining tenant changes no ownership for a signed-in customer', async () => {
+  const c = await signedIn();
+  try {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '1');
+
+    expect((await c.control(takeover(3, 1))).status).toBe(403);
+    expect(await owned(c.actor)).toEqual({ revision: 3, ordinal: 1 });
+  } finally {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+  }
+});
+
+// Runs `during` after Core has answered and before Commerce sees the answer.
+async function whileDispatched(during: () => Promise<void> | void, action: () => Promise<Response>) {
+  const real = globalThis.fetch;
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+    const response = await real(...args);
+    await during();
+    return response;
+  });
+  try {
+    return await action();
+  } finally {
+    fetcher.mockRestore();
+  }
+}
+
+it.skipIf(!assisted)('a customer token that lapses during dispatch reports an unknown outcome, not success or failure', async () => {
+  const c = await signedIn();
+  const real = performance.now.bind(performance);
+  let clock: { mockRestore: () => void } | undefined;
+  try {
+    const response = await whileDispatched(() => {
+      clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + 120_000);
+    }, () => c.control(takeover(3, 1)));
+
+    expect(response.status).toBe(503);
+  } finally {
+    clock?.mockRestore();
+  }
+
+  expect(await owned(c.actor)).toEqual({ revision: 4, ordinal: 2 });
+});
+
+it.skipIf(!assisted)('unlinking while a control is in flight never reports that control as successful', async () => {
+  const c = await signedIn();
+  let unlinked: Promise<Response> | undefined;
+
+  const response = await whileDispatched(async () => {
+    unlinked = c.call({ action: 'customer-unlink' });
+    await new Promise(resolve => setTimeout(resolve, 300));
+  }, () => c.control(takeover(3, 1)));
+
+  expect([response.status, (await unlinked!).status]).toEqual([503, 200]);
+  expect(await revoked(c.actor)).toBe(true);
+  expect(await findBinding(1, 'clerk', c.subject)).toBeNull();
+});
+
+it.skipIf(!assisted)('two customers of one installation hand over at the same time', async () => {
+  const [one, two] = [await signedIn(), await signedIn()];
+  const responses = await Promise.all([one.control(takeover(3, 1)), two.control(takeover(3, 1))]);
+
+  expect(responses.map(response => response.status)).toEqual([200, 200]);
+  expect([await owned(one.actor), await owned(two.actor)]).toEqual([{ revision: 4, ordinal: 2 }, { revision: 4, ordinal: 2 }]);
+});
+
+it.skipIf(!assisted)('never hands a signed-in customer a draft discard or a pending retry', async () => {
+  const c = await signedIn();
+  const real = globalThis.fetch;
+  let offered: object | undefined;
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+    const answer = await (await real(...args)).json();
+    // What Core offers a chat with an unsent draft, after the last message the reader has.
+    offered = { ...answer, control: 'ai', discard: { marker: 'a'.repeat(64), seen: 1 } };
+    return Response.json(offered);
+  });
+  try {
+    const page = await (await post({ action: 'customer-history', revision: 3, after: 1 }, { ...c.chat, bearer: jwt(c.subject, c.session) })).json();
+
+    expect(offered).toHaveProperty('discard');
+    expect(page).toMatchObject({ revision: 3, control: 'ai', messages: [] });
+    expect(page).not.toHaveProperty('discard');
+  } finally {
+    fetcher.mockRestore();
+  }
+});

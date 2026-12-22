@@ -3,8 +3,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, ChatLimit, controlVisitor, issueVisitor, sendVisitor, visitorControl, widgetHistory } from '@/services/chatAdmission';
-import { customerHistory, endCustomer, ensureOpen, identifyCustomer, liveCustomer, startCustomer, unlinkVerified, verifiedCustomer } from '@/services/chatCustomerHost';
+import { authorizeVisitor, ChatLimit, controlVisitor, customerCommand, issueVisitor, sendVisitor, visitorControl, widgetHistory } from '@/services/chatAdmission';
+import { customerControl, customerHistory, endCustomer, ensureOpen, identifyCustomer, liveCustomer, startCustomer, unlinkVerified, verifiedCustomer } from '@/services/chatCustomerHost';
 import { allowedSite, boundedText, commerceOrigin } from '@/services/chatEmbed';
 
 const site = z.object({ installation: z.string().uuid(), origin: z.string().max(512) });
@@ -20,6 +20,7 @@ const command = z.discriminatedUnion('action', [
   site.extend({ action: z.literal('customer-identify') }).strict(),
   scoped.extend({ action: z.literal('customer-start') }).strict(),
   scoped.extend({ action: z.literal('customer-history'), revision: position.positive().nullable(), after: position }).strict(),
+  scoped.extend({ action: z.literal('customer-control'), command: customerCommand }).strict(),
   scoped.extend({ action: z.literal('customer-end') }).strict(),
   scoped.extend({ action: z.literal('customer-unlink') }).strict(),
 ]);
@@ -120,6 +121,13 @@ export async function POST(request: NextRequest) {
       if (body.action === 'customer-history') {
         const page = await customerHistory(name, identity, token, { revision: body.revision, after: body.after });
         return page ? reply(page) : deny();
+      }
+      if (body.action === 'customer-control') {
+        const outcome = await customerControl(name, identity, token, body.command);
+        if (outcome === 'changed') {
+          return reply(null, 409);
+        }
+        return outcome ? reply(outcome) : deny();
       }
       if (body.action === 'customer-unlink') {
         const upgraded = liveCustomer(name);

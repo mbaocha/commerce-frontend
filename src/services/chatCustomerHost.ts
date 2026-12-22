@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 
 import { clerkClient } from '@clerk/nextjs/server';
+import type { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 
-import { authorizeVisitor, ChatLimit, openCustomerAssociations } from './chatAdmission';
+import { authorizeVisitor, ChatLimit, type customerCommand, openCustomerAssociations } from './chatAdmission';
 import { assistanceState } from './chatAssistance';
 import { businessAccount, customerAccount, establishBinding, findBinding, lockAccount, unlinkCustomer } from './customerBinding';
 import { type CustomerIdentity, customerModeConfigured, verifyCustomerToken } from './customerSession';
@@ -296,19 +297,33 @@ export async function startCustomer(slot: string, identity: CustomerIdentity, vi
   return { customer: true, token: upgraded.token, expires: grant.expires };
 }
 
-export async function customerHistory(slot: string, identity: CustomerIdentity, token: string, input: { revision: number | null; after: number }) {
+// This session's own upgraded generation, while its binding is still the one it was started with.
+async function associated(slot: string, identity: CustomerIdentity) {
   const current = live.get(slot);
   if (!current?.upgraded || current.session !== identity.session || current.subject !== identity.subject
     || assistanceState(current.tenant) === 'off') {
     return null;
   }
-  const { tenant } = current;
   // Operator revocation, customer unlink or erasure ends the generation on its next use.
-  if (await findBinding(tenant, ISSUER, identity.subject) !== current.bindingId) {
+  if (await findBinding(current.tenant, ISSUER, identity.subject) !== current.bindingId) {
     await endCustomer(slot);
     return null;
   }
-  return current.handle.history(token, { revision: input.revision, after: input.after, read: null });
+  return current;
+}
+
+export async function customerHistory(slot: string, identity: CustomerIdentity, token: string, input: { revision: number | null; after: number }) {
+  const current = await associated(slot, identity);
+  return current && current.handle.history(token, { revision: input.revision, after: input.after, read: null });
+}
+
+export async function customerControl(slot: string, identity: CustomerIdentity, token: string, command: z.infer<typeof customerCommand>) {
+  const current = await associated(slot, identity);
+  // A draining tenant changes no ownership for signed-in customers.
+  if (!current || assistanceState(current.tenant) !== 'on') {
+    return null;
+  }
+  return current.handle.control(token, command);
 }
 
 // Withdrawal only reduces authority, so possession of this generation's slot credential is enough.

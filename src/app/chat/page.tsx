@@ -34,6 +34,7 @@ class AccessDenied extends Error {}
 class ControlChanged extends Error {}
 class Conflict extends Error {}
 class Unavailable extends Error {}
+type Handover = { action: 'takeover' | 'return'; retry: string; revision: number; seen: number };
 
 async function request(site: Site, data: object, bearer?: string) {
   const response = await fetch('/api/chat', {
@@ -103,6 +104,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
   const [review, setReview] = useState<string>();
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<Submission>();
+  const [handover, setHandover] = useState<Handover>();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const invalid = new TextEncoder().encode(draft).length > 4096;
@@ -129,6 +131,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     setPage(undefined);
     setDraft('');
     setPending(undefined);
+    setHandover(undefined);
     setStatus(message);
   }
 
@@ -220,6 +223,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
       }
       const history = await customerHistory(active);
       setPage(history);
+      // A chat that has moved on makes an unconfirmed handover or return obsolete.
+      if (handover && history.revision !== handover.revision) {
+        setHandover(undefined);
+      }
       setStatus(history.messages.length ? 'Signed in. Showing your saved conversation.' : 'Signed in. This chat has no messages yet. Sign out to keep chatting without your account.');
     } catch (error) {
       if (error instanceof AccessDenied) {
@@ -237,6 +244,54 @@ function Widget({ site, name }: { site: Site; name: string }) {
         setStatus('Too many attempts. Please wait a few minutes and try again.');
       } else {
         setStatus('Sign-in status unknown. Refresh to check.');
+      }
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  // Signed-in handover and return. Without an explicit answer the same retry identity is kept.
+  async function handOver(command: Handover) {
+    const active = slot;
+    if (running.current || !active) {
+      return;
+    }
+    if (!jwt.current) {
+      setStatus('Sign in again in the sign-in window.');
+      return;
+    }
+    running.current = true;
+    setBusy(true);
+    setStatus('');
+    setHandover(command);
+    try {
+      const result = await request(site, { action: 'customer-control', slot: active, command }, jwt.current);
+      const blocked = result?.blocked === true && command.action === 'return';
+      if (!blocked && (result?.revision !== command.revision + 1 || result?.ordinal !== command.seen + 1)) {
+        throw new Error('Unknown outcome');
+      }
+      setHandover(undefined);
+      try {
+        setPage(await customerHistory(active));
+        setStatus(blocked ? 'AI can’t resume this chat right now.' : '');
+      } catch {
+        setStatus('Saved. Refresh to see the latest messages.');
+      }
+    } catch (error) {
+      if (error instanceof AccessDenied) {
+        setHandover(undefined);
+        setStatus('That isn’t available for this chat right now.');
+      } else if (error instanceof Conflict) {
+        const latest = await customerHistory(active).catch(() => undefined);
+        if (latest) {
+          setPage(latest);
+        }
+        setStatus('The chat changed. Check the messages, then retry or refresh.');
+      } else if (error instanceof Throttled) {
+        setStatus('Chat limit reached. Please wait a minute and try again.');
+      } else {
+        setStatus('We couldn’t confirm that. Retry the same action or refresh.');
       }
     } finally {
       running.current = false;
@@ -591,6 +646,13 @@ function Widget({ site, name }: { site: Site; name: string }) {
           <button type="button" disabled={busy} onClick={() => account('refresh')}>Refresh messages</button>
           <button type="button" disabled={busy} onClick={() => account('end')}>Sign out</button>
           <button type="button" disabled={busy} onClick={() => account('unlink')}>Unlink my account</button>
+          {handover
+            ? <button type="button" disabled={busy} onClick={() => handOver(handover)}>Retry same action</button>
+            : page?.control && page.revision !== null && rows.length > 0 && (
+              <button type="button" disabled={busy || !synced} onClick={() => handOver({ action: page.control === 'ai' ? 'takeover' : 'return', retry: crypto.randomUUID(), revision: page.revision!, seen: rows.at(-1)!.ordinal })}>
+                {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
+              </button>
+            )}
         </div>
       )}
       {slot && !denied && !customer && (
@@ -663,7 +725,13 @@ function Widget({ site, name }: { site: Site; name: string }) {
       </ol>
       <p role="status">{busy ? 'Connecting…' : invalid ? 'Shorten your message to send it.' : status}</p>
       {customer
-        ? <p className="customer-note">You’re signed in. This conversation is saved to your account. Sign out to start a new chat.</p>
+        ? (
+            <p className="customer-note">
+              {page?.control && page.control !== 'ai'
+                ? 'This chat is with our staff. Replies from them appear here. You can’t send messages while signed in.'
+                : 'You’re signed in. This conversation is saved to your account. Sign out to start a new chat.'}
+            </p>
+          )
         : (!slot || denied)
             ? (
                 <section>
