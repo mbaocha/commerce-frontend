@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 
 import { eq } from 'drizzle-orm';
@@ -15,7 +16,8 @@ import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixtur
 import { getOrganization } from './organization';
 
 const auth = vi.hoisted(() => vi.fn());
-vi.mock('@clerk/nextjs/server', () => ({ auth }));
+// Business creation reads the provider's customer restriction and needs the identity digest key.
+vi.mock('@clerk/nextjs/server', () => ({ auth, clerkClient: async () => ({ users: { getUser: async () => ({ publicMetadata: {} }) } }) }));
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && /^dialogcart_test[a-z0-9_]*$/.test(process.env.DB_NAME ?? '')
@@ -25,7 +27,11 @@ const fixture = new Client({ host: process.env.DB_HOST, port: Number(process.env
 const removeOrganizations = (ids: number[]) => fixture.query('DELETE FROM organizations WHERE id = ANY($1::int[])', [ids]);
 
 describe.skipIf(!isolated)('Commerce organization authorization', () => {
-  beforeAll(() => fixture.connect());
+  beforeAll(async () => {
+    vi.stubEnv('CUSTOMER_IDENTITY_KEY_ID', 'k1');
+    vi.stubEnv('CUSTOMER_IDENTITY_DIGEST_KEY', Buffer.alloc(32, 1).toString('base64url'));
+    await fixture.connect();
+  });
 
   afterAll(() => fixture.end());
 

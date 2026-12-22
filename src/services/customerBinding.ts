@@ -86,22 +86,36 @@ export async function lockAccount(client: Query, issuer: string, subject: string
   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`customer-account:${accountDigest(current!, issuer, subject)}`]);
 }
 
-// Legacy business creation without a provider organization (D05-A.1 strict separation): true when the
-// account is a marked customer, so the caller must refuse. Takes the lockAccount lock in the caller's
-// transaction, serializing with establishment. Without a configured digest key, any existing marker
-// fails closed.
-export async function customerAccountForBusiness(tx: { execute: (query: SQL) => Promise<{ rows: unknown[] }> }, issuer: string, subject: string) {
+// New-business creation (D05-A.1 strict separation): true when the account is a customer, so the caller
+// must refuse. Takes the lockAccount lock in the caller's transaction, serializing with establishment.
+// A provider-marked account without a local marker (restored database) gets its marker back, which the
+// caller must commit. Missing keys and provider failure never admit a business.
+export async function customerAccountForBusiness(
+  tx: { execute: (query: SQL) => Promise<{ rows: unknown[] }> },
+  issuer: string,
+  subject: string,
+  providerCustomer: () => Promise<boolean>,
+) {
   let configured: Key[];
   try {
     configured = keys();
   } catch {
-    return (await tx.execute(sql`SELECT 1 FROM customer_accounts LIMIT 1`)).rows.length !== 0;
+    return true;
   }
   const digests = configured.map(key => accountDigest(key, issuer, subject));
+  await tx.execute(sql`SET LOCAL lock_timeout = '4s'`);
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`customer-account:${digests[0]}`},0))`);
   const found = await tx.execute(sql`SELECT 1 FROM customer_accounts WHERE issuer=${issuer}
     AND subject_digest IN (${sql.join(digests.map(digest => sql`${digest}`), sql`,`)})`);
-  return found.rows.length !== 0;
+  if (found.rows.length !== 0) {
+    return true;
+  }
+  if (!await providerCustomer()) {
+    return false;
+  }
+  await tx.execute(sql`INSERT INTO customer_accounts(issuer,subject_digest,key_id)
+    VALUES(${issuer},${digests[0]},${configured[0]!.id}) ON CONFLICT DO NOTHING`);
+  return true;
 }
 
 // A business account holds any membership, operator record or legacy business, in any tenant (D05-A.1).

@@ -1,6 +1,6 @@
 'use server';
 
-import { auth } from '@clerk/nextjs/server';
+import { auth, clerkClient } from '@clerk/nextjs/server';
 import { eq } from 'drizzle-orm';
 
 import { defaultConfig } from '@/config/defaults';
@@ -12,6 +12,22 @@ import { customerAccountForBusiness } from '@/services/customerBinding';
 import { establishStripeConnectAccount, uniqueStripeConnectTenantId } from '@/services/stripeTenantBinding';
 import { getOrganization } from '@/utils/organization';
 import { validateOrganizationTimezone } from '@/utils/whatsapp-formatting';
+
+// The provider's customer restriction, read under the account lock (ADR-012 V7 §3.5); 4 s at most.
+async function providerCustomer(userId: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const user = await Promise.race([
+      (async () => (await clerkClient()).users.getUser(userId))(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(reject, 4_000, new Error('Customer restriction lookup timed out'));
+      }),
+    ]);
+    return user.publicMetadata.dialogcartAccount === 'customer';
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Function to initialize default data for a new organization
 async function initializeDefaultData(organizationId: number) {
@@ -208,11 +224,11 @@ export async function saveOrganization(formData: FormData, settingsOrganizationI
         return { success: false, error: 'Submit the organization profile before continuing.' };
       }
 
-      // ADR-011 D05-A.1: a customer account never becomes a business through legacy creation. The marker
-      // check and the insert share the customer-establishment lock.
+      // ADR-011 D05-A.1: a customer account never becomes a business. The check and the insert share the
+      // customer-establishment lock; a refusal commits, keeping any marker it restored.
       const created = await db.transaction(async (tx) => {
-        if (!orgId && await customerAccountForBusiness(tx, 'clerk', userId)) {
-          throw new Error('Customer accounts cannot create a business');
+        if (await customerAccountForBusiness(tx, 'clerk', userId, () => providerCustomer(userId))) {
+          return null;
         }
         const [row] = await tx
           .insert(organizationsSchema)
@@ -233,7 +249,7 @@ export async function saveOrganization(formData: FormData, settingsOrganizationI
         return row;
       });
       if (!created) {
-        throw new Error('Organization not found');
+        throw new Error('Customer accounts cannot create a business');
       }
       savedOrganization = created;
 

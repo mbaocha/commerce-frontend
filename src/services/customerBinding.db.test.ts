@@ -10,8 +10,8 @@ import { setOperator } from './chatOperators';
 import { businessAccount, customerAccount, eraseCustomerIdentity, establishBinding, findBinding, isCustomerAccount, listBindings, lockAccount, purgeCustomerIdentity, revokeBinding, unlinkCustomer } from './customerBinding';
 
 // ADR-011 D05-A.1: tenant-scoped customer identity established by a verified sign-in, without claims.
-const { auth, list } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn() }));
-vi.mock('@clerk/nextjs/server', () => ({ auth, clerkClient: async () => ({ organizations: { getOrganizationMembershipList: list } }) }));
+const { auth, list, getUser } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn(), getUser: vi.fn() }));
+vi.mock('@clerk/nextjs/server', () => ({ auth, clerkClient: async () => ({ organizations: { getOrganizationMembershipList: list }, users: { getUser } }) }));
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat'
   && process.env.DB_HOST?.startsWith('/') && process.env.CHAT_FIXTURE_USER;
@@ -66,6 +66,7 @@ beforeAll(async () => {
     return { data: data.slice(offset, offset + 1), totalCount: data.length };
   });
   auth.mockResolvedValue({ orgId, userId: 'owner', orgRole: 'org:admin' });
+  getUser.mockResolvedValue({ publicMetadata: {} });
   await setOperator({ orgId, actor: 'owner', user: 'staff', membership: 's', revision: null, rights: { ...none, customer_identity: true } });
 });
 
@@ -330,3 +331,177 @@ it.skipIf(!isolated)('refuses legacy business creation by a customer account, se
     auth.mockResolvedValue({ orgId, userId: 'owner', orgRole: 'org:admin' });
   }
 });
+
+const owned = async (who: string) => (await observer.query('SELECT 1 FROM organizations WHERE user_id=$1', [who])).rowCount;
+const markers = async () => (await observer.query('SELECT count(*)::int AS n FROM customer_accounts')).rows[0].n as number;
+const bindings = async () => (await observer.query('SELECT count(*)::int AS n FROM customer_identity_bindings')).rows[0].n as number;
+const restricted = { publicMetadata: { dialogcartAccount: 'customer' }, createOrganizationEnabled: false };
+
+// Signs `who` in (optionally with an unlinked provider organization) and submits the business profile.
+function submit(who: string, organization: string | null = null) {
+  auth.mockResolvedValue({ userId: who, orgId: organization, orgRole: organization ? 'org:admin' : null });
+  return saveOrganization(profile());
+}
+
+async function creating(run: () => Promise<void>) {
+  const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+  getUser.mockClear();
+  try {
+    await run();
+  } finally {
+    silence.mockRestore();
+    getUser.mockReset();
+    getUser.mockResolvedValue({ publicMetadata: {} });
+    auth.mockResolvedValue({ orgId, userId: 'owner', orgRole: 'org:admin' });
+  }
+}
+
+it.skipIf(!isolated)('restores a lost marker from the provider restriction instead of creating a business', () => creating(async () => {
+  // createOrganizationEnabled is not consulted, with or without a provider organization.
+  for (const [organization, createOrganizationEnabled] of [[null, false], [null, true], ['org_restored', true]] as const) {
+    const who = subject();
+    const before = { markers: await markers(), bindings: await bindings() };
+    getUser.mockResolvedValue({ ...restricted, createOrganizationEnabled });
+
+    expect(await submit(who, organization)).toMatchObject({ success: false });
+    expect(getUser).toHaveBeenLastCalledWith(who);
+    expect(await owned(who)).toBe(0);
+    expect(await marked(who)).toBe(true);
+    expect(await markers()).toBe(before.markers + 1);
+    expect(await bindings()).toBe(before.bindings);
+
+    // The restored marker answers the next attempt without the provider.
+    getUser.mockClear();
+
+    expect(await submit(who, organization)).toMatchObject({ success: false });
+    expect(getUser).not.toHaveBeenCalled();
+  }
+}));
+
+it.skipIf(!isolated)('denies on a local marker under either key without asking the provider', () => creating(async () => {
+  const who = subject();
+  await establish(1, who);
+  const previous = process.env.CUSTOMER_IDENTITY_DIGEST_KEY;
+  try {
+    expect(await submit(who, 'org_marked')).toMatchObject({ success: false });
+
+    process.env.CUSTOMER_IDENTITY_PREVIOUS_KEY_ID = 'k1';
+    process.env.CUSTOMER_IDENTITY_PREVIOUS_DIGEST_KEY = previous;
+    process.env.CUSTOMER_IDENTITY_KEY_ID = 'k2';
+    process.env.CUSTOMER_IDENTITY_DIGEST_KEY = key();
+
+    expect(await submit(who)).toMatchObject({ success: false });
+    expect(getUser).not.toHaveBeenCalled();
+    expect(await owned(who)).toBe(0);
+  } finally {
+    process.env.CUSTOMER_IDENTITY_KEY_ID = 'k1';
+    process.env.CUSTOMER_IDENTITY_DIGEST_KEY = previous;
+    delete process.env.CUSTOMER_IDENTITY_PREVIOUS_KEY_ID;
+    delete process.env.CUSTOMER_IDENTITY_PREVIOUS_DIGEST_KEY;
+  }
+}));
+
+it.skipIf(!isolated)('creates nothing without a usable digest key', () => creating(async () => {
+  const configured = process.env.CUSTOMER_IDENTITY_DIGEST_KEY;
+  const before = await markers();
+  try {
+    for (const secret of [undefined, 'short']) {
+      if (secret) {
+        process.env.CUSTOMER_IDENTITY_DIGEST_KEY = secret;
+      } else {
+        delete process.env.CUSTOMER_IDENTITY_DIGEST_KEY;
+      }
+      const who = subject();
+
+      expect(await submit(who)).toMatchObject({ success: false });
+      expect(await owned(who)).toBe(0);
+    }
+
+    expect(getUser).not.toHaveBeenCalled();
+    expect(await markers()).toBe(before);
+  } finally {
+    process.env.CUSTOMER_IDENTITY_DIGEST_KEY = configured;
+  }
+}));
+
+it.skipIf(!isolated)('fails closed on a provider error, a provider timeout and a held account lock', () => creating(async () => {
+  const before = await markers();
+  for (const answer of [() => Promise.reject(new Error('provider')), () => new Promise(() => {})]) {
+    getUser.mockImplementation(answer);
+    const who = subject();
+
+    expect(await submit(who)).toMatchObject({ success: false });
+    expect(await owned(who)).toBe(0);
+  }
+
+  getUser.mockReset();
+  getUser.mockResolvedValue({ publicMetadata: {} });
+  const who = subject();
+  const holder = await connection.connect();
+  try {
+    await holder.query('BEGIN');
+    await lockAccount(holder, 'clerk', who);
+
+    expect(await submit(who)).toMatchObject({ success: false });
+    expect(getUser).not.toHaveBeenCalled();
+  } finally {
+    await holder.query('ROLLBACK');
+    holder.release();
+  }
+
+  expect(await owned(who)).toBe(0);
+  expect(await markers()).toBe(before);
+}), 20_000);
+
+it.skipIf(!isolated)('creates and updates an unrestricted business; updates never ask the provider', () => creating(async () => {
+  // Organization creation switched off alone does not make a customer.
+  getUser.mockResolvedValue({ publicMetadata: {}, createOrganizationEnabled: false });
+  const [solo, organized] = [subject(), subject()];
+  const before = await markers();
+  try {
+    expect(await submit(solo)).toMatchObject({ success: true });
+    expect(await submit(organized, 'org_new_business')).toMatchObject({ success: true });
+    expect(getUser).toHaveBeenCalledTimes(2);
+
+    getUser.mockReset();
+    getUser.mockRejectedValue(new Error('provider'));
+
+    expect(await submit(solo)).toMatchObject({ success: true });
+    expect(await submit(organized, 'org_new_business')).toMatchObject({ success: true });
+    expect(getUser).not.toHaveBeenCalled();
+    expect([await owned(solo), await owned(organized), await markers()]).toEqual([1, 1, before]);
+  } finally {
+    await observer.query('DELETE FROM organizations WHERE user_id = ANY($1::text[])', [[solo, organized]]);
+  }
+}));
+
+it.skipIf(!isolated)('establishment waits for a business creation in flight and then sees the business', () => creating(async () => {
+  const who = subject();
+  let answer = (_: unknown) => {};
+  getUser.mockImplementation(() => new Promise((resolve) => {
+    answer = resolve;
+  }));
+  const creation = submit(who);
+  await vi.waitFor(() => expect(getUser).toHaveBeenCalled());
+  const client = await connection.connect();
+  try {
+    await client.query('BEGIN');
+    let locked = false;
+    const lock = lockAccount(client, 'clerk', who).then(() => {
+      locked = true;
+    });
+    await new Promise(resolve => setTimeout(resolve, 300));
+
+    expect(locked).toBe(false);
+
+    answer({ publicMetadata: {} });
+    await lock;
+
+    expect(await businessAccount(client, who)).toBe(true);
+    expect(await creation).toMatchObject({ success: true });
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+    await observer.query('DELETE FROM organizations WHERE user_id=$1', [who]);
+  }
+}));
