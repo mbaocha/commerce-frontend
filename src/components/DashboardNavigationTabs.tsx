@@ -2,7 +2,9 @@
 
 import Link from 'next/link';
 import { useParams, usePathname, useSearchParams } from 'next/navigation';
+import { useEffect, useState } from 'react';
 
+import { loadAssistance } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
 import { getI18nPath } from '@/utils/Helpers';
 
 export function DashboardNavigationTabs({ dashboardPath = '/business-dashboard' }: { dashboardPath?: string } = {}) {
@@ -10,6 +12,11 @@ export function DashboardNavigationTabs({ dashboardPath = '/business-dashboard' 
   const searchParams = useSearchParams();
   const params = useParams();
   const locale = params.locale as string;
+  // Off or unknown advertises no conversations. The page stays linked: it also holds installation and identity settings.
+  const [assistance, setAssistance] = useState(false);
+  useEffect(() => {
+    loadAssistance().then(enabled => setAssistance(!!enabled), () => {});
+  }, []);
 
   const isMembersPage = pathname?.includes('/organization-profile/organization-members');
   const isBusinessDashboard = pathname?.includes('/business-dashboard');
@@ -63,7 +70,7 @@ export function DashboardNavigationTabs({ dashboardPath = '/business-dashboard' 
           href={getI18nPath('/business-dashboard/conversations', locale)}
           className="rounded-md border px-4 py-2 text-sm font-medium hover:bg-muted"
         >
-          Conversations
+          {assistance ? 'Conversations' : 'Customer chat'}
         </Link>
         {/* Members button - right side */}
         <Link

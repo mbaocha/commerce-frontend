@@ -625,6 +625,17 @@ describe('resuming a signed-in chat after reload (ADR-012 B2)', () => {
   });
 });
 
+async function signInHeld() {
+  const start = await screen.findByRole('button', { name: 'Sign in' });
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  deliver({ type: 'dc-customer-token', jwt: token }, window.location.origin, popup);
+  const use = await screen.findByRole('button', { name: 'Use my account for this chat' });
+  await waitFor(() => expect(use).toBeEnabled());
+  fireEvent.click(use);
+  await screen.findByText(/^This chat is with our staff/);
+}
+
 describe('ADR-012 disabled capabilities in the customer widget', () => {
   const off = { takeover: false, enquiry: false };
   const empty = { revision: null, read: 0, unread: false, messages: [] };
@@ -674,6 +685,29 @@ describe('ADR-012 disabled capabilities in the customer widget', () => {
     expect(actions('send')[0]!.body).toMatchObject({ contact_phone: '+447700900123' });
   });
 
+  it.each(['anonymous', 'signed-in'])('offers no Return to AI on a held chat when the server withholds it (%s)', async (mode) => {
+    chat = { control: 'joined', revision: 3, messages: staffChat() };
+    handlers.history = () => [200, { ...snapshot(), ...off, return: false }];
+    handlers['customer-history'] = handlers.history;
+    await anonymous();
+    await screen.findByText('Staff are here');
+    if (mode === 'signed-in') {
+      await signInHeld();
+    }
+    await waitFor(() => expect(button('Refresh messages')).toBeEnabled());
+
+    expect(button('Return to AI')).not.toBeInTheDocument();
+  });
+
+  it.each([['offers', {}, true], ['withholds', { return: false }, false]])('%s draft withdrawal with the Return hint', async (_, hint, shown) => {
+    handlers.history = () => [200, { ...snapshot(), ...hint, discard: { marker: 'm1', seen: 2 } }];
+    await anonymous();
+    await screen.findByText('Hi, how can I help?');
+    await waitFor(() => expect(button('Refresh messages')).toBeEnabled());
+
+    expect(!!button('Review draft withdrawal')).toBe(shown);
+  });
+
   it('keeps Return to AI for a chat staff already hold', async () => {
     handlers['customer-history'] = () => [200, { ...snapshot(), ...off }];
     handlers.history = () => [200, { ...snapshot(), ...off }];
@@ -681,7 +715,7 @@ describe('ADR-012 disabled capabilities in the customer widget', () => {
     expect(await customer('joined', staffChat())).toBeVisible();
   });
 
-  it.each([['loads the hints', () => [200, { ...empty, ...off }] as Answer, false], ['keeps the empty chat when that load fails', failing, true]])('a new chat %s', async (_, history, offered) => {
+  it.each([['loads the hints', () => [200, { ...empty, ...off }] as Answer, false], ['offers no assistance when that load fails', failing, false]])('a new chat %s', async (_, history, offered) => {
     localStorage.clear();
     handlers.issue = () => [200, {}];
     handlers.history = history;

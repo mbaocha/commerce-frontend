@@ -132,6 +132,8 @@ export async function setOperator(input: Change) {
     const { user, membership, revision, rights: next } = cmd;
     const prior = (await client.query<Grant>('SELECT * FROM chat_operator_access WHERE organization_id=$1 AND user_id=$2 FOR UPDATE', [id, user])).rows[0];
     required((prior?.revision ?? null) === revision);
+    // Off: conversation rights may be kept or removed, never added. Customer identity stays grantable.
+    required(assistanceState(id) !== 'off' || (['reply', 'triage', 'history', 'reassign'] as const).every(right => !next[right] || prior?.[right]));
     const granting = Object.values(next).some(Boolean);
     const check = async () => {
       const current = await directory(orgId, [...new Set([actor, user])]);
@@ -235,9 +237,11 @@ function capabilities(stored?: { enquiry_enabled?: boolean; takeover_enabled?: b
   return { enquiry_enabled: stored?.enquiry_enabled === true, takeover_enabled: stored?.takeover_enabled === true };
 }
 // Unlocked presentation hints for pages, present only when disabled. Admission takes the locked read above.
+// Offers, including Return to AI, need the tenant to be on.
 export async function capabilityHints(client: PoolClient, organization: number) {
   const { enquiry_enabled, takeover_enabled } = capabilities((await client.query('SELECT enquiry_enabled,takeover_enabled FROM chat_categories WHERE organization_id=$1', [organization])).rows[0]);
-  return { ...(enquiry_enabled ? {} : { enquiry: false as const }), ...(takeover_enabled ? {} : { takeover: false as const }) };
+  const on = assistanceState(organization) === 'on';
+  return { ...(on && enquiry_enabled ? {} : { enquiry: false as const }), ...(on && takeover_enabled ? {} : { takeover: false as const }), ...(on ? {} : { return: false as const }) };
 }
 export async function lockedChatCategories(client: PoolClient, organization: number) {
   await client.query('SELECT pg_advisory_xact_lock_shared(11007, $1)', [organization]);
@@ -264,6 +268,7 @@ export async function listCategories() {
   return transaction(true, async ({ client, id, actor, orgId }) => {
     const members = await directory(orgId);
     required(members.get(actor)?.role === 'org:admin');
+    required(assistanceState(id) !== 'off');
     const eligible = await client.query<Grant>('SELECT * FROM chat_operator_access WHERE organization_id=$1 AND reply', [id]);
     const responders = eligible.rows.flatMap((row) => {
       const member = members.get(row.user_id);
@@ -277,8 +282,8 @@ export async function listCategories() {
 const capabilityEdit = version.extend({ enquiry_enabled: z.boolean(), takeover_enabled: z.boolean() }).strict();
 export type CapabilityEdit = z.infer<typeof capabilityEdit>;
 
-// ADR-012: records the business preference, which admission and staff takeover enforce. Not gated on the
-// operational tenant lists. Shares the category revision (lost-update guard).
+// ADR-012: records the business preference, which admission and staff takeover enforce. Denied for an off
+// tenant, which keeps its stored flags. Shares the category revision (lost-update guard).
 export async function setCapabilities(input: CapabilityEdit) {
   const parsed = capabilityEdit.safeParse(input);
   if (!parsed.success) {
@@ -286,7 +291,7 @@ export async function setCapabilities(input: CapabilityEdit) {
   }
   const cmd = parsed.data;
   return transaction(true, async ({ client, id, actor, orgId }) => {
-    required(actor === cmd.actor && orgId === cmd.orgId);
+    required(assistanceState(id) !== 'off' && actor === cmd.actor && orgId === cmd.orgId);
     await client.query('SELECT pg_advisory_xact_lock(11007, $1)', [id]);
     const stored = (await client.query('SELECT revision,enquiry_enabled,takeover_enabled FROM chat_categories WHERE organization_id=$1 FOR UPDATE', [id])).rows[0];
     required((stored?.revision ?? null) === cmd.revision);
@@ -378,6 +383,8 @@ export async function emailPreference(input: z.infer<typeof preference>) {
       return { grant: grant.revision, version: grant.alert_revision, enabled: before };
     }
     required(cmd.grant === grant.revision && cmd.version === grant.alert_revision);
+    // Withdrawal stays available when off; opting in does not.
+    required(!cmd.enabled || assistanceState(id) !== 'off');
     const version = randomUUID();
     const updated = await client.query(`UPDATE chat_operator_access
       SET email_alert_grant=CASE WHEN $3 THEN revision ELSE NULL END,alert_revision=$4

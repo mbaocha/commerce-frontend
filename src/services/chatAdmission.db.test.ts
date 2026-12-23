@@ -5,7 +5,7 @@ import { Client } from 'pg';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, controlVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory } from '@/services/chatAdmission';
+import { authorizeVisitor, controlVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory, widgetHistory } from '@/services/chatAdmission';
 import { sessionDigests } from '@/services/customerBinding';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
@@ -140,12 +140,29 @@ describe.skipIf(!isolated)('private history sender', () => {
   const cursor = { revision: null, read: null, after: 0 };
   const page = { revision: 3, messages: [], read: 0, unread: false };
   // ADR-012: an organization with no capability row has both disabled, and history says so.
-  const shown = { ...page, takeover: false, enquiry: false };
+  // ADR-012 5A: an unlisted tenant also has no Return.
+  const shown = { ...page, takeover: false, enquiry: false, return: false };
 
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   });
+
+  it.each([['off', '', '', true], ['malformed', '1,x', '', true], ['draining', '', '1', true], ['on', '1', '', false]] as const)(
+    'ADR-012 5A: with the tenant %s, a chat Core reports as staff-held offers Return only when on',
+    async (_, on, drain, hidden) => {
+      const visitor = await participant();
+      vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+      vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+      vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', on);
+      vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...page, control: 'joined' })));
+      const result = await widgetHistory(visitor, cursor);
+
+      expect(result).toMatchObject({ control: 'joined' });
+      expect('return' in result!).toBe(hidden);
+    },
+  );
 
   it('forwards only server-scoped claims and current ownership expectations', async () => {
     const visitor = await participant();
@@ -875,7 +892,7 @@ describe.skipIf(!isolated)('ordinary visitor credential replacement', () => {
     }
 
     expect(fetcher).not.toHaveBeenCalled();
-    expect(await visitorHistory(current, cursor)).toEqual({ ...page, takeover: false });
+    expect(await visitorHistory(current, cursor)).toEqual({ ...page, takeover: false, enquiry: false, return: false });
     expect(JSON.parse(String(fetcher.mock.calls[0]![1].body))).toMatchObject({
       organization: 1,
       actor: grant.actorId,
@@ -979,7 +996,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     // ADR-012 B2: an unreadable Core answer is an unknown outcome, not a refusal; nothing of it is returned.
     await expect(verifiedHistory(successor, cursor, () => proof)).rejects.toThrow('Visitor admission unavailable');
     expect(JSON.parse(String(fetcher.mock.calls[0]![1].body))).not.toHaveProperty('recover');
-    expect(await verifiedHistory(successor, cursor, () => proof)).toEqual({ ...history, takeover: false });
+    expect(await verifiedHistory(successor, cursor, () => proof)).toEqual({ ...history, takeover: false, enquiry: false, return: false });
   });
 
   it('binds exactly one successor to fresh canonical evidence and the original ordinary cursor', async () => {
@@ -1018,7 +1035,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     }
 
     expect(fetcher).not.toHaveBeenCalled();
-    expect(await verifiedHistory(successor, cursor, verify)).toEqual({ ...history, takeover: false });
+    expect(await verifiedHistory(successor, cursor, verify)).toEqual({ ...history, takeover: false, enquiry: false, return: false });
 
     const [, config] = fetcher.mock.calls[0]!;
     const payload = JSON.parse(String(config.body));

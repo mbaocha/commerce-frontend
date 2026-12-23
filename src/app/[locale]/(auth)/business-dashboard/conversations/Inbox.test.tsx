@@ -2,13 +2,17 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { useImperativeHandle } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DashboardNavigationTabs } from '@/components/DashboardNavigationTabs';
 import type { Summary } from '@/services/chatInbox';
 
-import { browseInbox, loadAssistance, loadCategories, saveCapabilities } from './actions';
+import { browseInbox, chatAlerts, loadAssistance, loadCategories, loadStaff, saveCapabilities } from './actions';
 import Categories from './Categories';
 import Inbox, { reviewDetail, reviewLabel } from './Inbox';
+import Conversations from './page';
 
-vi.mock('./actions', () => ({ browseInbox: vi.fn(), chatAlerts: vi.fn(), loadAssistance: vi.fn(), loadCategories: vi.fn(), saveCapabilities: vi.fn(), saveCategory: vi.fn() }));
+vi.mock('./actions', () => ({ browseInbox: vi.fn(), chatAlerts: vi.fn(), configureChat: vi.fn(), loadAssistance: vi.fn(), loadCategories: vi.fn(), loadStaff: vi.fn(), saveCapabilities: vi.fn(), saveCategory: vi.fn(), saveStaff: vi.fn() }));
+vi.mock('@clerk/nextjs', () => ({ useAuth: () => ({ isLoaded: true, userId: 'user', orgId: 'org' }) }));
+vi.mock('next/navigation', () => ({ useParams: () => ({ locale: 'en' }), usePathname: () => '/en/business-dashboard', useSearchParams: () => new URLSearchParams() }));
 const gate = vi.hoisted(() => ({ leave: (): boolean => true }));
 vi.mock('./Enquiries', () => ({
   default: function Panel({ panel }: { panel: import('react').Ref<{ show: (id: string) => void; leave: () => boolean }> }) {
@@ -58,14 +62,14 @@ describe('ADR-011 review status (A06)', () => {
 describe('ADR-011 review status in the inbox (A06, A07)', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.mocked(loadAssistance).mockResolvedValue(false);
+    vi.mocked(loadAssistance).mockResolvedValue(true);
   });
 
   it('labels reviewed chats, including a closed one, under All, Reviews and Closed', async () => {
     const open = [row(1, 'action'), row(2, 'unknown', true), row(3)];
     browse.mockResolvedValueOnce(page(open)).mockResolvedValueOnce(page([row(2, 'unknown', true)]));
     render(<Inbox user="user" org="org" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Open inbox' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open inbox' }));
     const chat = (n: number) => screen.queryByRole('button', { name: new RegExp(`Preview ${n}`) });
 
     expect(within(await screen.findByRole('button', { name: /Preview 1/ })).getByText('Booking action needs staff')).toBeVisible();
@@ -97,7 +101,7 @@ describe('ADR-011 inbox tab transitions (P3-5)', () => {
   async function opened(rows: Summary[], more = false) {
     browse.mockResolvedValueOnce(page(rows, more));
     render(<Inbox user="user" org="org" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Open inbox' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open inbox' }));
     await screen.findByRole('button', { name: /Preview 1/ });
   }
 
@@ -106,7 +110,7 @@ describe('ADR-011 inbox tab transitions (P3-5)', () => {
     vi.stubGlobal('ResizeObserver', class {
       observe() {} disconnect() {} unobserve() {}
     });
-    vi.mocked(loadAssistance).mockResolvedValue(false);
+    vi.mocked(loadAssistance).mockResolvedValue(true);
     gate.leave = () => true;
   });
 
@@ -296,7 +300,7 @@ describe('ADR-012 staff takeover while the business has it disabled', () => {
     vi.stubGlobal('ResizeObserver', class {
       observe() {} disconnect() {} unobserve() {}
     });
-    vi.mocked(loadAssistance).mockResolvedValue(false);
+    vi.mocked(loadAssistance).mockResolvedValue(true);
     gate.leave = () => true;
   });
 
@@ -308,7 +312,7 @@ describe('ADR-012 staff takeover while the business has it disabled', () => {
       result: { control, ...(takeover === false ? { takeover } : {}), owner: control === 'ai' ? 'ai' : 'human', revision: 1, recipients: [], withheld: false, archive: { closed: false, version: 1 }, more: false, messages: [{ ordinal: 1, kind: 'customer', body: 'Hello there', stamp: 1_700_000_000_000_000 }] },
     });
     render(<Inbox user="user" org="org" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Open inbox' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open inbox' }));
     fireEvent.click(await screen.findByRole('button', { name: /Preview 1/ }));
     await screen.findByRole('button', { name: 'Mark through here as read' });
 
@@ -319,7 +323,7 @@ describe('ADR-012 staff takeover while the business has it disabled', () => {
 describe('ADR-012 3E takeover waiting time', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.mocked(loadAssistance).mockResolvedValue(false);
+    vi.mocked(loadAssistance).mockResolvedValue(true);
   });
 
   it('shows how long a takeover request has waited, including on a closed chat', async () => {
@@ -331,7 +335,7 @@ describe('ADR-012 3E takeover waiting time', () => {
       { ...row(4), control: 'joined' },
     ]));
     render(<Inbox user="user" org="org" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Open inbox' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open inbox' }));
     const chat = (n: number) => within(screen.getByRole('button', { name: new RegExp(`Preview ${n}`) }));
     await screen.findByRole('button', { name: /Preview 1/ });
 
@@ -339,5 +343,107 @@ describe('ADR-012 3E takeover waiting time', () => {
     expect(chat(2).getByText('Waiting · Open for 5 min')).toBeVisible();
     expect(chat(3).getByText('Waiting')).toBeVisible();
     expect(chat(4).queryByText(/Waiting/)).not.toBeInTheDocument();
+  });
+});
+
+describe('ADR-012 5A staff Return to AI follows the server hint', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {} disconnect() {} unobserve() {}
+    });
+    vi.mocked(loadAssistance).mockResolvedValue(true);
+    gate.leave = () => true;
+  });
+
+  it.each([['offered', {}, true], ['withheld', { return: false as const }, false]])('is %s for a held chat', async (_, hint, shown) => {
+    browse.mockResolvedValueOnce(page([row(1)])).mockResolvedValueOnce({
+      grant: page([]).grant,
+      triage: true,
+      reply: true,
+      result: { control: 'joined', ...hint, owner: 'human', revision: 1, recipients: [], withheld: false, archive: { closed: false, version: 1 }, more: false, messages: [{ ordinal: 1, kind: 'customer', body: 'Hello there', stamp: 1_700_000_000_000_000 }] },
+    });
+    render(<Inbox user="user" org="org" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open inbox' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Preview 1/ }));
+    await screen.findByRole('button', { name: 'Mark through here as read' });
+
+    expect(!!screen.queryByRole('button', { name: 'Return to AI' })).toBe(shown);
+  });
+});
+
+describe('ADR-012 5A dashboard while assistance is off or unknown', () => {
+  const states = [['off', () => vi.mocked(loadAssistance).mockResolvedValue(false)], ['refused', () => vi.mocked(loadAssistance).mockResolvedValue(null)], ['unknown', () => vi.mocked(loadAssistance).mockRejectedValue(new Error('offline'))]] as const;
+  const rights = { reply: true, triage: false, history: false, reassign: false, customer_identity: false };
+  const member = { orgId: 'org', actor: 'user', user: 'staff', name: 'Sam', active: true, membership: 'm', revision: 'r', rights };
+  const labels = ['Reply', 'Triage', 'Wider history', 'Reassign', 'Customer identity'];
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(loadStaff).mockResolvedValue([member]);
+  });
+
+  it.each(states)('%s: hides the inbox and keeps only email withdrawal', async (_, arrange) => {
+    arrange();
+    const preference = { grant: 'g', version: 'v', enabled: true };
+    vi.mocked(chatAlerts).mockResolvedValueOnce(preference).mockResolvedValueOnce({ ...preference, enabled: false });
+    render(<Inbox user="user" org="org" />);
+    await waitFor(() => expect(loadAssistance).toHaveBeenCalled());
+
+    expect(screen.queryByRole('button', { name: 'Open inbox' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Enquiry panel')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load email settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn off email alerts' }));
+    await screen.findByText('Email preference off.');
+
+    expect(chatAlerts).toHaveBeenLastCalledWith({ user: 'user', org: 'org', ...preference, enabled: false });
+    expect(screen.queryByRole('button', { name: /email alerts/ })).not.toBeInTheDocument();
+  });
+
+  it.each(states)('%s: relabels the page and limits administration to identity and revocation', async (_, arrange) => {
+    arrange();
+    render(<Conversations />);
+    await waitFor(() => expect(loadAssistance).toHaveBeenCalled());
+
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Customer chat');
+    expect(screen.queryByRole('heading', { name: 'Assistance categories' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Customer chat installation', hidden: true })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load members', hidden: true }));
+    await screen.findByText('Membership refreshed.');
+
+    expect(labels.filter(name => screen.queryByRole('checkbox', { name, hidden: true }))).toEqual(['Customer identity']);
+    expect(screen.getByRole('button', { name: 'Revoke all', hidden: true })).toBeInTheDocument();
+    expect(screen.getByText(/grant customer identity again/)).toBeInTheDocument();
+  });
+
+  it('on: keeps the heading, categories and every permission', async () => {
+    vi.mocked(loadAssistance).mockResolvedValue(true);
+    render(<Conversations />);
+    await screen.findByRole('heading', { name: 'Assistance categories', hidden: true });
+
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Conversations');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load members', hidden: true }));
+    await screen.findByText('Membership refreshed.');
+
+    expect(labels.filter(name => screen.queryByRole('checkbox', { name, hidden: true }))).toEqual(labels);
+  });
+
+  it.each(states)('%s: the dashboard link does not advertise conversations', async (_, arrange) => {
+    arrange();
+    render(<DashboardNavigationTabs />);
+    await waitFor(() => expect(loadAssistance).toHaveBeenCalled());
+
+    expect(screen.queryByRole('link', { name: 'Conversations' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Customer chat' })).toHaveAttribute('href', expect.stringContaining('/business-dashboard/conversations'));
+  });
+
+  it('on: the dashboard link says Conversations', async () => {
+    vi.mocked(loadAssistance).mockResolvedValue(true);
+    render(<DashboardNavigationTabs />);
+
+    expect(await screen.findByRole('link', { name: 'Conversations' })).toBeVisible();
   });
 });

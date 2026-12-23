@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { browseInbox, handleEnquiry } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
 import { connection } from '@/libs/DB';
 
+import { issueVisitor, visitorHistory } from './chatAdmission';
 import { staffActor } from './chatInbox';
 
 // P3-7 Stage A: pins the Phase 2 boundary between `history` and operational rights. No src change.
@@ -216,4 +217,17 @@ it.skipIf(!isolated)('a transfer target without history is not offered as a reci
   expect(send).toHaveBeenCalledTimes(1);
   expect(await browseInbox({ ...all.transfer, recipient: withHistory })).toMatchObject({ result: { ordinal: 3 } });
   expect(send).toHaveBeenCalledTimes(2);
+});
+
+it.skipIf(!isolated)('ADR-012 5A: an off tenant keeps customer history', async () => {
+  const site = { installation: randomUUID(), origin: `https://${randomUUID()}.example.org` };
+  await connection.query('INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at) VALUES (1,$1,$2,true,now())', [site.installation, site.origin]);
+  const token = (await issueVisitor(site, true))!.token;
+  const messages = [{ ordinal: 1, kind: 'visitor', body: 'Hello' }, { ordinal: 2, kind: 'ai', body: 'Hi' }];
+  const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ revision: 1, read: 0, unread: false, messages }));
+  vi.stubGlobal('fetch', send);
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+
+  expect(await visitorHistory({ ...site, token }, { revision: null, read: null, after: 0 })).toMatchObject({ messages });
+  expect(send).toHaveBeenCalledTimes(1);
 });

@@ -67,6 +67,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
   const [reply, setReply] = useState(false);
   const [control, setControl] = useState<'ai' | 'waiting' | 'joined' | 'mine'>();
   const [takeoverOff, setTakeoverOff] = useState(false);
+  const [returnOff, setReturnOff] = useState(false);
   const [uncertain, setUncertain] = useState<StaffControl>();
   const [more, setMore] = useState(false);
   const [query, setQuery] = useState('');
@@ -162,6 +163,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
     setWithheld(false);
     setControl(undefined);
     setTakeoverOff(false);
+    setReturnOff(false);
     setReply(false);
     setRows([]);
     setStaleEnquiries(false);
@@ -242,6 +244,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
       } else if ('messages' in result && cmd.action === 'detail' && row) {
         setControl(result.control);
         setTakeoverOff(result.takeover === false);
+        setReturnOff(result.return === false);
         setRecipients(result.recipients);
         setWithheld(result.withheld);
         setSelected({ ...row, owner: result.owner, archive: result.archive });
@@ -258,6 +261,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
         setTriage(fresh.triage);
         setControl(detailPage.control);
         setTakeoverOff(detailPage.takeover === false);
+        setReturnOff(detailPage.return === false);
         setRecipients(detailPage.recipients);
         setWithheld(detailPage.withheld);
         setSelected(updated);
@@ -318,18 +322,20 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
     <div className={assistance ? 'grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]' : ''}>
       <fieldset disabled={working} className="min-w-0">
         <section aria-label="Staff inbox" className="space-y-3">
-          <div className="flex flex-wrap items-center gap-3">
-            {uncertain && <Button disabled={busy} onClick={() => load(uncertain)}>Retry same action</Button>}
-            <Button disabled={busy} onClick={() => load({ action: 'open', user, org })}>{grant ? 'Refresh inbox' : 'Open inbox'}</Button>
-            <p role="status" className="text-sm text-slate-700">{status}</p>
-            {grant && staleEnquiries && <p role="status" className="text-sm text-amber-950">Showing an earlier inbox snapshot. Refresh the inbox for current enquiry counts and messages.</p>}
-          </div>
+          {assistance && (
+            <div className="flex flex-wrap items-center gap-3">
+              {uncertain && <Button disabled={busy} onClick={() => load(uncertain)}>Retry same action</Button>}
+              <Button disabled={busy} onClick={() => load({ action: 'open', user, org })}>{grant ? 'Refresh inbox' : 'Open inbox'}</Button>
+              <p role="status" className="text-sm text-slate-700">{status}</p>
+              {grant && staleEnquiries && <p role="status" className="text-sm text-amber-950">Showing an earlier inbox snapshot. Refresh the inbox for current enquiry counts and messages.</p>}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-3">
             <Button variant="outline" disabled={busy} onClick={() => preferences(false)}>Load email settings</Button>
-            {alerts && <Button disabled={busy} onClick={() => preferences(true)}>{alerts.enabled ? 'Turn off email alerts' : 'Opt in to email alerts'}</Button>}
+            {alerts && (assistance || alerts.enabled) && <Button disabled={busy} onClick={() => preferences(true)}>{alerts.enabled ? 'Turn off email alerts' : 'Opt in to email alerts'}</Button>}
             <p role="status">{notice}</p>
           </div>
-          {grant && (
+          {assistance && grant && (
             <div className="grid overflow-hidden rounded-xl border bg-slate-50 text-slate-950 md:grid-cols-[20rem_minmax(0,1fr)]">
               <div className={selected ? 'hidden min-w-0 border-r md:block' : 'min-w-0 border-r'}>
                 <div className="space-y-2 bg-slate-100 p-3">
@@ -470,7 +476,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                           <>
                             {control === 'joined' && <span>With a team member</span>}
                             {triage && reply && ((control === 'ai' && !takeoverOff) || control === 'waiting') && <Button disabled={busy} onClick={() => act(control === 'ai' ? 'takeover' : 'claim')}>{control === 'ai' ? 'Take over' : 'Join chat'}</Button>}
-                            {triage && control !== 'ai' && <Button disabled={busy} onClick={() => act('return')}>Return to AI</Button>}
+                            {triage && control !== 'ai' && !returnOff && <Button disabled={busy} onClick={() => act('return')}>Return to AI</Button>}
                             {withheld && <p className="text-sm">Some choices are hidden. Ask an administrator to check missing or duplicate team names.</p>}
                             {triage && control !== 'ai' && !!recipients.length && (
                               <form

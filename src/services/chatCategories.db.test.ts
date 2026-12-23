@@ -35,15 +35,21 @@ it.skipIf(!isolated)('versioned tenant categories require an active admin and cu
   await connection.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,\'owner\',\'admin\')');
   await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,triage) VALUES(1,\'responder\',\'m\',true)');
 
-  expect(await loadCategories()).toMatchObject({ items: [], responders: [] });
+  // Category administration is closed for an off tenant (ADR-012 5A).
+  expect(await loadCategories()).toBeNull();
 
-  // The dashboard flags follow the tenant lists (ADR-011): off, listed, draining.
-  for (const [on, drain, enabled] of [['', '', false], ['2', '', false], ['1', '', true], ['', '1', true]] as const) {
+  // The dashboard flags follow the tenant lists (ADR-011): off, malformed, listed, draining.
+  for (const [on, drain, enabled] of [['', '', false], ['2', '', false], ['1,x', '', false], ['1', '0', false], ['1', '', true], ['', '1', true]] as const) {
     vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', on);
     vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
 
     expect(await loadAssistance()).toBe(enabled);
-    expect(await loadCategories()).toMatchObject({ routing: enabled });
+
+    if (enabled) {
+      expect(await loadCategories()).toMatchObject({ items: [], responders: [], routing: true });
+    } else {
+      expect(await loadCategories()).toBeNull();
+    }
   }
   // Only a listed tenant edits categories: not an unlisted one, and not while draining.
   await connection.query('UPDATE chat_operator_access SET reply=true');

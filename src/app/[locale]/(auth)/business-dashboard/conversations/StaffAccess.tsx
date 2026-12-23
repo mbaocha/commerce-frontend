@@ -12,7 +12,7 @@ import { loadStaff, saveStaff } from './actions';
 const labels = { reply: 'Reply', triage: 'Triage', history: 'Wider history', reassign: 'Reassign', customer_identity: 'Customer identity' };
 const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
 type Row = NonNullable<Awaited<ReturnType<typeof loadStaff>>>[number];
-export default function StaffAccess({ resetSelf }: { resetSelf: () => void }) {
+export default function StaffAccess({ assistance, resetSelf }: { assistance: boolean; resetSelf: () => void }) {
   const { locale } = useParams<{ locale: string }>();
   const [rows, setRows] = useState<Row[]>();
   const [status, setStatus] = useState('');
@@ -55,7 +55,13 @@ export default function StaffAccess({ resetSelf }: { resetSelf: () => void }) {
   return (
     <section className="space-y-4 rounded-xl border p-5" aria-labelledby="staff-title">
       <h2 id="staff-title" className="font-semibold">Staff access</h2>
-      <p className="text-sm">Administrators can grant conversation permissions after a member accepts an invitation. Scheduling access alone grants none. Saving permissions turns off email alerts for that member.</p>
+      <p className="text-sm">
+        {assistance
+          ? 'Administrators can grant conversation permissions after a member accepts an invitation. Scheduling access alone grants none.'
+          : 'Conversation assistance is off. You can grant customer identity or revoke access. Revoke all also removes customer identity, so grant customer identity again if it is still needed.'}
+        {' '}
+        Saving permissions turns off email alerts for that member.
+      </p>
       <Button disabled={busy} onClick={() => refresh()}>{rows ? 'Refresh members' : 'Load members'}</Button>
       <p role="status">{status}</p>
       {rows && (
@@ -77,7 +83,7 @@ export default function StaffAccess({ resetSelf }: { resetSelf: () => void }) {
               </legend>
               <p className="text-sm">{active ? 'Current member' : 'Membership ended or changed. These permissions are inactive. Revoke to clear them.'}</p>
               <div className="flex flex-wrap gap-3">
-                {(Object.keys(labels) as (keyof Change['rights'])[]).map(key => (
+                {(Object.keys(labels) as (keyof Change['rights'])[]).filter(key => assistance || key === 'customer_identity').map(key => (
                   <label key={key}>
                     <input
                       type="checkbox"

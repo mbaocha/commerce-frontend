@@ -1,12 +1,12 @@
 'use client';
 
 import { useAuth } from '@clerk/nextjs';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
-import { configureChat } from './actions';
+import { configureChat, loadAssistance } from './actions';
 import Categories from './Categories';
 import CustomerIdentity from './CustomerIdentity';
 import Inbox from './Inbox';
@@ -23,6 +23,10 @@ function Workspace({ user, org }: { user: string;org: string }) {
   const [site, setSite] = useState<Awaited<ReturnType<typeof configureChat>>>();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const [assistance, setAssistance] = useState(false);
+  useEffect(() => {
+    loadAssistance().then(enabled => setAssistance(!!enabled), () => {});
+  }, []);
   async function update(action: 'preview' | 'verify' | 'disable') {
     if (busy) {
       return;
@@ -45,12 +49,12 @@ function Workspace({ user, org }: { user: string;org: string }) {
   }
   return (
     <main className="mx-auto max-w-screen-2xl space-y-5 p-3 md:p-6">
-      <h1 className="text-2xl font-semibold">Conversations</h1>
+      <h1 className="text-2xl font-semibold">{assistance ? 'Conversations' : 'Customer chat'}</h1>
       <Inbox key={generation} user={user} org={org} />
       <details className="space-y-4">
         <summary className="cursor-pointer font-semibold">Administration</summary>
-        <StaffAccess resetSelf={() => reset(value => value + 1)} />
-        <Categories />
+        <StaffAccess assistance={assistance} resetSelf={() => reset(value => value + 1)} />
+        {assistance && <Categories />}
         <CustomerIdentity />
         <section className="space-y-4 rounded-xl border p-5">
           <h2 className="font-semibold">Customer chat installation</h2>

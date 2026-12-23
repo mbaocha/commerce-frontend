@@ -15,7 +15,7 @@ import { ReviewEntry } from './ReviewEntry';
 
 type Site = { installation: string; origin: string };
 type Row = { question?: import('@/services/chatReply').Question; voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string };
-type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false };
+type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false; return?: false };
 type Submission = { contact_phone?: string; marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
 const labels = { visitor: 'You', customer: 'You', ai: 'DialogCart assistant', staff: 'Staff', system: 'Conversation update' };
 const empty: Row[] = [];
@@ -537,7 +537,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           localStorage.setItem(key, next);
           setSlot(next);
           setDenied(false);
-          setPage({ revision: null, messages: [], read: 0, unread: false });
+          setPage({ revision: null, messages: [], read: 0, unread: false, takeover: false, enquiry: false });
           setStatus('');
           // A new chat has no messages; this load only brings the capability hints. Keep the empty page if it fails.
           try {
@@ -670,7 +670,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       // Keep only the original owner revision for an undispatched AI draft.
       if (page && command && !command.control && !pending && !dispatched
         && !(error instanceof AccessDenied) && !(error instanceof ControlChanged)) {
-        setPage({ revision: page.revision, messages: [], read: 0, unread: false });
+        setPage({ revision: page.revision, messages: [], read: 0, unread: false, takeover: false, enquiry: false });
       } else {
         setPage(undefined);
         setDraft('');
@@ -815,7 +815,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           <button type="button" disabled={busy} onClick={() => account('unlink')}>Unlink my account</button>
           {handover
             ? <button type="button" disabled={busy} onClick={() => handOver(handover)}>Retry same action</button>
-            : page?.control && page.revision !== null && rows.length > 0 && (page.control !== 'ai' || page.takeover !== false) && (
+            : page?.control && page.revision !== null && rows.length > 0 && (page.control === 'ai' ? page.takeover !== false : page.return !== false) && (
               <button type="button" disabled={busy || !synced} onClick={() => handOver({ action: page.control === 'ai' ? 'takeover' : 'return', retry: crypto.randomUUID(), revision: page.revision!, seen: rows.at(-1)!.ordinal })}>
                 {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
               </button>
@@ -830,7 +830,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           {page && !pending && identified && (
             <button type="button" disabled={busy} onClick={() => account('start')}>Use my account for this chat</button>
           )}
-          {page?.control && rows.length > 0 && !pending && (page.control !== 'ai' || page.takeover !== false) && (
+          {page?.control && rows.length > 0 && !pending && (page.control === 'ai' ? page.takeover !== false : page.return !== false) && (
             <button type="button" disabled={busy || !synced || !!draft} onClick={() => run('send', { slot, text: '', retry: crypto.randomUUID(), revision: page.revision, seen: rows.at(-1)?.ordinal, control: page.control === 'ai' ? 'takeover' : 'return' })}>
               {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
             </button>
@@ -878,7 +878,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
             {slot && !denied && !busy && !pending && !draft && !review && !page?.discard && page?.control === 'ai' && page.revision !== null && Number.isSafeInteger(page.revision) && page.revision > 0 && row.kind === 'ai' && row === rows.at(-1) && (
               <ReviewEntry source={{ ...site, slot, revision: page.revision, ordinal: row.ordinal }} />
             )}
-            {slot && page?.discard && page.discard.seen === row.ordinal && !pending && !busy && !draft && (
+            {slot && page?.discard && page.return !== false && page.discard.seen === row.ordinal && !pending && !busy && !draft && (
               review === page.discard.marker
                 ? (
                     <section aria-label="Review draft withdrawal">

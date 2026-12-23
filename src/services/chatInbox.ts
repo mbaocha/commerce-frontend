@@ -87,6 +87,10 @@ export async function fetchInbox(client: PoolClient, organization: number, membe
   const actor = staffActor(input.org, input.user, membership);
   const state = assistanceState(organization);
   const open = state !== 'off';
+  // ADR-012 D08: an off tenant has no staff reads or operations.
+  if (!open) {
+    throw new Error('Inbox unavailable');
+  }
   if (input.action === 'transfer' || input.action === 'takeover' || input.action === 'return' || input.action === 'claim' || input.action === 'reply') {
     if (!open || (state === 'drain' && (input.action === 'takeover' || input.action === 'return')) || (input.action === 'transfer' ? !(rights.triage && rights.reassign && recipient) : !(input.action === 'reply' ? rights.reply : rights.triage && (input.action === 'return' || rights.reply)))) {
       throw new Error('Control unavailable');

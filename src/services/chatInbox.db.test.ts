@@ -29,6 +29,7 @@ it.skipIf(!isolated)('bounds operator disclosure and independent read dispatch',
   await connection.query('UPDATE organizations SET clerk_org_id=\'shop\' WHERE id=1');
   vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
   vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
   const actors = new Set<string>();
   let mode = 'ok';
   let marked = 0;
@@ -56,7 +57,9 @@ it.skipIf(!isolated)('bounds operator disclosure and independent read dispatch',
     if (mode === 'invalid') {
       return Response.json({ rows: [], more: false, token: 'never' });
     }
-    return Response.json(data.conversation ? { revision: 1, owner: 'ai', more: false, messages: [{ ordinal: 1, stamp: 1, body: 'hello', kind: 'visitor' }] } : { rows: [{ revision: 1, owner: 'ai', stamp: 1, preview: 'hello', kind: 'visitor', unread: marked === 0, conversation }], more: false });
+    const archive = data.archive ? { archive: { closed: false, version: 0 } } : {};
+    const attention = data.attention ? { attention: { alerts: { unknown: false, pending: false, failed: false, skipped: false }, open: 0, unassigned: 0 } } : {};
+    return Response.json(data.conversation ? { revision: 1, owner: 'ai', more: false, ...archive, messages: [{ ordinal: 1, stamp: 1, body: 'hello', kind: 'visitor' }] } : { rows: [{ revision: 1, owner: 'ai', stamp: 1, preview: 'hello', kind: 'visitor', unread: marked === 0, conversation, ...archive, ...attention }], more: false });
   });
   vi.stubGlobal('fetch', send);
 
@@ -252,9 +255,11 @@ it.skipIf(!isolated)('binds transfer to a locked current recipient and withholds
 
   vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
   vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json(thread)));
+  const off = vi.fn(async () => Response.json(thread));
+  vi.stubGlobal('fetch', off);
 
-  expect((await browseInbox(detail))?.result).toMatchObject({ recipients: [] });
+  expect(await browseInbox(detail)).toBeNull();
+  expect(off).not.toHaveBeenCalled();
 });
 
 it.skipIf(!isolated)('limits counted summaries to history with active triage and validates both pages', async () => {
@@ -346,10 +351,8 @@ it.skipIf(!isolated)('passes the Active or Closed listing to Core only for the l
 
   expect(await browseInbox({ ...open, listing: 'closed' })).toBeNull();
   expect(await browseInbox({ ...next, listing: 'open' })).toBeNull();
+  expect(await browseInbox(open)).toBeNull();
   expect(send).not.toHaveBeenCalled();
-  expect(await browseInbox(open)).toBeTruthy();
-  expect(body()).not.toHaveProperty('listing');
-  expect(body()).not.toHaveProperty('archive');
 });
 
 it.skipIf(!isolated)('drains staff actions without starting a takeover or return, and closes everything when unlisted', async () => {
@@ -418,3 +421,41 @@ it.skipIf(!isolated)('ADR-012 3E: accepts a takeover waiting time only as a posi
     client.release();
   }
 });
+
+it.skipIf(!isolated)('ADR-012 5A: an off tenant opens, reads and marks nothing, and Core is never called', async () => {
+  const user = 'offreader';
+  const org = 'offshop';
+  const grant = randomUUID();
+  const conversation = randomUUID();
+  const open = { action: 'open' as const, user, org };
+  const commands = [
+    open,
+    { ...open, action: 'next' as const, before: 10, cursor: conversation, grant },
+    { ...open, action: 'detail' as const, conversation, grant, revision: 1, after: 0 },
+    { ...open, action: 'read' as const, conversation, grant, revision: 1, read: 1 },
+  ];
+  auth.mockResolvedValue({ orgId: org, userId: user, orgRole: 'org:member' });
+  list.mockResolvedValue({ totalCount: 1, data: [{ id: user, role: 'org:member', organization: { id: org }, publicUserData: { userId: user } }] });
+  await connection.query('UPDATE organizations SET clerk_org_id=$1 WHERE id=2', [org]);
+  await connection.query('DELETE FROM chat_operator_access WHERE organization_id=2');
+  await connection.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,history,triage,reply) VALUES(2,$1,$1,$2,true,true,true)', [user, grant]);
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+  const send = vi.fn(async () => Response.json({ rows: [], more: false, read: 1 }));
+  vi.stubGlobal('fetch', send);
+  const client = await connection.connect();
+  try {
+    for (const [on, drain] of [['', ''], ['1', ''], ['2,x', ''], ['2', '0']] as const) {
+      vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', on);
+      vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
+      for (const command of commands) {
+        expect(await browseInbox(command), `${on}/${drain} ${command.action}`).toBeNull();
+        await expect(fetchInbox(client, 2, user, command, { revision: grant, reply: true, triage: true, reassign: true }), `${on}/${drain} ${command.action}`).rejects.toThrow('Inbox unavailable');
+      }
+    }
+  } finally {
+    client.release();
+  }
+
+  expect(send).not.toHaveBeenCalled();
+}, 15000);

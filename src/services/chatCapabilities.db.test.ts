@@ -2,13 +2,15 @@ import { Client } from 'pg';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
-import { editCategory, listCategories, lockedChatCategories, setCapabilities } from '@/services/chatOperators';
+import { capabilityHints, editCategory, listCategories, lockedChatCategories, setCapabilities } from '@/services/chatOperators';
 
 const { auth, list } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn() }));
 vi.mock('@clerk/nextjs/server', () => ({ auth, clerkClient: async () => ({ organizations: { getOrganizationMembershipList: list } }) }));
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat' && process.env.DB_HOST?.startsWith('/') && process.env.CHAT_FIXTURE_USER;
 // The application role may append audit rows but never read them.
 const observer = new Client({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.CHAT_FIXTURE_USER, database: 'dialogcart_test_chat' });
+
+const offLists = [['', ''], ['3', ''], ['1,x', ''], ['1,2', '0']] as const;
 
 // ADR-012 Phase 1 (1E): business-wide capability flags on the revisioned chat assistance row.
 it.skipIf(!isolated)('capability flags are admin-written, revisioned, audited, tenant-scoped and default disabled', async () => {
@@ -21,6 +23,8 @@ it.skipIf(!isolated)('capability flags are admin-written, revisioned, audited, t
   list.mockImplementation(async () => live());
   await connection.query('UPDATE organizations SET clerk_org_id=\'shop\' WHERE id=1');
   await connection.query('UPDATE organizations SET clerk_org_id=\'other\' WHERE id=2');
+  // ADR-012 5A: capability administration needs a listed tenant.
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1,2');
   const off = { enquiry_enabled: false, takeover_enabled: false };
   const on = { enquiry_enabled: true, takeover_enabled: true };
   const cmd = { orgId, actor, revision: null as string | null, ...on };
@@ -44,8 +48,18 @@ it.skipIf(!isolated)('capability flags are admin-written, revisioned, audited, t
     client.release();
   }
 
-  // Not gated on the operational tenant lists: every write below until the category edit runs with no tenant listed.
-  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+  // Off, malformed and other-tenant lists deny the read and the write, leaving no row and no audit.
+  for (const [on, drain] of offLists) {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', on);
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
+
+    expect(await listCategories()).toBeNull();
+    expect(await setCapabilities(cmd)).toBeNull();
+  }
+
+  expect((await observer.query('SELECT 1 FROM chat_categories')).rowCount).toBe(0);
+
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1,2');
   vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
 
   // Shape, binding and role checks.
@@ -90,7 +104,6 @@ it.skipIf(!isolated)('capability flags are admin-written, revisioned, audited, t
   expect(await listCategories()).toMatchObject({ revision: second, capabilities: { enquiry_enabled: true, takeover_enabled: false } });
 
   // Shared revision with categories: a category edit made against the old revision conflicts, and vice versa.
-  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
   const category = { action: 'save' as const, actor, orgId, item: { id: null, name: 'Access', description: 'Entry', members: [] } };
 
   expect(await editCategory({ ...category, revision: first.revision })).toBeNull();
@@ -109,6 +122,16 @@ it.skipIf(!isolated)('capability flags are admin-written, revisioned, audited, t
 
   expect(current.items.map(item => item.name)).toEqual(['Access']);
   expect(current.capabilities).toEqual(off);
+
+  // Turning the tenant off keeps the stored flags and revision.
+  const kept = () => observer.query('SELECT revision,enquiry_enabled,takeover_enabled FROM chat_categories WHERE organization_id=1').then(r => r.rows);
+  const before = await kept();
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '2');
+
+  expect(await setCapabilities({ ...cmd, revision: fourth, ...on })).toBeNull();
+  expect(await kept()).toEqual(before);
+
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1,2');
 
   // Audit: one row per committed capability change, none for refused attempts; never mixed with category audit.
   const audit = await observer.query('SELECT organization_id,entity_type,entity_id,user_id,metadata FROM audit_logs WHERE action=\'chat_capabilities_changed\' ORDER BY id');
@@ -136,4 +159,35 @@ it.skipIf(!isolated)('capability flags are admin-written, revisioned, audited, t
     { organization_id: 1, enquiry_enabled: false, takeover_enabled: false },
     { organization_id: 2, enquiry_enabled: true, takeover_enabled: true },
   ]);
+});
+
+it.skipIf(!isolated)('ADR-012 5A: page hints follow the tenant state and both business flags', async () => {
+  const client = await connection.connect();
+  const hidden = { enquiry: false, takeover: false, return: false };
+  const hints = async (on: string, drain: string) => {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', on);
+    vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
+    return capabilityHints(client, 1);
+  };
+  try {
+    for (const [enquiry, takeover, onHints] of [
+      [false, false, { enquiry: false, takeover: false }],
+      [true, false, { takeover: false }],
+      [false, true, { enquiry: false }],
+      [true, true, {}],
+    ] as const) {
+      await connection.query('INSERT INTO chat_categories(organization_id,categories,enquiry_enabled,takeover_enabled) VALUES(1,\'[]\',$1,$2) ON CONFLICT (organization_id) DO UPDATE SET enquiry_enabled=$1,takeover_enabled=$2', [enquiry, takeover]);
+
+      expect(await hints('1', '')).toEqual(onHints);
+      expect(await hints('', '1')).toEqual(hidden);
+      expect(await hints('1', '1')).toEqual(hidden);
+
+      for (const [on, drain] of offLists) {
+        expect(await hints(on, drain)).toEqual(hidden);
+      }
+    }
+  } finally {
+    client.release();
+    vi.unstubAllEnvs();
+  }
 });
