@@ -460,3 +460,21 @@ it.skipIf(!isolated)('ADR-012: disabling takeover refuses only new staff takeove
   expect(await pending).toBeNull();
   expect(send.mock.calls).toHaveLength(calls);
 });
+
+it.skipIf(!isolated)('ADR-012 3E: with both capabilities off, existing threads and enquiries can still be worked', async () => {
+  const send = inboxCore();
+  vi.stubGlobal('fetch', send);
+  as('dual', A.org, 'org:admin');
+  const actor = staffActor(A.org, 'dual', 'ma');
+  const catalogue = await setCapabilities({ orgId: A.org, actor: 'dual', revision: catalogues[A.org]!, enquiry_enabled: false, takeover_enabled: false });
+
+  expect(catalogue).toEqual(expect.any(String));
+
+  const inbox = controls(A.org, 'dual', fixture.dualA, fixture.peerA);
+  const enquiries = work(A.org, 'dual', fixture.dualA, fixture.peerA);
+  await dispatched(send, 'close', A.id, actor, () => browseInbox(inbox.archive));
+  await dispatched(send, 'reopen', A.id, actor, () => browseInbox({ ...inbox.archive, version: 1, closed: false, retry: randomUUID() }));
+  for (const name of ['reply', 'resolve'] as const) {
+    await dispatched(send, `enquiry ${name}`, A.id, actor, () => handleEnquiry({ ...enquiries[name], catalogue: catalogue! }));
+  }
+});

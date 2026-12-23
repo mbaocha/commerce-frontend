@@ -393,3 +393,28 @@ it.skipIf(!isolated)('drains staff actions without starting a takeover or return
     client.release();
   }
 }, 30000);
+
+it.skipIf(!isolated)('ADR-012 3E: accepts a takeover waiting time only as a positive integer on a waiting row', async () => {
+  vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+  vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+  const row = { conversation: randomUUID(), revision: 1, owner: 'human', stamp: 1, preview: 'hello', kind: 'visitor', unread: true, control: 'waiting', since: 1_700_000_000_000_000, archive: { closed: false, version: 0 }, attention: { alerts: { unknown: false, pending: false, failed: false, skipped: false }, open: 0, unassigned: 0 } };
+  let extra: object = {};
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ rows: [{ ...row, ...extra }], more: false })));
+  const client = await connection.connect();
+  const input = { action: 'open' as const, user: 'staff', org: 'shop' };
+  const rights = { revision: randomUUID(), reply: true, triage: true, reassign: true };
+  const open = () => fetchInbox(client, 1, 'member', input, rights);
+
+  try {
+    expect((await open()).result).toMatchObject({ rows: [{ since: row.since }] });
+
+    for (const invalid of [{ since: 0 }, { since: -1 }, { since: 1.5 }, { since: '1' }, { control: 'joined' }, { control: 'ai' }]) {
+      extra = invalid;
+
+      await expect(open(), JSON.stringify(invalid)).rejects.toThrow();
+    }
+  } finally {
+    client.release();
+  }
+});

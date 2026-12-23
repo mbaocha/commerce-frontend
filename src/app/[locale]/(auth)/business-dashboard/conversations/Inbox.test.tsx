@@ -315,3 +315,29 @@ describe('ADR-012 staff takeover while the business has it disabled', () => {
     expect(!!screen.queryByRole('button', { name })).toBe(shown);
   });
 });
+
+describe('ADR-012 3E takeover waiting time', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(loadAssistance).mockResolvedValue(false);
+  });
+
+  it('shows how long a takeover request has waited, including on a closed chat', async () => {
+    const since = (Date.now() - (5 * 60_000 + 1000)) * 1000;
+    browse.mockResolvedValueOnce(page([
+      { ...row(1), control: 'waiting', since },
+      { ...row(2, undefined, true), control: 'waiting', since },
+      { ...row(3), control: 'waiting' },
+      { ...row(4), control: 'joined' },
+    ]));
+    render(<Inbox user="user" org="org" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open inbox' }));
+    const chat = (n: number) => within(screen.getByRole('button', { name: new RegExp(`Preview ${n}`) }));
+    await screen.findByRole('button', { name: /Preview 1/ });
+
+    expect(chat(1).getByText('Waiting · Open for 5 min')).toBeVisible();
+    expect(chat(2).getByText('Waiting · Open for 5 min')).toBeVisible();
+    expect(chat(3).getByText('Waiting')).toBeVisible();
+    expect(chat(4).queryByText(/Waiting/)).not.toBeInTheDocument();
+  });
+});

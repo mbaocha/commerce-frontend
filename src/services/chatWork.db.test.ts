@@ -162,7 +162,10 @@ it.skipIf(!isolated)('denies claim, reply, resolve, assign and reclassify before
   expect(send).not.toHaveBeenCalled();
   expect(await handleEnquiry({ ...as('t', triage), ...reclassify })).toEqual({ page: null });
   expect(await handleEnquiry({ ...as('r', responder), action: 'claim' })).toEqual({ page: null });
-  expect(send.mock.calls.map(([, init]) => JSON.parse(String(init.body)).work.command.action)).toEqual(['reclassify', 'claim']);
+  // ADR-012 3E: a draining business still answers and resolves what it already holds.
+  expect(await handleEnquiry({ ...as('r', responder), action: 'reply', text: 'Width is 90 cm.' })).toEqual({ page: null });
+  expect(await handleEnquiry({ ...as('r', responder), action: 'resolve' })).toEqual({ page: null });
+  expect(send.mock.calls.map(([, init]) => JSON.parse(String(init.body)).work.command.action)).toEqual(['reclassify', 'claim', 'reply', 'resolve']);
 
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();

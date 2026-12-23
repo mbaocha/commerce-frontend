@@ -75,6 +75,25 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
   const [older, setOlder] = useState(false);
   const [status, setStatus] = useState('Open the inbox to check your history access.');
   const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const waiting = rows.some(row => row.since);
+  useEffect(() => {
+    if (!waiting) {
+      return;
+    }
+    function update() {
+      if (!document.hidden) {
+        setNow(Date.now());
+      }
+    }
+    update();
+    const timer = setInterval(update, 15000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [waiting]);
   const heading = useRef<HTMLHeadingElement>(null);
   const search = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -369,7 +388,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                         {' '}
                         {row.preview}
                       </span>
-                      <span className="rounded bg-slate-100 px-1 text-xs">{row.owner === 'ai' ? 'AI' : row.control === 'mine' ? 'Assigned to you' : row.control === 'waiting' ? 'Waiting' : 'Human'}</span>
+                      <span className="rounded bg-slate-100 px-1 text-xs">{row.owner === 'ai' ? 'AI' : row.control === 'mine' ? 'Assigned to you' : row.control === 'waiting' ? row.since ? `Waiting · Open for ${Math.max(0, Math.floor((now - row.since / 1000) / 60000))} min` : 'Waiting' : 'Human'}</span>
                       {row.archive?.closed && <span className="ml-2 text-xs">Closed</span>}
                       {reviewLabel(row) && <span className="mt-2 block w-fit rounded-md bg-rose-100 px-2 py-1 text-xs font-semibold text-rose-950">{reviewLabel(row)}</span>}
                       {!staleEnquiries && row.attention && row.attention.open > 0 && (
