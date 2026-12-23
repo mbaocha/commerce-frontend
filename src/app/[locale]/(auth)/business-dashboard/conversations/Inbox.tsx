@@ -66,6 +66,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
   const [triage, setTriage] = useState(false);
   const [reply, setReply] = useState(false);
   const [control, setControl] = useState<'ai' | 'waiting' | 'joined' | 'mine'>();
+  const [takeoverOff, setTakeoverOff] = useState(false);
   const [uncertain, setUncertain] = useState<StaffControl>();
   const [more, setMore] = useState(false);
   const [query, setQuery] = useState('');
@@ -141,6 +142,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
     setRecipients([]);
     setWithheld(false);
     setControl(undefined);
+    setTakeoverOff(false);
     setReply(false);
     setRows([]);
     setStaleEnquiries(false);
@@ -220,6 +222,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
         setStatus(result.rows.length ? 'Inbox updated.' : 'No more conversations.');
       } else if ('messages' in result && cmd.action === 'detail' && row) {
         setControl(result.control);
+        setTakeoverOff(result.takeover === false);
         setRecipients(result.recipients);
         setWithheld(result.withheld);
         setSelected({ ...row, owner: result.owner, archive: result.archive });
@@ -235,6 +238,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
         const updated = { ...row, owner: detailPage.owner, archive: detailPage.archive };
         setTriage(fresh.triage);
         setControl(detailPage.control);
+        setTakeoverOff(detailPage.takeover === false);
         setRecipients(detailPage.recipients);
         setWithheld(detailPage.withheld);
         setSelected(updated);
@@ -446,7 +450,7 @@ export default function Inbox({ user, org, voiceHost }: { voiceHost?: VoiceHost;
                         {!older && control && (
                           <>
                             {control === 'joined' && <span>With a team member</span>}
-                            {triage && reply && (control === 'ai' || control === 'waiting') && <Button disabled={busy} onClick={() => act(control === 'ai' ? 'takeover' : 'claim')}>{control === 'ai' ? 'Take over' : 'Join chat'}</Button>}
+                            {triage && reply && ((control === 'ai' && !takeoverOff) || control === 'waiting') && <Button disabled={busy} onClick={() => act(control === 'ai' ? 'takeover' : 'claim')}>{control === 'ai' ? 'Take over' : 'Join chat'}</Button>}
                             {triage && control !== 'ai' && <Button disabled={busy} onClick={() => act('return')}>Return to AI</Button>}
                             {withheld && <p className="text-sm">Some choices are hidden. Ask an administrator to check missing or duplicate team names.</p>}
                             {triage && control !== 'ai' && !!recipients.length && (

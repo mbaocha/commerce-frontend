@@ -9,7 +9,7 @@ import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { assistanceState } from './chatAssistance';
 import { boundedText, installed } from './chatEmbed';
-import { lockedChatCategories } from './chatOperators';
+import { capabilityHints, lockedChatCategories } from './chatOperators';
 import { emptyPage, historyPage, page, verifiedPage } from './chatPage';
 import { auditInsert, auditTime, businessAccount, grantTarget, lockAccount } from './customerBinding';
 
@@ -713,6 +713,10 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           && process.env.NODE_ENV !== 'production' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(base ?? '')))) {
         return await deny();
       }
+      // Held through the Core call; checked before the debit so a refusal is not charged. Return is not gated.
+      if (controlling && request.control.action === 'takeover' && !(await lockedChatCategories(client, organizationId)).capabilities.takeover_enabled) {
+        return await deny();
+      }
       const referrals = !!sending && state === 'on';
       const assistance = referrals ? await lockedChatCategories(client, organizationId) : undefined;
       const categories = assistance?.categories;
@@ -839,6 +843,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         }
         return await deny();
       }
+      const hints = 'input' in result ? undefined : await capabilityHints(client, organizationId);
       const timely = await client.query('SELECT 1 WHERE clock_timestamp() < to_timestamp($1::double precision/1000)', [deadline]);
       if (request.revision !== null && result.revision !== request.revision) {
         return await deny();
@@ -850,7 +855,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       if (reading ? !timelyRead(proof, deadline, limit) : !timelyAuthority(proof, deadline)) {
         return null;
       }
-      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, ...('input' in result ? { receipt: result } : { page: result, until: deadline, limit }) };
+      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, ...('input' in result ? { receipt: result } : { page: { ...result, ...hints }, until: deadline, limit }) };
     }
     await client.query('COMMIT');
     return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id };

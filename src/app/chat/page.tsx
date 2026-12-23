@@ -15,7 +15,7 @@ import { ReviewEntry } from './ReviewEntry';
 
 type Site = { installation: string; origin: string };
 type Row = { question?: import('@/services/chatReply').Question; voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string };
-type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean };
+type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false };
 type Submission = { marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
 const labels = { visitor: 'You', customer: 'You', ai: 'DialogCart assistant', staff: 'Staff', system: 'Conversation update' };
 const empty: Row[] = [];
@@ -534,6 +534,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
           setDenied(false);
           setPage({ revision: null, messages: [], read: 0, unread: false });
           setStatus('');
+          // A new chat has no messages; this load only brings the capability hints. Keep the empty page if it fails.
+          try {
+            setPage(await history(next));
+          } catch {}
           return;
         }
         if (!active) {
@@ -802,7 +806,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           <button type="button" disabled={busy} onClick={() => account('unlink')}>Unlink my account</button>
           {handover
             ? <button type="button" disabled={busy} onClick={() => handOver(handover)}>Retry same action</button>
-            : page?.control && page.revision !== null && rows.length > 0 && (
+            : page?.control && page.revision !== null && rows.length > 0 && (page.control !== 'ai' || page.takeover !== false) && (
               <button type="button" disabled={busy || !synced} onClick={() => handOver({ action: page.control === 'ai' ? 'takeover' : 'return', retry: crypto.randomUUID(), revision: page.revision!, seen: rows.at(-1)!.ordinal })}>
                 {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
               </button>
@@ -817,7 +821,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           {page && !pending && identified && (
             <button type="button" disabled={busy} onClick={() => account('start')}>Use my account for this chat</button>
           )}
-          {page?.control && rows.length > 0 && !pending && (
+          {page?.control && rows.length > 0 && !pending && (page.control !== 'ai' || page.takeover !== false) && (
             <button type="button" disabled={busy || !synced || !!draft} onClick={() => run('send', { slot, text: '', retry: crypto.randomUUID(), revision: page.revision, seen: rows.at(-1)?.ordinal, control: page.control === 'ai' ? 'takeover' : 'return' })}>
               {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
             </button>
@@ -836,7 +840,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
             ['Explore options', 'What services do you offer?'],
             ['Ask the team a question', 'Could the team tell me about '],
             ['Talk to a person', 'I’d like to talk to a person.'],
-          ] as const).map(([label, text]) => (
+          ] as const).filter(([label]) => (label !== 'Talk to a person' || page?.takeover !== false) && (label !== 'Ask the team a question' || page?.enquiry !== false)).map(([label, text]) => (
             <button
               key={label}
               type="button"

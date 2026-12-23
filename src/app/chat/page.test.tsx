@@ -9,7 +9,7 @@ import ChatFrame from './page';
 vi.mock('@/components/RecoveryView', () => ({ RecoveryView: () => null }));
 vi.mock('@/components/VisitorOptions', () => ({ VisitorOptions: () => null }));
 vi.mock('@/components/VoiceTranscript', () => ({ VoiceTranscript: () => null }));
-vi.mock('./ReviewEntry', () => ({ ReviewEntry: () => null }));
+vi.mock('./ReviewEntry', () => ({ ReviewEntry: () => <span>Review entry</span> }));
 
 const shop = 'https://shop.example';
 const slot = 'dc-slot-inst-1';
@@ -578,5 +578,75 @@ describe('resuming a signed-in chat after reload (ADR-012 B2)', () => {
     expect(await screen.findByText('Sign-in could not be used for this chat.')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Sign out' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Start new chat' })).toBeVisible();
+  });
+});
+
+describe('ADR-012 disabled capabilities in the customer widget', () => {
+  const off = { takeover: false, enquiry: false };
+  const empty = { revision: null, read: 0, unread: false, messages: [] };
+  const button = (name: string) => screen.queryByRole('button', { name });
+
+  async function anonymous() {
+    render(<ChatFrame />);
+    deliver('dc-embed', shop, window.parent);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open chat' }));
+  }
+
+  it.each([['neither hint', {}, true, true], ['takeover off', { takeover: false }, false, true], ['enquiry off', { enquiry: false }, true, false]])('with %s offers only the enabled starters', async (_, hints, person, team) => {
+    handlers.history = () => [200, { ...empty, ...hints }];
+    await anonymous();
+    await screen.findByRole('button', { name: 'Explore options' });
+
+    expect(!!button('Talk to a person')).toBe(person);
+    expect(!!button('Ask the team a question')).toBe(team);
+  });
+
+  it('hides Talk to a person on an AI chat and keeps the review entry, for anonymous and signed-in', async () => {
+    handlers.history = () => [200, { ...snapshot(), ...off }];
+    handlers['customer-history'] = () => [200, { ...snapshot(), ...off }];
+    await anonymous();
+    await screen.findByText('Hi, how can I help?');
+
+    expect(button('Talk to a person')).not.toBeInTheDocument();
+    expect(screen.getByText('Review entry')).toBeInTheDocument();
+
+    await signIn();
+    await screen.findByText(/^You’re signed in\./);
+    await waitFor(() => expect(button('Refresh messages')).toBeEnabled());
+
+    expect(button('Talk to a person')).not.toBeInTheDocument();
+    expect(screen.getByText('Review entry')).toBeInTheDocument();
+  });
+
+  it('keeps Return to AI for a chat staff already hold', async () => {
+    handlers['customer-history'] = () => [200, { ...snapshot(), ...off }];
+    handlers.history = () => [200, { ...snapshot(), ...off }];
+
+    expect(await customer('joined', staffChat())).toBeVisible();
+  });
+
+  it.each([['loads the hints', () => [200, { ...empty, ...off }] as Answer, false], ['keeps the empty chat when that load fails', failing, true]])('a new chat %s', async (_, history, offered) => {
+    localStorage.clear();
+    handlers.issue = () => [200, {}];
+    handlers.history = history;
+    render(<ChatFrame />);
+    deliver('dc-embed', shop, window.parent);
+    const open = await screen.findByRole('button', { name: 'Open chat' });
+    // With no chat to load, the first connection settles at once; keep it inside act.
+    await act(async () => {
+      fireEvent.click(open);
+    });
+    const agree = await screen.findByRole('button', { name: 'Agree and start chat' });
+    await waitFor(() => expect(agree).toBeEnabled());
+    fireEvent.click(agree);
+    // The empty chat shows before the hint load settles; wait for the whole run.
+    await waitFor(() => {
+      expect(sent.filter(item => item.action === 'history')).toHaveLength(1);
+      expect(screen.getByRole('button', { name: 'Refresh messages' })).toBeEnabled();
+    });
+
+    expect(sent.filter(item => item.action === 'history')).toHaveLength(1);
+    expect(!!button('Talk to a person')).toBe(offered);
+    expect(!!button('Ask the team a question')).toBe(offered);
   });
 });

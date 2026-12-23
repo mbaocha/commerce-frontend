@@ -289,3 +289,29 @@ describe('ADR-011 tenant enablement in the dashboard', () => {
     expect(screen.getByRole('checkbox', { name: 'Customers can send questions to the team', checked: stored })).toBeVisible();
   });
 });
+
+describe('ADR-012 staff takeover while the business has it disabled', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {} disconnect() {} unobserve() {}
+    });
+    vi.mocked(loadAssistance).mockResolvedValue(false);
+    gate.leave = () => true;
+  });
+
+  it.each([['ai', false, 'Take over', false], ['ai', undefined, 'Take over', true], ['waiting', false, 'Join chat', true]] as const)('a %s chat with takeover %s shows %s: %s', async (control, takeover, name, shown) => {
+    browse.mockResolvedValueOnce(page([row(1)])).mockResolvedValueOnce({
+      grant: page([]).grant,
+      triage: true,
+      reply: true,
+      result: { control, ...(takeover === false ? { takeover } : {}), owner: control === 'ai' ? 'ai' : 'human', revision: 1, recipients: [], withheld: false, archive: { closed: false, version: 1 }, more: false, messages: [{ ordinal: 1, kind: 'customer', body: 'Hello there', stamp: 1_700_000_000_000_000 }] },
+    });
+    render(<Inbox user="user" org="org" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open inbox' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Preview 1/ }));
+    await screen.findByRole('button', { name: 'Mark through here as read' });
+
+    expect(!!screen.queryByRole('button', { name })).toBe(shown);
+  });
+});

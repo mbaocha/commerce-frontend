@@ -195,6 +195,8 @@ export async function staffInbox(input: InboxInput) {
     const identity = (g: Grant) => staffActor(orgId, g.user_id, g.membership_id);
     const target = transfer ? current.find(g => g.revision === cmd.recipient && names.has(g)) : undefined;
     required(!transfer || target);
+    // Only a new takeover needs the business capability; reply, claim, transfer and return finish existing work.
+    required(cmd.action !== 'takeover' || (await lockedChatCategories(client, id)).capabilities.takeover_enabled);
     const { result, deadline } = await fetchInbox(client, id, grant.membership_id, cmd, grant, target && identity(target));
     if (target) {
       required(recipientNames(targets, await directory(orgId)).get(target) === names.get(target));
@@ -211,7 +213,7 @@ export async function staffInbox(input: InboxInput) {
         required(visible.every(g => fresh.get(g) === names.get(g)));
       }
       const recipients = visible.map(g => ({ revision: g.revision, name: names.get(g)! }));
-      return { grant: grant.revision, result: { ...thread, recipients, withheld: eligible.length !== visible.length }, deadline, reply: grant.reply, triage: grant.triage };
+      return { grant: grant.revision, result: { ...thread, ...await capabilityHints(client, id), recipients, withheld: eligible.length !== visible.length }, deadline, reply: grant.reply, triage: grant.triage };
     }
     return { grant: grant.revision, result, deadline, reply: grant.reply, triage: grant.triage };
   });
@@ -231,6 +233,11 @@ const catalog = z.array(category).max(16).refine(items =>
 // ADR-012 business capabilities share the category row and revision. An absent row means both disabled.
 function capabilities(stored?: { enquiry_enabled?: boolean; takeover_enabled?: boolean }) {
   return { enquiry_enabled: stored?.enquiry_enabled === true, takeover_enabled: stored?.takeover_enabled === true };
+}
+// Unlocked presentation hints for pages, present only when disabled. Admission takes the locked read above.
+export async function capabilityHints(client: PoolClient, organization: number) {
+  const { enquiry_enabled, takeover_enabled } = capabilities((await client.query('SELECT enquiry_enabled,takeover_enabled FROM chat_categories WHERE organization_id=$1', [organization])).rows[0]);
+  return { ...(enquiry_enabled ? {} : { enquiry: false as const }), ...(takeover_enabled ? {} : { takeover: false as const }) };
 }
 export async function lockedChatCategories(client: PoolClient, organization: number) {
   await client.query('SELECT pg_advisory_xact_lock_shared(11007, $1)', [organization]);
@@ -270,8 +277,8 @@ export async function listCategories() {
 const capabilityEdit = version.extend({ enquiry_enabled: z.boolean(), takeover_enabled: z.boolean() }).strict();
 export type CapabilityEdit = z.infer<typeof capabilityEdit>;
 
-// ADR-012 Phase 1 (1E): records the business preference only. Nothing consumes it until Phase 3,
-// so it is not gated on the operational tenant lists. Shares the category revision (lost-update guard).
+// ADR-012: records the business preference, which admission and staff takeover enforce. Not gated on the
+// operational tenant lists. Shares the category revision (lost-update guard).
 export async function setCapabilities(input: CapabilityEdit) {
   const parsed = capabilityEdit.safeParse(input);
   if (!parsed.success) {

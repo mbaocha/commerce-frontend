@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, type Mock, vi }
 import { browseInbox, handleEnquiry, loadAssistance, loadCategories, saveCategory } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
 
 import { staffActor } from './chatInbox';
+import { setCapabilities } from './chatOperators';
 
 // W10a: SEC-10 and SEC-16 deterministic counterparts with mocked authentication.
 // A dual-membership actor, per-organization roles and grants, and zero dispatch on every denial.
@@ -21,6 +22,7 @@ type Rights = Partial<Record<'reply' | 'triage' | 'history' | 'reassign', boolea
 type Member = { user: string; id: string; role: string };
 const all: Rights = { reply: true, triage: true, history: true, reassign: true };
 let clerk: Record<string, Member[]> = {};
+const catalogues: Record<string, string> = {};
 const fixture = { dualA: '', dualB: '', solo: '', peerA: '', peerB: '' };
 
 beforeAll(async () => {
@@ -46,6 +48,11 @@ beforeEach(async () => {
   };
   await observer.query(`INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES
     (1,'dual','admin'),(2,'dual','member'),(1,'solo','member'),(2,'solo','member'),(1,'peer','member'),(2,'peer','member'),(1,'inv','member'),(2,'inv','admin')`);
+  // ADR-012: staff takeover needs the business capability; on here so the takeover denials below test authority.
+  const rows = (await observer.query('INSERT INTO chat_categories(organization_id,categories,takeover_enabled) VALUES(1,\'[]\',true),(2,\'[]\',true) RETURNING organization_id,revision')).rows;
+  for (const row of rows) {
+    catalogues[row.organization_id === A.id ? A.org : B.org] = row.revision;
+  }
   fixture.dualA = await grant(A.id, 'dual', 'ma', all);
   fixture.dualB = await grant(B.id, 'dual', 'mb', all);
   fixture.solo = await grant(A.id, 'solo', 'sa', all);
@@ -138,7 +145,8 @@ function controls(org: string, user: string, grant: string, recipient: string, c
 }
 
 // All 7 E2 operations.
-function work(org: string, user: string, grant: string, catalogue: string | null, recipient: string, conversation = randomUUID()) {
+function work(org: string, user: string, grant: string, recipient: string, conversation = randomUUID()) {
+  const catalogue = catalogues[org]!;
   const base = { org, user, grant, catalogue, conversation, enquiry: randomUUID(), revision: 1, version: 0, seen: 2 };
   return {
     queue: { action: 'queue' as const, org, user },
@@ -184,7 +192,7 @@ it.skipIf(!isolated)('S1/S5/G2: one dual member succeeds in each active organiza
     for (const [name, command] of Object.entries(inbox)) {
       await dispatched(send, `${scope.org} E1 ${name}`, scope.id, actor, () => browseInbox(command));
     }
-    const enquiries = work(scope.org, 'dual', revision, null, peer);
+    const enquiries = work(scope.org, 'dual', revision, peer);
     for (const [name, command] of Object.entries(enquiries)) {
       await dispatched(send, `${scope.org} E2 ${name}`, scope.id, actor, () => handleEnquiry(command));
     }
@@ -216,7 +224,7 @@ it.skipIf(!isolated)('S2: a dual member whose active organization differs from t
       for (const [name, command] of Object.entries(controls(requested.org, 'dual', revision, fixture.peerA))) {
         await denied(send, `active ${active.org} E1 ${name} for ${requested.org}`, () => browseInbox(command));
       }
-      for (const [name, command] of Object.entries(work(requested.org, 'dual', revision, null, fixture.peerB))) {
+      for (const [name, command] of Object.entries(work(requested.org, 'dual', revision, fixture.peerB))) {
         await denied(send, `active ${active.org} E2 ${name} for ${requested.org}`, () => handleEnquiry(command));
       }
     }
@@ -233,7 +241,7 @@ it.skipIf(!isolated)('S3: active beta on a conversation of alpha dispatches only
   as('dual', B.org);
   const actor = staffActor(B.org, 'dual', 'mb');
   const inbox = controls(B.org, 'dual', fixture.dualB, fixture.peerB, foreign);
-  const enquiries = work(B.org, 'dual', fixture.dualB, null, fixture.peerB, foreign);
+  const enquiries = work(B.org, 'dual', fixture.dualB, fixture.peerB, foreign);
 
   for (const [name, run] of [['detail', () => browseInbox(inbox.detail)], ['claim', () => browseInbox(inbox.claim)], ['work resolve', () => handleEnquiry(enquiries.resolve)]] as const) {
     const before = await records();
@@ -255,7 +263,7 @@ it.skipIf(!isolated)('S4: a grant held only in alpha gives nothing while beta is
   for (const [name, command] of Object.entries(controls(B.org, 'solo', fixture.solo, fixture.peerB))) {
     await denied(send, `E1 ${name}`, () => browseInbox(command));
   }
-  for (const [name, command] of Object.entries(work(B.org, 'solo', fixture.solo, null, fixture.peerB))) {
+  for (const [name, command] of Object.entries(work(B.org, 'solo', fixture.solo, fixture.peerB))) {
     await denied(send, `E2 ${name}`, () => handleEnquiry(command));
   }
 
@@ -278,14 +286,14 @@ it.skipIf(!isolated)('G4: a removed or replaced Clerk membership denies every E1
     for (const [name, command] of Object.entries(controls(B.org, 'dual', fixture.dualB, fixture.peerB))) {
       await denied(send, `${change} E1 ${name}`, () => browseInbox(command));
     }
-    for (const [name, command] of Object.entries(work(B.org, 'dual', fixture.dualB, null, fixture.peerB))) {
+    for (const [name, command] of Object.entries(work(B.org, 'dual', fixture.dualB, fixture.peerB))) {
       await denied(send, `${change} E2 ${name}`, () => handleEnquiry(command));
     }
   }
 
   // control: the live membership is admitted again
   clerk[B.org] = live;
-  await dispatched(send, 'restored', B.id, staffActor(B.org, 'dual', 'mb'), () => handleEnquiry(work(B.org, 'dual', fixture.dualB, null, fixture.peerB).claim));
+  await dispatched(send, 'restored', B.id, staffActor(B.org, 'dual', 'mb'), () => handleEnquiry(work(B.org, 'dual', fixture.dualB, fixture.peerB).claim));
 });
 
 it.skipIf(!isolated)('G3: the inbox and enquiry permission matrix holds through the server actions', async () => {
@@ -311,7 +319,7 @@ it.skipIf(!isolated)('G3: the inbox and enquiry permission matrix holds through 
       const label = `${user} E1 ${name}`;
       await (inbox.includes(name) ? dispatched(send, label, B.id, actor, () => browseInbox(command)) : denied(send, label, () => browseInbox(command)));
     }
-    for (const [name, command] of Object.entries(work(B.org, user, revisions.get(user)!, null, fixture.peerB))) {
+    for (const [name, command] of Object.entries(work(B.org, user, revisions.get(user)!, fixture.peerB))) {
       const label = `${user} E2 ${name}`;
       await (allowed.includes(name) ? dispatched(send, label, B.id, actor, () => handleEnquiry(command)) : denied(send, label, () => handleEnquiry(command)));
     }
@@ -344,6 +352,7 @@ it.skipIf(!isolated)('E3: category administration follows the role and membershi
   vi.stubGlobal('fetch', send);
   const item = { id: null, name: 'Delivery', description: 'Delivery questions', members: [] };
   const create = (orgId: string, actor: string) => ({ action: 'save' as const, item, actor, orgId, revision: null });
+  await observer.query('DELETE FROM chat_categories');
   const stored = async (organization: number) => (await observer.query('SELECT revision FROM chat_categories WHERE organization_id=$1', [organization])).rows.length;
 
   // dual: admin in alpha
@@ -396,4 +405,58 @@ it.skipIf(!isolated)('G6: assistance is reported for the active organization onl
 
     expect(await loadAssistance(), `${userId}/${orgId}`).toBeNull();
   }
+});
+
+it.skipIf(!isolated)('ADR-012: disabling takeover refuses only new staff takeovers and waits for one in flight', async () => {
+  const send = inboxCore();
+  const core = send.getMockImplementation()!;
+  let during: (() => Promise<void>) | undefined;
+  send.mockImplementation(async (url: string, init: RequestInit) => {
+    await during?.();
+    return core(url, init);
+  });
+  vi.stubGlobal('fetch', send);
+  as('dual', A.org, 'org:admin');
+  const actor = staffActor(A.org, 'dual', 'ma');
+  const inbox = controls(A.org, 'dual', fixture.dualA, fixture.peerA);
+  const wait = () => new Promise(resolve => setTimeout(resolve, 150));
+
+  // Takeover first: the admin's disable waits for its commit, then applies.
+  let disable: Promise<unknown> | undefined;
+  let settled = false;
+  let waited = false;
+  during = async () => {
+    disable = setCapabilities({ orgId: A.org, actor: 'dual', revision: catalogues[A.org]!, enquiry_enabled: false, takeover_enabled: false })
+      .finally(() => {
+        settled = true;
+      });
+    await wait();
+    waited = !settled;
+  };
+  await dispatched(send, 'takeover in flight', A.id, actor, () => browseInbox(inbox.takeover));
+  during = undefined;
+
+  expect(await disable).toEqual(expect.any(String));
+  expect(waited).toBe(true);
+
+  await denied(send, 'takeover after disable', () => browseInbox({ ...inbox.takeover, retry: randomUUID() }));
+  for (const name of ['claim', 'reply', 'return', 'transfer'] as const) {
+    await dispatched(send, `${name} after disable`, A.id, actor, () => browseInbox(inbox[name]));
+  }
+
+  expect(await browseInbox(inbox.detail)).toMatchObject({ result: { takeover: false, enquiry: false } });
+
+  // Disable first: the takeover waits for it to commit, then is refused.
+  await observer.query('UPDATE chat_categories SET takeover_enabled=true WHERE organization_id=$1', [A.id]);
+  await dispatched(send, 'enabled again', A.id, actor, () => browseInbox({ ...inbox.takeover, retry: randomUUID() }));
+  const calls = send.mock.calls.length;
+  await observer.query('BEGIN');
+  await observer.query('SELECT pg_advisory_xact_lock(11007, $1)', [A.id]);
+  await observer.query('UPDATE chat_categories SET takeover_enabled=false WHERE organization_id=$1', [A.id]);
+  const pending = browseInbox({ ...inbox.takeover, retry: randomUUID() });
+  await wait();
+  await observer.query('COMMIT');
+
+  expect(await pending).toBeNull();
+  expect(send.mock.calls).toHaveLength(calls);
 });

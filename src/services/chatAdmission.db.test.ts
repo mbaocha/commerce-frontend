@@ -1,7 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Client } from 'pg';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { connection } from '@/libs/DB';
 import { authorizeVisitor, controlVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory } from '@/services/chatAdmission';
@@ -138,6 +139,8 @@ describe.skipIf(!isolated)('visitor admission on isolated Commerce PostgreSQL', 
 describe.skipIf(!isolated)('private history sender', () => {
   const cursor = { revision: null, read: null, after: 0 };
   const page = { revision: 3, messages: [], read: 0, unread: false };
+  // ADR-012: an organization with no capability row has both disabled, and history says so.
+  const shown = { ...page, takeover: false, enquiry: false };
 
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -167,7 +170,7 @@ describe.skipIf(!isolated)('private history sender', () => {
 
     expect(await visitorHistory(visitor, { ...cursor, read: 1 })).toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
-    expect(await visitorHistory(visitor, cursor)).toEqual(page);
+    expect(await visitorHistory(visitor, cursor)).toEqual(shown);
 
     const [url, config] = fetcher.mock.calls[0]!;
 
@@ -239,7 +242,7 @@ describe.skipIf(!isolated)('private history sender', () => {
 
     expect(await visitorHistory(visitor, cursor)).toBeNull();
     expect(delayed).toBe(true);
-    expect(await visitorHistory(visitor, cursor)).toEqual(page);
+    expect(await visitorHistory(visitor, cursor)).toEqual(shown);
   });
 
   it('suppresses late or malformed pages', async () => {
@@ -280,7 +283,19 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
       WHERE installation_id=$1 AND capability='inference'`, [installation])).rows[0].total;
   }
 
+  async function allowTakeover() {
+    await connection.query('INSERT INTO chat_categories(organization_id,categories,takeover_enabled) VALUES(1,\'[]\',true)');
+    // The application role may not delete the row; the fixture owner restores the absent state.
+    onTestFinished(async () => {
+      const owner = new Client({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.CHAT_FIXTURE_USER, database: 'dialogcart_test_chat' });
+      await owner.connect();
+      await owner.query('DELETE FROM chat_categories WHERE organization_id=1');
+      await owner.end();
+    });
+  }
+
   it('locks authority until uncertain control settlement and never charges inference', async () => {
+    await allowTakeover();
     const visitor = await participant();
     configure();
     const control = { action: 'takeover' as const, revision: 1, seen: 2, retry: randomUUID() };
@@ -329,6 +344,61 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     expect((await connection.query('SELECT sum(consumed)::int AS n FROM chat_usage WHERE installation_id=$1 AND capability=\'referral\'', [visitor.installation])).rows[0].n).toBe(2);
   });
 
+  it('refuses a new customer takeover while the business has it disabled, without dispatch or referral', async () => {
+    const visitor = await participant();
+    configure();
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+    let during: (() => Promise<void>) | undefined;
+    const send = vi.fn(async (_url: string, config: RequestInit) => {
+      await during?.();
+      return Response.json({ revision: JSON.parse(String(config.body)).control.action === 'message' ? 1 : 2, ordinal: 3 });
+    });
+    vi.stubGlobal('fetch', send);
+    const referrals = async () => (await connection.query('SELECT coalesce(sum(consumed),0)::int AS n FROM chat_usage WHERE installation_id=$1 AND capability=\'referral\'', [visitor.installation])).rows[0].n;
+    const current = { revision: 1, seen: 2 };
+    const takeover = { ...current, action: 'takeover' as const, retry: randomUUID() };
+
+    // No capability row: disabled by default.
+    expect(await controlVisitor(visitor, takeover)).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    expect(await referrals()).toBe(0);
+
+    // Work already with a person still finishes.
+    expect(await controlVisitor(visitor, { ...current, action: 'message', text: 'Hello', retry: randomUUID() })).toEqual({ revision: 1, ordinal: 3 });
+    expect(await controlVisitor(visitor, { ...current, action: 'return', retry: randomUUID() })).toEqual({ revision: 2, ordinal: 3 });
+
+    await allowTakeover();
+    let free: boolean | undefined;
+    during = async () => {
+      // An admin disable takes this lock exclusively, so it waits for the takeover in flight.
+      free = (await connection.query('SELECT pg_try_advisory_xact_lock(11007, 1) AS free')).rows[0].free;
+    };
+
+    expect(await controlVisitor(visitor, takeover)).toEqual({ revision: 2, ordinal: 3 });
+    expect(free).toBe(false);
+
+    during = undefined;
+    const admin = await connection.connect();
+    try {
+      // Disable first: the takeover waits for it to commit, then is refused.
+      await admin.query('BEGIN');
+      await admin.query('SELECT pg_advisory_xact_lock(11007, 1)');
+      await admin.query('UPDATE chat_categories SET takeover_enabled=false WHERE organization_id=1');
+      const before = [send.mock.calls.length, await referrals()];
+      const pending = controlVisitor(visitor, { ...takeover, retry: randomUUID() });
+      await admin.query('SELECT pg_sleep(0.15)');
+      await admin.query('COMMIT');
+
+      expect(await pending).toBeNull();
+      // A retry of the committed takeover is refused too.
+      expect(await controlVisitor(visitor, takeover)).toBeNull();
+      expect([send.mock.calls.length, await referrals()]).toEqual(before);
+    } finally {
+      await admin.query('ROLLBACK');
+      admin.release();
+    }
+  });
+
   const local = { LOCAL_DEVELOPMENT: '1', LOCAL_CHAT_ORG: '1' };
   const none = { send: false, takeover: false, message: false, back: false };
   const all = { send: true, takeover: true, message: true, back: true };
@@ -348,6 +418,7 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     ['local settings for another organization', { ...local, LOCAL_CHAT_ORG: '2' }, ordinary, false],
     ['local settings in production', { ...local, NODE_ENV: 'production' }, ordinary, false],
   ])('admits by tenant policy: %s', async (_name, env, expected, assisted) => {
+    await allowTakeover();
     for (const key of ['ASSISTANCE_TENANTS', 'ASSISTANCE_DRAIN_TENANTS', 'LOCAL_DEVELOPMENT', 'LOCAL_CHAT_ORG', 'NODE_ENV']) {
       const name = key === 'NODE_ENV' ? key : `DIALOGCART_${key}`;
       vi.stubEnv(name, env[key] ?? (key === 'NODE_ENV' ? 'test' : ''));
@@ -799,7 +870,7 @@ describe.skipIf(!isolated)('ordinary visitor credential replacement', () => {
     }
 
     expect(fetcher).not.toHaveBeenCalled();
-    expect(await visitorHistory(current, cursor)).toEqual(page);
+    expect(await visitorHistory(current, cursor)).toEqual({ ...page, takeover: false });
     expect(JSON.parse(String(fetcher.mock.calls[0]![1].body))).toMatchObject({
       organization: 1,
       actor: grant.actorId,
@@ -903,7 +974,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     // ADR-012 B2: an unreadable Core answer is an unknown outcome, not a refusal; nothing of it is returned.
     await expect(verifiedHistory(successor, cursor, () => proof)).rejects.toThrow('Visitor admission unavailable');
     expect(JSON.parse(String(fetcher.mock.calls[0]![1].body))).not.toHaveProperty('recover');
-    expect(await verifiedHistory(successor, cursor, () => proof)).toEqual(history);
+    expect(await verifiedHistory(successor, cursor, () => proof)).toEqual({ ...history, takeover: false });
   });
 
   it('binds exactly one successor to fresh canonical evidence and the original ordinary cursor', async () => {
@@ -942,7 +1013,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     }
 
     expect(fetcher).not.toHaveBeenCalled();
-    expect(await verifiedHistory(successor, cursor, verify)).toEqual(history);
+    expect(await verifiedHistory(successor, cursor, verify)).toEqual({ ...history, takeover: false });
 
     const [, config] = fetcher.mock.calls[0]!;
     const payload = JSON.parse(String(config.body));

@@ -108,6 +108,8 @@ beforeAll(async () => {
   // step back makes clock_timestamp() < verified_at and every issue is denied until it catches up.
   await observer.query('INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at) VALUES (1,$1,$2,true,now()-interval \'1 hour\')', [site.installation, origin]);
   await observer.query('UPDATE organizations SET clerk_org_id=CASE WHEN id=1 THEN \'one\' ELSE \'two\' END');
+  // ADR-012: a customer takeover needs the business capability.
+  await observer.query('INSERT INTO chat_categories(organization_id,categories,takeover_enabled) VALUES(1,\'[]\',true)');
   await observer.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,\'owner\',\'owner\')');
   const current = [
     { id: 'a', organization: { id: 'one' }, role: 'org:admin', publicUserData: { userId: 'owner' } },
@@ -127,6 +129,7 @@ beforeAll(async () => {
 afterAll(async () => {
   vi.unstubAllEnvs();
   await observer.query('DELETE FROM chat_operator_access WHERE organization_id=1');
+  await observer.query('DELETE FROM chat_categories WHERE organization_id=1');
   await observer.query('DELETE FROM organization_members WHERE organization_id=1 AND clerk_user_id=\'owner\'');
   await core.end();
   await observer.end();
@@ -584,7 +587,8 @@ it.skipIf(!isolated)('an empty verified chat reads as the exact empty page; the 
   const empty = await read();
 
   expect(empty.status).toBe(200);
-  expect(await empty.json()).toEqual({ revision: null, read: 0, unread: false, messages: [] });
+  // The beforeAll row enables takeover only (ADR-012 3A).
+  expect(await empty.json()).toEqual({ revision: null, read: 0, unread: false, messages: [], enquiry: false });
   expect((await read(3)).status).toBe(403);
 
   await core.query('INSERT INTO core_state.conversations(organization_id,conversation_id,last_ordinal,ownership_revision) VALUES(1,$1,1,1)', [v.ids![0]]);
@@ -1463,5 +1467,32 @@ it.skipIf(!assisted)('a draining tenant still delivers a message to a thread sta
     expect((await c.control(handBack(4, 3))).status).toBe(403);
   } finally {
     vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
+  }
+});
+
+it.skipIf(!assisted)('refuses a signed-in takeover and its retry once the business disables it', async () => {
+  const c = await signedIn();
+  const committed = takeover(3, 1);
+
+  expect((await c.control(committed)).status).toBe(200);
+
+  const before = await owned(c.actor);
+  await observer.query('UPDATE chat_categories SET takeover_enabled=false WHERE organization_id=1');
+  try {
+    const stub = stubCore(() => Response.json(accepted));
+    try {
+      expect((await c.control(committed)).status).toBe(409);
+      expect((await c.control(takeover(4, 2))).status).toBe(409);
+      expect(stub.bodies).toEqual([]);
+    } finally {
+      stub.restore();
+    }
+
+    expect(await owned(c.actor)).toEqual(before);
+    expect(await c.history()).toMatchObject({ revision: 4, control: 'waiting' });
+    expect((await c.control(handBack(4, 2))).status).toBe(200);
+    expect(await c.history()).toMatchObject({ revision: 5, control: 'ai' });
+  } finally {
+    await observer.query('UPDATE chat_categories SET takeover_enabled=true WHERE organization_id=1');
   }
 });

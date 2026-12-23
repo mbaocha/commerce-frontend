@@ -31,6 +31,8 @@ const directory: Record<string, { user: string; membership: string; name: string
 };
 const grants = { staff: randomUUID(), peer: randomUUID(), dualA: randomUUID(), dualB: randomUUID() };
 const catalogue = randomUUID();
+// Beta has a capability row and no categories; its staff commands quote that row's revision.
+const betaCatalogue = randomUUID();
 const categories = [randomUUID(), randomUUID()] as const;
 const actors = {
   staff: staffActor('alpha', 'staff', 'ms'),
@@ -115,7 +117,9 @@ beforeAll(async () => {
   await connection.query('UPDATE organizations SET clerk_org_id=CASE WHEN id=1 THEN \'alpha\' ELSE \'beta\' END WHERE id IN (1,2)');
   await connection.query(`INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,reply,triage,history,reassign) VALUES
     (1,'staff','ms',$1,true,true,true,true),(1,'peer','mp',$2,true,false,true,false),(1,'dual','ma',$3,true,true,true,true),(2,'dual','mb',$4,true,true,true,true)`, [grants.staff, grants.peer, grants.dualA, grants.dualB]);
-  await connection.query('INSERT INTO chat_categories VALUES(1,$1,$2)', [catalogue, JSON.stringify([
+  // ADR-012: staff takeover needs the business capability.
+  await connection.query('INSERT INTO chat_categories(organization_id,revision,categories,takeover_enabled) VALUES(2,$1,\'[]\',true)', [betaCatalogue]);
+  await connection.query('INSERT INTO chat_categories(organization_id,revision,categories,takeover_enabled) VALUES(1,$1,$2,true)', [catalogue, JSON.stringify([
     { id: categories[0], name: 'Access', description: 'Access questions', members: ['ms', 'mp'] },
     { id: categories[1], name: 'Billing', description: 'Billing questions', members: ['ms', 'mp'] },
   ])]);
@@ -253,7 +257,7 @@ it.skipIf(!assisted)('S3: a dual member active in beta reaches no alpha chat; Co
   const coreBefore = await coreState();
   const commerceBefore = await commerceState();
   const base = { org: 'beta', user: 'dual', grant: grants.dualB, conversation };
-  const work = { org: 'beta', user: 'dual', grant: grants.dualB, catalogue: null, conversation, enquiry, revision: 3, seen: 1, version: 0 };
+  const work = { org: 'beta', user: 'dual', grant: grants.dualB, catalogue: betaCatalogue, conversation, enquiry, revision: 3, seen: 1, version: 0 };
   const commands = {
     detail: { ...base, action: 'detail' as const, revision: 3, after: 0 },
     read: { ...base, action: 'read' as const, revision: 3, read: 1 },
