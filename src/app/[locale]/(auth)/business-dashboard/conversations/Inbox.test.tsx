@@ -4,11 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Summary } from '@/services/chatInbox';
 
-import { browseInbox, loadAssistance, loadCategories } from './actions';
+import { browseInbox, loadAssistance, loadCategories, saveCapabilities } from './actions';
 import Categories from './Categories';
 import Inbox, { reviewDetail, reviewLabel } from './Inbox';
 
-vi.mock('./actions', () => ({ browseInbox: vi.fn(), chatAlerts: vi.fn(), loadAssistance: vi.fn(), loadCategories: vi.fn(), saveCategory: vi.fn() }));
+vi.mock('./actions', () => ({ browseInbox: vi.fn(), chatAlerts: vi.fn(), loadAssistance: vi.fn(), loadCategories: vi.fn(), saveCapabilities: vi.fn(), saveCategory: vi.fn() }));
 const gate = vi.hoisted(() => ({ leave: (): boolean => true }));
 vi.mock('./Enquiries', () => ({
   default: function Panel({ panel }: { panel: import('react').Ref<{ show: (id: string) => void; leave: () => boolean }> }) {
@@ -270,5 +270,22 @@ describe('ADR-011 tenant enablement in the dashboard', () => {
     await screen.findByText('No categories configured.');
 
     expect(screen.queryAllByText('Routing is not active yet.')).toHaveLength(notices);
+  });
+
+  it.each([['saved', 'r2', 'Assistance settings saved.', true], ['refused', null, 'Change unconfirmed. Check the refreshed list before trying again.', false]])('a %s capability change shows the stored settings', async (_, saved, status, stored) => {
+    const data = { orgId: 'org', actor: 'user', items: [], responders: [], routing: true };
+    vi.mocked(loadCategories)
+      .mockResolvedValueOnce({ ...data, revision: 'r1', capabilities: { enquiry_enabled: false, takeover_enabled: false } })
+      .mockResolvedValueOnce({ ...data, revision: saved ?? 'r1', capabilities: { enquiry_enabled: stored, takeover_enabled: false } });
+    vi.mocked(saveCapabilities).mockResolvedValueOnce(saved);
+    render(<Categories />);
+    fireEvent.click(screen.getByRole('button', { name: 'Load categories' }));
+    const enquiry = await screen.findByRole('checkbox', { name: 'Customers can send questions to the team' });
+    fireEvent.click(enquiry);
+    fireEvent.click(screen.getByRole('button', { name: 'Save assistance settings' }));
+    await screen.findByText(status);
+
+    expect(saveCapabilities).toHaveBeenCalledWith({ orgId: 'org', actor: 'user', revision: 'r1', enquiry_enabled: true, takeover_enabled: false });
+    expect(screen.getByRole('checkbox', { name: 'Customers can send questions to the team', checked: stored })).toBeVisible();
   });
 });

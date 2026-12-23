@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { CategoryEdit } from '@/services/chatOperators';
 
-import { loadCategories, saveCategory } from './actions';
+import { loadCategories, saveCapabilities, saveCategory } from './actions';
 
 type Data = NonNullable<Awaited<ReturnType<typeof loadCategories>>>;
 type Draft = Extract<CategoryEdit, { action: 'save' }>['item'];
@@ -14,26 +14,28 @@ type Draft = Extract<CategoryEdit, { action: 'save' }>['item'];
 export default function Categories() {
   const [data, setData] = useState<Data>();
   const [draft, setDraft] = useState<Draft>();
+  const [capabilities, setCapabilities] = useState<Data['capabilities']>();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const eligible = (item: Draft) => item.members.filter(id => data?.responders.some(person => person.membership === id));
-  async function update(command?: CategoryEdit) {
+  async function update(save?: () => Promise<string | null>, done = 'Category saved.') {
     if (busy) {
       return;
     }
     setBusy(true);
     setStatus('Checking current access…');
     try {
-      const saved = command ? await saveCategory(command) : null;
+      const saved = save ? await save() : null;
       const result = await loadCategories();
       setData(result ?? undefined);
+      setCapabilities(result?.capabilities);
       setDraft(undefined);
       if (!result) {
         setStatus('Categories unavailable. Check administrator access and refresh.');
-      } else if (!command) {
+      } else if (!save) {
         setStatus('Categories refreshed.');
       } else if (saved && saved === result.revision) {
-        setStatus(command.action === 'retire' ? 'Category retired.' : 'Category saved.');
+        setStatus(done);
       } else {
         setStatus('Change unconfirmed. Check the refreshed list before trying again.');
       }
@@ -52,6 +54,30 @@ export default function Categories() {
       {data && !data.routing && <p className="text-sm">Routing is not active yet.</p>}
       <Button disabled={busy || !!draft} onClick={() => update()}>{data ? 'Refresh categories' : 'Load categories'}</Button>
       <p role="status">{status}</p>
+      {data && !draft && capabilities && (
+        <form
+          className="space-y-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void update(() => saveCapabilities({ orgId: data.orgId, actor: data.actor, revision: data.revision, ...capabilities }), 'Assistance settings saved.');
+          }}
+        >
+          <fieldset disabled={busy} className="space-y-1">
+            <legend className="font-medium">Customer assistance</legend>
+            <label className="block">
+              <input type="checkbox" checked={capabilities.enquiry_enabled} onChange={e => setCapabilities({ ...capabilities, enquiry_enabled: e.target.checked })} />
+              {' '}
+              Customers can send questions to the team
+            </label>
+            <label className="block">
+              <input type="checkbox" checked={capabilities.takeover_enabled} onChange={e => setCapabilities({ ...capabilities, takeover_enabled: e.target.checked })} />
+              {' '}
+              A team member can take over a chat
+            </label>
+            <Button type="submit">Save assistance settings</Button>
+          </fieldset>
+        </form>
+      )}
       {data && !draft && (
         <>
           {!data.items.length && <p>No categories configured.</p>}
@@ -72,7 +98,7 @@ export default function Categories() {
       {data && draft && (
         <form onSubmit={(event) => {
           event.preventDefault();
-          void update({ orgId: data.orgId, actor: data.actor, revision: data.revision, action: 'save', item: { ...draft, members: eligible(draft) } });
+          void update(() => saveCategory({ orgId: data.orgId, actor: data.actor, revision: data.revision, action: 'save', item: { ...draft, members: eligible(draft) } }));
         }}
         >
           <fieldset disabled={busy} className="space-y-3">
@@ -112,7 +138,8 @@ export default function Categories() {
                     variant="outline"
                     onClick={() => {
                       if (draft.id) {
-                        void update({ orgId: data.orgId, actor: data.actor, revision: data.revision, action: 'retire', id: draft.id });
+                        const id = draft.id;
+                        void update(() => saveCategory({ orgId: data.orgId, actor: data.actor, revision: data.revision, action: 'retire', id }), 'Category retired.');
                       }
                     }}
                   >
