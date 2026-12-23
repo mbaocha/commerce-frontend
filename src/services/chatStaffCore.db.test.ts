@@ -1,9 +1,14 @@
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 
+import { NextRequest } from 'next/server';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { browseInbox, handleEnquiry } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
+import { POST } from '@/app/api/chat/route';
 import { connection } from '@/libs/DB';
 
 import { staffActor } from './chatInbox';
@@ -289,3 +294,211 @@ it.skipIf(!assisted)('S3: a dual member active in beta reaches no alpha chat; Co
     spy.mockRestore();
   }
 }, 60000);
+
+// ADR-012 Phase 4 case B: a chat opened and filled by genuine widget sends (no seeded Core rows), then worked by staff.
+// Needs a scripted NLU and the Commerce internal reads on P4_BRIDGE_PORT.
+it.skipIf(!assisted || !process.env.P4_SCRIPT)('genuine visitor enquiries reach staff, are answered out of order and survive takeover, close and reopen', async () => {
+  const own = 'https://chat.example.org';
+  const site = { installation: randomUUID(), origin: 'https://shop.example.net' };
+  vi.stubEnv('CHAT_COMMERCE_ORIGIN', own);
+  vi.stubEnv('CHAT_INSTALL_ORIGINS', site.origin);
+  const routes: Record<string, (request: Request, context: { params: Promise<{ organizationId: string }> }) => Promise<Response>> = {
+    details: (await import('@/app/api/internal/organizations/[organizationId]/details/route')).GET,
+    services: (await import('@/app/api/internal/organizations/[organizationId]/services/route')).GET,
+  };
+  const rejected: string[] = [];
+  const bridge = createServer(async (req, res) => {
+    const url = new URL(req.url!, 'http://127.0.0.1');
+    const handler = routes[/^\/api\/internal\/organizations\/1\/(\w+)$/.exec(url.pathname)?.[1] ?? ''];
+    if (req.method !== 'GET' || !handler) {
+      rejected.push(`${req.method} ${url.pathname}`);
+    }
+    const response = req.method === 'GET' && handler
+      ? await handler(new Request(url, { headers: req.headers as Record<string, string> }), { params: Promise.resolve({ organizationId: '1' }) })
+      : new Response(null, { status: 404 });
+    res.writeHead(response.status, { 'content-type': 'application/json' });
+    res.end(Buffer.from(await response.arrayBuffer()));
+  });
+  await new Promise<void>(resolve => bridge.listen(Number(process.env.P4_BRIDGE_PORT), '127.0.0.1', resolve));
+  await connection.query('UPDATE organizations SET business_category_id=\'other_services\' WHERE id=1');
+  await connection.query('UPDATE chat_categories SET enquiry_enabled=true WHERE organization_id=1');
+  await connection.query('INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at) VALUES (1,$1,$2,true,now()-interval \'1 hour\')', [site.installation, site.origin]);
+
+  const questions = ['Is there step-free access to the entrance?', 'Can the invoice go to my company?', 'Where can I leave a bicycle?'] as const;
+  const help = { intent: 'REQUEST_ASSISTANCE', response_act: null, secondary_intent: null, has_material_condition: false, has_excess_goals: false };
+  writeFileSync(process.env.P4_SCRIPT!, JSON.stringify(Object.fromEntries(questions.map((text, i) => [text, { stage1: help, stage2: { action: 'refer', quote: text, category: ['c1', 'c2', 'c1'][i], target: null } }]))));
+  const captured: Record<string, unknown> = {};
+
+  try {
+    const slot = randomUUID();
+    let cookie = '';
+    const post = async (body: object) => {
+      await observer.query('DELETE FROM chat_usage WHERE organization_id=1 AND installation_id=$1', [site.installation]);
+      return POST(new NextRequest(`${own}/api/chat`, { method: 'POST', body: JSON.stringify({ ...site, slot, ...body }), headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'origin': own, cookie } }));
+    };
+    const opened = await post({ action: 'issue', consent: true });
+
+    expect(opened.status).toBe(200);
+
+    cookie = opened.headers.get('set-cookie')!.split(';')[0]!;
+    const conversation = (await observer.query('SELECT conversation_id FROM chat_visitor_grants WHERE installation_id=$1', [site.installation])).rows[0].conversation_id as string;
+    // a read cursor is accepted only against the current revision
+    const history = async (read: number | null = null, revision: number | null = null) => (await post({ action: 'history', revision, after: 0, read })).json();
+    const send = async (text: string, revision: number | null, retry = randomUUID()) => {
+      const response = await post({ action: 'send', retry, revision, text });
+      return { retry, status: response.status, body: await response.json() };
+    };
+    const count = async (table: string) => (await row(`SELECT count(*)::int AS n FROM core_state.${table} WHERE conversation_id=$1`, [conversation]))[0].n as number;
+    const revisionNow = async () => (await conversationRow(conversation)).revision as number;
+
+    // two genuine enquiries, then an identical retry of the second
+    const first = await send(questions[0], null);
+    const secondRevision = await revisionNow();
+    const second = await send(questions[1], secondRevision);
+    const rows = async () => row('SELECT enquiry_id,category_id,ordinal::int,goal::int FROM core_state.conversation_enquiries WHERE conversation_id=$1 ORDER BY ordinal,goal', [conversation]);
+    const durable = await rows();
+    const messagesBefore = await count('conversation_messages');
+    const retried = await send(questions[1], await revisionNow(), second.retry);
+    const acknowledged = await history();
+    captured.sends = { first, second, retried, customer: acknowledged };
+
+    expect([first.status, second.status, retried.status]).toEqual([200, 200, 200]);
+    expect(durable.map(r => r.category_id)).toEqual([categories[0], categories[1]]);
+    expect(await rows()).toEqual(durable);
+    expect(await count('conversation_messages')).toBe(messagesBefore);
+    expect((acknowledged as { messages: { ordinal: number; kind: string; body: string }[] }).messages.filter(m => m.kind === 'ai').map(m => [m.ordinal, /with the team/.test(m.body)])).toEqual([[2, true], [4, true]]);
+
+    const [access, billing] = durable.map(r => r.enquiry_id as string);
+    const revision = await revisionNow();
+
+    // inbox shows both waiting in their categories
+    as('staff', 'alpha');
+    const base = { org: 'alpha', user: 'staff', grant: grants.staff, catalogue, conversation, revision };
+    const queue = async () => (await handleEnquiry({ action: 'queue', org: 'alpha', user: 'staff', conversation }))?.page?.rows;
+    captured.queue = await queue();
+
+    expect((await queue())?.map(r => [r.enquiry, r.question, r.claimable, r.assigned])).toEqual([[access, questions[0], true, false], [billing, questions[1], true, false]]);
+
+    // independent assignment, replies out of order
+    const seen = async () => (await conversationRow(conversation)).last as number;
+
+    expect(await handleEnquiry({ ...base, action: 'claim', enquiry: access, seen: await seen(), version: 0, retry: randomUUID() })).toEqual({ page: null });
+    expect(await handleEnquiry({ ...base, action: 'assign', enquiry: billing, seen: await seen(), version: 0, retry: randomUUID(), recipient: grants.peer })).toEqual({ page: null });
+
+    as('peer', 'alpha');
+
+    expect(await handleEnquiry({ ...base, user: 'peer', grant: grants.peer, action: 'reply', enquiry: billing, seen: await seen(), version: 1, retry: randomUUID(), text: 'Yes, add the company name.' })).toEqual({ page: null });
+
+    as('staff', 'alpha');
+
+    expect(await handleEnquiry({ ...base, action: 'reply', enquiry: access, seen: await seen(), version: 1, retry: randomUUID(), text: 'The entrance has a ramp.' })).toEqual({ page: null });
+
+    const linked = await row('SELECT enquiry_id,reply_ordinal::int AS reply,actor_id FROM core_state.enquiry_work WHERE conversation_id=$1 AND action=\'reply\' ORDER BY reply_ordinal', [conversation]);
+
+    expect(linked.map(r => [r.enquiry_id, r.actor_id])).toEqual([[billing, actors.peer], [access, actors.staff]]);
+
+    // attribution and read cursors on both surfaces
+    const last = await seen();
+    const customer = await history();
+    const staffView = (await browseInbox({ org: 'alpha', user: 'staff', grant: grants.staff, conversation, action: 'detail', revision, after: 0 }))?.result;
+    captured.replied = { customer, staffView };
+    for (const surface of [customer, staffView]) {
+      const replies = (surface as unknown as { messages: { ordinal: number; kind: string; question?: { source: number } }[] }).messages.filter(m => m.ordinal === 5 || m.ordinal === 6);
+      expect(replies.map(m => [m.ordinal, m.kind, m.question?.source])).toEqual([[5, 'staff', 3], [6, 'staff', 1]]);
+    }
+
+    expect((await browseInbox({ org: 'alpha', user: 'staff', grant: grants.staff, conversation, action: 'read', revision, read: last }))?.result).toEqual({ read: last });
+
+    captured.customerRead = await history(last, revision);
+    captured.cursors = await row('SELECT kind,read_ordinal::int AS read FROM core_state.conversation_actors WHERE conversation_id=$1 ORDER BY kind', [conversation]);
+
+    expect(captured.cursors).toEqual(expect.arrayContaining([{ kind: 'staff', read: last }, { kind: 'visitor', read: last }]));
+
+    // staff takeover, then close with open work
+    const control = { org: 'alpha', user: 'staff', grant: grants.staff, conversation };
+    const taken = (await browseInbox({ ...control, action: 'takeover', revision, seen: last, retry: randomUUID() }))?.result;
+
+    expect(taken).toEqual({ revision: revision + 1, ordinal: last + 1 });
+
+    const held = revision + 1;
+    const work = async () => row('SELECT enquiry_id,version::int,action,assignee,category_id FROM core_state.enquiry_work WHERE conversation_id=$1 ORDER BY 1,2', [conversation]);
+    const archived = async () => row('SELECT version::int,closed,actor_id FROM core_state.conversation_archive WHERE conversation_id=$1 ORDER BY version', [conversation]);
+    const beforeClose = await work();
+    const ownership = await conversationRow(conversation);
+
+    expect((await browseInbox({ ...control, action: 'archive', revision: held, version: 0, closed: true, ordinal: last + 1, retry: randomUUID() }))?.result).toEqual({ closed: true, version: 1 });
+    expect(await work()).toEqual(beforeClose);
+    expect(await conversationRow(conversation)).toEqual(ownership);
+
+    // reading and an identical retry do not reopen
+    captured.closedDetail = (await browseInbox({ ...control, action: 'detail', revision: held, after: 0 }))?.result;
+    await browseInbox({ ...control, action: 'read', revision: held, read: last + 1 });
+    const lastClosed = await seen();
+    const closedRetry = await send(questions[1], secondRevision, second.retry);
+    captured.closedRetry = closedRetry;
+
+    expect([closedRetry.status, closedRetry.body]).toEqual([409, null]);
+    expect((await browseInbox({ ...control, action: 'detail', revision: held, after: 0 }))?.result).toMatchObject({ archive: { closed: true, version: 1 } });
+    expect(await seen()).toBe(lastClosed);
+    expect(await archived()).toHaveLength(1);
+
+    // explicit reopen
+    expect((await browseInbox({ ...control, action: 'archive', revision: held, version: 1, closed: false, ordinal: last + 1, retry: randomUUID() }))?.result).toEqual({ closed: false, version: 2 });
+
+    // new customer input reopens a closed chat
+    expect((await browseInbox({ ...control, action: 'archive', revision: held, version: 2, closed: true, ordinal: last + 1, retry: randomUUID() }))?.result).toEqual({ closed: true, version: 3 });
+
+    // while staff own the chat a visitor writes through the visitor command, never an AI turn
+    const note = await post({ action: 'control', command: { action: 'message', revision: held, seen: await seen(), retry: randomUUID(), text: questions[2] } });
+    captured.closedSend = { status: note.status, body: await note.json() };
+
+    expect(note.status).toBe(200);
+    captured.afterInput = { archive: await archived(), conversation: await conversationRow(conversation), list: (await browseInbox({ org: 'alpha', user: 'staff', action: 'open', listing: 'open' }))?.result, enquiries: await rows() };
+
+    expect((captured.afterInput as { list: { rows: { conversation: string }[] } }).list.rows.map(r => r.conversation)).toContain(conversation);
+    expect((await conversationRow(conversation)).owner).toBe('human');
+
+    // wrong tenant, stale revision, revoked grant and disabled capability change no Core row
+    const attempt = { ...control, action: 'reply' as const, revision: held, seen: await seen(), retry: randomUUID(), text: 'Denied' };
+    const unchanged = await coreState();
+    as('dual', 'beta');
+
+    expect(await browseInbox({ ...attempt, org: 'beta', user: 'dual', grant: grants.dualB })).toBeNull();
+
+    as('staff', 'alpha');
+
+    expect(await browseInbox({ ...attempt, revision: held - 1, retry: randomUUID() })).toBeNull();
+
+    await connection.query('UPDATE chat_operator_access SET reply=false,triage=false WHERE organization_id=1 AND user_id=\'staff\'');
+
+    expect(await browseInbox({ ...attempt, retry: randomUUID() })).toBeNull();
+
+    await connection.query('UPDATE chat_operator_access SET reply=true,triage=true WHERE organization_id=1 AND user_id=\'staff\'');
+
+    expect(await coreState()).toEqual(unchanged);
+
+    expect((await browseInbox({ ...control, action: 'return', revision: held, seen: await seen(), retry: randomUUID() }))?.result).toMatchObject({ revision: held + 1 });
+
+    await connection.query('UPDATE chat_categories SET enquiry_enabled=false,takeover_enabled=false WHERE organization_id=1');
+    const enquiriesBefore = await rows();
+    captured.disabledSend = await send(questions[2], held + 1);
+    const disabledHistory = await history();
+    captured.disabledHistory = disabledHistory;
+    const refusal = (disabledHistory as { messages: { kind: string; body: string }[] }).messages.at(-1)!;
+
+    expect([refusal.kind, /isn’t available in this chat\. I haven’t sent anything\./.test(refusal.body)]).toEqual(['ai', true]);
+    captured.disabledTakeover = (await browseInbox({ ...control, action: 'takeover', revision: held + 1, seen: await seen(), retry: randomUUID() }))?.result ?? null;
+
+    expect(await rows()).toEqual(enquiriesBefore);
+    expect(rejected).toEqual([]);
+    expect(captured.disabledTakeover).toBeNull();
+    expect((await conversationRow(conversation)).owner).toBe('ai');
+  } finally {
+    bridge.close();
+    writeFileSync(process.env.P4_CAPTURE!, JSON.stringify(captured, null, 1));
+    await connection.query('UPDATE chat_categories SET categories=$1,enquiry_enabled=false,takeover_enabled=true WHERE organization_id=1', [JSON.stringify([
+      { id: categories[0], name: 'Access', description: 'Access questions', members: ['ms', 'mp'] },
+      { id: categories[1], name: 'Billing', description: 'Billing questions', members: ['ms', 'mp'] },
+    ])]);
+  }
+}, 120000);
