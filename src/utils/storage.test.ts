@@ -341,8 +341,8 @@ it('gives each storage child only what its action needs', async () => {
     configure();
     vi.stubEnv('ATTACHMENT_S3_PYTHON', probe);
     vi.stubEnv('PRIVATE_SETTING', 'x');
-    const environment = async (action: 'put' | 'remove' | 'list') => JSON.parse(String(await attachmentObject(action, `attachments/1/${'a'.repeat(36)}`, Buffer.from('[]'), ['image/png'])));
-    for (const [action, pair] of [['put', 'runtime'], ['list', 'cleanup'], ['remove', 'cleanup']] as const) {
+    const environment = async (action: 'put' | 'get' | 'remove' | 'list') => JSON.parse(String(await attachmentObject(action, `attachments/1/${'a'.repeat(36)}`, Buffer.from('[]'), ['image/png'])));
+    for (const [action, pair] of [['put', 'runtime'], ['get', 'runtime'], ['list', 'cleanup'], ['remove', 'cleanup']] as const) {
       const env = await environment(action);
 
       expect(env.KNOWLEDGE_S3_ACCESS_KEY_ID).toBe(pair);

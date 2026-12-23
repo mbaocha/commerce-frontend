@@ -69,7 +69,7 @@ export type SendRefusal = { failed: 'unavailable' } | { rejected: RejectCode };
 export async function sendRefusal(querier: Querier, scope: Scope, ids: string[]): Promise<SendRefusal | { ok: true } | null> {
   const found = await querier.query<{ pages: number; chars: number; usable: boolean; sent: boolean }>(`
     SELECT pages, extracted_chars AS chars, sent_at IS NOT NULL AS sent,
-      state='stored' AND delete_requested_at IS NULL AND expires_at>clock_timestamp() AS usable
+      state<>'received' AND delete_requested_at IS NULL AND expires_at>clock_timestamp() AS usable
     FROM chat_attachments WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=ANY($4::uuid[])`, [scope.organizationId, scope.conversationId, scope.actorId, ids]);
   if (found.rows.length !== ids.length) {
     return null;
@@ -105,7 +105,7 @@ export async function describeAttachments<T extends { attachments?: string[] }>(
     return messages;
   }
   const found = await querier.query<{ id: string; type: Attached['type']; available: boolean }>(`
-    SELECT id, type, state='stored' AND delete_requested_at IS NULL AND expires_at>clock_timestamp() AS available
+    SELECT id, type, state<>'received' AND delete_requested_at IS NULL AND expires_at>clock_timestamp() AS available
     FROM chat_attachments WHERE organization_id=$1 AND conversation_id=$2 AND id=ANY($3::uuid[])`, [scope.organizationId, scope.conversationId, ids]);
   const rows = new Map(found.rows.map(row => [row.id, row]));
   return messages.map(message => !message.attachments

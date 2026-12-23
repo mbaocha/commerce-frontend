@@ -26,24 +26,33 @@ const signatures: Record<FileType, Buffer> = {
   jpeg: Buffer.from([0xFF, 0xD8, 0xFF]),
 };
 
+// The copy sent to a model: never stored.
+export const DERIVE_LIMITS = { ...INSPECT_LIMITS, sent: 5 * 1024 * 1024 };
+// Page images: up to 16 MiB of them, about 21.4 MiB as base64.
+export const RENDER_LIMITS = { ...INSPECT_LIMITS, timeout: 8_000 };
+const OUTPUT = 16 * 1024 * 1024;
+const RENDER_OUTPUT = 24 * 1024 * 1024;
+
 let running = 0;
 
 export class InspectionBusy extends Error {}
 
-function run(type: FileType, bytes: Buffer, limits: typeof INSPECT_LIMITS) {
+function run(type: FileType, bytes: Buffer, limits: typeof INSPECT_LIMITS, extra: string[] = []) {
   const script = path.join(process.cwd(), 'scripts', 'attachment-inspect.mjs');
   const modules = path.join(process.cwd(), 'node_modules');
+  const render = extra[0]?.startsWith('render:') === true;
   // The PDF reader also runs without writes, child processes, workers or addons. Images need the addon.
+  // Page rendering keeps the same restriction and adds the canvas addon, which the model does not confine.
   const permission = type === 'pdf'
     // Node checks real paths, so a linked install must be named where it really is.
-    ? ['--experimental-permission', ...[...new Set([modules, realpathSync(modules)])].map(folder => `--allow-fs-read=${folder}`), `--allow-fs-read=${script}`]
+    ? ['--experimental-permission', ...(render ? ['--allow-addons'] : []), ...[...new Set([modules, realpathSync(modules)])].map(folder => `--allow-fs-read=${folder}`), `--allow-fs-read=${script}`]
     : [];
   return new Promise<string>((resolve, reject) => {
     let watch: ReturnType<typeof setInterval> | undefined;
-    const child = execFile(process.execPath, ['--max-old-space-size=256', ...permission, script, type], {
+    const child = execFile(process.execPath, ['--max-old-space-size=256', ...permission, script, type, ...extra], {
       env: { PATH: process.env.PATH, NODE_ENV: process.env.NODE_ENV },
       encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
+      maxBuffer: render ? RENDER_OUTPUT : OUTPUT,
       timeout: limits.timeout,
       killSignal: 'SIGKILL',
     }, (error, stdout) => {
@@ -88,6 +97,54 @@ export async function inspectAttachment(type: FileType, bytes: Buffer, limits = 
     }
     const { pages, chars, text } = parsed;
     return { type: parsed.type, pages, chars, text, data: parsed.data === undefined ? bytes : Buffer.from(parsed.data, 'base64') };
+  } catch {
+    // Crash, timeout, memory kill or unreadable output.
+    return { rejected: 'malformed' };
+  } finally {
+    running--;
+  }
+}
+
+const derived = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(false), code: z.enum(['size', 'pixels', 'malformed']) }),
+  z.object({ ok: z.literal(true), type: z.enum(['png', 'jpeg']), data: z.string().optional() }),
+]);
+
+// ADR-012 5C.2: the same child makes the copy a model may receive from a stored image. `data` is the input
+// itself when it is already within bounds; `size` means it cannot be brought under `limits.sent`.
+export async function deriveImage(type: 'png' | 'jpeg', bytes: Buffer, limits = DERIVE_LIMITS): Promise<{ type: 'png' | 'jpeg'; data: Buffer } | { rejected: RejectCode }> {
+  if (running >= 2) {
+    throw new InspectionBusy();
+  }
+  running++;
+  try {
+    const parsed = derived.parse(JSON.parse(await run(type, bytes, limits, [String(limits.sent)])));
+    if (!parsed.ok) {
+      return { rejected: parsed.code };
+    }
+    return { type: parsed.type, data: parsed.data === undefined ? bytes : Buffer.from(parsed.data, 'base64') };
+  } catch {
+    return { rejected: 'malformed' };
+  } finally {
+    running--;
+  }
+}
+
+const rendered = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(false), code: z.enum(['size', 'pages', 'malformed']) }),
+  z.object({ ok: z.literal(true), pages: z.array(z.object({ page: z.number().int().min(1).max(10), data: z.string().min(1) })).min(1).max(10) }),
+]);
+
+// ADR-012 5C.2: page images of a stored PDF, made in memory by the same child and the same two slots. All the
+// pages asked for, or a rejection; nothing is stored. A failure leaves the file unread.
+export async function renderPages(bytes: Buffer, pages: number[], limits = RENDER_LIMITS): Promise<{ pages: { page: number; data: string }[] } | { rejected: RejectCode }> {
+  if (running >= 2) {
+    throw new InspectionBusy();
+  }
+  running++;
+  try {
+    const parsed = rendered.parse(JSON.parse(await run('pdf', bytes, limits, [`render:${pages.join(',')}`])));
+    return parsed.ok ? { pages: parsed.pages } : { rejected: parsed.code };
   } catch {
     // Crash, timeout, memory kill or unreadable output.
     return { rejected: 'malformed' };

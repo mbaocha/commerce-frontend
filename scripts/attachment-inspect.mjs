@@ -9,6 +9,14 @@ const MAX_CHARS = 60000;
 const MAX_PIXELS = 16000000;
 const MAX_STORED = 10 * 1024 * 1024;
 const MAX_INFLATED = 16 * 1024 * 1024;
+// ADR-012 5C.2: page images of a scanned or low-text PDF page.
+const EDGES = [2576, 2048];
+const MAX_PAGE_IMAGE = 5 * 1024 * 1024;
+const MAX_IMAGES = 16 * 1024 * 1024;
+// pdf.js 5.6.205 does not reject a render when a page part fails: with `stopAtErrors` a render still resolves,
+// silently blank, and without it each failure is skipped with one of these warnings. They are the only signs it
+// gives; the text is bound to the locked version and the tests guard it.
+const RENDER_FAILURES = ['Unable to decode image', 'Unable to decode inline image', 'Dependent image isn\'t ready yet', 'Image exceeded maximum allowed size', 'Image dimensions are missing', ' - ignoring '];
 
 const forbidden = new Set(['Encrypt', 'JavaScript', 'JS', 'Launch', 'SubmitForm', 'ImportData', 'GoToR', 'GoToE', 'EmbeddedFile', 'EmbeddedFiles', 'EF', 'RichMedia', 'XFA', 'AA', 'Rendition', 'Movie', 'Sound', '3D', 'OnInstantiate']);
 const media = new Set(['FileAttachment', 'RichMedia', 'Screen', 'Movie', 'Sound']);
@@ -221,8 +229,114 @@ async function image(bytes, type) {
   return { type, pages: 1, chars: 0, data: data.toString('base64') };
 }
 
+// ADR-012 5C.2 (proposal §0): the copy of a stored image sent to a model. Long edge 2,576 in the input
+// format; still over `limit` bytes: JPEG on white, then at 2,048; still over: refused.
+async function derive(bytes, type, limit) {
+  const { default: sharp } = await import('sharp');
+  const source = () => sharp(bytes, { limitInputPixels: MAX_PIXELS, failOn: 'warning' });
+  const { width, height } = await source().metadata();
+  if (Math.max(width, height) <= 2576 && bytes.length <= limit) {
+    return { type };
+  }
+  const at = edge => source().resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true });
+  const jpeg = edge => at(edge).flatten({ background: '#ffffff' }).jpeg({ quality: 90 }).toBuffer();
+  let format = type;
+  let data = type === 'png' ? await at(2576).png().toBuffer() : await jpeg(2576);
+  if (data.length > limit && format === 'png') {
+    format = 'jpeg';
+    data = await jpeg(2576);
+  }
+  if (data.length > limit) {
+    format = 'jpeg';
+    data = await jpeg(2048);
+  }
+  if (data.length > limit) {
+    throw new Rejected('size');
+  }
+  return { type: format, data: data.toString('base64') };
+}
+
+// Renders the named pages and nothing else: every one is returned, or the whole file is refused. A truncated
+// or partly corrupt image stream that a decoder accepts is padded silently and is NOT detected here.
+async function render(bytes, numbers) {
+  const failures = [];
+  // pdf.js reports through the console, and stdout carries only the result.
+  const note = (...values) => {
+    const text = values.join(' ');
+    if (RENDER_FAILURES.some(warning => text.includes(warning))) {
+      failures.push(text);
+    }
+  };
+  console.log = note;
+  console.info = note;
+  console.warn = note;
+  const { createIsomorphicCanvasFactory, getDocumentProxy, getResolvedPDFJS } = await import('unpdf');
+  const CanvasFactory = await createIsomorphicCanvasFactory(() => import('@napi-rs/canvas'));
+  const { OPS } = await getResolvedPDFJS();
+  const document = await getDocumentProxy(new Uint8Array(bytes), { CanvasFactory, stopAtErrors: false, isEvalSupported: false, disableFontFace: true, useSystemFonts: false, maxImageSize: MAX_PIXELS, verbosity: 1 });
+
+  // True when an image the page paints is missing.
+  async function missing(page) {
+    const { fnArray, argsArray } = await page.getOperatorList();
+    return fnArray.some((operator, index) => {
+      if (operator !== OPS.paintImageXObject && operator !== OPS.paintImageXObjectRepeat) {
+        return false;
+      }
+      const id = argsArray[index][0];
+      const store = id.startsWith('g_') ? page.commonObjs : page.objs;
+      return !store.has(id) || !store.get(id);
+    });
+  }
+
+  async function draw(number, edge) {
+    const page = await document.getPage(number);
+    const base = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: edge / Math.max(base.width, base.height) });
+    const { canvas, context } = new CanvasFactory().create(Math.floor(viewport.width), Math.floor(viewport.height));
+    await page.render({ canvas, canvasContext: context, viewport }).promise;
+    if (await missing(page) || failures.length) {
+      throw new Rejected('malformed');
+    }
+    const png = canvas.toBuffer('image/png');
+    const data = png.length <= MAX_PAGE_IMAGE ? png : canvas.toBuffer('image/jpeg', 90);
+    // One page at a time: its decoded image and canvas are released before the next.
+    canvas.width = 0;
+    canvas.height = 0;
+    page.cleanup();
+    return data;
+  }
+
+  try {
+    if (numbers.some(number => number > document.numPages)) {
+      throw new Rejected('pages');
+    }
+    for (const edge of EDGES) {
+      const pages = [];
+      let total = 0;
+      for (const number of numbers) {
+        const data = await draw(number, edge);
+        total += data.length;
+        if (data.length > MAX_PAGE_IMAGE || total > MAX_IMAGES) {
+          break;
+        }
+        pages.push({ page: number, data: data.toString('base64') });
+      }
+      if (pages.length === numbers.length) {
+        return { pages };
+      }
+    }
+    throw new Rejected('size');
+  } finally {
+    await document.destroy?.();
+  }
+}
+
 async function main() {
   const type = process.argv[2];
+  // As the second argument, a byte limit asks for a derived copy and `render:1,2` for those page images,
+  // instead of an inspection.
+  const numbers = process.argv[3]?.startsWith('render:') ? process.argv[3].slice(7).split(',').map(Number) : null;
+  const limit = numbers ? 0 : Number(process.argv[3] ?? 0);
   const chunks = [];
   for await (const chunk of process.stdin) {
     chunks.push(chunk);
@@ -230,7 +344,10 @@ async function main() {
   const bytes = Buffer.concat(chunks);
   let result;
   try {
-    result = { ok: true, ...await (type === 'pdf' ? pdf(bytes) : image(bytes, type)) };
+    const work = numbers
+      ? render(bytes, numbers)
+      : limit ? derive(bytes, type, limit) : type === 'pdf' ? pdf(bytes) : image(bytes, type);
+    result = { ok: true, ...await work };
   } catch (error) {
     result = { ok: false, code: error instanceof Rejected ? error.code : 'malformed' };
   }

@@ -1,0 +1,69 @@
+{
+  "route": "Core -> Commerce POST /api/internal/chat/attachments/content",
+  "auth": "x-internal-service-key = INTERNAL_API_SECRET",
+  "request": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "attachment": "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+    "revision": 1,
+    "representation": "text",
+    "purpose": "send"
+  },
+  "request_pages": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "attachment": "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+    "revision": 1,
+    "representation": "image",
+    "purpose": "continue",
+    "pages": [
+      2
+    ]
+  },
+  "request_image": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "attachment": "e4b7d903-1c5a-4f82-a6e9-58d0c3f7a124",
+    "revision": 1,
+    "representation": "image",
+    "purpose": "send"
+  },
+  "responses": {
+    "text": {
+      "status": 200,
+      "content_type": "application/json",
+      "body": [
+        "page one text",
+        "page two text"
+      ]
+    },
+    "pages": {
+      "status": 200,
+      "content_type": "application/json",
+      "body": {
+        "pages": [
+          {
+            "page": 2,
+            "data": "base64 png or jpeg of that page"
+          }
+        ]
+      }
+    },
+    "image": {
+      "status": 200,
+      "content_type": "image/png or image/jpeg",
+      "body": "raw bytes"
+    },
+    "refused": {
+      "status": 404,
+      "body": {
+        "success": false,
+        "data": null,
+        "message": "Attachments unavailable"
+      }
+    }
+  }
+}

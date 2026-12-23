@@ -9,8 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST as upload } from '@/app/api/chat/attachments/route';
 import { POST as audio } from '@/app/api/chat/audio/route';
 import { POST as bindRoute } from '@/app/api/internal/chat/attachments/bind/route';
+import { POST as contentRoute } from '@/app/api/internal/chat/attachments/content/route';
 import { POST as manifestRoute } from '@/app/api/internal/chat/attachments/manifest/route';
+import { POST as stateRoute } from '@/app/api/internal/chat/attachments/state/route';
 import { connection } from '@/libs/DB';
+import { reconcileAttachments } from '@/services/attachmentReconcile';
 import { authorizeVisitor, issueVisitor, sendVisitor, widgetHistory } from '@/services/chatAdmission';
 import { frame, frameReader } from '@/services/chatFrame';
 
@@ -81,6 +84,10 @@ const remove = async (who: Participant, id: string) => {
   return { status: response.status, body: await response.json() };
 };
 const row = async (id: string) => (await connection.query('SELECT * FROM chat_attachments WHERE id=$1', [id])).rows[0];
+const keysHeld = async (id: string) => {
+  const found = await row(id);
+  return [found.object_key, found.text_key].filter(key => key && memory.objects.has(key)).length;
+};
 const count = async (who: Participant) => (await connection.query('SELECT count(*)::int AS n FROM chat_attachments WHERE conversation_id=$1', [who.conversation])).rows[0].n;
 async function usage(who: Participant, capability: string) {
   return (await connection.query('SELECT coalesce(sum(consumed),0)::int AS n FROM chat_usage WHERE installation_id=$1 AND capability=$2', [who.installation, capability])).rows[0].n;
@@ -608,6 +615,336 @@ describe.skipIf(!isolated)('customer files', () => {
       vi.stubEnv('DIALOGCART_CUSTOMER_AUTH', '');
 
       expect(await widgetHistory(who, { revision: null, read: null, after: 0 })).not.toHaveProperty('attachments');
+    });
+  });
+
+  // ADR-012 5C.2: a file Core has read, or is reading, stays usable everywhere a stored one is.
+  describe('interpretation states', () => {
+    const move = (id: string, state: string) => connection.query('UPDATE chat_attachments SET state=$2 WHERE id=$1', [id, state]);
+
+    it.each(['processing', 'ready', 'failed', 'unknown'])('keeps a %s file listed, bindable, shown, sendable, replayable and expiring', async (state) => {
+      const who = await participant();
+      const upload = randomUUID();
+      const first = await send(who, pdf(), { upload });
+      const id = first.body.id as string;
+      await move(id, state);
+      const puts = memory.count('put');
+
+      const listed = await manifest(who, [id]);
+
+      expect(listed.status).toBe(200);
+      expect(Object.keys(listed.body.data.attachments[0])).toEqual(Object.keys(load('attachment-manifest').manifest_response.data.attachments[0]));
+      expect((await internal(bindRoute, { ...scope(who, [id]), retry: randomUUID(), ordinal: 1, message_expires: Date.now() + 7_200_000 })).status).toBe(200);
+      expect((await send(who, pdf(), { upload })).body).toMatchObject({ id, pages: 3 });
+      expect(memory.count('put')).toBe(puts);
+
+      core(() => Response.json({ revision: 1, read: 0, unread: false, messages: [{ ...load('attachment-send').core_history_message, attachments: [id] }] }));
+
+      expect(await widgetHistory(who, { revision: null, read: null, after: 0 })).toMatchObject({ messages: [{ attachments: [{ id, state: 'available' }] }] });
+
+      core();
+
+      expect(await sendVisitor(who, { retry: randomUUID(), revision: null, text: 'again', attachments: [id] })).toEqual(load('attachment-send').responses.accepted);
+
+      await connection.query('UPDATE chat_attachments SET expires_at=clock_timestamp()-interval \'2 seconds\' WHERE id=$1', [id]);
+      await reconcileAttachments();
+
+      expect(await row(id)).toMatchObject({ delete_reason: 'expired' });
+      expect((await manifest(who, [id])).status).toBe(404);
+    });
+
+    it('never resets a file that was read while a late put finished', async () => {
+      const who = await participant();
+      memory.onPut = async (key) => {
+        await connection.query('UPDATE chat_attachments SET state=\'ready\', state_version=7 WHERE object_key=$1 OR text_key=$1', [key]);
+      };
+      const { body } = await send(who, pdf());
+
+      expect(body).toMatchObject({ type: 'pdf' });
+      expect(await row(body.id)).toMatchObject({ state: 'ready', state_version: 7 });
+    });
+  });
+
+  // ADR-012 5C.2 (C4): Core reads a file and reports what became of the reading.
+  describe('content and state', () => {
+    const contentContract = () => load('attachment-content');
+    const stateContract = () => load('attachment-state');
+    const one = (who: Participant, attachment: string) => ({ organization: 1, conversation: who.conversation, actor: who.actor, attachment, revision: 1 });
+    const content = (who: Participant, id: string, representation = 'text', purpose = 'send', change: object = {}) =>
+      internal(contentRoute, { ...one(who, id), representation, purpose, ...change });
+    const report = async (who: Participant, id: string, state: string, version: number, retry: string, change: object = {}) => {
+      const response = await internal(stateRoute, { ...one(who, id), state_version: version, state, retry, ...change });
+      return { status: response.status, body: await response.json() };
+    };
+    const discard = async (who: Participant, id: string, version: number) => {
+      const response = await internal(stateRoute, { ...one(who, id), state_version: version, retry: randomUUID(), discard: 'sensitive' });
+      return { status: response.status, body: await response.json() };
+    };
+    const now = async (id: string) => {
+      const found = await row(id);
+      return [found.state, found.state_version];
+    };
+
+    it('pins the shared fixtures, and each request shape is accepted', async () => {
+      const pin = (name: string) => createHash('sha256').update(readFileSync(`tests/contracts/multimodal/${name}.json`)).digest('hex');
+
+      expect(pin('attachment-content')).toBe('26546297f6b1d71c30daa909dd48ca548ab71491c061e1a9581a9b66b9cca295');
+      expect(pin('attachment-state')).toBe('07078cf7359a80cee991111bf844c7c8dd79150dd1c8255ece46ae98800ce210');
+
+      const who = await participant();
+      const id = await stored(who);
+      for (const name of ['request', 'request_pages']) {
+        const response = await internal(contentRoute, { ...contentContract()[name], conversation: who.conversation, actor: who.actor, attachment: id });
+
+        expect(response.status, name).toBe(200);
+      }
+      for (const [name, version] of [['request_processing', 2], ['request_ready', 3], ['request_discard', 4]] as const) {
+        const response = await internal(stateRoute, { ...stateContract()[name], conversation: who.conversation, actor: who.actor, attachment: id, state_version: version });
+        const body = await response.json();
+
+        expect(response.status, name).toBe(200);
+        expect(Object.keys(body), name).toEqual(Object.keys(stateContract().response));
+        expect(Object.keys(body.data), name).toEqual(['state_version']);
+      }
+
+      const refused = await internal(stateRoute, { ...stateContract().request_ready, conversation: who.conversation, actor: who.actor, attachment: id });
+
+      expect({ status: refused.status, body: await refused.json() }).toEqual(stateContract().refused);
+
+      const gone = await content(who, id);
+
+      expect({ status: gone.status, body: await gone.json() }).toEqual(contentContract().responses.refused);
+    });
+
+    it('returns each representation as raw bytes that are never cached', async () => {
+      const who = await participant();
+      const file = pdf();
+      const id = await stored(who, file);
+      const text = await content(who, id, 'text');
+
+      expect(text.headers.get('content-type')).toBe('application/json');
+      expect(text.headers.get('cache-control')).toBe('private, no-store');
+      expect(await text.json()).toEqual(['First page', '', 'Third page']);
+
+      // Page images of the pages named, and only those; the PDF itself is not a representation.
+      const written = [memory.count('put'), memory.snapshot()];
+      const scans = await content(who, id, 'image', 'send', { pages: [2, 3] });
+      const { pages } = await scans.json();
+
+      expect([scans.status, scans.headers.get('content-type')]).toEqual([200, 'application/json']);
+      expect(pages.map((item: { page: number }) => item.page)).toEqual([2, 3]);
+      expect((await sharp(Buffer.from(pages[0].data, 'base64')).metadata()).height).toBe(2576);
+      expect([memory.count('put'), memory.snapshot()]).toEqual(written);
+      expect((await content(who, id, 'image')).status).toBe(404);
+      expect((await content(who, id, 'text', 'send', { pages: [1] })).status).toBe(404);
+      expect((await content(who, id, 'image', 'send', { pages: [4] })).status).toBe(404);
+
+      for (const change of [{ representation: 'original' }, { pages: [1, 1] }, { pages: [] }, { pages: [11] }]) {
+        expect((await content(who, id, 'image', 'send', change)).status, JSON.stringify(change)).toBe(422);
+      }
+
+      const picture = (await send(who, await sharp({ create: { width: 3000, height: 30, channels: 3, background: 'blue' } }).png().toBuffer(), { declared_type: 'image/png' })).body.id;
+      const puts = memory.count('put');
+      const stored_ = memory.snapshot();
+      const derived = await content(who, picture, 'image');
+
+      expect(derived.headers.get('content-type')).toBe('image/png');
+      expect((await sharp(Buffer.from(await derived.arrayBuffer())).metadata()).width).toBe(2576);
+      expect((await content(who, picture, 'text')).status).toBe(404);
+      expect((await content(who, picture, 'image', 'send', { pages: [1] })).status).toBe(404);
+      // Derived on request: nothing is written.
+      expect(memory.count('put')).toBe(puts);
+      expect(memory.snapshot()).toBe(stored_);
+    });
+
+    it.each([['received', false, false], ['stored', true, true], ['processing', false, false], ['ready', true, true], ['failed', true, false], ['unknown', true, false]] as const)('reads a %s file for a send: %s, and for a continuation: %s', async (state, sent, continued) => {
+      const who = await participant();
+      const id = await stored(who);
+      await connection.query('UPDATE chat_attachments SET state=$2 WHERE id=$1', [id, state]);
+
+      expect((await content(who, id, 'text', 'send')).status).toBe(sent ? 200 : 404);
+      expect((await content(who, id, 'text', 'continue')).status).toBe(continued ? 200 : 404);
+      expect((await content(who, id, 'image', 'continue', { pages: [1] })).status).toBe(continued ? 200 : 404);
+    });
+
+    it('refuses content across tenants, chats and actors, when removed, expired, revoked or switched off', async () => {
+      const who = await participant();
+      const other = await participant();
+      const id = await stored(who);
+      for (const change of [{ organization: 2 }, { conversation: other.conversation }, { actor: randomUUID() }, { revision: 2 }, { attachment: randomUUID() }]) {
+        expect((await content(who, id, 'text', 'send', change)).status, JSON.stringify(change)).toBe(404);
+      }
+
+      expect((await internal(contentRoute, { ...one(who, id), representation: 'text', purpose: 'send' }, 'c'.repeat(64))).status).toBe(401);
+      expect((await internal(contentRoute, { ...one(who, id), representation: 'text', purpose: 'other' })).status).toBe(422);
+
+      vi.stubEnv('DIALOGCART_CUSTOMER_ATTACHMENTS', '0');
+
+      expect((await content(who, id)).status).toBe(404);
+
+      vi.stubEnv('DIALOGCART_CUSTOMER_ATTACHMENTS', '1');
+      await connection.query('UPDATE chat_visitor_grants SET revoked_at=greatest(clock_timestamp(), issued_at) WHERE conversation_id=$1', [who.conversation]);
+
+      expect((await content(who, id)).status).toBe(404);
+
+      const removed = await stored(other);
+      memory.onGet = () => connection.query('UPDATE chat_attachments SET delete_reason=\'removed\', delete_requested_at=clock_timestamp() WHERE id=$1', [removed]);
+
+      // Removal while the object is being read: nothing is returned.
+      expect((await content(other, removed)).status).toBe(404);
+
+      memory.onGet = undefined;
+      const expired = await stored(other);
+      await connection.query('UPDATE chat_attachments SET expires_at=clock_timestamp()-interval \'2 seconds\' WHERE id=$1', [expired]);
+
+      expect((await content(other, expired)).status).toBe(404);
+
+      const changed = await stored(other);
+      memory.write((await row(changed)).object_key, Buffer.from('%PDF-other'));
+
+      expect((await content(other, changed, 'image', 'send', { pages: [1] })).status).toBe(404);
+
+      memory.onGet = () => {
+        throw new Error('down');
+      };
+
+      expect((await content(other, await stored(other))).status).toBe(503);
+    });
+
+    it('moves a file by compare-and-set, and repeats a report without moving it again', async () => {
+      const who = await participant();
+      const id = await stored(who);
+      const retry = randomUUID();
+
+      expect(await now(id)).toEqual(['stored', 2]);
+      expect((await report(who, id, 'ready', 2, retry)).status).toBe(409);
+      expect((await report(who, id, 'processing', 1, retry)).status).toBe(409);
+      expect(await report(who, id, 'processing', 2, retry)).toMatchObject({ status: 200, body: { data: { state_version: 3 } } });
+      expect(await report(who, id, 'processing', 2, retry)).toMatchObject({ status: 200, body: { data: { state_version: 3 } } });
+      // Another turn cannot claim or finish this reading.
+      expect((await report(who, id, 'processing', 2, randomUUID())).status).toBe(409);
+      expect((await report(who, id, 'processing', 3, randomUUID())).status).toBe(409);
+      expect((await report(who, id, 'ready', 3, randomUUID())).status).toBe(409);
+      expect((await report(who, id, 'ready', 2, retry)).status).toBe(409);
+      expect(await report(who, id, 'ready', 3, retry)).toMatchObject({ status: 200, body: { data: { state_version: 4 } } });
+      expect(await report(who, id, 'ready', 3, retry)).toMatchObject({ status: 200, body: { data: { state_version: 4 } } });
+      // A file with evidence is never read again.
+      expect((await report(who, id, 'processing', 4, randomUUID())).status).toBe(409);
+      expect(await now(id)).toEqual(['ready', 4]);
+    });
+
+    it.each(['stored', 'failed', 'unknown'])('ends a reading as %s, from where it can be read again', async (state) => {
+      const who = await participant();
+      const id = await stored(who);
+      const retry = randomUUID();
+      await report(who, id, 'processing', 2, retry);
+
+      expect((await report(who, id, state, 3, retry)).status).toBe(200);
+      expect(await now(id)).toEqual([state, 4]);
+      expect((await report(who, id, 'processing', 4, randomUUID())).status).toBe(200);
+    });
+
+    it('discards a late result for a removed, expired, revoked or foreign file', async () => {
+      const retry = randomUUID();
+      const reading = async () => {
+        const who = await participant();
+        const id = await stored(who);
+        await report(who, id, 'processing', 2, retry);
+        return { who, id };
+      };
+      const removed = await reading();
+      await remove(removed.who, removed.id);
+      const expired = await reading();
+      await connection.query('UPDATE chat_attachments SET expires_at=clock_timestamp()-interval \'2 seconds\' WHERE id=$1', [expired.id]);
+      const revoked = await reading();
+      await connection.query('UPDATE chat_visitor_grants SET revoked_at=greatest(clock_timestamp(), issued_at) WHERE conversation_id=$1', [revoked.who.conversation]);
+      for (const { who, id } of [removed, expired, revoked]) {
+        for (const version of [3, 4]) {
+          expect((await report(who, id, 'ready', version, retry)).status).toBe(409);
+        }
+
+        expect((await row(id)).state).toBe('processing');
+      }
+
+      const live = await reading();
+      for (const change of [{ organization: 2 }, { conversation: removed.who.conversation }, { actor: randomUUID() }, { revision: 2 }]) {
+        expect((await report(live.who, live.id, 'ready', 3, retry, change)).status, JSON.stringify(change)).toBe(409);
+      }
+
+      expect((await internal(stateRoute, { ...one(live.who, live.id), state_version: 3, state: 'ready', retry }, 'c'.repeat(64))).status).toBe(401);
+      expect((await report(live.who, live.id, 'received', 3, retry)).status).toBe(422);
+      expect((await report(live.who, live.id, 'ready', 3, retry, { discard: 'sensitive' })).status).toBe(422);
+
+      // A switched-off tenant starts nothing new, and still hears how a running reading ended.
+      const idle = await participant();
+      const unread = await stored(idle);
+      vi.stubEnv('DIALOGCART_CUSTOMER_ATTACHMENTS', '0');
+
+      expect((await report(idle, unread, 'processing', 2, retry)).status).toBe(409);
+      expect((await report(live.who, live.id, 'ready', 3, retry)).status).toBe(200);
+    });
+
+    it('turns an abandoned reading into unknown', async () => {
+      const who = await participant();
+      const [late, running] = [await stored(who), await stored(who)];
+      for (const id of [late, running]) {
+        await report(who, id, 'processing', 2, randomUUID());
+      }
+      await connection.query('UPDATE chat_attachments SET state_at=clock_timestamp()-interval \'3 minutes\' WHERE id=$1', [late]);
+      await reconcileAttachments();
+
+      expect(await now(late)).toEqual(['unknown', 4]);
+      expect(await now(running)).toEqual(['processing', 3]);
+    });
+
+    it('commits the intent for a sensitive file, then has Core delete it and purges it', async () => {
+      const who = await participant();
+      const id = await stored(who);
+      const calls = core();
+      await report(who, id, 'processing', 2, randomUUID());
+
+      expect(await discard(who, id, 3)).toMatchObject({ status: 200, body: { data: { state_version: 4 } } });
+      expect(await row(id)).toMatchObject({ delete_reason: 'sensitive' });
+      expect((await content(who, id)).status).toBe(404);
+
+      await vi.waitFor(async () => {
+        expect((await row(id)).purged_at).not.toBeNull();
+      }, { timeout: 5000 });
+
+      expect(calls.filter(call => call.url.endsWith('/delete')).map(call => call.body.reason)).toEqual(['sensitive']);
+      expect((await keysHeld(id))).toBe(0);
+      expect((await discard(who, id, 3)).status).toBe(200);
+      expect((await discard(await participant(), id, 3)).status).toBe(409);
+    });
+
+    it('keeps the intent when Core cannot confirm, and is never gated', async () => {
+      const who = await participant();
+      const id = await stored(who);
+      core(() => new Response(null, { status: 503 }));
+      vi.stubEnv('DIALOGCART_CUSTOMER_ATTACHMENTS', '0');
+      await connection.query('UPDATE chat_visitor_grants SET revoked_at=greatest(clock_timestamp(), issued_at) WHERE conversation_id=$1', [who.conversation]);
+
+      expect((await discard(who, id, 2)).status).toBe(200);
+      expect(await row(id)).toMatchObject({ delete_reason: 'sensitive', purged_at: null });
+    });
+
+    it('takes no installation or grant lock, which the calling turn may hold', async () => {
+      const who = await participant();
+      const id = await stored(who);
+      const client = await connection.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT 1 FROM chat_installations WHERE id=$1 FOR NO KEY UPDATE', [who.installation]);
+        await client.query('SELECT 1 FROM chat_visitor_grants WHERE conversation_id=$1 FOR UPDATE', [who.conversation]);
+        const retry = randomUUID();
+
+        expect((await content(who, id)).status).toBe(200);
+        expect((await report(who, id, 'processing', 2, retry)).status).toBe(200);
+        expect((await report(who, id, 'ready', 3, retry)).status).toBe(200);
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
     });
   });
 

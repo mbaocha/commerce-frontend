@@ -187,14 +187,14 @@ export function attachmentStorageConfig() {
   return config;
 }
 
-// The child of one storage operation. `put` gets the runtime pair; `list` and `remove` the cleanup pair.
+// The child of one storage operation. `put` and `get` get the runtime pair; `list` and `remove` the cleanup pair.
 // Deletion is only ever requested by `purge` in services/attachmentStorage.ts.
-export async function attachmentObject(action: 'put' | 'list' | 'remove', key: string, input?: Buffer, extra: string[] = []) {
+export async function attachmentObject(action: 'put' | 'get' | 'list' | 'remove', key: string, input?: Buffer, extra: string[] = []) {
   if (!/^attachments\/(?:[1-9]\d*\/(?:[a-f0-9-]{36})?)?$/.test(key)) {
     throw new Error('Invalid attachment key');
   }
   const config = attachmentStorageConfig();
-  const pair = action === 'put' ? config.runtime : config.cleanup;
+  const pair = action === 'put' || action === 'get' ? config.runtime : config.cleanup;
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     NODE_ENV: process.env.NODE_ENV,

@@ -12,11 +12,15 @@ export async function reconcileAttachments({ limit = 100 } = {}, log: (line: str
     // Said before anything is attempted: intent and Core deletion still proceed, purging does not.
     log('attachment storage does not match the database record; nothing will be purged');
   }
+  // ADR-012 5C.2: a reading whose turn never reported back. Its deadline is the send's 60 s, with margin.
+  const abandoned = (await connection.query(`
+    UPDATE chat_attachments SET state='unknown', state_version=state_version+1, state_at=clock_timestamp()
+    WHERE state='processing' AND delete_requested_at IS NULL AND state_at<=clock_timestamp()-interval '2 minutes'`)).rowCount ?? 0;
   const expired = (await connection.query(`
     UPDATE chat_attachments SET delete_reason='expired', delete_requested_at=clock_timestamp(), state_version=state_version+1
     WHERE delete_requested_at IS NULL AND expires_at<=clock_timestamp()
-      AND (state='stored' OR created_at<=clock_timestamp()-interval '15 minutes')`)).rowCount ?? 0;
-  const counts = { matched, expired, deleted: 0, pending: 0, uncertain: 0, orphans: 0, erasure_outstanding: 0 };
+      AND (state<>'received' OR created_at<=clock_timestamp()-interval '15 minutes')`)).rowCount ?? 0;
+  const counts = { matched, abandoned, expired, deleted: 0, pending: 0, uncertain: 0, orphans: 0, erasure_outstanding: 0 };
   let purged = 0;
 
   const intents = await connection.query<{ organization_id: number; id: string }>(`

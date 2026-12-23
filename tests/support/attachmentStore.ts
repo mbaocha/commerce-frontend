@@ -13,12 +13,14 @@ export const memory = {
   pageSize: 1000,
   onPut: undefined as ((key: string) => unknown) | undefined,
   onRemove: undefined as ((key: string) => unknown) | undefined,
+  onGet: undefined as ((key: string) => unknown) | undefined,
   reset() {
     objects.clear();
     memory.calls.length = 0;
     memory.pageSize = 1000;
     memory.onPut = undefined;
     memory.onRemove = undefined;
+    memory.onGet = undefined;
   },
   write(key: string, data: Buffer, type = 'application/octet-stream', modified = Date.now()) {
     objects.set(key, [{ id: `v${String(++sequence).padStart(8, '0')}`, data: Buffer.from(data), type, modified }, ...objects.get(key) ?? []]);
@@ -26,12 +28,20 @@ export const memory = {
   // Everything stored, to compare before and after.
   snapshot: () => JSON.stringify([...objects].sort().map(([key, versions]) => [key, versions.map(version => version.id)])),
   count: (action: string) => memory.calls.filter(call => call.action === action).length,
-  async object(action: 'put' | 'list' | 'remove', key: string, input?: Buffer, extra: string[] = []) {
+  async object(action: 'put' | 'get' | 'list' | 'remove', key: string, input?: Buffer, extra: string[] = []) {
     memory.calls.push({ action, key });
     if (action === 'put') {
       await memory.onPut?.(key);
       memory.write(key, input!, extra[0]);
       return Buffer.from('');
+    }
+    if (action === 'get') {
+      await memory.onGet?.(key);
+      const found = objects.get(key)?.[0];
+      if (!found) {
+        throw new Error('Storage object get failed');
+      }
+      return Buffer.from(found.data);
     }
     if (action === 'remove') {
       const skip = await memory.onRemove?.(key);

@@ -8,10 +8,10 @@ import { attachmentObject } from '@/utils/storage';
 
 import { finishDeletion } from './attachmentDeletion';
 import { attachmentPolicy, attachmentsEnabled, attachmentUploadsOpen } from './attachmentGate';
-import { type FileType, inspectAttachment, type Inspected, type RejectCode } from './attachmentInspect';
+import { deriveImage, type FileType, inspectAttachment, type Inspected, type RejectCode, renderPages } from './attachmentInspect';
 import { ChatLimit, reserve, tokenDigest } from './chatAdmission';
 
-// ADR-012 5C.1: upload, removal, and Core's manifest and bind. None of these takes the installation or
+// ADR-012 5C.1/5C.2: upload, removal, and Core's manifest, bind, content and state. None of these takes the installation or
 // grant lock, or references those rows: a send holds both while Core calls back.
 
 export type Grant = {
@@ -84,10 +84,13 @@ const declared: Record<string, FileType> = { 'application/pdf': 'pdf', 'image/pn
 const mime: Record<FileType, string> = { pdf: 'application/pdf', png: 'image/png', jpeg: 'image/jpeg' };
 const sha256 = (value: Uint8Array) => createHash('sha256').update(value).digest('hex');
 
+// `received` has no confirmed objects. Every later state holds the file; interpretation moves between them.
+export type AttachmentState = 'received' | 'stored' | 'processing' | 'ready' | 'failed' | 'unknown';
+
 type Row = {
   id: string;
   type: FileType;
-  state: 'received' | 'stored';
+  state: AttachmentState;
   content_revision: number;
   bytes: number;
   pages: number;
@@ -123,7 +126,7 @@ function answered(row: Row, input: string): Outcome | null {
   if (row.input_sha256 !== input) {
     return { status: 409 };
   }
-  return row.state === 'stored' ? record(row) : null;
+  return row.state !== 'received' ? record(row) : null;
 }
 
 // The row is committed before any put, so every object has one.
@@ -187,11 +190,11 @@ async function put(grant: Grant, row: Row, file: Inspected): Promise<Outcome> {
     await attachmentObject('put', row.text_key, Buffer.from(JSON.stringify(file.text)), ['application/json']);
   }
   const done = await connection.query<Row>(`UPDATE chat_attachments SET puts_confirmed=puts_confirmed+1,
-      state=CASE WHEN delete_requested_at IS NULL AND expires_at>clock_timestamp() THEN 'stored' ELSE state END,
-      state_version=state_version+1, bytes=$3, sha256=$4
+      state=CASE WHEN state='received' AND delete_requested_at IS NULL AND expires_at>clock_timestamp() THEN 'stored' ELSE state END,
+      state_version=state_version+CASE WHEN state='received' THEN 1 ELSE 0 END, bytes=$3, sha256=$4
     WHERE organization_id=$1 AND id=$2 RETURNING ${columns}`, [...key, file.data.length, sha256(file.data)]);
   const stored = done.rows[0]!;
-  if (stored.state === 'stored' && !stored.gone) {
+  if (stored.state !== 'received' && !stored.gone) {
     return record(stored);
   }
   // The intent landed while the put ran: purge what it wrote.
@@ -276,7 +279,7 @@ export async function attachmentManifest({ organization, conversation, actor, at
     SELECT id, content_revision AS revision, state_version, type, bytes, sha256, pages, extracted_chars,
       floor(extract(epoch FROM expires_at)*1000)::float8 AS expires
     FROM chat_attachments WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=ANY($4::uuid[])
-      AND state='stored' AND delete_requested_at IS NULL AND expires_at>clock_timestamp()`, [organization, conversation, actor, attachments]);
+      AND state<>'received' AND delete_requested_at IS NULL AND expires_at>clock_timestamp()`, [organization, conversation, actor, attachments]);
   const rows = attachments.map(id => found.rows.find(row => row.id === id)!);
   if (found.rows.length !== attachments.length || rows.reduce((sum, row) => sum + row.pages, 0) > 10
     || rows.reduce((sum, row) => sum + row.extracted_chars, 0) > 60000) {
@@ -295,6 +298,108 @@ export async function bindAttachments({ organization, conversation, actor, attac
         CASE WHEN bound_ordinal IS NULL THEN '-infinity' ELSE expires_at END),
       bound_ordinal=coalesce(bound_ordinal,$7)
     WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=ANY($4::uuid[])
-      AND state='stored' AND delete_requested_at IS NULL`, [organization, conversation, actor, attachments, message_expires, retention, ordinal]);
+      AND state<>'received' AND delete_requested_at IS NULL`, [organization, conversation, actor, attachments, message_expires, retention, ordinal]);
   return bound.rowCount === attachments.length;
+}
+
+const read = scope.omit({ attachments: true }).extend({ attachment: uuid, revision: positive });
+// A photograph is one derived image; a PDF is its text, or images of the pages named. The PDF itself never leaves.
+export const contentRequest = read.extend({
+  representation: z.enum(['text', 'image']),
+  purpose: z.enum(['send', 'continue']),
+  pages: z.array(positive.max(10)).min(1).max(10).refine(found => new Set(found).size === found.length).optional(),
+}).strict();
+export const stateRequest = z.union([
+  read.extend({ state_version: positive, retry: uuid, state: z.enum(['processing', 'ready', 'failed', 'unknown', 'stored']) }).strict(),
+  read.extend({ state_version: positive, retry: uuid, discard: z.literal('sensitive') }).strict(),
+]);
+
+// A send may read again what failed; a continuation only what was never read or was read well.
+const readable = { send: ['stored', 'ready', 'failed', 'unknown'], continue: ['stored', 'ready'] };
+
+type Content = { type: FileType; sha256: string; object_key: string; text_key: string | null };
+
+// The bytes of one representation, or null without saying why. Nothing derived is stored.
+export async function attachmentContent({ organization, conversation, actor, attachment, revision, representation, purpose, pages }: z.infer<typeof contentRequest>) {
+  if (!await attachmentsEnabled(connection, organization)) {
+    return null;
+  }
+  const current = async () => (await connection.query<Content>(`
+    SELECT type, sha256, object_key, text_key FROM chat_attachments
+    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND content_revision=$5 AND state=ANY($6::text[])
+      AND delete_requested_at IS NULL AND expires_at>clock_timestamp()
+      AND EXISTS (SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3)`, [organization, conversation, actor, attachment, revision, readable[purpose]])).rows[0];
+  const row = await current();
+  const scanned = representation === 'image' && row?.type === 'pdf';
+  if (!row || (representation === 'text' && !row.text_key) || scanned !== (pages !== undefined)) {
+    return null;
+  }
+  let data = await attachmentObject('get', representation === 'text' ? row.text_key! : row.object_key);
+  let contentType = representation === 'text' ? 'application/json' : mime[row.type];
+  if (representation !== 'text' && sha256(data) !== row.sha256) {
+    return null;
+  }
+  if (scanned) {
+    const images = await renderPages(data, pages!);
+    if ('rejected' in images) {
+      return null;
+    }
+    data = Buffer.from(JSON.stringify(images));
+    contentType = 'application/json';
+  } else if (representation === 'image') {
+    const copy = await deriveImage(row.type as 'png' | 'jpeg', data);
+    if ('rejected' in copy) {
+      return null;
+    }
+    data = copy.data;
+    contentType = mime[copy.type];
+  }
+  // Removed or expired while it was being read: nothing leaves.
+  return await current() ? { data, contentType } : null;
+}
+
+// Compare-and-set on `state_version`, the only writer of `state` after upload. The new version, or null for a
+// stale, removed, expired or disallowed change. `processing` needs a live grant and attachments on, as it
+// precedes a dispatch; how a reading ended is taken from the turn that started it.
+export async function attachmentState(input: z.infer<typeof stateRequest>) {
+  const { organization, conversation, actor, attachment, revision, state_version: version, retry } = input;
+  const key = [organization, conversation, actor, attachment];
+  if ('discard' in input) {
+    return discardSensitive(key);
+  }
+  const { state } = input;
+  if (state === 'processing' && !await attachmentsEnabled(connection, organization)) {
+    return null;
+  }
+  const live = `organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND content_revision=$5
+    AND delete_requested_at IS NULL AND expires_at>clock_timestamp()
+    AND EXISTS (SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3)`;
+  const from = state === 'processing' ? 'state IN (\'stored\', \'failed\', \'unknown\')' : 'state=\'processing\' AND state_retry=$7';
+  const moved = await connection.query<{ state_version: number }>(`
+    UPDATE chat_attachments SET state=$6, state_version=state_version+1, state_retry=$7, state_at=clock_timestamp()
+    WHERE ${live} AND state_version=$8 AND ${from} RETURNING state_version`, [...key, revision, state, retry, version]);
+  if (moved.rows[0]) {
+    return moved.rows[0].state_version;
+  }
+  // The same report again: this turn already put the file in this state.
+  const repeated = await connection.query<{ state_version: number }>(`
+    SELECT state_version FROM chat_attachments WHERE ${live} AND state=$6 AND state_retry=$7`, [...key, revision, state, retry]);
+  return repeated.rows[0]?.state_version ?? null;
+}
+
+// Commits delete intent `sensitive` from any state: no grant, expiry, version or switch can hold it back.
+// Core's deletion and the purge follow without holding up the turn that asked; reconciliation retries them.
+async function discardSensitive(key: (number | string)[]) {
+  const [organization, , , attachment] = key as [number, string, string, string];
+  await connection.query(`
+    UPDATE chat_attachments SET delete_reason='sensitive', delete_requested_at=clock_timestamp(), state_version=state_version+1
+    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND delete_requested_at IS NULL`, key);
+  const found = await connection.query<{ state_version: number }>(`
+    SELECT state_version FROM chat_attachments
+    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND delete_requested_at IS NOT NULL`, key);
+  if (!found.rows[0]) {
+    return null;
+  }
+  void finishDeletion(organization, attachment).catch(() => {});
+  return found.rows[0].state_version;
 }

@@ -5,7 +5,7 @@ import { deflateSync } from 'node:zlib';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 
-import { INSPECT_LIMITS, inspectAttachment, MAX_FILE } from './attachmentInspect';
+import { DERIVE_LIMITS, deriveImage, INSPECT_LIMITS, inspectAttachment, InspectionBusy, MAX_FILE, RENDER_LIMITS, renderPages } from './attachmentInspect';
 
 // ADR-012 5C.1 (MM-A05). Every file is generated here; no real document is used.
 
@@ -196,4 +196,251 @@ describe('image checks', () => {
     expect(await inspectAttachment('png', png.subarray(0, 20))).toEqual({ rejected: 'malformed' });
     expect(await inspectAttachment('jpeg', png)).toEqual({ rejected: 'type' });
   });
+});
+
+// ADR-012 5C.2 (proposal §0): the copy a model may receive.
+describe('derived image copy', () => {
+  const flat = (width: number, height: number, format: 'png' | 'jpeg') => sharp({ create: { width, height, channels: 3, background: 'red' } })[format]().toBuffer();
+  // Incompressible pixels, half transparent.
+  const noise = (side: number, channels: 3 | 4 = 3) => {
+    const raw = Buffer.alloc(side * side * channels);
+    for (let at = 0, seed = 1; at < raw.length; at++) {
+      seed = (seed * 48271) % 2147483647;
+      raw[at] = seed & 255;
+    }
+    return sharp(raw, { raw: { width: side, height: side, channels } }).png().toBuffer();
+  };
+  const read = async (result: Awaited<ReturnType<typeof deriveImage>>) => {
+    if ('rejected' in result) {
+      throw new Error(result.rejected);
+    }
+    const { width, height, format } = await sharp(result.data).metadata();
+    return { type: result.type, format, width, height, bytes: result.data.length };
+  };
+
+  it('returns a small image unchanged', async () => {
+    const source = await flat(100, 50, 'png');
+    const result = await deriveImage('png', source);
+
+    expect('data' in result && result.data.equals(source)).toBe(true);
+  });
+
+  it.each(['png', 'jpeg'] as const)('limits the long edge of a %s to 2576 in its own format', async (format) => {
+    expect(await read(await deriveImage(format, await flat(4000, 2000, format)))).toMatchObject({ type: format, format, width: 2576, height: 1288 });
+  });
+
+  it('re-encodes a PNG that stays over 5 MB as JPEG on white', async () => {
+    const source = await noise(1700, 4);
+
+    expect(source.length).toBeGreaterThan(DERIVE_LIMITS.sent);
+
+    const result = await read(await deriveImage('png', source));
+
+    expect(result).toMatchObject({ type: 'jpeg', format: 'jpeg', width: 1700 });
+    expect(result.bytes).toBeLessThanOrEqual(DERIVE_LIMITS.sent);
+
+    // Fully transparent but noisy: large as PNG, plain white once flattened.
+    const hidden = Buffer.from(await sharp(await noise(600, 4)).raw().toBuffer());
+    for (let at = 3; at < hidden.length; at += 4) {
+      hidden[at] = 0;
+    }
+    const clear = await sharp(hidden, { raw: { width: 600, height: 600, channels: 4 } }).png().toBuffer();
+    const white = await deriveImage('png', clear, { ...DERIVE_LIMITS, sent: 100_000 });
+
+    expect('data' in white && (await sharp(white.data).raw().toBuffer())[0]).toBeGreaterThan(250);
+  }, 30_000);
+
+  it('steps down to 2048, then gives up', async () => {
+    const source = await noise(2600);
+    const sizes = async (edge: number) => (await sharp(source).resize({ width: edge, height: edge, fit: 'inside' }).jpeg({ quality: 90 }).toBuffer()).length;
+    const between = Math.floor((await sizes(2576) + await sizes(2048)) / 2);
+
+    expect(await read(await deriveImage('png', source, { ...DERIVE_LIMITS, sent: between }))).toMatchObject({ type: 'jpeg', width: 2048, height: 2048 });
+    expect(await deriveImage('png', source, { ...DERIVE_LIMITS, sent: 1000 })).toEqual({ rejected: 'size' });
+  }, 60_000);
+
+  it('is bounded like inspection', async () => {
+    const source = await flat(3000, 3000, 'jpeg');
+
+    expect(await deriveImage('jpeg', source, { ...DERIVE_LIMITS, timeout: 1 })).toEqual({ rejected: 'malformed' });
+  });
+});
+
+// ADR-012 5C.2 (simplification §5): page images of a scanned PDF. Every image stream is generated here.
+type Picture = { width: number; height: number; filter: string; data: Buffer; space?: 'DeviceGray' | 'DeviceRGB'; bits?: number; parameters?: string; draw?: string };
+
+// One page per picture, drawn large, or a page of text.
+function scanned(pages: (Picture | string)[], rewrite = (body: string) => body) {
+  const extra: string[] = [];
+  const kids = pages.map((page, i) => {
+    const at = 100 + i * 3;
+    const content = typeof page === 'string' ? `BT /F1 12 Tf 1 0 0 1 10 700 Tm (${page}) Tj ET` : page.draw ?? 'q 512 0 0 692 50 50 cm /Im Do Q';
+    const resources = typeof page === 'string' ? '/Font << /F1 3 0 R >>' : `/XObject << /Im ${at + 1} 0 R >>`;
+    extra[i * 3] = `<< /Type /Page /Parent 500 0 R /MediaBox [0 0 612 792] /Resources << ${resources} >> /Contents ${at + 2} 0 R >>`;
+    extra[i * 3 + 1] = typeof page === 'string'
+      ? '<< >>'
+      : `<< /Type /XObject /Subtype /Image /Width ${page.width} /Height ${page.height} /ColorSpace /${page.space ?? 'DeviceGray'} /BitsPerComponent ${page.bits ?? 8} /Filter /${page.filter} ${page.parameters ?? ''} /Length ${page.data.length} >>\nstream\n${page.data.toString('latin1')}\nendstream`;
+    extra[i * 3 + 2] = `<< /Length ${content.length} >>\nstream\n${content}\nendstream`;
+    return `${at} 0 R`;
+  });
+  const objects = ['<< /Type /Catalog /Pages 500 0 R >>', '<< >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  const numbered = new Map<number, string>(objects.map((value, i) => [i + 1, value]));
+  extra.forEach((value, i) => numbered.set(100 + i, value));
+  numbered.set(500, `<< /Type /Pages /Count ${pages.length} /Kids [${kids.join(' ')}] >>`);
+  let body = '%PDF-1.7\n';
+  const offsets = new Map<number, number>();
+  for (const [number, value] of numbered) {
+    offsets.set(number, body.length);
+    body += `${number} 0 obj\n${value}\nendobj\n`;
+  }
+  const start = body.length;
+  body += 'xref\n0 501\n';
+  for (let number = 0; number < 501; number++) {
+    body += offsets.has(number) ? `${String(offsets.get(number)).padStart(10, '0')} 00000 n \n` : '0000000000 65535 f \n';
+  }
+  body += `trailer\n<< /Size 501 /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`;
+  return Buffer.from(rewrite(body), 'latin1');
+}
+
+// Black columns 8 to 23 of 32, as CCITT group 4.
+const G4 = (() => {
+  const bits = `001${'10011'}${'0000010111'}1${'111'.repeat(31)}${'000000000001'.repeat(2)}`;
+  return Buffer.from(bits.padEnd(Math.ceil(bits.length / 8) * 8, '0').match(/.{8}/g)!.map(byte => Number.parseInt(byte, 2)));
+})();
+
+// A page information segment and one generic region coded as MMR.
+const JBIG2 = (() => {
+  const u32 = (value: number) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32BE(value);
+    return bytes;
+  };
+  const segment = (number: number, type: number, data: Buffer) => Buffer.concat([u32(number), Buffer.from([type, 0, 1]), u32(data.length), data]);
+  return Buffer.concat([
+    segment(0, 48, Buffer.concat([u32(32), u32(32), u32(0), u32(0), Buffer.from([0, 0, 0])])),
+    segment(1, 38, Buffer.concat([u32(32), u32(32), u32(0), u32(0), Buffer.from([0, 1]), G4])),
+  ]);
+})();
+
+const bilevel = { width: 32, height: 32, bits: 1 };
+const ccitt: Picture = { ...bilevel, filter: 'CCITTFaxDecode', data: G4, parameters: '/DecodeParms << /K -1 /Columns 32 /Rows 32 >>' };
+const jbig2: Picture = { ...bilevel, filter: 'JBIG2Decode', data: JBIG2 };
+const photo = async (side = 64): Promise<Picture> => ({
+  width: side,
+  height: side,
+  space: 'DeviceRGB',
+  filter: 'DCTDecode',
+  data: await sharp({ create: { width: side, height: side, channels: 3, background: 'white' } })
+    .composite([{ input: { create: { width: side / 2, height: side / 2, channels: 3, background: 'black' } } }]).jpeg().toBuffer(),
+});
+// The darkest and the average grey of a rendered page.
+const ink = async (data: string) => {
+  const [channel] = (await sharp(Buffer.from(data, 'base64')).greyscale().stats()).channels;
+  return { min: channel!.min, mean: channel!.mean };
+};
+const pagesOf = (result: Awaited<ReturnType<typeof renderPages>>) => {
+  if ('rejected' in result) {
+    throw new Error(result.rejected);
+  }
+  return result.pages;
+};
+
+describe('scanned page images', () => {
+  it.each([['JPEG', photo], ['CCITT', async () => ccitt], ['JBIG2', async () => jbig2]] as const)('renders a %s scan non-blank at the long edge', async (_, picture) => {
+    const [page] = pagesOf(await renderPages(scanned([await picture()]), [1]));
+    const meta = await sharp(Buffer.from(page!.data, 'base64')).metadata();
+
+    expect([page!.page, meta.format, meta.height]).toEqual([1, 'png', 2576]);
+    expect((await ink(page!.data)).min).toBeLessThan(30);
+  }, 30_000);
+
+  it('renders only the pages asked for, in order, and text pages as glyphs', async () => {
+    const file = scanned([await photo(), 'Printed words', ccitt]);
+    const found = pagesOf(await renderPages(file, [3, 2]));
+
+    expect(found.map(page => page.page)).toEqual([3, 2]);
+    // The standard fonts are readable under the permission model.
+    expect((await ink(found[1]!.data)).min).toBeLessThan(100);
+    expect(await renderPages(file, [4])).toEqual({ rejected: 'pages' });
+  }, 30_000);
+
+  it.each([
+    ['a JPEG 2000 image', { width: 32, height: 32, filter: 'JPXDecode', data: Buffer.from('0000000c6a5020200d0a870a', 'hex') }],
+    ['an undecodable JPEG', { width: 32, height: 32, filter: 'DCTDecode', data: Buffer.from('not a jpeg at all') }],
+    ['an undecodable JBIG2 image', { ...bilevel, filter: 'JBIG2Decode', data: Buffer.from('garbage garbage') }],
+    ['an image over the pixel limit', { width: 5000, height: 5000, filter: 'FlateDecode', data: deflateSync(Buffer.alloc(1024)) }],
+    ['short uncompressed image data', { width: 32, height: 32, filter: 'FlateDecode', data: deflateSync(Buffer.alloc(32 * 8)) }],
+  ] as [string, Picture][])('refuses the whole file for %s: no page image leaves', async (_, broken) => {
+    expect(await renderPages(scanned([await photo(), broken]), [1, 2])).toEqual({ rejected: 'malformed' });
+  }, 30_000);
+
+  it.each([
+    ['a missing image object', (body: string) => body.replace('/Im 101 0 R', '/Im 999 0 R')],
+    ['an undeclared image name', (body: string) => body.replace('/Im Do', '/Xx Do')],
+    ['a file that is not a PDF', () => '%PDF-1.7 nothing'],
+  ])('refuses %s', async (_, rewrite) => {
+    expect(await renderPages(scanned([await photo()], rewrite), [1])).toEqual({ rejected: 'malformed' });
+  }, 30_000);
+
+  // An inline image and a stencil mask fail on their own paths, with their own warnings.
+  it.each([
+    ['an undecodable inline image', { ...bilevel, filter: 'FlateDecode', data: Buffer.alloc(0), draw: 'q 512 0 0 692 50 50 cm BI /W 8 /H 8 /CS /G /BPC 8 /F /DCTDecode ID not-a-jpeg EI Q' }],
+    ['an undecodable image mask', { ...bilevel, filter: 'DCTDecode', data: Buffer.from('not a jpeg at all'), parameters: '/ImageMask true' }],
+  ] as [string, Picture][])('refuses the whole file for %s: no page image leaves', async (_, broken) => {
+    expect(await renderPages(scanned([await photo(), broken]), [1, 2])).toEqual({ rejected: 'malformed' });
+  }, 30_000);
+
+  // Documents a limitation, not a safeguard: the locked decoders pad truncated data without a public sign, so
+  // the page renders partly blank and counts as read (simplification §5, open).
+  it('LIMITATION: a truncated JPEG scan is accepted and renders partly blank', async () => {
+    const whole = await photo();
+    const cut: Picture = { ...whole, data: whole.data.subarray(0, whole.data.length - 60) };
+    const [sound] = pagesOf(await renderPages(scanned([whole]), [1]));
+    const [damaged] = pagesOf(await renderPages(scanned([cut]), [1]));
+    const [before, after] = [await ink(sound!.data), await ink(damaged!.data)];
+
+    expect(before.min).toBeLessThan(30);
+    // The black corner is gone: mid grey is the darkest left.
+    expect(after.min).toBeGreaterThan(100);
+  }, 30_000);
+
+  it('uses JPEG for a page over 5 MiB and 2048 when the images pass 16 MiB together', async () => {
+    const raw = Buffer.alloc(1536 * 1980 * 3);
+    for (let at = 0, seed = 1; at < raw.length; at++) {
+      seed = (seed * 48271) % 2147483647;
+      raw[at] = seed & 255;
+    }
+    const data = await sharp(raw, { raw: { width: 1536, height: 1980, channels: 3 } }).jpeg({ quality: 100 }).toBuffer();
+    const noisy: Picture = { width: 1536, height: 1980, space: 'DeviceRGB', filter: 'DCTDecode', data };
+    const patient = { ...RENDER_LIMITS, timeout: 60_000 };
+    const [one] = pagesOf(await renderPages(scanned([noisy]), [1], patient));
+    const meta = await sharp(Buffer.from(one!.data, 'base64')).metadata();
+
+    expect([meta.format, meta.height]).toEqual(['jpeg', 2576]);
+
+    // Eight pages showing the one noisy image.
+    const numbers = [1, 2, 3, 4, 5, 6, 7, 8];
+    const file = scanned([noisy, ...numbers.slice(1).map(() => ccitt)], body => body.replace(/\/Im \d+ 0 R/g, '/Im 101 0 R'));
+    const many = pagesOf(await renderPages(file, numbers, patient));
+    const sizes = many.map(page => Buffer.from(page.data, 'base64').length);
+
+    expect(sizes).toHaveLength(8);
+    expect(sizes.reduce((sum, size) => sum + size)).toBeLessThanOrEqual(16 * 1024 * 1024);
+    expect((await sharp(Buffer.from(many[0]!.data, 'base64')).metadata()).height).toBe(2048);
+  }, 180_000);
+
+  it('is bounded by time, memory and the shared two slots', async () => {
+    const file = scanned([await photo()]);
+
+    expect(RENDER_LIMITS.timeout).toBe(8_000);
+    expect(await renderPages(file, [1], { ...RENDER_LIMITS, timeout: 1 })).toEqual({ rejected: 'malformed' });
+    expect(await renderPages(file, [1], { ...RENDER_LIMITS, memory: 1 })).toEqual({ rejected: 'malformed' });
+
+    const first = renderPages(file, [1]);
+    const second = inspectAttachment('pdf', file);
+
+    await expect(renderPages(file, [1])).rejects.toBeInstanceOf(InspectionBusy);
+
+    await Promise.all([first, second]);
+  }, 30_000);
 });

@@ -1,0 +1,79 @@
+{
+  "route": "Core -> Commerce POST /api/internal/chat/attachments/state",
+  "auth": "x-internal-service-key = INTERNAL_API_SECRET",
+  "request_processing": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "attachment": "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+    "revision": 1,
+    "state_version": 2,
+    "state": "processing",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33"
+  },
+  "request_ready": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "attachment": "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+    "revision": 1,
+    "state_version": 3,
+    "state": "ready",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33"
+  },
+  "request_failed": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "attachment": "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+    "revision": 1,
+    "state_version": 3,
+    "state": "failed",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33"
+  },
+  "request_unknown": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "attachment": "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+    "revision": 1,
+    "state_version": 3,
+    "state": "unknown",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33"
+  },
+  "request_stored": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "attachment": "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+    "revision": 1,
+    "state_version": 3,
+    "state": "stored",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33"
+  },
+  "request_discard": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "attachment": "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+    "revision": 1,
+    "state_version": 3,
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+    "discard": "sensitive"
+  },
+  "response": {
+    "success": true,
+    "data": {
+      "state_version": 3
+    },
+    "message": null
+  },
+  "refused": {
+    "status": 409,
+    "body": {
+      "success": false,
+      "data": null,
+      "message": "Attachment state unavailable"
+    }
+  }
+}

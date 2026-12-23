@@ -813,6 +813,9 @@ export const chatAttachments = pgTable('chat_attachments', {
   deleteRequestedAt: timestamp('delete_requested_at', { withTimezone: true }),
   coreDeletedAt: timestamp('core_deleted_at', { withTimezone: true }),
   purgedAt: timestamp('purged_at', { withTimezone: true }),
+  // The turn that made the last state change, and when: Core's state reports are idempotent on it.
+  stateRetry: uuid('state_retry'),
+  stateAt: timestamp('state_at', { withTimezone: true }),
   lastPutAt: timestamp('last_put_at', { withTimezone: true }),
   putsStarted: integer('puts_started').notNull().default(0),
   putsConfirmed: integer('puts_confirmed').notNull().default(0),
@@ -823,7 +826,7 @@ export const chatAttachments = pgTable('chat_attachments', {
   due: index('chat_attachment_due').on(table.expiresAt).where(sql`${table.deleteRequestedAt} IS NULL`),
   intent: index('chat_attachment_intent').on(table.deleteRequestedAt).where(sql`${table.deleteRequestedAt} IS NOT NULL AND ${table.purgedAt} IS NULL`),
   object: uniqueIndex('chat_attachment_object').on(table.objectKey),
-  state: check('chat_attachment_state', sql`${table.state} IN ('received', 'stored')`),
+  state: check('chat_attachment_state', sql`${table.state} IN ('received', 'stored', 'processing', 'ready', 'failed', 'unknown')`),
   type: check('chat_attachment_type', sql`${table.type} IN ('pdf', 'png', 'jpeg')`),
   reason: check('chat_attachment_reason', sql`(${table.deleteReason} IS NULL) = (${table.deleteRequestedAt} IS NULL)`),
   // Deleted means both confirmations are recorded; `purged_at` is written last.
