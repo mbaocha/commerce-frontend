@@ -299,6 +299,31 @@ describe('signed-in conversation (ADR-012 B2)', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps an invalid contact draft, then retries the captured number outside the message', async () => {
+    await customer('ai');
+    handlers['customer-send'] = refused(503);
+    const field = screen.getByLabelText('Contact number for this booking (optional)');
+    fireEvent.change(field, { target: { value: '123' } });
+    await type('Book me in');
+
+    expect(screen.getByText(/Enter the number with its country code/)).toBeVisible();
+    expect(screen.getByLabelText('Message')).toHaveValue('Book me in');
+    expect(actions('customer-send')).toHaveLength(0);
+
+    fireEvent.change(field, { target: { value: '+44 (7700) 900-12.3' } });
+    await press('Send');
+    await press('Retry same message');
+    await waitFor(() => expect(actions('customer-send')).toHaveLength(2));
+
+    for (const call of actions('customer-send')) {
+      expect(call.body).toMatchObject({ text: 'Book me in', contact_phone: '+447700900123' });
+    }
+
+    // Kept for the next send: a sign-in reply saves nothing on the server.
+    expect(field).toHaveValue('+44 (7700) 900-12.3');
+    expect(JSON.stringify(localStorage)).not.toContain('7700');
+  });
+
   it('sends with the current revision and token, and forgets the retry identity on a receipt', async () => {
     await customer('ai');
     handlers['customer-send'] = (body) => {
@@ -312,6 +337,25 @@ describe('signed-in conversation (ADR-012 B2)', () => {
     expect(actions('customer-send')[0]!.auth).toBe(`Bearer ${token}`);
     expect(retryMessage()).not.toBeInTheDocument();
     expect(actions('send')).toHaveLength(0);
+  });
+
+  it('omits a contact number cleared since the previous send', async () => {
+    await customer('ai');
+    handlers['customer-send'] = (body) => {
+      chat = { ...chat, revision: chat.revision + 1, messages: [...chat.messages, { ordinal: chat.messages.length + 1, kind: 'customer', body: body.text }] };
+      return [200, { reply: 'Noted', revision: chat.revision, input: chat.messages.length }];
+    };
+    const field = screen.getByLabelText('Contact number for this booking (optional)');
+    fireEvent.change(field, { target: { value: '+44 7700 900123' } });
+    await type('Book me in');
+    await waitFor(() => expect(actions('customer-send')).toHaveLength(1));
+    await waitFor(() => expect(field).not.toHaveAttribute('readonly'));
+    fireEvent.change(field, { target: { value: '' } });
+    await type('yes');
+    await waitFor(() => expect(actions('customer-send')).toHaveLength(2));
+
+    expect(actions('customer-send')[0]!.body).toMatchObject({ contact_phone: '+447700900123' });
+    expect(actions('customer-send')[1]!.body).not.toHaveProperty('contact_phone');
   });
 
   it('posts a message to staff and a draft discard as signed-in controls', async () => {
@@ -616,6 +660,18 @@ describe('ADR-012 disabled capabilities in the customer widget', () => {
 
     expect(button('Talk to a person')).not.toBeInTheDocument();
     expect(screen.getByText('Review entry')).toBeInTheDocument();
+  });
+
+  it('sends the optional booking contact on an anonymous send and omits an empty one', async () => {
+    handlers.history = () => [200, snapshot()];
+    handlers.send = () => [503, {}];
+    await anonymous();
+    await screen.findByText('Hi, how can I help?');
+    fireEvent.change(screen.getByLabelText('Contact number for this booking (optional)'), { target: { value: '+44 7700 900123' } });
+    await type('Book me in');
+    await waitFor(() => expect(actions('send')).toHaveLength(1));
+
+    expect(actions('send')[0]!.body).toMatchObject({ contact_phone: '+447700900123' });
   });
 
   it('keeps Return to AI for a chat staff already hold', async () => {

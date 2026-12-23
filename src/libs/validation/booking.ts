@@ -89,6 +89,7 @@ const serviceBookingSchema = z
     organization_id: positiveInt,
     customer_id: positiveInt,
     booking_type: z.literal('service'),
+    contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(),
     item_id: positiveInt,
     staff_id: positiveInt.optional(),
     start_time: z
@@ -148,6 +149,7 @@ const serviceBookingSchema = z
 
     return {
       type: 'service' as const,
+      ...(data.contact_phone ? { contactPhone: data.contact_phone } : {}),
       organizationId: data.organization_id,
       customerId: data.customer_id,
       itemId: data.item_id,

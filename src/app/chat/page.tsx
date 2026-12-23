@@ -16,7 +16,7 @@ import { ReviewEntry } from './ReviewEntry';
 type Site = { installation: string; origin: string };
 type Row = { question?: import('@/services/chatReply').Question; voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string };
 type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false };
-type Submission = { marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
+type Submission = { contact_phone?: string; marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
 const labels = { visitor: 'You', customer: 'You', ai: 'DialogCart assistant', staff: 'Staff', system: 'Conversation update' };
 const empty: Row[] = [];
 
@@ -120,6 +120,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
   const [denied, setDenied] = useState(false);
   const [page, setPage] = useState<Page>();
   const [review, setReview] = useState<string>();
+  const [phone, setPhone] = useState('');
+  const contact = phone.replace(/[ ().-]/g, '');
+  const invalidPhone = !!phone.trim() && !/^\+\d{7,15}$/.test(contact);
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<Submission>();
   const [handover, setHandover] = useState<Handover>();
@@ -160,6 +163,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     setCustomer(false);
     setSlot(null);
     setPage(undefined);
+    setPhone('');
     setDraft('');
     setPending(undefined);
     setHandover(undefined);
@@ -411,6 +415,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       void (customer ? account('refresh') : run('connect'));
     }
     if (!value) {
+      setPhone('');
       setDraft('');
       setPage(undefined);
     }
@@ -452,7 +457,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       || (prior.revision !== null && prior.revision !== latest.revision)))) {
       throw new Error('Invalid retry');
     }
-    setPending({ slot: active, text: row.body, retry: marker.retry, revision: latest.revision, accepted: marker.input });
+    setPending({ contact_phone: prior?.contact_phone, slot: active, text: row.body, retry: marker.retry, revision: latest.revision, accepted: marker.input });
     setStatus(waiting);
     return true;
   }
@@ -613,7 +618,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
             setDraft('');
           }
           dispatched = true;
-          const body = { slot: active, text: next.text, retry: next.retry, revision: next.revision };
+          const body = { slot: active, contact_phone: next.contact_phone, text: next.text, retry: next.retry, revision: next.revision };
           const receipt = await (customer
             ? request(site, { action: 'customer-send', ...body }, jwt.current ?? undefined)
             : request(site, { action: 'send', ...body })
@@ -704,6 +709,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       if (event.key === 'Escape' && !document.querySelector('.dc-widget dialog[open]')) {
         parent.postMessage('dc-close', site.origin);
         setPage(undefined);
+        setPhone('');
         setDraft('');
         setReview(undefined);
         setOpen(false);
@@ -728,7 +734,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
         await run('send', { slot, retry: crypto.randomUUID(), text: part.text, revision: page.revision, seen: rows.at(-1)?.ordinal, control: 'message' });
         return;
       }
-      const command = { slot, retry: crypto.randomUUID(), text: part.text, revision: page?.revision ?? null };
+      if (invalidPhone) {
+        return;
+      }
+      const command = { slot, contact_phone: contact || undefined, retry: crypto.randomUUID(), text: part.text, revision: page?.revision ?? null };
       await run('send', command);
     },
   });
@@ -902,6 +911,23 @@ function Widget({ site, name }: { site: Site; name: string }) {
         : (
             <>
               {pending && <button type="button" disabled={busy} ref={retry} onClick={() => run('send', pending)}>{pending.control ? 'Retry same action' : 'Retry same message'}</button>}
+              {page && (!page.control || page.control === 'ai') && (
+                <label>
+                  Contact number for this booking (optional)
+                  <input
+                    type="tel"
+                    autoComplete="off"
+                    value={phone}
+                    readOnly={busy || denied || !!pending}
+                    onChange={event => setPhone(event.target.value)}
+                    aria-invalid={invalidPhone}
+                    aria-describedby={invalidPhone ? 'phone-error' : undefined}
+                  />
+                </label>
+              )}
+              {invalidPhone && page && (!page.control || page.control === 'ai') && (
+                <p id="phone-error" role="alert">Enter the number with its country code, for example +44 7700 900123, or leave it empty.</p>
+              )}
               <form onSubmit={(event) => {
                 event.preventDefault();
                 if (page && !busy && !denied && !pending && !invalid && draft.trim()) {

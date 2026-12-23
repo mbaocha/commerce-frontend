@@ -12,6 +12,7 @@ import { boundedText, installed } from './chatEmbed';
 import { capabilityHints, lockedChatCategories } from './chatOperators';
 import { emptyPage, historyPage, page, verifiedPage } from './chatPage';
 import { auditInsert, auditTime, businessAccount, grantTarget, lockAccount } from './customerBinding';
+import { customerModeConfigured } from './customerSession';
 
 const position = z.number().int().safe().nonnegative();
 const cursor = z.object({
@@ -30,6 +31,7 @@ export const recoveryPage = (after: number) => z.union([
 ]);
 
 const send = z.object({
+  contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(),
   revision: position.positive().nullable(),
   retry: z.string().uuid().regex(/^[a-f0-9-]+$/),
   text: z.string().min(1).max(4096).refine(value => !!value.trim() && !value.includes('\0') && Buffer.byteLength(value) <= 4096),
@@ -772,8 +774,10 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         deadline,
         ...(sending ? { expires: expiry, purpose: 'ordinary-v1' } : {}),
         ...request,
+        ...(sending && !assistance ? { authenticated: proof ? true : undefined, sign_in_available: customerModeConfigured() } : {}),
         // ADR-012 1E: capabilities travel only with categories (Core accepts them only there).
-        ...(assistance ? { assistance_categories: assistance.categories, human_interaction: assistance.capabilities } : {}),
+        // Core refuses the web booking fields beside categories: the assisted lane drops them.
+        ...(assistance ? { assistance_categories: assistance.categories, human_interaction: assistance.capabilities, contact_phone: undefined } : {}),
         ...(controlling ? { control: { ...request.control, expires: expiry } } : {}),
       };
       let result;

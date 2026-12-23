@@ -184,6 +184,7 @@ type SchedulerBooking = {
   bookingReference?: string | null;
   customerEmail?: string | null;
   customerPhone?: string | null;
+  bookingContactPhone?: string | null;
   bookedBy?: {
     name: string;
     email?: string | null;
@@ -1683,6 +1684,7 @@ function mapSchedulerBooking(
     bookingReference,
     customerEmail: booking.customer?.email ?? null,
     customerPhone: booking.customer?.phone ?? null,
+    bookingContactPhone: typeof meta.contact_phone === 'string' ? meta.contact_phone : null,
     bookedBy,
     endsAt: checkOutDate, // Include endsAt for consistency and fallback in EditBookingDrawer
     createdAt: tryParseDate((booking as any)?.createdAt ?? null),

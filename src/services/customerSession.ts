@@ -14,7 +14,8 @@ export type CustomerIdentity = {
 };
 
 export function customerModeConfigured() {
-  return Boolean(process.env.CLERK_JWT_KEY && commerceOrigin());
+  return Boolean(process.env.CLERK_JWT_KEY && commerceOrigin()
+    && process.env.CUSTOMER_IDENTITY_KEY_ID && process.env.CUSTOMER_IDENTITY_DIGEST_KEY);
 }
 
 export async function verifyCustomerToken(token: unknown): Promise<CustomerIdentity | null> {

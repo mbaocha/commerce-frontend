@@ -581,14 +581,18 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     await connection.query('UPDATE organizations SET business_category_id=$1 WHERE id=1', [businessCategory]);
     const sent: unknown[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: string, config: RequestInit) => {
-      sent.push(JSON.parse(String(config.body)).human_interaction);
+      const body = JSON.parse(String(config.body));
+
+      expect(Object.keys(body).sort()).toEqual(['actor', 'assistance_categories', 'conversation', 'deadline', 'expires', 'human_interaction', 'issued', 'organization', 'purpose', 'retry', 'revision', 'text']);
+
+      sent.push(body.human_interaction);
       return Response.json({ revision: 1, input: 1, reply: 2 });
     }));
     // Each stored combination is sent as stored (absent row => disabled: chatCapabilities.db.test.ts).
     for (const [enquiry, takeover] of [[false, false], [true, false], [false, true], [true, true]]) {
       await connection.query('INSERT INTO chat_categories(organization_id,categories,enquiry_enabled,takeover_enabled) VALUES(1,\'[]\',$1,$2) ON CONFLICT (organization_id) DO UPDATE SET enquiry_enabled=$1,takeover_enabled=$2', [enquiry, takeover]);
 
-      expect(await sendVisitor(visitor, { ...cmd, retry: randomUUID() })).toBeTruthy();
+      expect(await sendVisitor(visitor, { ...cmd, retry: randomUUID(), contact_phone: '+447700900003' })).toBeTruthy();
     }
     await connection.query('UPDATE chat_categories SET enquiry_enabled=false,takeover_enabled=false WHERE organization_id=1');
     await connection.query('UPDATE organizations SET business_category_id=NULL WHERE id=1');
@@ -631,7 +635,7 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
     const fetcher = vi.fn(async (_url: string, _config: RequestInit) => Response.json(receipt));
     vi.stubGlobal('fetch', fetcher);
 
-    expect(await sendVisitor(visitor, cmd)).toEqual(receipt);
+    expect(await sendVisitor(visitor, { ...cmd, contact_phone: '+447700900003' })).toEqual(receipt);
 
     const [url, config] = fetcher.mock.calls[0]!;
 
@@ -639,7 +643,8 @@ describe.skipIf(!isolated)('ordinary visitor send', () => {
 
     const body = JSON.parse(String(config.body));
 
-    expect(body).toMatchObject({ ...cmd, organization: 1, purpose: 'ordinary-v1' });
+    expect(body).toMatchObject({ ...cmd, organization: 1, purpose: 'ordinary-v1', sign_in_available: false });
+    expect(Object.keys(body).sort()).toEqual(['actor', 'contact_phone', 'conversation', 'deadline', 'expires', 'issued', 'organization', 'purpose', 'retry', 'revision', 'sign_in_available', 'text']);
     expect(body).not.toHaveProperty('assistance_categories');
     expect(body).not.toHaveProperty('human_interaction');
     expect(config.body).not.toContain(visitor.token);

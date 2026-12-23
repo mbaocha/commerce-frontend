@@ -1206,9 +1206,31 @@ it.skipIf(!isolated)('keeps the anonymous conversation and its earlier rows thro
 
   const stub = stubCore(() => Response.json(accepted));
   try {
-    expect((await post(words(), chat)).status).toBe(200);
-    expect(stub.bodies).toMatchObject([{ conversation, actor: v.actor }]);
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+    for (const forged of [{ authenticated: true }, { sign_in_available: true }, { phone: '+447700900003' }, { contact_phone: '123' }]) {
+      expect((await post({ ...words(), ...forged }, chat)).status).toBe(403);
+    }
+
+    expect((await post({ ...words(), contact_phone: '+447700900003' }, chat)).status).toBe(200);
+    expect(stub.bodies).toMatchObject([{
+      conversation,
+      actor: v.actor,
+      authenticated: true,
+      sign_in_available: true,
+      contact_phone: '+447700900003',
+    }]);
+
+    const envelope = ['actor', 'conversation', 'deadline', 'expires', 'issued', 'organization', 'purpose', 'retry', 'revision', 'text'];
+
+    expect(Object.keys(stub.bodies[0]!).sort()).toEqual([...envelope, 'authenticated', 'contact_phone', 'sign_in_available'].sort());
+
+    // Assisted lane: the same signed-in send carries none of the three.
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+
+    expect((await post({ ...words(), contact_phone: '+447700900003' }, chat)).status).toBe(200);
+    expect(Object.keys(stub.bodies[1]!).sort()).toEqual([...envelope, 'assistance_categories', 'human_interaction'].sort());
   } finally {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
     stub.restore();
   }
 });

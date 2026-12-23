@@ -6,7 +6,7 @@ import { connection } from '@/libs/DB';
 import { associateCustomer, authorizeVisitor, ChatLimit, findAssociation, type visitorControl, withdrawAssociation } from './chatAdmission';
 import { assistanceState } from './chatAssistance';
 import { businessAccount, customerAccount, establishBinding, findBinding, lockAccount, sessionDigests, unlinkCustomer } from './customerBinding';
-import { type CustomerIdentity, customerModeConfigured, verifyCustomerToken } from './customerSession';
+import { type CustomerIdentity, customerModeConfigured as configured, verifyCustomerToken } from './customerSession';
 
 // ADR-011 D05-A / D05-A.1 runtime host, ADR-012 continuity. Imported only by /api/chat.
 // No customer authority lives in this module: each request verifies its token and finds the association
@@ -21,10 +21,6 @@ const GRANT_MS = 60 * 60_000;
 // token's life in this process, never admit anything; authority is the stored grant.
 const deadlines = new Map<string, number>();
 const attempts = new Map<string, number[]>();
-
-function configured() {
-  return customerModeConfigured() && !!process.env.CUSTOMER_IDENTITY_KEY_ID && !!process.env.CUSTOMER_IDENTITY_DIGEST_KEY;
-}
 
 // The tenant of the site's enabled, verified installation. Sign-in, history, ordinary sends and unlinking do
 // not depend on the assistance setting; only human controls do.
@@ -243,7 +239,7 @@ export async function customerHistory(identity: VerifiedCustomer, visitor: Visit
   return handle && handle.history(visitor.token, input);
 }
 
-export async function customerSend(identity: VerifiedCustomer, visitor: Visitor, input: { retry: string; text: string; revision: number | null }) {
+export async function customerSend(identity: VerifiedCustomer, visitor: Visitor, input: { contact_phone?: string; retry: string; text: string; revision: number | null }) {
   const found = await siteTenant(visitor);
   if (!found || !configured()) {
     return null;

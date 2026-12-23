@@ -78,6 +78,17 @@ describe.skipIf(!isolatedDatabase)('exact service create in isolated PostgreSQL'
     return db.select().from(bookingsSchema).where(eq(bookingsSchema.organizationId, organizationId));
   }
 
+  it('keeps booking contact on a paid checkout hold and replays the original despite a changed number', async () => {
+    const { payload, options } = await fixture(5);
+    const created = await createBooking({ ...payload, contactPhone: '+447700900003' }, options);
+
+    expect(await createBooking({ ...payload, contactPhone: '+447700900004' }, options)).toEqual(created);
+    expect(await bookings(payload.organizationId)).toMatchObject([{
+      customerId: payload.customerId,
+      meta: { service_checkout: true, contact_phone: '+447700900003' },
+    }]);
+  });
+
   it('projects the declared completion operation without defaulting malformed data', async () => {
     const { payload: { organizationId, itemId } } = await fixture();
     const read = async () => (await getOrganizationServices(organizationId, { includeRetired: true }))

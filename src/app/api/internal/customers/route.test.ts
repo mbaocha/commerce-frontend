@@ -58,7 +58,7 @@ describe('internal create-only customer admission', () => {
     for (const body of [
       { ...valid, create_only: null },
       { ...valid, create_only: valid },
-      ...[null, false, {}, base, { ...valid, email }, { ...valid, phone: '123' }, { ...base, email: 'invalid' }, { ...valid, name: 'gUEst' }, { ...valid, name: 'Unknown' }, { ...valid, name: ' Alex' }, { ...valid, customer_id: 2 }, { ...valid, organization_id: '10' }, { ...valid, organization_id: -2 }].map(create_only => ({ create_only })),
+      ...[null, false, {}, base, { ...base, contactless: false }, { ...valid, contactless: true }, { ...base, email, contactless: true }, { ...valid, email }, { ...valid, phone: '123' }, { ...base, email: 'invalid' }, { ...valid, name: 'gUEst' }, { ...valid, name: 'Unknown' }, { ...valid, name: ' Alex' }, { ...valid, customer_id: 2 }, { ...valid, organization_id: '10' }, { ...valid, organization_id: -2 }].map(create_only => ({ create_only })),
     ]) {
       expect((await post(body)).status).toBe(422);
     }

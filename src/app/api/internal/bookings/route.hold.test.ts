@@ -44,7 +44,7 @@ describe('POST /api/internal/bookings — unsupported legacy creates', () => {
 });
 
 describe('POST /api/internal/bookings — exact booking authorization', () => {
-  function exactRequest(secret: string, key?: string) {
+  function exactRequest(secret: string, key?: string, contactPhone?: unknown) {
     return new Request('http://localhost/api/internal/bookings', {
       method: 'POST',
       headers: {
@@ -57,6 +57,7 @@ describe('POST /api/internal/bookings — exact booking authorization', () => {
         customer_id: 10,
         item_id: 5,
         start_time: '2026-08-31T15:00:00Z',
+        contact_phone: contactPhone,
         expected_end_time: '2026-08-31T15:30:00Z',
       }),
     });
@@ -86,19 +87,26 @@ describe('POST /api/internal/bookings — exact booking authorization', () => {
     expect(createBooking).not.toHaveBeenCalled();
   });
 
+  it.each(['123', '+123456', '+1234567890123456', '+1234567x', null, 1234567])('rejects malformed booking contact %s', async (phone) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    expect((await POST(exactRequest('gate-a-secret', 'operation', phone))).status).toBe(422);
+    expect(createBooking).not.toHaveBeenCalled();
+  });
+
   it('passes the authorized key to the existing service without logging', async () => {
     const info = vi.spyOn(console, 'info');
     const warn = vi.spyOn(console, 'warn');
     const error = vi.spyOn(console, 'error');
     vi.mocked(createBooking).mockResolvedValueOnce({ booking: { id: 11 } } as Awaited<ReturnType<typeof createBooking>>);
-    const result = await POST(exactRequest('gate-a-secret', 'operation'));
+    const result = await POST(exactRequest('gate-a-secret', 'operation', '+447700900003'));
 
     expect(result.status).toBe(201);
     expect(info).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
     expect(createBooking).toHaveBeenCalledWith(
-      expect.objectContaining({ expectedEndTime: new Date('2026-08-31T15:30:00Z') }),
+      expect.objectContaining({ contactPhone: '+447700900003', expectedEndTime: new Date('2026-08-31T15:30:00Z') }),
       { idempotencyKey: 'operation' },
     );
   });

@@ -120,7 +120,8 @@ const createOnlySchema = z.object({
       .refine(value => value === value.trim() && !/\p{Cc}/u.test(value) && customerNameSchema.safeParse(value).success),
     phone: z.string().regex(/^\+[1-9]\d{1,14}$/).optional(),
     email: z.string().max(255).email().toLowerCase().optional(),
-  }).strict().refine(data => Boolean(data.phone) !== Boolean(data.email)),
+    contactless: z.literal(true).optional(),
+  }).strict().refine(data => [data.phone, data.email, data.contactless].filter(Boolean).length === 1),
 }).strict();
 
 export function validateCustomerCreation(data: unknown) {

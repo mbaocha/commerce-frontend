@@ -18,6 +18,7 @@ import {
 import { createBooking, quoteExactServiceBooking } from './bookings';
 import { cancelAppointmentByCode, getCanonicalCancellationQuote } from './cancelAppointment';
 import { createBookingPaymentIntent, fingerprintPaymentIntentRequest, PAYMENT_INTENT_OPERATION, paymentIntentScopeKey } from './createBookingPaymentIntent';
+import { createCustomerOnly } from './customers';
 import { getPaymentUrl, recoverPaymentUrl } from './paymentUrl';
 import { processRefund } from './refund/RefundService';
 import { findAvailableServiceSlots } from './serviceAvailability';
@@ -227,6 +228,35 @@ describe.skipIf(!isolatedDatabase)('linked Checkout success recovery in isolated
 
     return { payload, booking, session, event, sweep, webhook, assertState, assertCapacity };
   }
+
+  it('sets up checkout for a customer with no email or phone', async () => {
+    const { payload, staff, options } = await createServiceBookingDbFixture(organizations, 5);
+    const { organizationId } = payload;
+    await db.update(organizationsSchema).set({ stripeConnectAccountId: 'acct_fixture', country: 'US', timezone: 'UTC' })
+      .where(eq(organizationsSchema.id, organizationId));
+    const customer = await createCustomerOnly({ organization_id: organizationId, name: 'Alex', contactless: true });
+    const { booking } = await createBooking({ ...payload, customerId: customer!.id, contactPhone: '+447700900003', staffId: staff[0]!.id }, options);
+    const url = 'https://checkout.fixture.invalid';
+    stripe.create.mockResolvedValue({
+      id: `cs_${randomUUID()}`,
+      url,
+      mode: 'payment',
+      metadata: { booking_id: String(booking.id), booking_type: 'service' },
+      livemode: false,
+      status: 'open',
+      payment_status: 'unpaid',
+      payment_intent: null,
+      amount_total: 500,
+      currency: 'usd',
+      created: Math.floor(Date.now() / 1000),
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    });
+
+    expect(await createBookingPaymentIntent({ organizationId, bookingId: booking.id, requestedAmount: 5, overrideCurrency: 'usd', method: 'stripe' }))
+      .toMatchObject({ ok: true });
+    expect(stripe.create).toHaveBeenCalledOnce();
+    expect(JSON.stringify(stripe.create.mock.calls)).not.toContain('+447700900003');
+  });
 
   it('recovers missed delivery on the second provider page and accepts a later signed duplicate', async () => {
     const f = await fixture();

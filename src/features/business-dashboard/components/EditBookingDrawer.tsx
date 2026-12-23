@@ -103,6 +103,7 @@ export type SchedulerBooking = {
   bookingReference?: string | null;
   customerEmail?: string | null;
   customerPhone?: string | null;
+  bookingContactPhone?: string | null;
   bookedBy?: {
     name: string;
     email?: string | null;
@@ -919,6 +920,13 @@ export function EditBookingDrawer({
                   {booking.bookingType === 'service' ? 'Contact' : 'Customer'}
                 </h4>
                 <div className="space-y-3">
+                  {booking.bookingType === 'service' && booking.bookingContactPhone && (
+                    <p>
+                      Phone for this booking:
+                      {' '}
+                      <span>{booking.bookingContactPhone}</span>
+                    </p>
+                  )}
                   {/* Customer Details - Editable fields for existing customer */}
                   <div>
                     <Label className="mb-1 block text-sm font-medium text-foreground">

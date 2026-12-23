@@ -75,6 +75,7 @@ type OptionMeta = {
 };
 
 type BookingMeta = {
+  contact_phone?: string;
   booking_code: string;
   hold_expires_at?: string;
   service_checkout?: true;
@@ -803,6 +804,7 @@ async function placeServiceBooking(
 
     const meta: BookingMeta = {
       booking_code: code,
+      ...(payload.contactPhone ? { contact_phone: payload.contactPhone } : {}),
       ...(holdExpiresAt ? { hold_expires_at: holdExpiresAt.toISOString(), service_checkout: true } : {}),
       staff_id: slot.staffId,
       addons: addonsMeta,

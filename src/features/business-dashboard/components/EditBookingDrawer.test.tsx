@@ -61,6 +61,33 @@ const booking: SchedulerBooking = {
 
 afterEach(() => vi.restoreAllMocks());
 
+it('displays a booking-only phone separately for a customer with no canonical contacts', async () => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  render(
+    <EditBookingDrawer
+      isOpen
+      organizationId={1}
+      booking={{ ...booking, customerEmail: null, customerPhone: null, bookingContactPhone: '+447700900003' }}
+      onClose={vi.fn()}
+      onSubmit={vi.fn()}
+      onReload={vi.fn()}
+      isSaving={false}
+      serviceOptions={['Consultation']}
+      staffOptions={['Jo']}
+      roomOptions={[]}
+      roomPricing={{}}
+      roomExtras={[]}
+      isHospitality={false}
+    />,
+  );
+
+  // Let the drawer's lookups settle.
+  await act(async () => {});
+
+  expect(screen.getByText('+447700900003')).toBeInTheDocument();
+  expect(screen.queryByDisplayValue('+447700900003')).not.toBeInTheDocument();
+});
+
 it('blocks stale drafts through refreshes until the explicitly reloaded snapshot is displayed', async () => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const refreshed: SchedulerBooking = {

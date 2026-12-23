@@ -28,12 +28,29 @@ describe.skipIf(!isolatedDatabase)('customer creation in isolated PostgreSQL', (
     }
   });
 
-  const create = (organizationId: number, name: string, contact: { phone?: string; email?: string }) =>
+  const create = (organizationId: number, name: string, contact: { contactless?: true; phone?: string; email?: string }) =>
     POST(new Request('http://localhost/api/internal/customers', {
       method: 'POST',
       headers: { 'x-internal-service-key': 'test-key' },
       body: JSON.stringify({ create_only: { organization_id: organizationId, name, ...contact } }),
     }));
+
+  it('creates a fresh customer without contacts only when explicitly requested', async () => {
+    const { payload: { organizationId } } = await createServiceBookingDbFixture(organizations);
+    const createOne = async () => {
+      const response = await create(organizationId, 'Alex', { contactless: true });
+
+      expect(response.status).toBe(201);
+
+      const { data: { customer } } = await response.json();
+
+      expect(customer).toMatchObject({ organizationId, name: 'Alex', email: null, phone: null });
+
+      return customer.id;
+    };
+
+    expect(await createOne()).not.toBe(await createOne());
+  });
 
   it('reads back a mixed-case email and protects its owner against duplicate registration', async () => {
     const { payload: { organizationId } } = await createServiceBookingDbFixture(organizations);
