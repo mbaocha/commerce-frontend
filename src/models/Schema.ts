@@ -18,6 +18,7 @@ import {
   text,
   time,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
   varchar,
@@ -707,14 +708,61 @@ export const dashboardRefundRecords = pgView('dashboard_refund_records', {
 export const chatInstallations = pgTable('chat_installations', {
   organizationId: integer('organization_id').notNull().references(() => organizationsSchema.id),
   id: uuid('id').defaultRandom().notNull(),
-  origin: text('origin').notNull(),
+  origin: text('origin'),
   revision: uuid('revision').defaultRandom().notNull(),
   enabled: boolean('enabled').notNull().default(false),
   verifiedAt: timestamp('verified_at', { withTimezone: true }),
+  channel: text('channel').notNull().default('web'),
 }, table => ({
   identity: primaryKey({ columns: [table.organizationId, table.id] }),
   site: uniqueIndex('chat_tenant_origin').on(table.organizationId, table.origin),
   verification: check('chat_verification', sql`NOT ${table.enabled} OR ${table.verifiedAt} IS NOT NULL`),
+  channelIdentity: unique('chat_installation_channel').on(table.organizationId, table.id, table.channel),
+  channels: check('chat_channel', sql`${table.channel} IN ('web', 'whatsapp')`),
+  originChannel: check('chat_channel_origin', sql`(${table.channel} = 'web') = (${table.origin} IS NOT NULL)`),
+}));
+
+// ADR-012 Phase 6: one WhatsApp number bound to one WhatsApp installation. Routing authority;
+// written only by the operator command (the runtime role reads it).
+export const whatsappEndpoints = pgTable('whatsapp_endpoints', {
+  organizationId: integer('organization_id').notNull(),
+  installationId: uuid('installation_id').notNull(),
+  channel: text('channel').notNull().default('whatsapp'),
+  phoneNumberId: text('phone_number_id').notNull(),
+  wabaId: text('waba_id').notNull(),
+  appRef: text('app_ref').notNull(),
+  credentialRef: text('credential_ref').notNull(),
+  displayName: text('display_name').notNull(),
+  displayPhoneNumber: text('display_phone_number'),
+  production: boolean('production').notNull().default(true),
+  consentMode: text('consent_mode'),
+  qualification: jsonb('qualification').notNull().default(sql`'{}'::jsonb`),
+  webInstallationId: uuid('web_installation_id'),
+  webChannel: text('web_channel').notNull().default('web'),
+  active: boolean('active').notNull().default(false),
+  revision: uuid('revision').notNull(),
+}, table => ({
+  identity: primaryKey({ columns: [table.organizationId, table.installationId] }),
+  installation: foreignKey({
+    name: 'whatsapp_endpoint_installation',
+    columns: [table.organizationId, table.installationId, table.channel],
+    foreignColumns: [chatInstallations.organizationId, chatInstallations.id, chatInstallations.channel],
+  }),
+  webInstallation: foreignKey({
+    name: 'whatsapp_endpoint_web_installation',
+    columns: [table.organizationId, table.webInstallationId, table.webChannel],
+    foreignColumns: [chatInstallations.organizationId, chatInstallations.id, chatInstallations.channel],
+  }),
+  activeNumber: uniqueIndex('whatsapp_endpoint_active_number').on(table.phoneNumberId).where(sql`${table.active}`),
+  channels: check('whatsapp_endpoint_channel', sql`${table.channel} = 'whatsapp'`),
+  webChannels: check('whatsapp_endpoint_web_channel', sql`${table.webChannel} = 'web'`),
+  phoneNumber: check('whatsapp_endpoint_phone_number_id', sql`${table.phoneNumberId} ~ '^[0-9]{1,32}$'`),
+  waba: check('whatsapp_endpoint_waba_id', sql`${table.wabaId} ~ '^[0-9]{1,32}$'`),
+  app: check('whatsapp_endpoint_app_ref', sql`${table.appRef} ~ '^[a-z0-9][a-z0-9_-]{0,31}$'`),
+  credential: check('whatsapp_endpoint_credential_ref', sql`${table.credentialRef} ~ '^wa-[a-z0-9][a-z0-9_-]{0,60}$'`),
+  name: check('whatsapp_endpoint_display_name', sql`length(${table.displayName}) BETWEEN 1 AND 128`),
+  displayNumber: check('whatsapp_endpoint_display_phone_number', sql`${table.displayPhoneNumber} ~ '^[+][0-9]{6,15}$'`),
+  consent: check('whatsapp_endpoint_consent_mode', sql`${table.consentMode} IN ('notice', 'explicit')`),
 }));
 
 export const chatVisitorGrants = pgTable('chat_visitor_grants', {

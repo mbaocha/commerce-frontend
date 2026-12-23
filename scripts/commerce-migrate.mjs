@@ -145,7 +145,7 @@ async function verifyRuntimePermissions(client) {
       ('organizations', 'arw'), ('payment_options_settings', 'arw'), ('payments', 'arw'),
       ('organization_speech_settings', 'arw'), ('service_images', 'arw'), ('service_refund_operations', 'arw'), ('staff', 'arwd'), ('staff_leave', 'r'),
       ('staff_services', 'ard'), ('subscription_cancellations', 'arw'),
-      ('webhook_events', 'ar'), ('whatsapp_integrations', 'arw')
+      ('webhook_events', 'ar'), ('whatsapp_endpoints', 'r'), ('whatsapp_integrations', 'arw')
     ), public_objects AS (
       SELECT oid, relname, relkind FROM pg_class
       WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
@@ -233,10 +233,10 @@ const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f
 
 // 0002 changes privileges only. Reapply those grants when adopting an untracked schema.
 function matchesRelease(fingerprint, applied) {
-  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, beforeOptionImages, beforeKnowledgeMedia, beforeSpeechSettings, beforeSpeechOutput, beforeChatAdmission, beforeChatOperators, beforeChatCategories, beforeChatAlerts, beforeChatBinding, beforeActivation, beforeCustomerIdentity, beforeCustomerUpgrade, beforeAssistanceCapabilities, beforeCustomerAssociation, beforeChatAttachments, beforeAttachmentStates, beforeAttachmentAssociation, release } = JSON.parse(read('schema-fingerprints.json'));
+  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, beforeOptionImages, beforeKnowledgeMedia, beforeSpeechSettings, beforeSpeechOutput, beforeChatAdmission, beforeChatOperators, beforeChatCategories, beforeChatAlerts, beforeChatBinding, beforeActivation, beforeCustomerIdentity, beforeCustomerUpgrade, beforeAssistanceCapabilities, beforeCustomerAssociation, beforeChatAttachments, beforeAttachmentStates, beforeAttachmentAssociation, beforeWhatsappEndpoints, release } = JSON.parse(read('schema-fingerprints.json'));
   return (applied === 2 || applied === 3)
     ? fingerprint === beforeTypedPublications
-    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 ? fingerprint === beforeOptionImages : applied === 7 ? fingerprint === beforeKnowledgeMedia : applied === 8 ? fingerprint === beforeSpeechSettings : applied === 9 ? fingerprint === beforeSpeechOutput : applied === 10 ? fingerprint === beforeChatAdmission : applied === 11 ? fingerprint === beforeChatOperators : applied === 12 ? fingerprint === beforeChatCategories : applied === 13 ? fingerprint === beforeChatAlerts : applied === 14 ? fingerprint === beforeChatBinding : applied === 15 ? fingerprint === beforeActivation : applied === 16 ? fingerprint === beforeCustomerIdentity : applied === 17 ? fingerprint === beforeCustomerUpgrade : applied === 18 ? fingerprint === beforeAssistanceCapabilities : applied === 19 ? fingerprint === beforeCustomerAssociation : applied === 20 ? fingerprint === beforeChatAttachments : applied === 21 ? fingerprint === beforeAttachmentStates : applied === 22 ? fingerprint === beforeAttachmentAssociation : applied === 23 && fingerprint === release;
+    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 ? fingerprint === beforeOptionImages : applied === 7 ? fingerprint === beforeKnowledgeMedia : applied === 8 ? fingerprint === beforeSpeechSettings : applied === 9 ? fingerprint === beforeSpeechOutput : applied === 10 ? fingerprint === beforeChatAdmission : applied === 11 ? fingerprint === beforeChatOperators : applied === 12 ? fingerprint === beforeChatCategories : applied === 13 ? fingerprint === beforeChatAlerts : applied === 14 ? fingerprint === beforeChatBinding : applied === 15 ? fingerprint === beforeActivation : applied === 16 ? fingerprint === beforeCustomerIdentity : applied === 17 ? fingerprint === beforeCustomerUpgrade : applied === 18 ? fingerprint === beforeAssistanceCapabilities : applied === 19 ? fingerprint === beforeCustomerAssociation : applied === 20 ? fingerprint === beforeChatAttachments : applied === 21 ? fingerprint === beforeAttachmentStates : applied === 22 ? fingerprint === beforeAttachmentAssociation : applied === 23 ? fingerprint === beforeWhatsappEndpoints : applied === 24 && fingerprint === release;
 }
 
 async function adoptOperational(client, settings, migrations, rows) {
@@ -335,6 +335,8 @@ async function main() {
           throw new Error('Nonempty Commerce schema requires explicit adoption');
         }
       } else if (fingerprint === fingerprints.release) {
+        applied = 24;
+      } else if (fingerprint === fingerprints.beforeWhatsappEndpoints) {
         applied = 23;
       } else if (fingerprint === fingerprints.beforeAttachmentAssociation) {
         applied = 22;

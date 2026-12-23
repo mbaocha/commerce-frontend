@@ -162,6 +162,13 @@
       "when": 1798089166568,
       "tag": "0022_chat_attachment_association",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798144739444,
+      "tag": "0023_whatsapp_endpoints",
+      "breakpoints": true
     }
   ]
 }

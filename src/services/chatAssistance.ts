@@ -31,3 +31,10 @@ export function assistanceState(organization: number): AssistanceState {
   }
   return listed?.on.has(organization) ? 'on' : 'off';
 }
+
+// Operator commands run outside the server environment: absence there must not read as 'off'.
+export function assistanceConfigured() {
+  return process.env.DIALOGCART_ASSISTANCE_TENANTS !== undefined
+    && process.env.DIALOGCART_ASSISTANCE_DRAIN_TENANTS !== undefined
+    && lists() !== null;
+}
