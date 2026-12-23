@@ -12,6 +12,7 @@ export const page = z.object({
     question: question.optional(),
     voice: voiceStatus.optional(),
     ordinal: position.positive(),
+    modality: z.literal('audio').optional(),
     kind: z.enum(['visitor', 'customer', 'ai', 'staff', 'system']),
     body: z.string().min(1).max(65536),
   }).strict().refine(staffTranscript).refine(linkedAnswer)).max(50),

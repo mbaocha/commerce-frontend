@@ -1,0 +1,24 @@
+{
+  "accepted": {
+    "revision": 1,
+    "input": 1,
+    "reply": 2
+  },
+  "saved_pending": {
+    "revision": 1,
+    "input": 1,
+    "reply": null
+  },
+  "failed_retry": {
+    "failed": "retry"
+  },
+  "failed_spent": {
+    "failed": "spent"
+  },
+  "failed_unavailable": {
+    "failed": "unavailable"
+  },
+  "resolved_none": {
+    "resolved": "none"
+  }
+}

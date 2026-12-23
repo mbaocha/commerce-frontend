@@ -10,13 +10,16 @@ import { RecoveryView } from '@/components/RecoveryView';
 import { ReplyContext } from '@/components/ReplyContext';
 import { VisitorOptions } from '@/components/VisitorOptions';
 import { VoiceTranscript } from '@/components/VoiceTranscript';
+import { frameHead } from '@/services/chatFrame';
 
 import { ReviewEntry } from './ReviewEntry';
+import { type Clip, VoiceMessage } from './VoiceMessage';
 
 type Site = { installation: string; origin: string };
-type Row = { question?: import('@/services/chatReply').Question; voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string };
-type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false; return?: false };
-type Submission = { contact_phone?: string; marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
+type Row = { question?: import('@/services/chatReply').Question; voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string; modality?: 'audio' };
+type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false; return?: false; voice?: true };
+// `voice`: a saved recording whose reply is pending. It has no text here and is never resent.
+type Submission = { voice?: true; contact_phone?: string; marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
 const labels = { visitor: 'You', customer: 'You', ai: 'DialogCart assistant', staff: 'Staff', system: 'Conversation update' };
 const empty: Row[] = [];
 
@@ -52,6 +55,43 @@ function lifetime(token: string | null) {
     return null;
   }
 }
+const notConfirmed = 'We couldn’t confirm your typed message. It’s back in the message box. Check the messages before sending it again.';
+const typeInstead = 'Voice messages aren’t available right now. Please type your message.';
+const checking = 'We couldn’t confirm your voice message. Check again before sending it.';
+// A recording is kept at most 15 minutes.
+const KEPT = 900_000;
+
+type Outcome =
+  | { revision: number; input: number; reply: number | null }
+  | { failed: 'retry' | 'spent' | 'unavailable' }
+  | { resolved: 'none' };
+
+async function audioRequest(header: object, audio: Blob | null, bearer?: string): Promise<Outcome> {
+  const head = frameHead(header);
+  const response = await fetch('/api/chat/audio', {
+    method: 'POST',
+    redirect: 'error',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/octet-stream', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
+    body: new Blob(audio ? [head, audio] : [head]),
+    // The upload precedes the 60 s deadline.
+    signal: AbortSignal.timeout(90000),
+  });
+  if (response.status === 429) {
+    throw new Throttled();
+  }
+  if (!response.ok) {
+    throw response.status === 403 ? new AccessDenied() : new Error('Request unavailable');
+  }
+  const result = await response.json();
+  if (Number.isSafeInteger(result?.input) && Number.isSafeInteger(result.revision)
+    ? result.reply !== null && !Number.isSafeInteger(result.reply)
+    : !['retry', 'spent', 'unavailable'].includes(result?.failed) && result?.resolved !== 'none') {
+    throw new Error('Request unavailable');
+  }
+  return result;
+}
+
 type Handover = { action: 'takeover' | 'return'; retry: string; revision: number; seen: number };
 
 async function request(site: Site, data: object, bearer?: string) {
@@ -129,6 +169,8 @@ function Widget({ site, name }: { site: Site; name: string }) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const invalid = new TextEncoder().encode(draft).length > 4096;
+  // Unconfirmed typed text put back in the box. Its notice lasts while the text is there unedited.
+  const [kept, setKept] = useState<string>();
   const running = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
@@ -151,6 +193,291 @@ function Widget({ site, name }: { site: Site; name: string }) {
   const usable = () => (lifetime(jwt.current) ?? 0) > 5000;
   const expired = () => !jwt.current || (lifetime(jwt.current) ?? Infinity) <= 5000;
 
+  // ADR-012 5B: at most one recording, held until the server has it, refuses it for good, or it is let go.
+  const [clip, setClipState] = useState<Clip>();
+  const held = useRef<Clip | undefined>(undefined);
+  const expiry = useRef<number | undefined>(undefined);
+  const tokenWait = useRef<{ id: string; resolve: (jwt: string) => void } | undefined>(undefined);
+  // Pending recordings already answered for; a reload asks once on its own.
+  const asked = useRef(new Set<string>());
+
+  function setClip(next?: Clip) {
+    if (held.current && held.current.url !== next?.url) {
+      URL.revokeObjectURL(held.current.url);
+    }
+    if (!next) {
+      clearTimeout(expiry.current);
+    }
+    held.current = next;
+    setClipState(next);
+  }
+
+  function keepFor() {
+    clearTimeout(expiry.current);
+    expiry.current = window.setTimeout(() => {
+      setClip(undefined);
+      setStatus('Your recording expired. Record again or type.');
+    }, KEPT);
+  }
+
+  useEffect(() => {
+    const clear = () => setClip(undefined);
+    window.addEventListener('pagehide', clear);
+    return () => {
+      window.removeEventListener('pagehide', clear);
+      clearTimeout(expiry.current);
+    };
+  }, []);
+
+  // A fresh token from the open sign-in window, or null.
+  function freshToken() {
+    const target = popup.current as (Window & { closed?: boolean }) | null;
+    if (!target || target.closed) {
+      return Promise.resolve(null);
+    }
+    const id = crypto.randomUUID();
+    return new Promise<string | null>((resolve) => {
+      const timer = window.setTimeout(() => {
+        tokenWait.current = undefined;
+        resolve(null);
+      }, 5000);
+      tokenWait.current = {
+        id,
+        resolve: (value) => {
+          clearTimeout(timer);
+          tokenWait.current = undefined;
+          resolve(value);
+        },
+      };
+      target.postMessage({ type: 'dc-customer-token-request', id }, location.origin);
+    });
+  }
+
+  const loadHistory = async (active: string) => customer
+    ? customerHistory(active, true)
+    : { ...await history(active), reread: false };
+
+  // Shows what the server holds after a receipt. The message is already saved.
+  async function saved(active: string, receipt: { revision: number; input: number; reply: number | null }, retry: string) {
+    asked.current.add(retry);
+    setClip(undefined);
+    const unresolved: Submission | undefined = receipt.reply === null
+      ? { voice: true, slot: active, text: '', retry, revision: receipt.revision, accepted: receipt.input }
+      : undefined;
+    setPending(unresolved);
+    try {
+      const latest = await loadHistory(active);
+      const outcome = settle(active, latest, unresolved, customer ? handover : undefined, customer);
+      if (!outcome.recovered) {
+        setStatus(outcome.unresolved ? waiting : '');
+      }
+    } catch {
+      setStatus('Message saved. Refresh to see replies.');
+    }
+  }
+
+  // Asks what became of a recording. It never sends audio, whatever the hints or the panel say.
+  async function ask(active: string, retry: string) {
+    if (customer && !usable()) {
+      setStatus(signInAgain);
+      return;
+    }
+    const recorded = () => held.current?.retry === retry ? held.current : undefined;
+    let result: Outcome;
+    try {
+      result = await audioRequest({ ...site, slot: active, retry, revision: null, mode: customer ? 'customer' : 'visitor', resolve: true }, null, customer ? jwt.current ?? undefined : undefined);
+    } catch (error) {
+      if (error instanceof AccessDenied) {
+        if (customer && expired()) {
+          setStatus(signInAgain);
+          return;
+        }
+        if (!customer) {
+          setClip(undefined);
+          setPage(undefined);
+          setPending(undefined);
+          setDenied(true);
+          setStatus('Chat access unavailable. Check the site or start a new chat.');
+          return;
+        }
+        try {
+          setPage(await customerHistory(active, true));
+        } catch (reload) {
+          if (reload instanceof SignInEnded) {
+            await request(site, { action: 'customer-end', slot: active }).catch(() => {});
+            anonymous('Your sign-in ended. Start a new chat to continue.');
+            return;
+          }
+        }
+      }
+      // Still unknown, including after a limit: nothing about the recording changes.
+      setStatus(error instanceof Throttled
+        ? 'Chat limit reached. Please wait a minute, then check again.'
+        : 'Still checking your voice message. Check again.');
+      return;
+    }
+    if ('input' in result) {
+      await saved(active, result, retry);
+      return;
+    }
+    if (!('resolved' in result)) {
+      setStatus('Still checking your voice message. Check again.');
+      return;
+    }
+    const item = recorded();
+    if (item) {
+      setClip({ ...item, state: 'unsaved' });
+      setStatus('That recording wasn’t saved. Send it again, or discard it and type.');
+      return;
+    }
+    setPending(undefined);
+    try {
+      setPage(await loadHistory(active));
+      setStatus('Check the messages before continuing.');
+    } catch {
+      setStatus('History unavailable. Refresh to check for replies.');
+    }
+  }
+
+  async function voiceAction(run: (active: string) => Promise<void>) {
+    if (running.current) {
+      return;
+    }
+    running.current = true;
+    setBusy(true);
+    try {
+      await navigator.locks.request(key, async () => {
+        const active = localStorage.getItem(key);
+        if (!active || active !== slot) {
+          setClip(undefined);
+          setStatus('Chat access changed. Reconnect to continue.');
+          return;
+        }
+        await run(active);
+      });
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  const checkVoice = (retry: string) => voiceAction(active => ask(active, retry));
+
+  function recorded(audio: Blob) {
+    if (!slot) {
+      return;
+    }
+    setClip({ slot, retry: crypto.randomUUID(), audio, url: URL.createObjectURL(audio), state: 'draft' });
+    keepFor();
+    setStatus('Listen to your recording, then send or discard it.');
+  }
+
+  function sendVoice() {
+    void voiceAction(async (active) => {
+      const item = held.current;
+      if (!item || item.slot !== active || item.state === 'unknown' || pending) {
+        return;
+      }
+      setStatus('');
+      // A signed-in upload, transcription and reply can outlive a cached token.
+      if (customer) {
+        const token = await freshToken();
+        if (!token) {
+          setStatus(signInAgain);
+          return;
+        }
+        jwt.current = token;
+      }
+      let latest: Page;
+      try {
+        latest = await loadHistory(active);
+      } catch (error) {
+        if (error instanceof SignInEnded) {
+          await request(site, { action: 'customer-end', slot: active }).catch(() => {});
+          anonymous('Your sign-in ended. Start a new chat to continue.');
+        } else {
+          setStatus(error instanceof TokenNeeded ? signInAgain : 'History unavailable. Your recording is kept. Try again.');
+        }
+        return;
+      }
+      setPage(latest);
+      if (page && page.revision !== latest.revision && !(page.revision === null && latest.revision === 1)) {
+        setStatus('The conversation changed. Review it before sending.');
+        return;
+      }
+      if (recover(active, latest)) {
+        return;
+      }
+      // Voice was switched off: no later attempt could send this recording.
+      if (!latest.voice) {
+        setClip(undefined);
+        setStatus(typeInstead);
+        return;
+      }
+      if (latest.control && latest.control !== 'ai') {
+        setStatus('This chat is with our staff. Please type your message.');
+        return;
+      }
+      if (customer && (lifetime(jwt.current) ?? 0) < 45000) {
+        setStatus(signInAgain);
+        return;
+      }
+      // The recording may have been let go while waiting.
+      if (held.current !== item) {
+        return;
+      }
+      if (invalidPhone) {
+        return;
+      }
+      const next: Clip = item.state === 'unsaved'
+        ? { ...item, retry: crypto.randomUUID(), supersedes: item.retry, state: 'unknown', sent: true }
+        : { ...item, state: 'unknown', sent: true };
+      setClip(next);
+      if (!item.sent) {
+        keepFor();
+      }
+      let result: Outcome;
+      try {
+        result = await audioRequest({ ...site, slot: active, retry: next.retry, revision: latest.revision, mode: customer ? 'customer' : 'visitor', supersedes: next.supersedes, contact_phone: contact || undefined }, next.audio, customer ? jwt.current ?? undefined : undefined);
+      } catch (error) {
+        if (error instanceof Throttled) {
+          // Refused before any reservation.
+          if (held.current === next) {
+            setClip({ ...next, state: 'retry' });
+          }
+          setStatus('Chat limit reached. Please wait a minute, then try again or type.');
+          return;
+        }
+        setStatus(checking);
+        await ask(active, next.retry);
+        return;
+      }
+      if ('input' in result) {
+        await saved(active, result, next.retry);
+      } else if ('resolved' in result || result.failed === 'spent') {
+        await ask(active, next.retry);
+      } else if (result.failed === 'retry') {
+        if (held.current === next) {
+          setClip({ ...next, state: 'retry' });
+        }
+        setStatus('That didn’t go through. Try again or type.');
+      } else {
+        setClip(undefined);
+        setStatus(typeInstead);
+      }
+    });
+  }
+
+  useEffect(() => {
+    if (!pending?.voice || busy || running.current || asked.current.has(pending.retry)) {
+      return;
+    }
+    asked.current.add(pending.retry);
+    void checkVoice(pending.retry);
+    // Once per pending recording: `checkVoice` is read from the render that saw it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending, busy]);
+
   // 403, 409 and 429 are the only answers that prove this attempt was not applied later.
   function failed(command: { retry: string }, error: unknown) {
     if (!(error instanceof AccessDenied || error instanceof Conflict || error instanceof Throttled)) {
@@ -159,6 +486,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
   }
 
   function anonymous(message: string) {
+    setClip(undefined);
     localStorage.removeItem(key);
     setCustomer(false);
     setSlot(null);
@@ -388,7 +716,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
 
   useEffect(() => {
     function receive(event: MessageEvent) {
-      const data = event.data as { type?: unknown; jwt?: unknown } | null;
+      const data = event.data as { type?: unknown; jwt?: unknown; id?: unknown } | null;
       if (!popup.current || event.source !== popup.current || event.origin !== location.origin
         || !data || typeof data.jwt !== 'string' || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(data.jwt)) {
         return;
@@ -397,6 +725,9 @@ function Widget({ site, name }: { site: Site; name: string }) {
         return;
       }
       jwt.current = data.jwt;
+      if (tokenWait.current && data.id === tokenWait.current.id) {
+        tokenWait.current.resolve(data.jwt);
+      }
       if (wanted.current) {
         wanted.current = false;
         void identify();
@@ -415,9 +746,17 @@ function Widget({ site, name }: { site: Site; name: string }) {
       void (customer ? account('refresh') : run('connect'));
     }
     if (!value) {
+      discardUnsent();
       setPhone('');
       setDraft('');
       setPage(undefined);
+    }
+  }
+
+  // Closing the widget drops a draft; a sent, unconfirmed recording keeps its copy.
+  function discardUnsent() {
+    if (held.current && !held.current.sent) {
+      setClip(undefined);
     }
   }
 
@@ -443,19 +782,37 @@ function Widget({ site, name }: { site: Site; name: string }) {
     return { ...result, messages };
   }
 
-  function recover(active: string, latest: Page, prior?: Submission) {
+  function recover(active: string, latest: Page, prior?: Submission, dropped?: string) {
     const marker = latest.pending;
     if (!marker) {
       return false;
     }
-    if (prior && prior.retry !== marker.retry) {
+    const row = latest.messages.find(item => item.ordinal === marker.input && item.kind === 'visitor');
+    const voice = row?.modality === 'audio';
+    // A pending recording is closed only by asking. An unacknowledged typed message must not hide it; the server
+    // may or may not have received that message.
+    const replaced = voice && !!prior && !prior.accepted && !prior.control && prior.retry !== marker.retry;
+    if (prior && prior.retry !== marker.retry && !replaced) {
       setStatus('An earlier reply is pending. Refresh before retrying your message.');
       return true;
     }
-    const row = latest.messages.find(item => item.ordinal === marker.input && item.kind === 'visitor');
-    if (!row || latest.revision === null || (prior && (prior.text !== row.body
+    if (!row || latest.revision === null || (prior && !replaced && ((!voice && prior.text !== row.body)
       || (prior.revision !== null && prior.revision !== latest.revision)))) {
       throw new Error('Invalid retry');
+    }
+    if (voice) {
+      // The server has the recording. Its transcript is never resent as typed text.
+      if (held.current?.retry === marker.retry) {
+        setClip(undefined);
+      }
+      const typed = replaced ? prior.text : dropped;
+      if (typed) {
+        setDraft(typed);
+        setKept(typed);
+      }
+      setPending({ voice: true, slot: active, text: '', retry: marker.retry, revision: latest.revision, accepted: marker.input });
+      setStatus(waiting);
+      return true;
     }
     setPending({ contact_phone: prior?.contact_phone, slot: active, text: row.body, retry: marker.retry, revision: latest.revision, accepted: marker.input });
     setStatus(waiting);
@@ -467,11 +824,12 @@ function Widget({ site, name }: { site: Site; name: string }) {
     setPage(latest);
     let unresolved = prior;
     let dropped = false;
+    let lost: string | undefined;
     // An acknowledged turn can finish in another tab. Never infer delivery
     // from matching prose alone or clear a command whose ACK was lost.
     if (unresolved?.accepted && unresolved.slot === active && latest.revision === unresolved.revision
       && latest.pending?.retry !== unresolved.retry
-      && latest.messages.some(row => row.ordinal === prior!.accepted && row.kind === 'visitor' && row.body === prior!.text)
+      && (unresolved.voice || latest.messages.some(row => row.ordinal === prior!.accepted && row.kind === 'visitor' && row.body === prior!.text))
       && latest.messages.some(row => row.ordinal > prior!.accepted! && (row.kind === 'ai' || row.kind === 'system'))) {
       unresolved = undefined;
       setPending(undefined);
@@ -479,6 +837,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     // Signed in, a request no attempt can still apply is dropped; `recover` restores what the server holds.
     if (signedIn && unresolved && settled(unresolved)) {
       dropped = !unresolved.accepted;
+      lost = dropped && !unresolved.voice && !unresolved.control ? unresolved.text : undefined;
       unresolved = undefined;
       setPending(undefined);
     }
@@ -489,7 +848,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       setHandover(undefined);
       dropped = true;
     }
-    return { unresolved, recovered: recover(active, latest, unresolved), dropped };
+    return { unresolved, recovered: recover(active, latest, unresolved, lost), dropped };
   }
 
   async function run(action: 'connect' | 'issue' | 'refresh' | 'read' | 'send', command?: Submission) {
@@ -511,6 +870,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
         const active = localStorage.getItem(key);
         if (active !== slot && slot !== null) {
           setDraft('');
+          setClip(undefined);
           setPending(undefined);
           setPage(undefined);
           setSlot(null);
@@ -683,6 +1043,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           ? 'Message saved. Please wait a minute before refreshing replies.'
           : 'Chat limit reached. Please wait a minute and try again.');
       } else if (error instanceof AccessDenied) {
+        setClip(undefined);
         setDenied(true);
         setPending(undefined);
         setStatus('Chat access unavailable. Check the site or start a new chat.');
@@ -708,6 +1069,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     function close(event: KeyboardEvent) {
       if (event.key === 'Escape' && !document.querySelector('.dc-widget dialog[open]')) {
         parent.postMessage('dc-close', site.origin);
+        discardUnsent();
         setPage(undefined);
         setPhone('');
         setDraft('');
@@ -717,6 +1079,8 @@ function Widget({ site, name }: { site: Site; name: string }) {
     }
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
+    // `discardUnsent` reads only refs and state setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, site.origin]);
 
   const runtime = useExternalStoreRuntime<Row>({
@@ -774,6 +1138,8 @@ function Widget({ site, name }: { site: Site; name: string }) {
   if (!open) {
     return <button type="button" className="launcher" ref={launcher} onClick={() => toggle(true)}>Open chat</button>;
   }
+  // Offered only on the server's hint and only while the AI holds the chat.
+  const voiceOffered = !!page?.voice && (!page.control || page.control === 'ai') && !denied;
   const starting = slot && !denied && page?.revision === null && synced && !rows.length
     && !busy && !pending && !draft && !status;
   return (
@@ -871,6 +1237,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
               {labels[row.kind]}
               {row.kind === 'ai' && <b>AI</b>}
               {row.kind === 'staff' && <b>Human</b>}
+              {row.modality === 'audio' && <span className="voice-mark">Voice message</span>}
             </div>
             {row.question && <ReplyContext question={row.question} />}
             {row.voice && <VoiceTranscript voice={row.voice} locator={slot && page?.revision && !busy && !denied && !pending ? { ...site, slot, revision: page.revision, ordinal: row.ordinal } : undefined} />}
@@ -893,6 +1260,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
         ))}
       </ol>
       <p role="status">{busy ? 'Connecting…' : invalid ? 'Shorten your message to send it.' : status}</p>
+      {!!kept && draft === kept && <p role="alert">{notConfirmed}</p>}
       {customer && (
         <p className="customer-note">
           {page?.control && page.control !== 'ai'
@@ -910,7 +1278,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           )
         : (
             <>
-              {pending && <button type="button" disabled={busy} ref={retry} onClick={() => run('send', pending)}>{pending.control ? 'Retry same action' : 'Retry same message'}</button>}
+              {pending && <button type="button" disabled={busy} ref={retry} onClick={() => pending.voice ? checkVoice(pending.retry) : run('send', pending)}>{pending.voice ? 'Check for the reply' : pending.control ? 'Retry same action' : 'Retry same message'}</button>}
               {page && (!page.control || page.control === 'ai') && (
                 <label>
                   Contact number for this booking (optional)
@@ -945,6 +1313,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
                   readOnly={!page || busy || denied || !!pending}
                   onChange={(event) => {
                     setReview(undefined);
+                    setKept(undefined);
                     setDraft(event.target.value);
                   }}
                 />
@@ -952,7 +1321,22 @@ function Widget({ site, name }: { site: Site; name: string }) {
               </form>
             </>
           )}
-      <footer id="voice">Voice input is unavailable. You can still type.</footer>
+      {slot && !denied && (clip || voiceOffered) && (
+        <VoiceMessage
+          offered={voiceOffered}
+          clip={clip}
+          busy={busy}
+          blocked={!page || !!pending || invalidPhone || (!!page.control && page.control !== 'ai')}
+          onRecorded={recorded}
+          onSend={sendVoice}
+          onCheck={() => held.current && checkVoice(held.current.retry)}
+          onDiscard={() => {
+            setClip(undefined);
+            setStatus('Recording discarded.');
+          }}
+        />
+      )}
+      <footer id="voice">{voiceOffered ? 'Record a voice message, or type.' : 'Voice input is unavailable. You can still type.'}</footer>
     </main>
   );
 }

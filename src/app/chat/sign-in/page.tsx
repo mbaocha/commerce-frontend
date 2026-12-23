@@ -48,9 +48,24 @@ function Keeper() {
     }
     void keep();
     const timer = setInterval(() => void keep(), 30_000);
+    // ADR-012 5B: the chat that opened this window may ask for a fresh token before a long request.
+    // Nobody else gets a token call or a reply.
+    async function answer(event: MessageEvent) {
+      const data = event.data as { type?: unknown; id?: unknown } | null;
+      if (!window.opener || event.source !== window.opener || event.origin !== location.origin
+        || data?.type !== 'dc-customer-token-request' || typeof data.id !== 'string') {
+        return;
+      }
+      const jwt = await getToken({ skipCache: true }).catch(() => null);
+      if (!stopped && jwt) {
+        post({ type: 'dc-customer-token', jwt, id: data.id });
+      }
+    }
+    window.addEventListener('message', answer);
     return () => {
       stopped = true;
       clearInterval(timer);
+      window.removeEventListener('message', answer);
     };
   }, [isLoaded, isSignedIn, getToken]);
 

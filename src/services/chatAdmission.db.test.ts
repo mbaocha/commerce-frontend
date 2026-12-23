@@ -1,11 +1,15 @@
 import { Buffer } from 'node:buffer';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
+import { NextRequest } from 'next/server';
 import { Client } from 'pg';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { POST as audioPost } from '@/app/api/chat/audio/route';
 import { connection } from '@/libs/DB';
-import { authorizeVisitor, controlVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory, widgetHistory } from '@/services/chatAdmission';
+import { associateCustomer, audioVisitor, authorizeVisitor, ChatLimit, claimAudio, controlVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory, widgetHistory, withdrawAssociation } from '@/services/chatAdmission';
+import { frame, frameReader } from '@/services/chatFrame';
 import { sessionDigests } from '@/services/customerBinding';
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
@@ -1205,5 +1209,397 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     await expect(upgradeVisitor(visitor, () => proof)).rejects.toThrow('Visitor admission unavailable');
     expect(await upgradeVisitor(visitor, () => proof)).toBeNull();
     expect(await authorizeVisitor(visitor, 'read')).toBeNull();
+  });
+});
+
+describe.skipIf(!isolated)('ADR-012 5B customer voice', () => {
+  const load = (name: string) => JSON.parse(readFileSync(`tests/contracts/multimodal/${name}.json`, 'utf8'));
+  const results = load('voice-result');
+  const contract = load('voice-send');
+  const own = 'https://chat.example.org';
+  const sound = () => new Uint8Array([1, 2, 3, 4]);
+  const zeroed = (bytes: Uint8Array) => bytes.every(byte => byte === 0);
+  const submission = (change: object = {}) => ({ retry: randomUUID(), revision: null, audio: sound(), ...change });
+  const asking = (retry = randomUUID()) => ({ retry, revision: null, audio: null });
+
+  async function enable(incoming = true) {
+    await connection.query(`INSERT INTO organization_speech_settings (organization_id,incoming) VALUES (1,$1)
+      ON CONFLICT (organization_id) DO UPDATE SET incoming=excluded.incoming`, [incoming]);
+  }
+
+  // The frame as Core would read it, copied before Commerce zeroes its own.
+  async function read(body: unknown) {
+    const reader = frameReader(new Response((body as Uint8Array).slice()).body);
+    return { header: await reader.header(1000) as Record<string, any>, bytes: [...await reader.bytes(1_920_044, 1000)] };
+  }
+
+  function core(answer: () => Response | Promise<Response> = () => Response.json(results.accepted)) {
+    const calls: { url: string; type: string | null; header: Record<string, any>; bytes: number[]; body: Uint8Array | string; at: number }[] = [];
+    const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+      const body = init.body as Uint8Array | string;
+      const decoded = typeof body === 'string' ? { header: JSON.parse(body), bytes: [] } : await read(body);
+      calls.push({ url, type: new Headers(init.headers).get('content-type'), body, at: Date.now(), ...decoded });
+      return answer();
+    });
+    vi.stubGlobal('fetch', fetcher);
+    return { calls, fetcher };
+  }
+
+  async function usage(installation: string) {
+    const rows = (await connection.query('SELECT capability,sum(consumed)::int AS n FROM chat_usage WHERE installation_id=$1 GROUP BY 1', [installation])).rows;
+    return Object.fromEntries(rows.map(row => [row.capability, row.n]));
+  }
+
+  beforeEach(async () => {
+    vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
+    vi.stubEnv('DIALOGCART_CUSTOMER_VOICE', '1');
+    await enable();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await enable(false);
+  });
+
+  it('refuses recorded bytes unless both switches are on, before any debit or call, and zeroes them', async () => {
+    const visitor = await participant();
+    const { fetcher } = core();
+    for (const [platform, tenant] of [['', true], ['0', true], ['1', false]] as const) {
+      vi.stubEnv('DIALOGCART_CUSTOMER_VOICE', platform);
+      await enable(tenant);
+      const input = submission();
+
+      expect(await audioVisitor(visitor, input)).toBeNull();
+      expect(zeroed(input.audio)).toBe(true);
+    }
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect((await usage(visitor.installation)).inference).toBeUndefined();
+  });
+
+  it('sends the shared frame to send-audio with one inference debit, no referral, and zeroed buffers', async () => {
+    // Assistance on: a recording is still never a referral.
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+    const visitor = await participant();
+    const { calls } = core();
+    const input = submission();
+
+    expect(createHash('sha256').update(readFileSync('tests/contracts/multimodal/voice-send.json')).digest('hex')).toBe('83341ab23f6cb8961e588d750fbb90fff465d549e2f30887727b68f2c25a0e98');
+    expect(createHash('sha256').update(readFileSync('tests/contracts/multimodal/voice-result.json')).digest('hex')).toBe('faa3e2b2e697bdec1462255a8f15e44c076b90229d3e93593e3607af1cd793c6');
+    expect(await audioVisitor(visitor, input)).toEqual(results.accepted);
+
+    const [call] = calls;
+
+    expect(call!.url).toBe('https://core:8000/api/conversations/send-audio');
+    expect(call!.type).toBe('application/octet-stream');
+    expect(call!.bytes).toEqual([1, 2, 3, 4]);
+    expect(Object.keys(call!.header).sort()).toEqual(Object.keys(contract.core).sort());
+    expect(call!.header).toMatchObject({ retry: input.retry, revision: null, contract: 'voice-v1', purpose: 'ordinary-v1' });
+    expect(call!.header.deadline - call!.header.issued).toBe(60000);
+    expect(zeroed(input.audio)).toBe(true);
+    expect(zeroed(call!.body as Uint8Array)).toBe(true);
+    // The `input` rows are the chat's issue and this submission's charge; no `referral`.
+    expect(await usage(visitor.installation)).toEqual({ input: 2, inference: 1 });
+
+    // The same identity and a replacement are forwarded as given; Core owns their meaning.
+    const old = randomUUID();
+    await audioVisitor(visitor, submission({ retry: input.retry, supersedes: old, contact_phone: '+447700900123' }));
+
+    expect(calls[1]!.header).toMatchObject({ retry: input.retry, supersedes: old, contact_phone: '+447700900123' });
+
+    expect(await audioVisitor(visitor, submission({ retry: old, supersedes: old }))).toBeNull();
+    expect(await audioVisitor(visitor, submission({ audio: new Uint8Array() }))).toBeNull();
+    expect(calls).toHaveLength(2);
+  });
+
+  // An unreadable answer holds the locks to the deadline, so those cases use a chat that expires soon.
+  async function brief() {
+    const visitor = await participant();
+    await connection.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+interval \'1 s\' WHERE installation_id=$1', [visitor.installation]);
+    return visitor;
+  }
+
+  it('returns each receipt or failure, and nothing for a shape the request cannot have', { timeout: 30000 }, async () => {
+    const visitor = await participant();
+    let body: unknown;
+    core(() => Response.json(body));
+    for (const [name, value] of Object.entries(results)) {
+      body = value;
+      const refused = name === 'resolved_none';
+
+      expect(await audioVisitor(refused ? await brief() : visitor, submission({ revision: name.startsWith('failed') ? 7 : null }))).toEqual(refused ? null : value);
+      expect(await audioVisitor(name.startsWith('failed') ? await brief() : visitor, asking())).toEqual(name.startsWith('failed') ? null : value);
+    }
+    for (const value of [{ failed: 'later' }, { resolved: 'all' }, { ...results.accepted, extra: 1 }]) {
+      body = value;
+
+      expect(await audioVisitor(await brief(), submission())).toBeNull();
+    }
+    body = results.accepted;
+
+    expect(await audioVisitor(visitor, submission({ revision: 9 }))).toBeNull();
+  });
+
+  it.each([['switched off', '', false, ''], ['assistance on', '1', true, '1'], ['draining', '1', true, '']] as const)(
+    'resolves with voice %s: a read, no inference debit, a 2 s authority',
+    async (_, platform, tenant, assistance) => {
+      vi.stubEnv('DIALOGCART_CUSTOMER_VOICE', platform);
+      vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', assistance);
+      await enable(tenant);
+      const visitor = await participant();
+      const { calls } = core(() => Response.json(results.resolved_none));
+      const retry = randomUUID();
+
+      expect(await audioVisitor(visitor, asking(retry))).toEqual(results.resolved_none);
+      expect(calls[0]!.url).toBe('https://core:8000/api/conversations/send-audio');
+      expect(calls[0]!.bytes).toEqual([]);
+      expect(Object.keys(calls[0]!.header).sort()).toEqual(Object.keys(contract.core_resolve).sort());
+      expect(calls[0]!.header).toMatchObject({ retry, resolve: true });
+      expect(calls[0]!.header.deadline - calls[0]!.header.issued).toBe(2000);
+      // The chat's issue and this read.
+      expect(await usage(visitor.installation)).toEqual({ input: 2 });
+      expect(await audioVisitor(visitor, { ...asking(), supersedes: randomUUID() })).toBeNull();
+      expect(calls).toHaveLength(1);
+    },
+  );
+
+  it('holds the installation about 3 s at most when Core does not answer a resolve', async () => {
+    const visitor = await participant();
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => new Promise((_, reject) => {
+      init.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+    })));
+    const start = Date.now();
+
+    expect(await audioVisitor(visitor, asking())).toBeNull();
+    expect(Date.now() - start).toBeGreaterThanOrEqual(2000);
+    expect(Date.now() - start).toBeLessThan(4000);
+  });
+
+  it('marks voice rows and offers voice only when both switches are on and assistance is not', async () => {
+    const visitor = await participant();
+    const page = load('history-page');
+    core(() => Response.json(page));
+    const history = () => widgetHistory(visitor, { revision: null, read: null, after: 0 });
+
+    expect(await history()).toMatchObject({ voice: true, messages: page.messages });
+
+    for (const [platform, tenant, on, drain] of [['', true, '', ''], ['1', false, '', ''], ['1', true, '1', ''], ['1', true, '', '']] as const) {
+      vi.stubEnv('DIALOGCART_CUSTOMER_VOICE', platform);
+      vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', on);
+      vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
+      await enable(tenant);
+      const result = await history();
+
+      expect(result && 'voice' in result).toBe(platform === '1' && tenant && !on);
+      expect(result!.messages).toEqual(page.messages);
+    }
+  });
+
+  it('gives a signed-in recording the send proof and resolve the read proof', async () => {
+    const visitor = await participant();
+    const grant = (await authorizeVisitor(visitor, 'read'))!;
+    const bindingId = (await connection.query(`INSERT INTO customer_identity_bindings(organization_id,issuer,subject_digest,key_id)
+      VALUES(1,'fixture',md5(random()::text),'k') RETURNING id`)).rows[0].id;
+    const identity = { issuer: 'fixture', subject: 'voice', session: 'voice-session', organizationId: 1 };
+    const scope = { ...grant, installation: visitor.installation, origin: visitor.origin, audience: 'dialogcart-web', purpose: 'ordinary-history', bindingId, expires: Date.now() + 30000, account: { issuer: 'fixture', subject: 'voice' }, providerSessions: sessionDigests(1, 'fixture', 'voice', 'voice-session') };
+    let live = true;
+    const handle = associateCustomer({ identity, scope }, () => live ? { ...identity, active: true, staff: false, freshUntil: Date.now() + 30000 } : null)!;
+    const { token } = (await handle.upgrade(visitor.token))!;
+    let lapse = false;
+    const { calls } = core(() => {
+      live = !lapse;
+      return Response.json(results.accepted);
+    });
+
+    expect(await handle.audio(token, submission())).toEqual(results.accepted);
+    expect(calls[0]!.header.authenticated).toBe(true);
+    expect(Object.keys(calls[0]!.header).sort()).toEqual(Object.keys(contract.core_signed_in).sort());
+    expect(await handle.audio(token, asking())).toEqual(results.accepted);
+    expect(await usage(visitor.installation)).toMatchObject({ inference: 1 });
+
+    // Core committed, but the sign-in lapsed meanwhile: an unknown outcome, never a receipt.
+    lapse = true;
+    const input = submission();
+
+    expect(await handle.audio(token, input).then(value => value, () => 'unknown')).toBe('changed');
+    expect(zeroed(input.audio)).toBe(true);
+  });
+
+  it('bounds recordings to one per installation and two per process inside the four send slots', async () => {
+    const first = claimAudio('a', true);
+    const second = claimAudio('b', true);
+
+    expect(() => claimAudio('a', true)).toThrow(ChatLimit);
+    expect(() => claimAudio('c', true)).toThrow(ChatLimit);
+
+    const reads = [claimAudio('a', false), claimAudio('b', false)];
+
+    expect(() => claimAudio('d', false)).toThrow(ChatLimit);
+
+    const visitor = await participant();
+    const { fetcher } = core();
+
+    expect(await sendVisitor(visitor, { text: 'hello', revision: null, retry: randomUUID() })).toBeNull();
+    expect(fetcher).not.toHaveBeenCalled();
+
+    [first, second, ...reads].forEach(release => release());
+    claimAudio('c', true)();
+  });
+
+  function route(site: { installation: string; origin: string; token: string }, header: object = {}, options: { cookie?: boolean | string; bytes?: Uint8Array; body?: BodyInit; origin?: string; type?: string } = {}) {
+    vi.stubEnv('CHAT_COMMERCE_ORIGIN', own);
+    vi.stubEnv('CHAT_INSTALL_ORIGINS', site.origin);
+    const slot = typeof options.cookie === 'string' ? options.cookie : '7d0c8f2a-5b1e-4a9c-9d3f-2c6b8e4a1f50';
+    const resolve = 'resolve' in header;
+    return audioPost(new NextRequest(`${own}/api/chat/audio`, {
+      method: 'POST',
+      body: options.body ?? frame({ installation: site.installation, origin: site.origin, slot, retry: randomUUID(), revision: null, mode: 'visitor', ...header }, options.bytes ?? (resolve ? new Uint8Array() : sound())),
+      duplex: 'half',
+      headers: {
+        'content-type': options.type ?? 'application/octet-stream',
+        'sec-fetch-site': 'same-origin',
+        'origin': options.origin ?? own,
+        'cookie': options.cookie === false ? '' : `__Host-dc-${site.installation}-${slot}=${site.token}`,
+      },
+    } as ConstructorParameters<typeof NextRequest>[1]));
+  }
+
+  it('checks the request before reading audio or taking a slot', async () => {
+    const visitor = await participant();
+    const { fetcher } = core();
+    const held = [claimAudio('a', true), claimAudio('b', true)];
+    try {
+      // Refused without a slot: with both audio slots taken these are not 429.
+      for (const refused of [
+        route(visitor, {}, { cookie: false }),
+        route(visitor, {}, { origin: 'https://evil.example.org' }),
+        route(visitor, {}, { type: 'application/json' }),
+        route(visitor, { mode: 'customer' }),
+        route(visitor, { extra: 1 }),
+        route(visitor, { slot: randomUUID() }),
+      ]) {
+        expect((await refused).status).toBe(403);
+      }
+
+      expect((await route(visitor)).status).toBe(429);
+    } finally {
+      held.forEach(release => release());
+    }
+
+    expect(fetcher).not.toHaveBeenCalled();
+
+    const accepted = await route(visitor);
+
+    expect([accepted.status, await accepted.json()]).toEqual([200, results.accepted]);
+    expect((await route(visitor, { resolve: true }, { bytes: sound() })).status).toBe(503);
+    expect((await route(visitor, {}, { bytes: new Uint8Array(1_920_045) })).status).toBe(503);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Every refusal released its slots.
+    claimAudio(visitor.installation, true)();
+  });
+
+  it('accepts the shared browser headers, slot included', async () => {
+    const visitor = await participant();
+    // `browser_resolve` names revision 1, so the receipt-free answer skips the revision check.
+    const answers = [results.accepted, results.resolved_none];
+    const { calls } = core(() => Response.json(answers.shift()));
+    for (const header of [contract.browser, contract.browser_resolve]) {
+      const sent = await route(visitor, { ...header, installation: visitor.installation, origin: visitor.origin }, { cookie: header.slot, bytes: header.resolve ? new Uint8Array() : sound() });
+
+      expect(sent.status).toBe(200);
+    }
+
+    expect(calls.map(call => call.header.retry)).toEqual([contract.browser.retry, contract.browser_resolve.retry]);
+  });
+
+  it('releases every slot when a header or a body stalls', { timeout: 40000 }, async () => {
+    const visitor = await participant();
+    core();
+    const open = (bytes: Uint8Array) => new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(bytes) });
+    const head = frame({ installation: visitor.installation, origin: visitor.origin, slot: '7d0c8f2a-5b1e-4a9c-9d3f-2c6b8e4a1f50', retry: randomUUID(), revision: null, mode: 'visitor' }, new Uint8Array(3));
+    let start = performance.now();
+
+    expect((await route(visitor, {}, { body: open(head.slice(0, 6)) })).status).toBe(503);
+    expect(performance.now() - start).toBeGreaterThanOrEqual(4900);
+
+    start = performance.now();
+    const stalled = route(visitor, {}, { body: open(head) });
+    await new Promise(resolve => setTimeout(resolve, 500));
+
+    expect(() => claimAudio(visitor.installation, true)).toThrow(ChatLimit);
+    expect((await stalled).status).toBe(503);
+    expect(performance.now() - start).toBeGreaterThanOrEqual(19900);
+
+    claimAudio(visitor.installation, true)();
+  });
+
+  // F5 (production blocker, unchanged by this batch): a voice turn keeps the installation row locked.
+  it.each([5000, 20000])('F5: measures other traffic while Core holds send-audio for %i ms', { timeout: 60000 }, async (hold) => {
+    const visitor = await participant();
+    const other = await participant();
+    const second = { ...visitor, token: (await issueVisitor(visitor, true))!.token };
+    const bindingId = (await connection.query(`INSERT INTO customer_identity_bindings(organization_id,issuer,subject_digest,key_id)
+      VALUES(1,'fixture',md5(random()::text),'k') RETURNING id`)).rows[0].id;
+    const proof = { ...(await authorizeVisitor(second, 'read'))!, installation: second.installation, origin: second.origin, audience: 'dialogcart-web', purpose: 'ordinary-history', bindingId, expires: Date.now() + 120000, account: { issuer: 'fixture', subject: 'f5' }, providerSessions: sessionDigests(1, 'fixture', 'f5', 'f5') };
+    const signedIn = { ...second, token: (await upgradeVisitor(second, () => proof))!.token };
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/send-audio')) {
+        await new Promise(resolve => setTimeout(resolve, hold));
+        return Response.json(results.accepted);
+      }
+      return Response.json(url.endsWith('/history') ? { revision: null, messages: [], read: 0, unread: false } : results.accepted, { status: init.body ? 200 : 500 });
+    }));
+    const timed = async (work: () => Promise<unknown>) => {
+      const start = Date.now();
+      const outcome = await work().then(value => value === null ? 'refused' : 'served', (error: Error) => error.constructor.name);
+      return { outcome, ms: Date.now() - start };
+    };
+    const text = () => ({ text: 'hello', revision: null, retry: randomUUID() });
+    const release = claimAudio(visitor.installation, true);
+    const voice = timed(() => audioVisitor(visitor, submission()));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const [send, history, signOut, elsewhere] = await Promise.all([
+      timed(() => sendVisitor(visitor, text())),
+      timed(() => visitorHistory(visitor, { revision: null, read: null, after: 0 })),
+      timed(() => withdrawAssociation(signedIn)),
+      timed(() => sendVisitor(other, text())),
+    ]);
+    const slots = [claimAudio('x', false), claimAudio('y', false), claimAudio('z', false)];
+    const fifth = await timed(() => sendVisitor(other, text()));
+    slots.forEach(done => done());
+    const held = await voice;
+    release();
+    process.stdout.write(`F5 ${JSON.stringify({ hold, voice: held, sameInstallationSend: send, sameInstallationHistory: history, sameInstallationSignOut: signOut, otherInstallationSend: elsewhere, fifthSend: fifth })}\n`);
+
+    expect(held.outcome).toBe('served');
+    expect(send.outcome).not.toBe('served');
+    expect(elsewhere.outcome).toBe('served');
+    expect(fifth.outcome).toBe('refused');
+    // A read and sign-out wait up to 4 s for the lock: near 5 s they race it, at 20 s both fail.
+    expect(history.ms).toBeGreaterThan(3000);
+
+    if (hold === 20000) {
+      expect([history.outcome === 'served', signOut.outcome === 'served']).toEqual([false, false]);
+    }
+  });
+
+  it('F5: measures the unknown path that holds the locks until the deadline', { timeout: 30000 }, async () => {
+    const visitor = await participant();
+    // The deadline is 60 s, capped by the grant: shortened here to 8 s.
+    await connection.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+interval \'8 s\' WHERE installation_id=$1', [visitor.installation]);
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error('connection lost');
+    }));
+    const start = Date.now();
+
+    expect(await audioVisitor(visitor, submission())).toBeNull();
+
+    const ms = Date.now() - start;
+    process.stdout.write(`F5 ${JSON.stringify({ unknownPathHeldMs: ms, grantCapMs: 8000 })}\n`);
+
+    expect(ms).toBeGreaterThan(6000);
   });
 });

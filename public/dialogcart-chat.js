@@ -10,6 +10,7 @@
     const frame = document.createElement('iframe');
     frame.title = 'Customer chat';
     frame.referrerPolicy = 'no-referrer';
+    frame.allow = 'microphone';
     frame.src = service + '/chat?' + new URLSearchParams({ installation, origin: location.origin });
     frame.style.cssText = 'position:fixed;right:0;bottom:0;border:0;z-index:2147483646;background:transparent;width:168px;height:72px';
     window.addEventListener('message', (event) => {

@@ -3,7 +3,7 @@ import type { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 
-import { associateCustomer, authorizeVisitor, ChatLimit, findAssociation, type visitorControl, withdrawAssociation } from './chatAdmission';
+import { associateCustomer, type AudioInput, authorizeVisitor, ChatLimit, findAssociation, type visitorControl, withdrawAssociation } from './chatAdmission';
 import { assistanceState } from './chatAssistance';
 import { businessAccount, customerAccount, establishBinding, findBinding, lockAccount, sessionDigests, unlinkCustomer } from './customerBinding';
 import { type CustomerIdentity, customerModeConfigured as configured, verifyCustomerToken } from './customerSession';
@@ -247,6 +247,21 @@ export async function customerSend(identity: VerifiedCustomer, visitor: Visitor,
   const current = await associated(found.tenant, identity, visitor);
   const handle = current && handleFor(identity, visitor, current.bindingId, current);
   return handle && handle.send(visitor.token, input);
+}
+
+// ADR-012 5B: a recording, or its `resolve`. The caller holds the slot of `claimAudio`.
+export async function customerAudio(identity: VerifiedCustomer, visitor: Visitor, input: AudioInput) {
+  try {
+    const found = await siteTenant(visitor);
+    if (!found || !configured()) {
+      return null;
+    }
+    const current = await associated(found.tenant, identity, visitor);
+    const handle = current && handleFor(identity, visitor, current.bindingId, current);
+    return handle && await handle.audio(visitor.token, input);
+  } finally {
+    input.audio?.fill(0);
+  }
 }
 
 export async function customerControl(identity: VerifiedCustomer, visitor: Visitor, command: z.infer<typeof visitorControl>) {

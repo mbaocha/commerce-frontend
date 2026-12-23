@@ -1,0 +1,38 @@
+{
+  "revision": 1,
+  "read": 4,
+  "unread": false,
+  "messages": [
+    {
+      "ordinal": 1,
+      "kind": "visitor",
+      "body": "Do you have anything on Friday?"
+    },
+    {
+      "ordinal": 2,
+      "kind": "ai",
+      "body": "Which service would you like?"
+    },
+    {
+      "ordinal": 3,
+      "kind": "visitor",
+      "body": "A haircut please",
+      "modality": "audio"
+    },
+    {
+      "ordinal": 4,
+      "kind": "ai",
+      "body": "Friday has times at 10:00 and 14:00."
+    },
+    {
+      "ordinal": 5,
+      "kind": "visitor",
+      "body": "The later one",
+      "modality": "audio"
+    }
+  ],
+  "pending": {
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+    "input": 5
+  }
+}

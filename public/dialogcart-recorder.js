@@ -1,8 +1,9 @@
 // AudioWorklet. Never forward incoming speech to the output.
 class Recorder extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
-    this.samples = new Float32Array(480000);
+    // 30 s at 16 kHz unless the caller asks for more.
+    this.samples = new Float32Array(options?.processorOptions?.max ?? 480000);
     this.size = 0;
     this.waiting = 0;
     this.port.onmessage = ({ data }) => {

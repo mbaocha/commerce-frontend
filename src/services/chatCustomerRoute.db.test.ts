@@ -1,13 +1,16 @@
 import { Buffer } from 'node:buffer';
-import { createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 
 import { NextRequest } from 'next/server';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
+import { POST as audioPost } from '@/app/api/chat/audio/route';
 import { POST } from '@/app/api/chat/route';
 import { connection } from '@/libs/DB';
 
+import { claimAudio } from './chatAdmission';
+import { frame } from './chatFrame';
 import { setOperator } from './chatOperators';
 import { eraseCustomerIdentity, establishBinding, findBinding, lockAccount, revokeBinding } from './customerBinding';
 
@@ -65,7 +68,9 @@ async function visitor(seed = true) {
   expect(response.status).toBe(200);
 
   const token = issued(response)!;
-  const grant = (await observer.query('SELECT conversation_id,actor_id FROM chat_visitor_grants WHERE installation_id=$1 ORDER BY issued_at DESC LIMIT 1', [site.installation])).rows[0];
+  // Found by its token: the newest issue time is not reliable when the host clock steps back.
+  const digest = createHash('sha256').update(`ordinary-v1:${token}`).digest('hex');
+  const grant = (await observer.query('SELECT conversation_id,actor_id FROM chat_visitor_grants WHERE token_digest=$1', [digest])).rows[0];
   const ids = [grant.conversation_id, grant.actor_id];
   if (!seed) {
     // An empty chat: Core creates the conversation with the first message.
@@ -1516,5 +1521,67 @@ it.skipIf(!assisted)('refuses a signed-in takeover and its retry once the busine
     expect(await c.history()).toMatchObject({ revision: 5, control: 'ai' });
   } finally {
     await observer.query('UPDATE chat_categories SET takeover_enabled=true WHERE organization_id=1');
+  }
+});
+
+// ADR-012 5B: signed-in recordings through the framed route, with a stand-in Core for `send-audio`.
+async function recording(chat: { slot: string; token: string; bearer?: string }, header: object = {}, bytes = new Uint8Array([1, 2, 3, 4])) {
+  const resolve = 'resolve' in header;
+  return audioPost(new NextRequest(`${own}/api/chat/audio`, {
+    method: 'POST',
+    body: frame({ ...site, slot: chat.slot, retry: randomUUID(), revision: null, mode: 'customer', ...header }, resolve ? new Uint8Array() : bytes),
+    headers: {
+      'content-type': 'application/octet-stream',
+      'sec-fetch-site': 'same-origin',
+      'origin': own,
+      'cookie': `${name(chat.slot)}=${chat.token}`,
+      ...(chat.bearer ? { authorization: `Bearer ${chat.bearer}` } : {}),
+    },
+  }));
+}
+
+it.skipIf(!isolated)('takes a signed-in recording and its resolve, and withholds both outcomes from a bad or lapsed token', async () => {
+  vi.stubEnv('DIALOGCART_CUSTOMER_VOICE', '1');
+  await observer.query('INSERT INTO organization_speech_settings (organization_id,incoming) VALUES (1,true) ON CONFLICT (organization_id) DO UPDATE SET incoming=true');
+  await observer.query('DELETE FROM chat_usage WHERE organization_id=1 AND installation_id=$1', [site.installation]);
+  const c = await signedIn();
+  let wait = 0;
+  const stub = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    expect(String(url)).toMatch(/\/api\/conversations\/send-audio$/);
+
+    await sleep(wait);
+    return Response.json(accepted);
+  });
+  try {
+    const chat = { ...c.chat, bearer: jwt(c.subject, c.session) };
+    const sent = await recording(chat);
+
+    expect([sent.status, await sent.json()]).toEqual([200, accepted]);
+    expect((await recording(chat, { resolve: true })).status).toBe(200);
+    expect((await usage()).find(row => row.capability === 'inference')).toMatchObject({ n: 1 });
+    expect(stub).toHaveBeenCalledTimes(2);
+    // Customer mode needs a verified token; another session of the account reaches nothing.
+    expect((await recording({ ...chat, bearer: undefined })).status).toBe(403);
+    expect((await recording({ ...chat, bearer: jwt(c.subject, `sess_${randomUUID()}`) })).status).toBe(403);
+    expect((await recording({ ...chat, bearer: shortLived(c, -120) })).status).toBe(403);
+    expect(stub).toHaveBeenCalledTimes(2);
+
+    // Every send slot taken: a limit, not a refusal.
+    const held = [claimAudio('a', true), claimAudio('b', true), claimAudio('c', false), claimAudio('d', false)];
+    try {
+      expect((await recording(chat)).status).toBe(429);
+      expect((await recording(chat, { resolve: true })).status).toBe(429);
+    } finally {
+      held.forEach(release => release());
+    }
+
+    // Core answered, but the token expired meanwhile: the receipt is withheld.
+    wait = 2500;
+
+    expect((await recording({ ...c.chat, bearer: shortLived(c, 1) })).status).toBe(409);
+    expect(stub).toHaveBeenCalledTimes(3);
+  } finally {
+    stub.mockRestore();
+    await observer.query('UPDATE organization_speech_settings SET incoming=false WHERE organization_id=1');
   }
 });

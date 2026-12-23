@@ -1,6 +1,6 @@
 // Mirror the accepted speech adapter envelope. Publication still requires Core validation.
-export function recording(samples: Float32Array) {
-  if (samples.length < 8000 || samples.length > 480000) {
+export function recording(samples: Float32Array, max = 480000) {
+  if (samples.length < 8000 || samples.length > max) {
     return null;
   }
   const buffer = new ArrayBuffer(44 + samples.length * 2);

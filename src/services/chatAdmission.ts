@@ -9,6 +9,7 @@ import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { assistanceState } from './chatAssistance';
 import { boundedText, installed } from './chatEmbed';
+import { frame } from './chatFrame';
 import { capabilityHints, lockedChatCategories } from './chatOperators';
 import { emptyPage, historyPage, page, verifiedPage } from './chatPage';
 import { auditInsert, auditTime, businessAccount, grantTarget, lockAccount } from './customerBinding';
@@ -55,6 +56,14 @@ const receipt = z.object({
   input: position.positive(),
   reply: position.positive().nullable(),
 }).strict();
+
+// ADR-012 5B: `audio: null` asks what became of an earlier recording (`resolve`); it sends no bytes,
+// reserves no inference and is not gated by activation.
+const audioFields = send.omit({ text: true }).extend({ supersedes: send.shape.retry.optional() });
+export type AudioInput = z.infer<typeof audioFields> & { audio: Uint8Array | null };
+const submitted = z.union([receipt, z.object({ failed: z.enum(['retry', 'spent', 'unavailable']) }).strict()]);
+const resolved = z.union([receipt, z.object({ resolved: z.literal('none') }).strict()]);
+export type AudioReceipt = z.infer<typeof submitted> | z.infer<typeof resolved>;
 
 const limits = { input: 120, inference: 30, referral: 10, email: 5 } as const;
 
@@ -323,6 +332,55 @@ export async function widgetHistory(visitor: Visitor, input: z.infer<typeof curs
 // Leave pool capacity for the short independent debit while the grant is locked.
 let activeSends = 0;
 
+const audioSites = new Set<string>();
+
+// ADR-012 5B load bound. A recording holds one of the four send slots, one of two audio slots of this
+// process and the only one of its installation; `resolve` holds a send slot only.
+export function claimAudio(installation: string, bytes: boolean) {
+  if (activeSends >= 4 || (bytes && (audioSites.size >= 2 || audioSites.has(installation)))) {
+    throw new ChatLimit();
+  }
+  activeSends++;
+  if (bytes) {
+    audioSites.add(installation);
+  }
+  return () => {
+    activeSends--;
+    if (bytes) {
+      audioSites.delete(installation);
+    }
+  };
+}
+
+// The caller holds the slot of `claimAudio`. The recording is zeroed once the call settles.
+async function dispatchAudio(visitor: Visitor, { audio, ...input }: AudioInput, reportLimit: boolean, proof?: Assurance) {
+  try {
+    const parsed = audioFields.safeParse(input);
+    if (!parsed.success || parsed.data.supersedes === parsed.data.retry
+      || (audio ? !audio.length : parsed.data.supersedes !== undefined)) {
+      return null;
+    }
+    const result = await admit(visitor, audio ? 'inference' : 'read', visitor.token, { ...parsed.data, audio }, undefined, proof, reportLimit);
+    return result && 'receipt' in result ? result.receipt as AudioReceipt : null;
+  } finally {
+    audio?.fill(0);
+  }
+}
+
+export async function audioVisitor(visitor: Visitor, input: AudioInput, reportLimit = false) {
+  if (typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)) {
+    input.audio?.fill(0);
+    return null;
+  }
+  return dispatchAudio(visitor, input, reportLimit);
+}
+
+// Both switches default off; history and `resolve` never read them.
+async function voiceOpen(client: import('pg').PoolClient, organizationId: number) {
+  return process.env.DIALOGCART_CUSTOMER_VOICE === '1'
+    && !!(await client.query('SELECT 1 FROM organization_speech_settings WHERE organization_id=$1 AND incoming', [organizationId])).rowCount;
+}
+
 export async function sendVisitor(visitor: Visitor, input: z.infer<typeof send>, reportLimit = false) {
   const parsed = send.safeParse(input);
   if (!parsed.success || typeof visitor.token !== 'string' || !/^[0-9a-f]{64}$/.test(visitor.token)
@@ -534,6 +592,22 @@ export function associateCustomer(input: unknown, currentSession: () => unknown)
       }
       return proof.dispatched || verify() ? 'changed' as const : null;
     },
+    // ADR-012 5B: a recording or its `resolve`. The caller holds the slot of `claimAudio`.
+    async audio(token: string, input: AudioInput) {
+      const visitor = { installation, origin, token };
+      const proof = verify() && typeof token === 'string' && marker.safeParse(token).success
+        ? assurance(visitor, verify, clock)
+        : null;
+      if (!proof) {
+        input.audio?.fill(0);
+        return null;
+      }
+      const result = await dispatchAudio(visitor, input, true, proof);
+      if (result) {
+        return result;
+      }
+      return proof.dispatched || verify() ? 'changed' as const : null;
+    },
     async control(token: string, input: Human) {
       const parsed = visitorControl.safeParse(input);
       if (!parsed.success || !verify() || typeof token !== 'string' || !marker.safeParse(token).success) {
@@ -563,8 +637,10 @@ export function associateCustomer(input: unknown, currentSession: () => unknown)
 }
 
 // Commerce admission is a point-in-time check. It grants no customer or business authority.
-async function admit(site: Site, command: Command | 'issue', token: string, request?: (z.infer<typeof cursor> & { recover?: true }) | z.infer<typeof send> | { revision: number;control: Omit<Human, 'revision'> }, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }, proof?: Assurance, reportLimit = false) {
-  const sending = request && 'retry' in request;
+async function admit(site: Site, command: Command | 'issue', token: string, request?: (z.infer<typeof cursor> & { recover?: true }) | z.infer<typeof send> | AudioInput | { revision: number;control: Omit<Human, 'revision'> }, rotation?: { expected: z.infer<typeof visitorScope>; replacement: string }, proof?: Assurance, reportLimit = false) {
+  const voice = request && 'audio' in request ? request : undefined;
+  // A message of the customer, typed or recorded. `resolve` is a read.
+  const sending = !!request && ('text' in request || !!voice?.audio);
   const controlling = request && 'control' in request;
   if (!canonicalSite(site)) {
     return null;
@@ -708,6 +784,10 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         : null;
     }
     if (request) {
+      // Recorded bytes only, refused before any debit.
+      if (voice?.audio && !await voiceOpen(client, organizationId)) {
+        return await deny();
+      }
       const key = process.env.COMMERCE_TO_CORE_CHAT_KEY;
       const base = process.env.CORE_BASE_URL;
       if (!key || !/^[a-f0-9]{64}$/.test(key) || key === process.env.INTERNAL_API_SECRET
@@ -719,7 +799,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       if (controlling && request.control.action === 'takeover' && !(await lockedChatCategories(client, organizationId)).capabilities.takeover_enabled) {
         return await deny();
       }
-      const referrals = !!sending && state === 'on';
+      // A recording is never a referral: Core refuses voice in the assisted lane.
+      const referrals = sending && !voice && state === 'on';
       const assistance = referrals ? await lockedChatCategories(client, organizationId) : undefined;
       const categories = assistance?.categories;
       if (sending || controlling) {
@@ -766,6 +847,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       if (deadline <= issued || !timelyAuthority(proof, deadline)) {
         return await refuse();
       }
+      const { audio: bytes, ...header } = voice ?? {};
       const payload = {
         organization: organizationId,
         conversation: actor.conversation_id,
@@ -773,8 +855,10 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         issued,
         deadline,
         ...(sending ? { expires: expiry, purpose: 'ordinary-v1' } : {}),
-        ...request,
-        ...(sending && !assistance ? { authenticated: proof ? true : undefined, sign_in_available: customerModeConfigured() } : {}),
+        ...(voice ? { ...header, contract: 'voice-v1', ...(bytes ? {} : { resolve: true }) } : request),
+        // The Core header of `resolve` carries the send fields.
+        ...(voice && !bytes ? { expires: expiry, purpose: 'ordinary-v1' } : {}),
+        ...((sending || voice) && !assistance ? { authenticated: proof ? true : undefined, sign_in_available: customerModeConfigured() } : {}),
         // ADR-012 1E: capabilities travel only with categories (Core accepts them only there).
         // Core refuses the web booking fields beside categories: the assisted lane drops them.
         ...(assistance ? { assistance_categories: assistance.categories, human_interaction: assistance.capabilities, contact_phone: undefined } : {}),
@@ -788,14 +872,15 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       if (referrals && Buffer.byteLength(encoded) > 16384) {
         return await deny();
       }
+      const framed = voice ? frame(payload, bytes ?? new Uint8Array(0)) : undefined;
       try {
         if (proof) {
           proof.dispatched = true;
         }
-        const response = await fetch(`${base}/api/conversations/${sending ? 'send' : 'history'}`, {
+        const response = await fetch(`${base}/api/conversations/${voice ? 'send-audio' : sending ? 'send' : 'history'}`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key },
-          body: encoded,
+          headers: { 'Content-Type': framed ? 'application/octet-stream' : 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: key },
+          body: framed ?? encoded,
           redirect: 'error',
           cache: 'no-store',
           signal: AbortSignal.timeout(sending ? 65000 : 3000),
@@ -838,7 +923,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         if (!response.ok) {
           return timelyAuthority(proof, deadline) ? await deny() : await refuse();
         }
-        result = (sending ? receipt : ('recover' in request ? recoveryPage(request.after) : historyPage)).parse(await response.json());
+        result = (voice ? (voice.audio ? submitted : resolved) : sending ? receipt : ('recover' in request ? recoveryPage((request as z.infer<typeof cursor>).after) : historyPage)).parse(await response.json());
       } catch {
         // Core may still have the cursor write in flight. Keep the locks until its authority ends.
         await client.query('SELECT pg_sleep(greatest(0, $1::double precision/1000-extract(epoch FROM clock_timestamp())))', [deadline]);
@@ -846,10 +931,19 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           throw new Error('Outcome uncertain');
         }
         return await deny();
+      } finally {
+        framed?.fill(0);
       }
-      const hints = 'input' in result ? undefined : await capabilityHints(client, organizationId);
+      // By request kind: a recording answers with a receipt, a failure or `none`, never a page.
+      const messaging = sending || !!voice;
+      const hints = messaging
+        ? undefined
+        : {
+            ...await capabilityHints(client, organizationId),
+            ...(state !== 'on' && await voiceOpen(client, organizationId) ? { voice: true as const } : {}),
+          };
       const timely = await client.query('SELECT 1 WHERE clock_timestamp() < to_timestamp($1::double precision/1000)', [deadline]);
-      if (request.revision !== null && result.revision !== request.revision) {
+      if (request.revision !== null && 'revision' in result && result.revision !== request.revision) {
         return await deny();
       }
       if (!timely.rowCount || !timelyAuthority(proof, deadline)) {
@@ -859,7 +953,9 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       if (reading ? !timelyRead(proof, deadline, limit) : !timelyAuthority(proof, deadline)) {
         return null;
       }
-      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, ...('input' in result ? { receipt: result } : { page: { ...result, ...hints }, until: deadline, limit }) };
+      return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, ...(messaging
+        ? { receipt: result as z.infer<typeof receipt> | AudioReceipt }
+        : { page: { ...result as z.infer<ReturnType<typeof recoveryPage>>, ...hints }, until: deadline, limit }) };
     }
     await client.query('COMMIT');
     return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id };
