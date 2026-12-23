@@ -12,24 +12,31 @@ import { VisitorOptions } from '@/components/VisitorOptions';
 import { VoiceTranscript } from '@/components/VoiceTranscript';
 import { frameHead } from '@/services/chatFrame';
 
+import { Attachments, MAX_BYTES, MAX_FILES, type Picked, problem } from './Attachments';
 import { ReviewEntry } from './ReviewEntry';
 import { type Clip, VoiceMessage } from './VoiceMessage';
 
 type Site = { installation: string; origin: string };
-type Row = { question?: import('@/services/chatReply').Question; voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string; modality?: 'audio' };
-type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false; return?: false; voice?: true };
-// `voice`: a saved recording whose reply is pending. It has no text here and is never resent.
-type Submission = { voice?: true; contact_phone?: string; marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
+type Row = { question?: import('@/services/chatReply').Question; voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string; modality?: 'audio'; attachments?: { id: string; type: 'pdf' | 'png' | 'jpeg' | null; state: 'available' | 'removed' }[] };
+type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false; return?: false; voice?: true; attachments?: true | 'sign-in' };
+// `voice`: a saved recording, or (`files`) a saved message with files, whose reply is pending. It is asked
+// about and never resent.
+type Submission = { voice?: true; files?: true; attachments?: string[]; contact_phone?: string; marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
 const labels = { visitor: 'You', customer: 'You', ai: 'DialogCart assistant', staff: 'Staff', system: 'Conversation update' };
 const empty: Row[] = [];
+
+// A message of files alone has no words; the thread still needs a text part.
+const shownText = (row: Row) => row.body || '\u200B';
 
 function convertMessage(row: Row): ThreadMessageLike {
   return {
     id: String(row.ordinal),
     role: row.kind === 'system' ? 'system' : row.kind === 'customer' || row.kind === 'visitor' ? 'user' : 'assistant',
-    content: row.body,
+    content: shownText(row),
   };
 }
+
+const invalidRow = (row: Row, after: number) => row.ordinal <= after || (!row.body.trim() && !row.attachments?.length) || !Object.hasOwn(labels, row.kind);
 
 class Throttled extends Error {}
 
@@ -63,7 +70,8 @@ const KEPT = 900_000;
 
 type Outcome =
   | { revision: number; input: number; reply: number | null }
-  | { failed: 'retry' | 'spent' | 'unavailable' }
+  | { failed: 'retry' | 'spent' | 'unavailable' | 'attachments' }
+  | { rejected: string }
   | { resolved: 'none' };
 
 async function audioRequest(header: object, audio: Blob | null, bearer?: string): Promise<Outcome> {
@@ -86,10 +94,31 @@ async function audioRequest(header: object, audio: Blob | null, bearer?: string)
   const result = await response.json();
   if (Number.isSafeInteger(result?.input) && Number.isSafeInteger(result.revision)
     ? result.reply !== null && !Number.isSafeInteger(result.reply)
-    : !['retry', 'spent', 'unavailable'].includes(result?.failed) && result?.resolved !== 'none') {
+    : !['retry', 'spent', 'unavailable', 'attachments'].includes(result?.failed) && typeof result?.rejected !== 'string' && result?.resolved !== 'none') {
     throw new Error('Request unavailable');
   }
   return result;
+}
+
+type Upload = { id: string } | { rejected: string };
+
+async function attachmentRequest(header: object, file: Blob | null, bearer?: string) {
+  const head = frameHead(header);
+  const response = await fetch('/api/chat/attachments', {
+    method: 'POST',
+    redirect: 'error',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/octet-stream', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
+    body: new Blob(file ? [head, file] : [head]),
+    signal: AbortSignal.timeout(90000),
+  });
+  if (response.status === 429) {
+    throw new Throttled();
+  }
+  if (!response.ok) {
+    throw new Error('Request unavailable');
+  }
+  return response.json();
 }
 
 type Handover = { action: 'takeover' | 'return'; retry: string; revision: number; seen: number };
@@ -201,6 +230,145 @@ function Widget({ site, name }: { site: Site; name: string }) {
   // Pending recordings already answered for; a reload asks once on its own.
   const asked = useRef(new Set<string>());
 
+  // ADR-012 5C.1: files for the next message. Uploads run one at a time, outside the chat lock.
+  const [files, setFilesState] = useState<Picked[]>([]);
+  const picked = useRef<Picked[]>([]);
+  const queue = useRef(Promise.resolve());
+  // What a send took from the composer, so a refusal can give it back.
+  const taken = useRef<Picked[]>([]);
+  // The files that went with a recording, forgotten once its turn is confirmed.
+  const spoken = useRef<{ retry: string; ids: string[] } | undefined>(undefined);
+  const uploading = files.some(item => item.state === 'uploading');
+  const attached = files.filter(item => item.state === 'ready').map(item => item.id!);
+
+  function setFiles(next: Picked[]) {
+    for (const item of picked.current) {
+      if (item.url && !next.some(other => other.url === item.url)) {
+        URL.revokeObjectURL(item.url);
+      }
+    }
+    picked.current = next;
+    setFilesState(next);
+  }
+
+  const change = (upload: string, update: Partial<Picked>) => setFiles(picked.current.map(item => item.upload === upload ? { ...item, ...update } : item));
+
+  async function removeFile(active: string, id: string) {
+    const token = customer ? jwt.current ?? undefined : undefined;
+    const result = await attachmentRequest({ ...site, slot: active, mode: customer ? 'customer' : 'visitor', remove: id }, null, token);
+    if (result?.removed !== true) {
+      throw new Error('Request unavailable');
+    }
+  }
+
+  async function uploadFile(item: Picked) {
+    if (!picked.current.some(other => other.upload === item.upload)) {
+      return;
+    }
+    let result: Upload;
+    try {
+      if (customer) {
+        const token = await freshToken();
+        if (!token) {
+          change(item.upload, { state: 'failed' });
+          setStatus(signInAgain);
+          return;
+        }
+        jwt.current = token;
+      }
+      result = await attachmentRequest({ ...site, slot: item.slot, mode: customer ? 'customer' : 'visitor', upload: item.upload, declared_type: item.file.type }, item.file, customer ? jwt.current ?? undefined : undefined);
+    } catch (error) {
+      change(item.upload, { state: 'failed' });
+      setStatus(error instanceof Throttled ? 'Chat limit reached. Please wait a minute, then retry the upload.' : 'The upload wasn’t confirmed. Retry it, or remove the file.');
+      return;
+    }
+    if (!('id' in result)) {
+      change(item.upload, { state: 'failed', problem: problem(result.rejected) });
+    } else if (picked.current.some(other => other.upload === item.upload)) {
+      change(item.upload, { state: 'ready', id: result.id });
+    } else {
+      // Removed while it was uploading.
+      await removeFile(item.slot, result.id).catch(() => {});
+    }
+  }
+
+  function upload(item: Picked) {
+    queue.current = queue.current.then(() => uploadFile(item)).catch(() => {});
+  }
+
+  function pick(chosen: File[]) {
+    if (!slot) {
+      return;
+    }
+    const added = chosen.slice(0, MAX_FILES - picked.current.length).map((file): Picked => {
+      const oversize = file.size > MAX_BYTES;
+      return {
+        upload: crypto.randomUUID(),
+        slot,
+        file,
+        url: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
+        state: oversize ? 'failed' : 'uploading',
+        problem: oversize ? problem('size') : undefined,
+      };
+    });
+    setFiles([...picked.current, ...added]);
+    added.filter(item => item.state === 'uploading').forEach(upload);
+  }
+
+  function dropFile(item: Picked) {
+    setFiles(picked.current.filter(other => other.upload !== item.upload));
+    if (item.id) {
+      void removeFile(item.slot, item.id).catch(() => {});
+    }
+  }
+
+  // Gives a refused message's words and files back, as the draft of a new message.
+  function giveBack(text: string) {
+    setPending(undefined);
+    setDraft(text);
+    setFiles(taken.current.map(item => ({ ...item, url: undefined })));
+    taken.current = [];
+  }
+
+  // Says why the held files stopped a message. Only a file known to be unusable is marked.
+  function filesRefused(result: { failed?: string; rejected?: string }, what: 'message' | 'recording') {
+    if (result.failed === 'unavailable') {
+      setStatus(`Files can’t be sent right now. Remove them, then send your ${what}.`);
+    } else if (result.rejected === 'pages') {
+      setStatus('PDFs can have up to 10 pages in one message. Remove a file, then send again.');
+    } else if (result.rejected === 'text') {
+      setStatus('These PDFs have too much text for one message. Remove a file, then send again.');
+    } else if (picked.current.length === 1) {
+      setFiles(picked.current.map(item => ({ ...item, state: 'again', problem: problem('removed') })));
+      setStatus('A file is no longer available. Remove it, then add it again.');
+    } else {
+      setStatus('One of your files is no longer available. Remove the files, then add them again.');
+    }
+  }
+
+  function refused(text: string, result: { failed?: string; rejected?: string }) {
+    giveBack(text);
+    if (result.failed === 'spent') {
+      setStatus('That message wasn’t sent. Check the chat before sending again.');
+    } else {
+      filesRefused(result, 'message');
+    }
+  }
+
+  // Removes a file a message already names.
+  async function removeSent(id: string) {
+    await voiceAction(async (active) => {
+      try {
+        await removeFile(active, id);
+      } catch {
+        setStatus('We couldn’t remove that file. Try again.');
+        return;
+      }
+      setPage(current => current && { ...current, messages: current.messages.map(row => row.attachments ? { ...row, attachments: row.attachments.map(item => item.id === id ? { ...item, state: 'removed' } : item) } : row) });
+      setStatus('File removed. Messages that already mention it stay until they expire.');
+    });
+  }
+
   function setClip(next?: Clip) {
     if (held.current && held.current.url !== next?.url) {
       URL.revokeObjectURL(held.current.url);
@@ -261,6 +429,11 @@ function Widget({ site, name }: { site: Site; name: string }) {
   async function saved(active: string, receipt: { revision: number; input: number; reply: number | null }, retry: string) {
     asked.current.add(retry);
     setClip(undefined);
+    taken.current = [];
+    const went = spoken.current?.retry === retry ? spoken.current.ids : [];
+    if (went.length) {
+      setFiles(picked.current.filter(item => !item.id || !went.includes(item.id)));
+    }
     const unresolved: Submission | undefined = receipt.reply === null
       ? { voice: true, slot: active, text: '', retry, revision: receipt.revision, accepted: receipt.input }
       : undefined;
@@ -278,6 +451,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
 
   // Asks what became of a recording. It never sends audio, whatever the hints or the panel say.
   async function ask(active: string, retry: string) {
+    const what = pending?.files ? 'message' : 'voice message';
     if (customer && !usable()) {
       setStatus(signInAgain);
       return;
@@ -313,7 +487,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       // Still unknown, including after a limit: nothing about the recording changes.
       setStatus(error instanceof Throttled
         ? 'Chat limit reached. Please wait a minute, then check again.'
-        : 'Still checking your voice message. Check again.');
+        : `Still checking your ${what}. Check again.`);
       return;
     }
     if ('input' in result) {
@@ -321,7 +495,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       return;
     }
     if (!('resolved' in result)) {
-      setStatus('Still checking your voice message. Check again.');
+      setStatus(`Still checking your ${what}. Check again.`);
       return;
     }
     const item = recorded();
@@ -437,8 +611,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
         keepFor();
       }
       let result: Outcome;
+      const sending = attached.length ? attached : undefined;
       try {
-        result = await audioRequest({ ...site, slot: active, retry: next.retry, revision: latest.revision, mode: customer ? 'customer' : 'visitor', supersedes: next.supersedes, contact_phone: contact || undefined }, next.audio, customer ? jwt.current ?? undefined : undefined);
+        spoken.current = { retry: next.retry, ids: attached };
+        result = await audioRequest({ ...site, slot: active, retry: next.retry, revision: latest.revision, mode: customer ? 'customer' : 'visitor', supersedes: next.supersedes, contact_phone: contact || undefined, attachments: sending }, next.audio, customer ? jwt.current ?? undefined : undefined);
       } catch (error) {
         if (error instanceof Throttled) {
           // Refused before any reservation.
@@ -454,8 +630,20 @@ function Widget({ site, name }: { site: Site; name: string }) {
       }
       if ('input' in result) {
         await saved(active, result, next.retry);
+      } else if ('rejected' in result || ('failed' in result && result.failed === 'attachments')) {
+        // Refused before any reservation: the recording stays; the files must be added again.
+        if (held.current === next) {
+          setClip({ ...next, state: 'retry' });
+        }
+        filesRefused(result, 'recording');
       } else if ('resolved' in result || result.failed === 'spent') {
         await ask(active, next.retry);
+      } else if (result.failed === 'unavailable' && sending) {
+        // Refused with files named: the recording stays, to be sent without them.
+        if (held.current === next) {
+          setClip({ ...next, state: 'unsaved' });
+        }
+        filesRefused(result, 'recording');
       } else if (result.failed === 'retry') {
         if (held.current === next) {
           setClip({ ...next, state: 'retry' });
@@ -487,6 +675,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
 
   function anonymous(message: string) {
     setClip(undefined);
+    setFiles([]);
     localStorage.removeItem(key);
     setCustomer(false);
     setSlot(null);
@@ -514,7 +703,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
         }
         revision = result.revision;
         for (const row of result.messages) {
-          if (row.ordinal <= after || !row.body.trim() || !Object.hasOwn(labels, row.kind)) {
+          if (invalidRow(row, after)) {
             throw new Error('Invalid history');
           }
           messages.push(row);
@@ -758,6 +947,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     if (held.current && !held.current.sent) {
       setClip(undefined);
     }
+    setFiles([]);
   }
 
   async function history(active: string, read: number | null = null) {
@@ -769,7 +959,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       result = await request(site, { action: 'history', slot: active, after, revision, read: after ? null : read });
       revision = result.revision;
       for (const row of result.messages) {
-        if (row.ordinal <= after || !row.body.trim() || !Object.hasOwn(labels, row.kind)) {
+        if (invalidRow(row, after)) {
           throw new Error('Invalid history');
         }
         messages.push(row);
@@ -788,7 +978,8 @@ function Widget({ site, name }: { site: Site; name: string }) {
       return false;
     }
     const row = latest.messages.find(item => item.ordinal === marker.input && item.kind === 'visitor');
-    const voice = row?.modality === 'audio';
+    const stored = !!row?.attachments?.length;
+    const voice = row?.modality === 'audio' || stored;
     // A pending recording is closed only by asking. An unacknowledged typed message must not hide it; the server
     // may or may not have received that message.
     const replaced = voice && !!prior && !prior.accepted && !prior.control && prior.retry !== marker.retry;
@@ -801,7 +992,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       throw new Error('Invalid retry');
     }
     if (voice) {
-      // The server has the recording. Its transcript is never resent as typed text.
+      // The server has the recording or the files. Nothing of it is ever resent as typed text.
       if (held.current?.retry === marker.retry) {
         setClip(undefined);
       }
@@ -810,7 +1001,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
         setDraft(typed);
         setKept(typed);
       }
-      setPending({ voice: true, slot: active, text: '', retry: marker.retry, revision: latest.revision, accepted: marker.input });
+      setPending({ voice: true, files: stored || undefined, slot: active, text: '', retry: marker.retry, revision: latest.revision, accepted: marker.input });
       setStatus(waiting);
       return true;
     }
@@ -871,6 +1062,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
         if (active !== slot && slot !== null) {
           setDraft('');
           setClip(undefined);
+          setFiles([]);
           setPending(undefined);
           setPage(undefined);
           setSlot(null);
@@ -976,9 +1168,13 @@ function Widget({ site, name }: { site: Site; name: string }) {
             next = { ...command, revision: latest.revision };
             setPending(next);
             setDraft('');
+            if (next.attachments) {
+              taken.current = picked.current;
+              setFiles([]);
+            }
           }
           dispatched = true;
-          const body = { slot: active, contact_phone: next.contact_phone, text: next.text, retry: next.retry, revision: next.revision };
+          const body = { slot: active, contact_phone: next.contact_phone, text: next.text, retry: next.retry, revision: next.revision, attachments: next.attachments };
           const receipt = await (customer
             ? request(site, { action: 'customer-send', ...body }, jwt.current ?? undefined)
             : request(site, { action: 'send', ...body })
@@ -986,6 +1182,16 @@ function Widget({ site, name }: { site: Site; name: string }) {
             failed(next, error);
             throw error;
           });
+          // Nothing was accepted: keep the request only when the same identity can still succeed.
+          if (receipt.rejected || (receipt.failed && receipt.failed !== 'retry')) {
+            refused(next.text, receipt);
+            return;
+          }
+          if (receipt.failed) {
+            setStatus('That didn’t go through. Retry the same message.');
+            return;
+          }
+          taken.current = [];
           unresolved = receipt.reply === null ? { ...next, revision: receipt.revision, accepted: receipt.input } : undefined;
           confirmed = !!receipt.reply;
           setPending(unresolved);
@@ -1111,7 +1317,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     const row = rows[index];
     const part = message.content[0];
     return row && message.id === String(row.ordinal) && message.role === convertMessage(row).role
-      && message.content.length === 1 && part?.type === 'text' && part.text === row.body;
+      && message.content.length === 1 && part?.type === 'text' && part.text === shownText(row);
   });
   useEffect(() => {
     if (!synced || busy) {
@@ -1140,6 +1346,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
   }
   // Offered only on the server's hint and only while the AI holds the chat.
   const voiceOffered = !!page?.voice && (!page.control || page.control === 'ai') && !denied;
+  const withAi = !page?.control || page.control === 'ai';
+  const filesOffered = page?.attachments === true && withAi && !denied;
+  // Files not yet ready hold the message back rather than being left behind.
+  const filesWaiting = withAi && files.length !== attached.length;
   const starting = slot && !denied && page?.revision === null && synced && !rows.length
     && !busy && !pending && !draft && !status;
   return (
@@ -1239,6 +1449,22 @@ function Widget({ site, name }: { site: Site; name: string }) {
               {row.kind === 'staff' && <b>Human</b>}
               {row.modality === 'audio' && <span className="voice-mark">Voice message</span>}
             </div>
+            {row.attachments && (
+              <ul aria-label="Attached files">
+                {row.attachments.map((item, index) => (
+                  <li key={item.id}>
+                    {item.state === 'removed'
+                      ? `File ${index + 1} removed`
+                      : (
+                          <>
+                            {`File ${index + 1} (${item.type?.toUpperCase()})`}
+                            <button type="button" aria-label={`Remove file ${index + 1}`} disabled={busy || !slot || denied} onClick={() => removeSent(item.id)}>Remove</button>
+                          </>
+                        )}
+                  </li>
+                ))}
+              </ul>
+            )}
             {row.question && <ReplyContext question={row.question} />}
             {row.voice && <VoiceTranscript voice={row.voice} locator={slot && page?.revision && !busy && !denied && !pending ? { ...site, slot, revision: page.revision, ordinal: row.ordinal } : undefined} />}
             <p><ChatBody kind={row.kind} body={row.body} /></p>
@@ -1278,6 +1504,31 @@ function Widget({ site, name }: { site: Site; name: string }) {
           )
         : (
             <>
+              {slot && !denied && (filesOffered || !!files.length) && (
+                <Attachments
+                  canAdd={filesOffered}
+                  files={files}
+                  disabled={busy || !!pending}
+                  onPick={pick}
+                  onRemove={dropFile}
+                  onRetry={(item) => {
+                    change(item.upload, { state: 'uploading' });
+                    upload(item);
+                  }}
+                />
+              )}
+              {page?.attachments === 'sign-in' && !customer && !identified && withAi && !denied && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    wanted.current = true;
+                    popupSignIn();
+                  }}
+                >
+                  Sign in to attach files
+                </button>
+              )}
               {pending && <button type="button" disabled={busy} ref={retry} onClick={() => pending.voice ? checkVoice(pending.retry) : run('send', pending)}>{pending.voice ? 'Check for the reply' : pending.control ? 'Retry same action' : 'Retry same message'}</button>}
               {page && (!page.control || page.control === 'ai') && (
                 <label>
@@ -1298,7 +1549,16 @@ function Widget({ site, name }: { site: Site; name: string }) {
               )}
               <form onSubmit={(event) => {
                 event.preventDefault();
-                if (page && !busy && !denied && !pending && !invalid && draft.trim()) {
+                if (!page || busy || denied || pending || invalid || filesWaiting || running.current) {
+                  return;
+                }
+                // A held file is never left behind: the server says whether it may be sent.
+                if (withAi && attached.length) {
+                  if (!slot || invalidPhone) {
+                    return;
+                  }
+                  void run('send', { slot, contact_phone: contact || undefined, retry: crypto.randomUUID(), text: draft.trim() ? draft : '', revision: page.revision, attachments: attached });
+                } else if (draft.trim()) {
                   thread.append(draft);
                 }
               }}
@@ -1317,7 +1577,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
                     setDraft(event.target.value);
                   }}
                 />
-                <button type="submit" disabled={!page || busy || denied || !!pending || invalid || !draft.trim()}>Send</button>
+                <button type="submit" disabled={!page || busy || denied || !!pending || invalid || uploading || filesWaiting || (!draft.trim() && !(filesOffered && attached.length))}>Send</button>
               </form>
             </>
           )}
@@ -1326,7 +1586,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           offered={voiceOffered}
           clip={clip}
           busy={busy}
-          blocked={!page || !!pending || invalidPhone || (!!page.control && page.control !== 'ai')}
+          blocked={!page || !!pending || invalidPhone || filesWaiting || (!!page.control && page.control !== 'ai')}
           onRecorded={recorded}
           onSend={sendVoice}
           onCheck={() => held.current && checkVoice(held.current.retry)}

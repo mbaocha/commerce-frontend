@@ -16,6 +16,7 @@ const policy = z.object({
   defaultAudio: z.boolean(),
   language: z.literal('en'),
   voice: z.enum(['british-1', 'british-2']),
+  attachments: z.boolean(),
 }).strict().refine(value => value.outgoing || !value.defaultAudio);
 
 async function ownerSettings(change?: z.infer<typeof policy>) {

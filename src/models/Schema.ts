@@ -779,7 +779,65 @@ export const speechSettingsSchema = pgTable('organization_speech_settings', {
   language: text('language').notNull().default('en'),
   voice: text('voice').notNull().default('british-1'),
   revision: uuid('revision').notNull().defaultRandom(),
+  // ADR-012 5C.1: customer files, independent of voice; off by default.
+  attachments: boolean('attachments').notNull().default(false),
 });
+
+// ADR-012 5C.1: one row per customer file. No FK to installations or grants: an insert must never wait on
+// the locks a send holds. Extracted text is an object, so it is purged with versions and kept out of dumps.
+export const chatAttachments = pgTable('chat_attachments', {
+  organizationId: integer('organization_id').notNull(),
+  id: uuid('id').notNull(),
+  conversationId: uuid('conversation_id').notNull(),
+  actorId: uuid('actor_id').notNull(),
+  channel: text('channel').notNull().default('web'),
+  state: text('state').notNull().default('received'),
+  contentRevision: integer('content_revision').notNull().default(1),
+  stateVersion: integer('state_version').notNull().default(1),
+  type: text('type').notNull(),
+  bytes: integer('bytes').notNull(),
+  sha256: text('sha256').notNull(),
+  pages: integer('pages').notNull(),
+  objectKey: text('object_key').notNull(),
+  textKey: text('text_key'),
+  extractedChars: integer('extracted_chars').notNull().default(0),
+  retentionClass: text('retention_class').notNull().default('conversation'),
+  upload: uuid('upload').notNull(),
+  inputSha256: text('input_sha256').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  // Set in the debit of the first send that names the file: only then can Core hold a turn with it.
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  boundOrdinal: integer('bound_ordinal'),
+  deleteReason: text('delete_reason'),
+  deleteRequestedAt: timestamp('delete_requested_at', { withTimezone: true }),
+  coreDeletedAt: timestamp('core_deleted_at', { withTimezone: true }),
+  purgedAt: timestamp('purged_at', { withTimezone: true }),
+  lastPutAt: timestamp('last_put_at', { withTimezone: true }),
+  putsStarted: integer('puts_started').notNull().default(0),
+  putsConfirmed: integer('puts_confirmed').notNull().default(0),
+}, table => ({
+  identity: primaryKey({ name: 'chat_attachments_pk', columns: [table.organizationId, table.id] }),
+  upload: uniqueIndex('chat_attachment_upload').on(table.organizationId, table.conversationId, table.actorId, table.upload),
+  scope: index('chat_attachment_scope').on(table.organizationId, table.conversationId),
+  due: index('chat_attachment_due').on(table.expiresAt).where(sql`${table.deleteRequestedAt} IS NULL`),
+  intent: index('chat_attachment_intent').on(table.deleteRequestedAt).where(sql`${table.deleteRequestedAt} IS NOT NULL AND ${table.purgedAt} IS NULL`),
+  object: uniqueIndex('chat_attachment_object').on(table.objectKey),
+  state: check('chat_attachment_state', sql`${table.state} IN ('received', 'stored')`),
+  type: check('chat_attachment_type', sql`${table.type} IN ('pdf', 'png', 'jpeg')`),
+  reason: check('chat_attachment_reason', sql`(${table.deleteReason} IS NULL) = (${table.deleteRequestedAt} IS NULL)`),
+  // Deleted means both confirmations are recorded; `purged_at` is written last.
+  deleted: check('chat_attachment_deleted', sql`${table.purgedAt} IS NULL OR ${table.coreDeletedAt} IS NOT NULL`),
+}));
+
+// The one bucket this database may delete from. Operator-written; the runtime only reads it.
+export const chatAttachmentStorage = pgTable('chat_attachment_storage', {
+  singleton: boolean('singleton').primaryKey().default(true),
+  bucket: text('bucket').notNull(),
+  environment: text('environment').notNull(),
+}, table => ({
+  one: check('chat_attachment_storage_one', sql`${table.singleton}`),
+}));
 
 export const serviceImagesSchema = pgTable('service_images', {
   id: uuid('id').primaryKey(),

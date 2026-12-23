@@ -43,7 +43,7 @@ it.skipIf(!isolated)('serializes owner settings and returns only current tenant 
     auth.mockResolvedValue({ userId, orgId });
     const original = await loadSpeechSettings();
 
-    expect(original).toEqual({ organizationId: id, incoming: false, outgoing: false, defaultAudio: false, language: 'en', voice: 'british-1', revision: null });
+    expect(original).toEqual({ organizationId: id, incoming: false, outgoing: false, defaultAudio: false, language: 'en', voice: 'british-1', revision: null, attachments: false });
 
     const change = { ...original, incoming: true };
 

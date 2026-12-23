@@ -53,3 +53,25 @@ describe('ADR-012 5B voice history marker', () => {
     }
   });
 });
+
+describe('ADR-012 5C.1 history files', () => {
+  const contract = JSON.parse(readFileSync('tests/contracts/multimodal/attachment-send.json', 'utf8'));
+  const files = contract.core_history_message;
+  const withRow = (row: object) => ({ ...full, messages: [row] });
+
+  it('accepts a customer message of files alone, as Core sends it', () => {
+    expect(historyPage.parse(withRow(files)).messages[0]).toEqual(files);
+    expect(recoveryPage(0).parse(withRow({ ...files, body: 'Here is my form' }))).toBeTruthy();
+  });
+
+  it.each([
+    ['no words and no files', { ...message, body: '' }],
+    ['an empty list', { ...files, attachments: [] }],
+    ['four files', { ...files, attachments: Array.from({ length: 4 }, () => files.attachments[0]) }],
+    ['files on a reply', { ...files, kind: 'ai' }],
+    ['a value that is not an id', { ...files, attachments: ['../secret'] }],
+    ['details Core must not send', { ...files, attachments: [{ id: files.attachments[0], type: 'pdf' }] }],
+  ])('rejects %s', (_name, row) => {
+    expect(historyPage.safeParse(withRow(row)).success).toBe(false);
+  });
+});

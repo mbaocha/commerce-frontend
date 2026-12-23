@@ -5,6 +5,7 @@ import { NextRequest } from 'next/server';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
+import { POST as attachmentPost } from '@/app/api/chat/attachments/route';
 import { POST as audioPost } from '@/app/api/chat/audio/route';
 import { POST } from '@/app/api/chat/route';
 import { connection } from '@/libs/DB';
@@ -21,6 +22,12 @@ vi.mock('@clerk/nextjs/server', async original => ({
   ...await original<typeof import('@clerk/nextjs/server')>(),
   auth,
   clerkClient: async () => ({ organizations: { getOrganizationMembershipList: orgList }, users: { getOrganizationMembershipList: userList, updateUser } }),
+}));
+
+// ADR-012 5C.1: only the storage child is replaced.
+vi.mock('@/utils/storage', async original => ({
+  ...await original<typeof import('@/utils/storage')>(),
+  attachmentObject: (await import('../../tests/support/attachmentStore')).memory.object,
 }));
 
 const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB_NAME === 'dialogcart_test_chat'
@@ -1583,5 +1590,62 @@ it.skipIf(!isolated)('takes a signed-in recording and its resolve, and withholds
   } finally {
     stub.mockRestore();
     await observer.query('UPDATE organization_speech_settings SET incoming=false WHERE organization_id=1');
+  }
+});
+
+// ADR-012 5C.1: files stay with the grant through sign-in; only the signed-in owner can then act on them.
+it.skipIf(!isolated)('keeps files through sign-in, and lets only the signed-in owner upload and remove them', async () => {
+  vi.stubEnv('DIALOGCART_CUSTOMER_ATTACHMENTS', '1');
+  vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+  const policy = (enabled: boolean) => vi.stubEnv('DIALOGCART_ATTACHMENT_POLICY', JSON.stringify({ unsent_seconds: 600, retention_seconds: 86400, anonymous: { enabled, files: 1, bytes: 1_000_000 } }));
+  policy(true);
+  for (const [key, value] of Object.entries({ ENDPOINT: 'http://127.0.0.1:9', REGION: 'r', BUCKET: 'files', ENVIRONMENT: 'test', ACCESS_KEY_ID: 'run', SECRET_ACCESS_KEY: 's', CLEANUP_ACCESS_KEY_ID: 'clean', CLEANUP_SECRET_ACCESS_KEY: 's' })) {
+    vi.stubEnv(`ATTACHMENT_S3_${key}`, value);
+  }
+  await observer.query('INSERT INTO chat_attachment_storage (bucket, environment) VALUES (\'files\',\'test\') ON CONFLICT (singleton) DO NOTHING');
+  await observer.query('INSERT INTO organization_speech_settings (organization_id,attachments) VALUES (1,true) ON CONFLICT (organization_id) DO UPDATE SET attachments=true');
+  const sharp = (await import('sharp')).default;
+  const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).png().toBuffer();
+  const file = async (chat: { slot: string; token: string; bearer?: string }, header: object) => {
+    const response = await attachmentPost(new NextRequest(`${own}/api/chat/attachments`, {
+      method: 'POST',
+      body: frame({ ...site, slot: chat.slot, mode: chat.bearer ? 'customer' : 'visitor', ...header }, 'remove' in header ? new Uint8Array() : png),
+      headers: { 'content-type': 'application/octet-stream', 'sec-fetch-site': 'same-origin', 'origin': own, 'cookie': `${name(chat.slot)}=${chat.token}`, ...(chat.bearer ? { authorization: `Bearer ${chat.bearer}` } : {}) },
+    }));
+    return { status: response.status, body: await response.json() };
+  };
+  const upload = () => ({ upload: randomUUID(), declared_type: 'image/png' });
+  const stub = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ deleted: true }));
+  try {
+    let anonymous: string | undefined;
+    const c = await signedIn(async (v) => {
+      anonymous = (await file(v, upload())).body.id;
+    });
+    const bearer = () => jwt(c.subject, c.session);
+    const signedChat = () => ({ ...c.chat, bearer: bearer() });
+
+    expect(anonymous).toBeTruthy();
+    // The retired anonymous cookie reaches nothing.
+    expect((await file(c.anonymous, { remove: anonymous })).status).toBe(403);
+
+    // Signed in: no anonymous quota and no anonymous switch.
+    policy(false);
+    const second = await file(signedChat(), upload());
+
+    expect(second.body).toMatchObject({ type: 'png' });
+    expect((await file({ ...c.chat, bearer: jwt(c.subject, `sess_${randomUUID()}`) }, upload())).status).toBe(403);
+    expect((await file({ ...c.chat, bearer: shortLived(c, -120) }, upload())).status).toBe(403);
+    expect((await file(c.chat, upload())).status).toBe(403);
+    expect((await file({ ...c.chat, bearer: jwt(c.subject, `sess_${randomUUID()}`) }, { remove: anonymous })).status).toBe(403);
+    expect((await file(signedChat(), { remove: anonymous })).body).toEqual({ removed: true });
+
+    // Signing out ends access; the other file waits for its expiry.
+    await post({ action: 'customer-end' }, c.chat);
+
+    expect((await file(signedChat(), { remove: second.body.id })).status).toBe(403);
+    expect((await observer.query('SELECT delete_requested_at FROM chat_attachments WHERE id=$1', [second.body.id])).rows[0].delete_requested_at).toBeNull();
+  } finally {
+    stub.mockRestore();
+    await observer.query('UPDATE organization_speech_settings SET attachments=false WHERE organization_id=1');
   }
 });

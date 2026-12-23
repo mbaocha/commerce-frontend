@@ -1,0 +1,138 @@
+{
+  "route": "Commerce -> Core POST /api/conversations/send (application/json)",
+  "browser": {
+    "installation": "0a7b3c5d-9e1f-4a2b-8c4d-6e8f0a1b2c3d",
+    "origin": "https://shop.example",
+    "slot": "5e2a9c14-7b3d-4f68-a0c2-9d1e6b8f3a57",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+    "revision": 1,
+    "mode": "visitor",
+    "text": "Here is my form",
+    "attachments": [
+      "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+      "e4b7d903-1c5a-4f82-a6e9-58d0c3f7a124"
+    ]
+  },
+  "browser_files_only": {
+    "installation": "0a7b3c5d-9e1f-4a2b-8c4d-6e8f0a1b2c3d",
+    "origin": "https://shop.example",
+    "slot": "5e2a9c14-7b3d-4f68-a0c2-9d1e6b8f3a57",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+    "revision": 1,
+    "mode": "visitor",
+    "text": "",
+    "attachments": [
+      "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+      "e4b7d903-1c5a-4f82-a6e9-58d0c3f7a124"
+    ]
+  },
+  "core": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "revision": 1,
+    "issued": 1798000000000,
+    "deadline": 1798000060000,
+    "expires": 1798003600000,
+    "purpose": "ordinary-v1",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+    "sign_in_available": false,
+    "text": "Here is my form",
+    "attachments": [
+      "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+      "e4b7d903-1c5a-4f82-a6e9-58d0c3f7a124"
+    ],
+    "contract": "attachment-v1"
+  },
+  "core_files_only": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "revision": 1,
+    "issued": 1798000000000,
+    "deadline": 1798000060000,
+    "expires": 1798003600000,
+    "purpose": "ordinary-v1",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+    "sign_in_available": false,
+    "text": "",
+    "attachments": [
+      "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+      "e4b7d903-1c5a-4f82-a6e9-58d0c3f7a124"
+    ],
+    "contract": "attachment-v1"
+  },
+  "core_supersede": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "revision": 1,
+    "issued": 1798000000000,
+    "deadline": 1798000060000,
+    "expires": 1798003600000,
+    "purpose": "ordinary-v1",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+    "sign_in_available": false,
+    "text": "Here is my form",
+    "attachments": [
+      "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+      "e4b7d903-1c5a-4f82-a6e9-58d0c3f7a124"
+    ],
+    "contract": "attachment-v1",
+    "supersedes": "c1f08b46-2a9d-4e73-95b8-0a6d3e7f9c42"
+  },
+  "core_supersede_text_only": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "revision": 1,
+    "issued": 1798000000000,
+    "deadline": 1798000060000,
+    "expires": 1798003600000,
+    "purpose": "ordinary-v1",
+    "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+    "sign_in_available": false,
+    "text": "Here is my form",
+    "supersedes": "c1f08b46-2a9d-4e73-95b8-0a6d3e7f9c42"
+  },
+  "core_audio_header_fields": {
+    "attachments": [
+      "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+      "e4b7d903-1c5a-4f82-a6e9-58d0c3f7a124"
+    ],
+    "attachment_contract": "attachment-v1"
+  },
+  "responses": {
+    "accepted": {
+      "revision": 1,
+      "input": 1,
+      "reply": 2
+    },
+    "saved_pending": {
+      "revision": 1,
+      "input": 1,
+      "reply": null
+    },
+    "failed_attachments": {
+      "failed": "attachments"
+    },
+    "failed_spent": {
+      "failed": "spent"
+    },
+    "failed_unavailable": {
+      "failed": "unavailable"
+    }
+  },
+  "core_history_message": {
+    "ordinal": 1,
+    "kind": "visitor",
+    "body": "",
+    "attachments": [
+      "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+      "e4b7d903-1c5a-4f82-a6e9-58d0c3f7a124"
+    ]
+  },
+  "notice_one": "I haven’t read your file yet.",
+  "notice_many": "I haven’t read your files yet.",
+  "text_digest_sha256": "621f0266d3deefd8fbe1c1738ee7e5423b23ff5811a0c85584b30e0aeaa42e1a"
+}

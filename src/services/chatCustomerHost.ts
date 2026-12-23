@@ -3,7 +3,7 @@ import type { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 
-import { associateCustomer, type AudioInput, authorizeVisitor, ChatLimit, findAssociation, type visitorControl, withdrawAssociation } from './chatAdmission';
+import { associateCustomer, type AudioInput, authorizeVisitor, ChatLimit, findAssociation, verifiedDigest, type visitorControl, withdrawAssociation } from './chatAdmission';
 import { assistanceState } from './chatAssistance';
 import { businessAccount, customerAccount, establishBinding, findBinding, lockAccount, sessionDigests, unlinkCustomer } from './customerBinding';
 import { type CustomerIdentity, customerModeConfigured as configured, verifyCustomerToken } from './customerSession';
@@ -239,7 +239,24 @@ export async function customerHistory(identity: VerifiedCustomer, visitor: Visit
   return handle && handle.history(visitor.token, input);
 }
 
-export async function customerSend(identity: VerifiedCustomer, visitor: Visitor, input: { contact_phone?: string; retry: string; text: string; revision: number | null }) {
+// ADR-012 5C.1: the signed-in grant for uploading and removing files, by plain reads only.
+export async function customerGrant(identity: VerifiedCustomer, visitor: Visitor) {
+  const found = await siteTenant(visitor);
+  if (!found || !configured() || identity.until <= performance.now() || !/^[0-9a-f]{64}$/.test(visitor.token)) {
+    return null;
+  }
+  const current = await associated(found.tenant, identity, visitor);
+  return current && {
+    organizationId: found.tenant,
+    conversationId: current.scope.conversationId,
+    actorId: current.scope.actorId,
+    digest: verifiedDigest(visitor.token, { organizationId: found.tenant, bindingId: current.bindingId }),
+    expires: current.expires,
+    signedIn: true,
+  };
+}
+
+export async function customerSend(identity: VerifiedCustomer, visitor: Visitor, input: { contact_phone?: string; retry: string; text: string; revision: number | null; attachments?: string[]; supersedes?: string }) {
   const found = await siteTenant(visitor);
   if (!found || !configured()) {
     return null;

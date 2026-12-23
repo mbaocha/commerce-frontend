@@ -75,6 +75,12 @@ export default function SpeechSettings() {
           </select>
         </label>
       </fieldset>
+      <h3 className="font-semibold">Customer files</h3>
+      <p>Allow customers to attach PDF, PNG or JPEG files in web chat, once file storage is set up. The assistant does not read them yet.</p>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={settings.attachments} onChange={() => update({ attachments: !settings.attachments })} disabled={saving} />
+        Allow customer files
+      </label>
       <p role="status">{status}</p>
     </section>
   );

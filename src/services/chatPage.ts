@@ -14,8 +14,12 @@ export const page = z.object({
     ordinal: position.positive(),
     modality: z.literal('audio').optional(),
     kind: z.enum(['visitor', 'customer', 'ai', 'staff', 'system']),
-    body: z.string().min(1).max(65536),
-  }).strict().refine(staffTranscript).refine(linkedAnswer)).max(50),
+    body: z.string().max(65536),
+    // ADR-012 5C.1: ids from Core; only a customer's message with files may have no words.
+    attachments: z.array(z.string().uuid()).min(1).max(3).optional(),
+  }).strict().refine(staffTranscript).refine(linkedAnswer)
+    .refine(row => !row.attachments || row.kind === 'visitor' || row.kind === 'customer')
+    .refine(row => !!row.body || !!row.attachments)).max(50),
 }).strict();
 
 // Core's contract for a conversation with no messages yet (ADR-011 Phase 2 D1).

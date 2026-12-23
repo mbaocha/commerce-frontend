@@ -17,6 +17,7 @@ const header = z.object({
   revision: position.nullable(),
   mode: z.enum(['visitor', 'customer']),
   supersedes: z.string().uuid().optional(),
+  attachments: z.array(z.string().uuid()).max(3).optional(),
   contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(),
   resolve: z.literal(true).optional(),
 }).strict();

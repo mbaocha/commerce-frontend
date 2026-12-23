@@ -21,7 +21,9 @@ const alerts = z.object({ unknown: z.boolean(), pending: z.boolean(), failed: z.
 // ADR-012 D03: 'human' is retired (never emitted by Core); still parsed for mixed-version tolerance.
 const attention = z.object({ review: z.enum(['human', 'action', 'unknown']).optional(), alerts, open: version, unassigned: version }).strict().refine(v => v.unassigned <= v.open);
 const row = z.object({ attention: attention.optional(), control: status, archive: archive.optional(), conversation: uuid, owner, revision: positive, stamp: positive, preview: z.string().max(240), unread: z.boolean(), kind, since: positive.optional() }).strict().refine(v => v.since === undefined || v.control === 'waiting');
-const message = z.object({ question: question.optional(), voice: voiceStatus.optional(), ordinal: positive, kind, body: z.string().min(1).max(65536), stamp: positive }).strict().refine(staffTranscript).refine(linkedAnswer);
+// ADR-012 5C.1: a customer message of files alone has no words; staff see no files.
+const message = z.object({ question: question.optional(), voice: voiceStatus.optional(), ordinal: positive, kind, body: z.string().max(65536), stamp: positive }).strict().refine(staffTranscript).refine(linkedAnswer)
+  .refine(v => !!v.body || v.kind === 'visitor' || v.kind === 'customer');
 const summaries = z.object({ rows: z.array(row).max(20), more: z.boolean() }).strict();
 const thread = z.object({ control: status, exclude: z.string().regex(/^[a-f0-9]{64}$/).optional(), archive: archive.optional(), owner, revision: positive, messages: z.array(message).min(1).max(20), more: z.boolean() }).strict();
 const ack = z.object({ read: positive }).strict();

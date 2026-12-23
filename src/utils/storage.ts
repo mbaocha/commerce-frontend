@@ -28,14 +28,19 @@ function objectStore(action: 'put' | 'get' | 'delete' | 'sign', key: string, bod
     }
   }
   if (!media) {
-    // Preserve existing knowledge runtime settings without exposing media secrets.
+    // Preserve existing knowledge runtime settings without exposing media or attachment secrets.
     for (const [name, value] of Object.entries(process.env)) {
-      if (!name.startsWith('MEDIA_S3_')) {
+      if (!name.startsWith('MEDIA_S3_') && !name.startsWith('ATTACHMENT_S3_')) {
         env[name] = value;
       }
     }
   }
-  const endpoint = new URL(env.KNOWLEDGE_S3_ENDPOINT!);
+  requireHttps(env.KNOWLEDGE_S3_ENDPOINT!);
+  return runStorage(process.env[`${prefix}PYTHON`] || 'python3', [action, key], env, 60000, body);
+}
+
+function requireHttps(value: string) {
+  const endpoint = new URL(value);
   if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
     throw new Error('Invalid storage endpoint');
   }
@@ -43,9 +48,13 @@ function objectStore(action: 'put' | 'get' | 'delete' | 'sign', key: string, bod
     && endpoint.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(endpoint.hostname))) {
     throw new Error('Object storage requires HTTPS');
   }
+}
+
+function runStorage(python: string, args: string[], env: NodeJS.ProcessEnv, timeout: number, body?: Buffer) {
+  const action = args[0];
   return new Promise<Buffer>((resolve, reject) => {
     const limit = 10 * 1024 * 1024;
-    const child = execFile(process.env[`${prefix}PYTHON`] || 'python3', ['-B', 'scripts/knowledge-s3.py', action, key], { env, encoding: 'buffer', maxBuffer: limit, timeout: 60000 }, (error, result) => {
+    const child = execFile(python, ['-B', 'scripts/knowledge-s3.py', ...args], { env, encoding: 'buffer', maxBuffer: limit, timeout }, (error, result) => {
       if (error) {
         reject(new Error(`Storage object ${action} failed`));
       } else {
@@ -149,4 +158,52 @@ export async function signImage(orgId: number, id: string) {
 
 export async function deleteImage(orgId: number, id: string) {
   await objectStore('delete', mediaKey(orgId, id));
+}
+
+// ADR-012 5C.1: customer attachments. A separate bucket and key pairs, never a local backend. Missing or
+// shared configuration throws, so every caller fails closed.
+export function attachmentStorageConfig() {
+  const value = (name: string) => {
+    const found = process.env[`ATTACHMENT_S3_${name}`]?.trim();
+    if (!found) {
+      throw new Error(`Missing ATTACHMENT_S3_${name}`);
+    }
+    return found;
+  };
+  const config = {
+    endpoint: value('ENDPOINT'),
+    region: value('REGION'),
+    bucket: value('BUCKET'),
+    environment: value('ENVIRONMENT'),
+    runtime: { key: value('ACCESS_KEY_ID'), secret: value('SECRET_ACCESS_KEY'), token: process.env.ATTACHMENT_S3_SESSION_TOKEN },
+    cleanup: { key: value('CLEANUP_ACCESS_KEY_ID'), secret: value('CLEANUP_SECRET_ACCESS_KEY'), token: process.env.ATTACHMENT_S3_CLEANUP_SESSION_TOKEN },
+  };
+  const shared = [process.env.KNOWLEDGE_S3_ACCESS_KEY_ID?.trim(), process.env.MEDIA_S3_ACCESS_KEY_ID?.trim()];
+  if (config.bucket === process.env.KNOWLEDGE_S3_BUCKET?.trim() || config.bucket === process.env.MEDIA_S3_BUCKET?.trim()
+    || shared.includes(config.runtime.key) || shared.includes(config.cleanup.key) || config.runtime.key === config.cleanup.key) {
+    throw new Error('Separate attachment storage required');
+  }
+  requireHttps(config.endpoint);
+  return config;
+}
+
+// The child of one storage operation. `put` gets the runtime pair; `list` and `remove` the cleanup pair.
+// Deletion is only ever requested by `purge` in services/attachmentStorage.ts.
+export async function attachmentObject(action: 'put' | 'list' | 'remove', key: string, input?: Buffer, extra: string[] = []) {
+  if (!/^attachments\/(?:[1-9]\d*\/(?:[a-f0-9-]{36})?)?$/.test(key)) {
+    throw new Error('Invalid attachment key');
+  }
+  const config = attachmentStorageConfig();
+  const pair = action === 'put' ? config.runtime : config.cleanup;
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    NODE_ENV: process.env.NODE_ENV,
+    KNOWLEDGE_S3_ENDPOINT: config.endpoint,
+    KNOWLEDGE_S3_REGION: config.region,
+    KNOWLEDGE_S3_BUCKET: config.bucket,
+    KNOWLEDGE_S3_ACCESS_KEY_ID: pair.key,
+    KNOWLEDGE_S3_SECRET_ACCESS_KEY: pair.secret,
+    KNOWLEDGE_S3_SESSION_TOKEN: pair.token,
+  };
+  return runStorage(process.env.ATTACHMENT_S3_PYTHON || 'python3', [action, key, ...extra], env, 20000, input);
 }

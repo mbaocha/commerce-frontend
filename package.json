@@ -17,6 +17,7 @@
     "test:e2e": "playwright test",
     "e2e:auth:setup": "tsx scripts/save-auth-state.ts",
     "bookings:reconcile-holds": "tsx scripts/reconcile-checkout-holds.ts",
+    "chat:reconcile-attachments": "tsx scripts/reconcile-chat-attachments.ts",
     "commit": "cz",
     "db:generate": "drizzle-kit generate --config drizzle.release.config.ts",
     "db:migrate": "node scripts/commerce-migrate.mjs migrate",

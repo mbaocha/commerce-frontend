@@ -10,17 +10,19 @@ import { allowedSite, boundedText, commerceOrigin } from '@/services/chatEmbed';
 const site = z.object({ installation: z.string().uuid(), origin: z.string().max(512) });
 const scoped = site.extend({ slot: z.string().uuid() });
 const position = z.number().int().safe().nonnegative();
+// ADR-012 5C.1: validated in full by chatAdmission.
+const files = { attachments: z.array(z.string().uuid()).max(3).optional(), supersedes: z.string().uuid().optional() };
 const command = z.discriminatedUnion('action', [
   site.extend({ action: z.literal('site') }).strict(),
   scoped.extend({ action: z.literal('issue'), consent: z.literal(true) }).strict(),
   scoped.extend({ action: z.literal('check') }).strict(),
   scoped.extend({ action: z.literal('control'), command: visitorControl }).strict(),
-  scoped.extend({ action: z.literal('send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional() }).strict(),
+  scoped.extend({ action: z.literal('send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(), ...files }).strict(),
   scoped.extend({ action: z.literal('history'), revision: position.nullable(), after: position, read: position.nullable() }).strict(),
   site.extend({ action: z.literal('customer-identify') }).strict(),
   scoped.extend({ action: z.literal('customer-start') }).strict(),
   scoped.extend({ action: z.literal('customer-history'), revision: position.positive().nullable(), after: position, read: position.nullable() }).strict(),
-  scoped.extend({ action: z.literal('customer-send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional() }).strict(),
+  scoped.extend({ action: z.literal('customer-send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(), ...files }).strict(),
   scoped.extend({ action: z.literal('customer-control'), command: visitorControl }).strict(),
   scoped.extend({ action: z.literal('customer-end') }).strict(),
   scoped.extend({ action: z.literal('customer-unlink') }).strict(),
@@ -117,7 +119,7 @@ export async function POST(request: NextRequest) {
         return page ? reply(page) : deny();
       }
       if (body.action === 'customer-send') {
-        const receipt = await customerSend(identity, visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone });
+        const receipt = await customerSend(identity, visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone, attachments: body.attachments, supersedes: body.supersedes });
         if (receipt === 'changed') {
           return reply(null, 409);
         }
@@ -151,7 +153,7 @@ export async function POST(request: NextRequest) {
     const result = body.action === 'control'
       ? await controlVisitor(visitor, body.command)
       : body.action === 'send'
-        ? await sendVisitor(visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone }, true)
+        ? await sendVisitor(visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone, attachments: body.attachments, supersedes: body.supersedes }, true)
         : await widgetHistory(visitor, { revision: body.revision, read: body.read, after: body.after });
     if (result) {
       return reply(result);

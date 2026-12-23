@@ -1,0 +1,300 @@
+import { Buffer } from 'node:buffer';
+import { createHash, randomUUID } from 'node:crypto';
+
+import { z } from 'zod';
+
+import { connection } from '@/libs/DB';
+import { attachmentObject } from '@/utils/storage';
+
+import { finishDeletion } from './attachmentDeletion';
+import { attachmentPolicy, attachmentsEnabled, attachmentUploadsOpen } from './attachmentGate';
+import { type FileType, inspectAttachment, type Inspected, type RejectCode } from './attachmentInspect';
+import { ChatLimit, reserve, tokenDigest } from './chatAdmission';
+
+// ADR-012 5C.1: upload, removal, and Core's manifest and bind. None of these takes the installation or
+// grant lock, or references those rows: a send holds both while Core calls back.
+
+export type Grant = {
+  organizationId: number;
+  conversationId: string;
+  actorId: string;
+  digest: string;
+  expires: number;
+  signedIn: boolean;
+};
+
+type Site = { installation: string; origin: string };
+
+const liveGrant = `
+  FROM chat_visitor_grants g JOIN chat_installations i
+    ON i.organization_id=g.organization_id AND i.id=g.installation_id AND i.revision=g.installation_revision
+  WHERE i.enabled AND i.verified_at<=clock_timestamp() AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()`;
+
+export async function visitorGrant(visitor: Site & { token: string }): Promise<Grant | null> {
+  if (!/^[0-9a-f]{64}$/.test(visitor.token)) {
+    return null;
+  }
+  const digest = tokenDigest(visitor.token);
+  const found = await connection.query<{ organization_id: number; conversation_id: string; actor_id: string; expires: number }>(`
+    SELECT g.organization_id, g.conversation_id, g.actor_id, floor(extract(epoch FROM g.expires_at)*1000)::float8 AS expires
+    ${liveGrant} AND i.id=$1 AND i.origin=$2 AND g.token_digest=$3 AND g.customer_binding_id IS NULL`, [visitor.installation, visitor.origin, digest]);
+  const row = found.rows[0];
+  return row
+    ? { organizationId: row.organization_id, conversationId: row.conversation_id, actorId: row.actor_id, digest, expires: row.expires, signedIn: false }
+    : null;
+}
+
+// Gate and rate debit, before any byte of the file is read.
+export async function admitUpload(grant: Grant, installation: string): Promise<{ status: 503 } | null> {
+  if (!await attachmentUploadsOpen(connection, grant.organizationId)
+    || (!grant.signedIn && !attachmentPolicy()?.anonymous.enabled)) {
+    return { status: 503 };
+  }
+  const client = await connection.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL lock_timeout = \'1s\'');
+    if (!await reserve(client, grant.organizationId, installation, 'upload')) {
+      throw new ChatLimit();
+    }
+    await client.query('COMMIT');
+    return null;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+const uploads = new Set<string>();
+
+// Two uploads per process, one per installation.
+export function claimUpload(installation: string) {
+  if (uploads.size >= 2 || uploads.has(installation)) {
+    throw new ChatLimit();
+  }
+  uploads.add(installation);
+  return () => {
+    uploads.delete(installation);
+  };
+}
+
+const declared: Record<string, FileType> = { 'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpeg' };
+const mime: Record<FileType, string> = { pdf: 'application/pdf', png: 'image/png', jpeg: 'image/jpeg' };
+const sha256 = (value: Uint8Array) => createHash('sha256').update(value).digest('hex');
+
+type Row = {
+  id: string;
+  type: FileType;
+  state: 'received' | 'stored';
+  content_revision: number;
+  bytes: number;
+  pages: number;
+  input_sha256: string;
+  object_key: string;
+  text_key: string | null;
+  expires: number;
+  gone: boolean;
+};
+
+const columns = `id, type, state, content_revision, bytes, pages, input_sha256, object_key, text_key,
+  floor(extract(epoch FROM expires_at)*1000)::float8 AS expires,
+  delete_requested_at IS NOT NULL OR expires_at<=clock_timestamp() AS gone`;
+
+type Outcome = { status: 200; body: { id: string; revision: number; type: FileType; bytes: number; pages: number; expires: number } | { rejected: RejectCode } } | { status: 403 | 409 };
+
+const rejected = (code: RejectCode): Outcome => ({ status: 200, body: { rejected: code } });
+const record = (row: Row): Outcome => ({ status: 200, body: { id: row.id, revision: row.content_revision, type: row.type, bytes: row.bytes, pages: row.pages, expires: row.expires } });
+
+const uploadKey = (grant: Grant, upload: string) => [grant.organizationId, grant.conversationId, grant.actorId, upload];
+
+async function findUpload(querier: Pick<typeof connection, 'query'>, grant: Grant, upload: string) {
+  const found = await querier.query<Row>(`SELECT ${columns} FROM chat_attachments
+    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND upload=$4`, uploadKey(grant, upload));
+  return found.rows[0];
+}
+
+// What an upload identity that already has a row answers; null when its objects still need to be put.
+function answered(row: Row, input: string): Outcome | null {
+  if (row.gone) {
+    return rejected('removed');
+  }
+  if (row.input_sha256 !== input) {
+    return { status: 409 };
+  }
+  return row.state === 'stored' ? record(row) : null;
+}
+
+// The row is committed before any put, so every object has one.
+async function insert(grant: Grant, current: () => Promise<Grant | null>, upload: string, input: string, file: Inspected): Promise<Row | Outcome> {
+  const policy = attachmentPolicy();
+  const fresh = await current();
+  if (!policy || !fresh || fresh.organizationId !== grant.organizationId || fresh.conversationId !== grant.conversationId || fresh.actorId !== grant.actorId) {
+    return { status: 403 };
+  }
+  const client = await connection.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL lock_timeout = \'4s\'');
+    // Serializes counting and inserting per conversation; never held over parsing or storage.
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`chat-attachments:${grant.organizationId}:${grant.conversationId}`]);
+    const live = await client.query(`SELECT 1 ${liveGrant} AND g.token_digest=$1`, [grant.digest]);
+    const existing = live.rowCount ? await findUpload(client, grant, upload) : undefined;
+    let outcome: Row | Outcome;
+    if (!live.rowCount) {
+      outcome = { status: 403 };
+    } else if (existing) {
+      outcome = answered(existing, input) ?? existing;
+    } else {
+      const used = (await client.query<{ files: number; bytes: number }>(`SELECT count(*)::int AS files, coalesce(sum(bytes),0)::int AS bytes
+        FROM chat_attachments WHERE organization_id=$1 AND conversation_id=$2`, [grant.organizationId, grant.conversationId])).rows[0]!;
+      if (!grant.signedIn && (used.files >= policy.anonymous.files || used.bytes + file.data.length > policy.anonymous.bytes)) {
+        outcome = rejected('quota');
+      } else {
+        const id = randomUUID();
+        const key = () => `attachments/${grant.organizationId}/${randomUUID()}`;
+        const text = file.type === 'pdf' ? key() : null;
+        outcome = (await client.query<Row>(`INSERT INTO chat_attachments
+          (organization_id, id, conversation_id, actor_id, upload, input_sha256, type, bytes, sha256, pages, object_key, text_key, extracted_chars, expires_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
+            least(clock_timestamp()+make_interval(secs => $14::int), to_timestamp($15::float8/1000)))
+          RETURNING ${columns}`, [grant.organizationId, id, grant.conversationId, grant.actorId, upload, input, file.type, file.data.length, sha256(file.data), file.pages, key(), text, file.chars, policy.unsent_seconds, grant.expires])).rows[0]!;
+      }
+    }
+    await client.query('COMMIT');
+    return outcome;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function put(grant: Grant, row: Row, file: Inspected): Promise<Outcome> {
+  const key = [grant.organizationId, row.id];
+  // Each attempt records its start first; none can start after a delete intent.
+  const started = await connection.query(`UPDATE chat_attachments SET puts_started=puts_started+1, last_put_at=clock_timestamp()
+    WHERE organization_id=$1 AND id=$2 AND state='received' AND delete_requested_at IS NULL AND expires_at>clock_timestamp()`, key);
+  if (!started.rowCount) {
+    const latest = await connection.query<Row>(`SELECT ${columns} FROM chat_attachments WHERE organization_id=$1 AND id=$2`, key);
+    return answered(latest.rows[0]!, row.input_sha256) ?? rejected('removed');
+  }
+  await attachmentObject('put', row.object_key, file.data, [mime[file.type]]);
+  if (row.text_key) {
+    // One string per page, in page order; an empty page is "".
+    await attachmentObject('put', row.text_key, Buffer.from(JSON.stringify(file.text)), ['application/json']);
+  }
+  const done = await connection.query<Row>(`UPDATE chat_attachments SET puts_confirmed=puts_confirmed+1,
+      state=CASE WHEN delete_requested_at IS NULL AND expires_at>clock_timestamp() THEN 'stored' ELSE state END,
+      state_version=state_version+1, bytes=$3, sha256=$4
+    WHERE organization_id=$1 AND id=$2 RETURNING ${columns}`, [...key, file.data.length, sha256(file.data)]);
+  const stored = done.rows[0]!;
+  if (stored.state === 'stored' && !stored.gone) {
+    return record(stored);
+  }
+  // The intent landed while the put ran: purge what it wrote.
+  await finishDeletion(grant.organizationId, row.id);
+  return rejected('removed');
+}
+
+// The same upload id and bytes return the same record; a retry after a failed put puts again.
+export async function storeUpload(grant: Grant, current: () => Promise<Grant | null>, upload: string, type: string, bytes: Uint8Array): Promise<Outcome> {
+  const source = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const input = sha256(source);
+  const existing = await findUpload(connection, grant, upload);
+  const settled = existing && answered(existing, input);
+  if (settled) {
+    return settled;
+  }
+  const fileType = declared[type];
+  if (!fileType) {
+    return rejected('unsupported');
+  }
+  const file = await inspectAttachment(fileType, source);
+  if ('rejected' in file) {
+    return rejected(file.rejected);
+  }
+  try {
+    const row = existing ?? await insert(grant, current, upload, input, file);
+    if ('status' in row) {
+      return row;
+    }
+    return await put(grant, row, file);
+  } finally {
+    if (file.data !== source) {
+      file.data.fill(0);
+    }
+  }
+}
+
+// Commits the intent conditional on a still-valid grant, so it can stop an in-flight send. Removal is
+// never gated by activation.
+export async function removeAttachment(grant: Grant, id: string) {
+  const changed = await connection.query(`
+    UPDATE chat_attachments SET delete_reason=coalesce(delete_reason,'removed'),
+      delete_requested_at=coalesce(delete_requested_at,clock_timestamp()), state_version=state_version+1
+    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4
+      AND EXISTS (SELECT 1 ${liveGrant} AND g.token_digest=$5)`, [grant.organizationId, grant.conversationId, grant.actorId, id, grant.digest]);
+  if (!changed.rowCount) {
+    return false;
+  }
+  // The file is unusable now; anything unfinished is retried by reconciliation.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    finishDeletion(grant.organizationId, id).catch(() => {}),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, 8000);
+    }),
+  ]);
+  clearTimeout(timer);
+  return true;
+}
+
+const uuid = z.string().uuid().regex(/^[a-f0-9-]+$/);
+const positive = z.number().int().positive().safe();
+const scope = z.object({
+  organization: positive,
+  conversation: uuid,
+  actor: uuid,
+  attachments: z.array(uuid).min(1).max(3).refine(ids => new Set(ids).size === ids.length),
+});
+export const manifestRequest = scope.strict();
+export const bindRequest = scope.extend({ retry: uuid, ordinal: positive, message_expires: positive }).strict();
+
+// All or nothing, without saying why or whether an id exists.
+export async function attachmentManifest({ organization, conversation, actor, attachments }: z.infer<typeof manifestRequest>) {
+  if (!await attachmentsEnabled(connection, organization)) {
+    return null;
+  }
+  const grant = await connection.query(`SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3`, [organization, conversation, actor]);
+  if (!grant.rowCount) {
+    return null;
+  }
+  const found = await connection.query<{ id: string; revision: number; state_version: number; type: FileType; bytes: number; sha256: string; pages: number; extracted_chars: number; expires: number }>(`
+    SELECT id, content_revision AS revision, state_version, type, bytes, sha256, pages, extracted_chars,
+      floor(extract(epoch FROM expires_at)*1000)::float8 AS expires
+    FROM chat_attachments WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=ANY($4::uuid[])
+      AND state='stored' AND delete_requested_at IS NULL AND expires_at>clock_timestamp()`, [organization, conversation, actor, attachments]);
+  const rows = attachments.map(id => found.rows.find(row => row.id === id)!);
+  if (found.rows.length !== attachments.length || rows.reduce((sum, row) => sum + row.pages, 0) > 10
+    || rows.reduce((sum, row) => sum + row.extracted_chars, 0) > 60000) {
+    return null;
+  }
+  return rows;
+}
+
+// Replaces the unsent expiry once a message holds the file: never past the message or the retention
+// maximum, and repeatable.
+export async function bindAttachments({ organization, conversation, actor, attachments, ordinal, message_expires }: z.infer<typeof bindRequest>) {
+  const retention = attachmentPolicy()?.retention_seconds ?? 604800;
+  const bound = await connection.query(`
+    UPDATE chat_attachments SET
+      expires_at=greatest(least(to_timestamp($5::float8/1000), created_at+make_interval(secs => $6::int)),
+        CASE WHEN bound_ordinal IS NULL THEN '-infinity' ELSE expires_at END),
+      bound_ordinal=coalesce(bound_ordinal,$7)
+    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=ANY($4::uuid[])
+      AND state='stored' AND delete_requested_at IS NULL`, [organization, conversation, actor, attachments, message_expires, retention, ordinal]);
+  return bound.rowCount === attachments.length;
+}
