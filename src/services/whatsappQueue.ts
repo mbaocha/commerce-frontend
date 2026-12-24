@@ -160,9 +160,18 @@ const capacity = (row: string, first: number) => `
 
 // A claim counts what is in flight and then adds to it, so claims of events and of deliveries, in
 // every process, take turns. Taken before any row lock and held only until the claim commits; the
-// count is in a later statement, which therefore sees the claims already made.
-const lockCapacity = (client: PoolClient) =>
-  client.query('SELECT pg_advisory_xact_lock(hashtextextended(\'whatsapp:claim-capacity\', 0))');
+// count is in a later statement, which therefore sees the claims already made. No lock in a claim
+// transaction is waited for longer than five seconds; a timeout rolls the claim back.
+const lockCapacity = async (client: PoolClient) => {
+  await client.query('SELECT set_config(\'lock_timeout\', \'5000ms\', true)');
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended(\'whatsapp:claim-capacity\', 0))');
+};
+
+// Content whose key is not configured is sealed: it is not claimed, so it costs no attempt, and it
+// waits for the key or for age expiry. $param is the list of configured content key ids.
+const readableEvent = (param: number) => `(e.content_key_id IS NULL OR e.content_key_id = ANY($${param}))`;
+
+const readableDelivery = (param: number) => `(d.content_key_id = ANY($${param}) AND t.address_key_id = ANY($${param}))`;
 
 const claimableEvent = `
   e.kind='message' AND e.state='pending' AND e.available_at <= clock_timestamp()
@@ -175,10 +184,12 @@ type Candidate = Scope & { threadId: string; id: string };
 
 export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<EventClaim | null> {
   const keys = await dataKeys();
+  const configured = keys.content.map(item => item.id);
   await reapLeases();
   const { rows } = await connection.query<Candidate>(`
     SELECT e.organization_id AS "organizationId", e.installation_id AS "installationId", e.thread_id AS "threadId", e.id
-    FROM whatsapp_events e WHERE ${claimableEvent} AND ${capacity('e', 1)} ORDER BY e.seq LIMIT 20`, [limits.total, limits.perEndpoint]);
+    FROM whatsapp_events e WHERE ${claimableEvent} AND ${capacity('e', 1)} AND ${readableEvent(3)}
+    ORDER BY e.seq LIMIT 20`, [limits.total, limits.perEndpoint, configured]);
   for (const candidate of rows) {
     const claim = await transaction(async (client) => {
       await lockCapacity(client);
@@ -190,7 +201,8 @@ export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<
       const { rows: [event] } = await client.query(`
         UPDATE whatsapp_events AS e SET state='claimed', lease_token=$4, lease_until=clock_timestamp() + make_interval(secs => $5)
         WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.id=$3 AND ${claimableEvent} AND ${capacity('e', 6)}
-        RETURNING message_digest AS "messageDigest", content_type AS "contentType", content, content_key_id AS "keyId", sent_at AS "sentAt"`, [...key(candidate), candidate.id, leaseToken, LEASE_SECONDS, limits.total, limits.perEndpoint]);
+          AND ${readableEvent(8)}
+        RETURNING message_digest AS "messageDigest", content_type AS "contentType", content, content_key_id AS "keyId", sent_at AS "sentAt"`, [...key(candidate), candidate.id, leaseToken, LEASE_SECONDS, limits.total, limits.perEndpoint, configured]);
       if (!event) {
         return null;
       }
@@ -231,7 +243,8 @@ export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<
 export async function renewEvent(claim: EventClaim) {
   const { rowCount } = await connection.query(`
     UPDATE whatsapp_events SET lease_until=clock_timestamp() + make_interval(secs => $5)
-    WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'`, [...key(claim), claim.eventId, claim.leaseToken, LEASE_SECONDS]);
+    WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'
+      AND lease_until > clock_timestamp()`, [...key(claim), claim.eventId, claim.leaseToken, LEASE_SECONDS]);
   return Boolean(rowCount);
 }
 
@@ -304,13 +317,17 @@ const claimableDelivery = `
       AND (before.seq, other.part) < (e.seq, d.part))`;
 
 const deliveryFrom = `whatsapp_deliveries d JOIN whatsapp_events e
-  ON e.organization_id=d.organization_id AND e.installation_id=d.installation_id AND e.id=d.event_id`;
+  ON e.organization_id=d.organization_id AND e.installation_id=d.installation_id AND e.id=d.event_id
+  JOIN whatsapp_threads t
+  ON t.organization_id=d.organization_id AND t.installation_id=d.installation_id AND t.id=d.thread_id`;
 
 export async function claimDelivery(limits: WorkerLimits = WORKER_LIMITS): Promise<DeliveryClaim | null> {
+  const configured = (await dataKeys()).content.map(item => item.id);
   const { rows } = await connection.query<Candidate & { eventId: string }>(`
     SELECT d.organization_id AS "organizationId", d.installation_id AS "installationId", d.thread_id AS "threadId",
       d.event_id AS "eventId", d.id
-    FROM ${deliveryFrom} WHERE ${claimableDelivery} AND ${capacity('d', 1)} ORDER BY e.seq, d.part LIMIT 20`, [limits.total, limits.perEndpoint]);
+    FROM ${deliveryFrom} WHERE ${claimableDelivery} AND ${capacity('d', 1)} AND ${readableDelivery(3)}
+    ORDER BY e.seq, d.part LIMIT 20`, [limits.total, limits.perEndpoint, configured]);
   for (const candidate of rows) {
     const claim = await transaction(async (client) => {
       await lockCapacity(client);
@@ -326,8 +343,8 @@ export async function claimDelivery(limits: WorkerLimits = WORKER_LIMITS): Promi
             WHERE inbound.organization_id=d.organization_id AND inbound.installation_id=d.installation_id
               AND inbound.thread_id=d.thread_id AND inbound.kind='message') > clock_timestamp() - interval '24 hours', false) AS open
         FROM ${deliveryFrom} WHERE d.organization_id=$1 AND d.installation_id=$2 AND d.id=$3 AND ${claimableDelivery}
-          AND ${capacity('d', 4)}
-        FOR UPDATE OF d`, [...key(candidate), candidate.id, limits.total, limits.perEndpoint]);
+          AND ${capacity('d', 4)} AND ${readableDelivery(6)}
+        FOR UPDATE OF d`, [...key(candidate), candidate.id, limits.total, limits.perEndpoint, configured]);
       if (!delivery) {
         return null;
       }
@@ -546,7 +563,28 @@ export async function cleanup() {
         (SELECT min(received_at) FROM whatsapp_events WHERE content IS NOT NULL),
         (SELECT min(created_at) FROM whatsapp_deliveries WHERE content IS NOT NULL))), 0)::int AS content`);
   signal('whatsapp_maintenance', { ...result, oldestPendingSeconds: oldest!.pending, oldestContentSeconds: oldest!.content }, 'info');
+  await signalSealed();
   return result;
+}
+
+// Sealed rows are otherwise silent. Runs after the pass, which never depends on the keys.
+async function signalSealed() {
+  let keys: DataKeys;
+  try {
+    keys = await dataKeys();
+  } catch {
+    signal('whatsapp_key_unavailable', {}, 'error');
+    return;
+  }
+  const { rows: [sealed] } = await connection.query<{ events: number; deliveries: number }>(`
+    SELECT
+      (SELECT count(*) FROM whatsapp_events e
+        WHERE e.kind='message' AND e.state='pending' AND NOT ${readableEvent(1)})::int AS events,
+      (SELECT count(*) FROM ${deliveryFrom}
+        WHERE d.state='pending' AND NOT ${readableDelivery(1)})::int AS deliveries`, [keys.content.map(item => item.id)]);
+  if (sealed!.events || sealed!.deliveries) {
+    signal('whatsapp_key_unconfigured', sealed!, 'error');
+  }
 }
 
 // For stop and revert: removes all content, whatever its age. Thread addresses stay.

@@ -163,7 +163,7 @@ describe.skipIf(!isolated)('whatsApp queue on PostgreSQL', () => {
   it('w-05 charges an unreadable event and lets the readable ones behind it through', async () => {
     const target = await db.endpoint();
     await deliver(target, ...Array.from({ length: 25 }, (_, n) => text(user(`sealed-${n}`), 'x')));
-    await secrets.keys(['k9', 9]);
+    await db.rows('UPDATE whatsapp_events SET content=content || decode(\'00\', \'hex\')');
     await deliver(target, text(user('readable'), 'open'));
 
     expect(await claimEvent()).toBeNull();
@@ -326,15 +326,14 @@ describe.skipIf(!isolated)('whatsApp queue on PostgreSQL', () => {
     await answered();
     await secrets.keys(['k9', 9]);
 
-    expect(await sendNext()).toBe('pending');
-    expect(lines).toContain('{"event":"whatsapp_send_unreadable"}');
+    expect(await sendNext()).toBeNull();
+    expect((await deliveries())[0]).toMatchObject({ state: 'pending', attempts: 0 });
 
     await secrets.keys(['k1', 1]);
-    await due('whatsapp_deliveries');
     await secrets.remove('wa-first');
 
     expect(await sendNext()).toBe('pending');
-    expect((await deliveries())[0]).toMatchObject({ attempts: 2 });
+    expect((await deliveries())[0]).toMatchObject({ attempts: 1 });
     expect(meta.requests).toHaveLength(0);
 
     await secrets.write('wa-first', 'EAAaccess0123456789token');
@@ -760,6 +759,7 @@ describe.skipIf(!isolated)('whatsApp queue on PostgreSQL', () => {
     await secrets.remove('data-keys.json');
 
     expect(await cleanup()).toMatchObject({ retention: 1, deliveries: 1 });
+    expect(lines).toContain('{"event":"whatsapp_key_unavailable"}');
     expect((await events()).map(row => row.held)).toEqual([false, false]);
     expect((await deliveries())[0]).toMatchObject({ state: 'expired', held: false });
   });
@@ -882,4 +882,182 @@ describe.skipIf(!isolated)('whatsApp queue on PostgreSQL', () => {
 
     expect(await run('--purge')).toMatchObject({ code: 0, output: expect.stringContaining('"remaining":0') });
   }, 120_000);
+
+  describe('6C-2P claim hardening', () => {
+    const image = (name: string) => ({ ...text(user(name), 'x'), type: 'image', text: undefined });
+    const withoutOldKey = () => secrets.keys(['k2', 2]);
+    const rotated = () => secrets.keys(['k2', 2], ['k1', 1]);
+
+    // The reply is sealed under k2; the thread's address stays under k1.
+    async function settleUnderNewKey(claim: EventClaim, parts = ['answer']) {
+      await rotated();
+
+      expect(await settle(claim, parts)).toBe(true);
+
+      await secrets.keys(['k1', 1]);
+    }
+
+    async function whileCapacityIsHeld(work: () => Promise<unknown>) {
+      const held = await db.holder();
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await held.query('SELECT pg_advisory_xact_lock(hashtextextended(\'whatsapp:claim-capacity\', 0))');
+        const stillWaiting = new Promise((resolve) => {
+          timer = setTimeout(resolve, 9000, 'still waiting');
+        });
+
+        await expect(Promise.race([work(), stillWaiting])).rejects.toMatchObject({ code: '55P03' });
+      } finally {
+        clearTimeout(timer);
+        await held.query('ROLLBACK');
+        await held.end();
+      }
+    }
+
+    it('renews a live lease and not a lapsed one', async () => {
+      await deliver(await db.endpoint(), text(user('renew'), 'x'));
+      const claim = (await claimEvent())!;
+
+      expect(await renewEvent(claim)).toBe(true);
+
+      await expire('whatsapp_events');
+      const lease = () => db.rows('SELECT lease_until FROM whatsapp_events');
+      const lapsed = await lease();
+
+      expect(await renewEvent(claim)).toBe(false);
+      expect(await lease()).toEqual(lapsed);
+    });
+
+    it('gives up a claim of an event when the capacity lock is not released', async () => {
+      await deliver(await db.endpoint(), text(user('locked'), 'x'));
+
+      await whileCapacityIsHeld(claimEvent);
+
+      expect((await events())[0]).toMatchObject({ state: 'pending', attempts: 0 });
+      expect(await claimEvent()).not.toBeNull();
+    }, 30_000);
+
+    it('gives up a claim of a delivery when the capacity lock is not released', async () => {
+      await answered();
+
+      await whileCapacityIsHeld(claimDelivery);
+
+      expect((await deliveries())[0]).toMatchObject({ state: 'pending', attempts: 0 });
+      expect(await claimDelivery()).not.toBeNull();
+    }, 30_000);
+
+    it('leaves events on an unconfigured key unclaimed, uncharged and out of the candidate page', async () => {
+      const target = await db.endpoint();
+      await deliver(target, ...Array.from({ length: 25 }, (_, n) => text(user(`old-key-${n}`), 'x')));
+      await withoutOldKey();
+      await deliver(target, text(user('new-key'), 'open'));
+
+      expect((await claimEvent())!.content).toEqual({ type: 'text', text: 'open' });
+      expect(await claimEvent()).toBeNull();
+      expect((await events()).slice(0, 25)).toEqual(Array.from({ length: 25 }, () => expect.objectContaining({ state: 'pending', attempts: 0, held: true })));
+    });
+
+    it('still claims events without a key and events under the previous key', async () => {
+      const target = await db.endpoint();
+      await deliver(target, image('no-content'), text(user('previous'), 'old'));
+      await rotated();
+
+      expect((await claimEvent())!.content).toEqual({ type: 'unsupported' });
+      expect((await claimEvent())!.content).toEqual({ type: 'text', text: 'old' });
+    });
+
+    it('holds a thread behind its sealed event and resumes in order when the key returns', async () => {
+      const target = await db.endpoint();
+      const customer = user('held-thread');
+      await deliver(target, text(customer, 'first'));
+      await rotated(); // the previous digest key still finds the thread; the content is sealed under k2
+      await deliver(target, text(customer, 'second'));
+      await withoutOldKey();
+
+      expect(await claimEvent()).toBeNull();
+      expect((await events()).map(row => row.attempts)).toEqual([0, 0]);
+
+      await rotated();
+      const first = (await claimEvent())!;
+
+      expect(first.content).toEqual({ type: 'text', text: 'first' });
+      expect(await settle(first, [])).toBe(true);
+      expect((await claimEvent())!.content).toEqual({ type: 'text', text: 'second' });
+    });
+
+    it('leaves a delivery with an unconfigured content key, and its thread, waiting in order', async () => {
+      const target = await db.endpoint();
+      const customer = user('sealed-reply');
+      await deliver(target, text(customer, 'a'), text(customer, 'b'));
+      await settleUnderNewKey((await claimEvent())!, ['first']);
+
+      expect(await settle((await claimEvent())!, ['second'])).toBe(true);
+
+      await answered(['other'], 'other-thread');
+
+      expect((await claimDelivery())).not.toBeNull();
+      expect(await claimDelivery()).toBeNull();
+      expect((await deliveries()).map(row => row.attempts)).toEqual([0, 0, 0]);
+      expect((await deliveries()).map(row => row.state)).toEqual(['pending', 'pending', 'sending']);
+
+      await rotated();
+
+      expect(await sendNext()).toBe('accepted');
+      expect(await sendNext()).toBe('accepted');
+      expect(meta.requests.map(request => request.body.text.body)).toEqual(['first', 'second']);
+    });
+
+    it('leaves a delivery whose thread address key is unconfigured unclaimed and uncharged', async () => {
+      await deliver(await db.endpoint(), text(user('sealed-address'), 'x'));
+      await settleUnderNewKey((await claimEvent())!);
+      await withoutOldKey();
+
+      expect(await claimDelivery()).toBeNull();
+      expect((await deliveries())[0]).toMatchObject({ state: 'pending', attempts: 0 });
+
+      await rotated();
+
+      expect(await claimDelivery()).not.toBeNull();
+    });
+
+    it('does not let sealed deliveries fill the candidate page', async () => {
+      const target = await db.endpoint();
+      await deliver(target, ...Array.from({ length: 25 }, (_, n) => text(user(`sealed-send-${n}`), 'x')));
+      for (let n = 0; n < 25; n += 1) {
+        await settleUnderNewKey((await claimEvent())!);
+      }
+      await deliver(target, text(user('readable-send'), 'x'));
+
+      expect(await settle((await claimEvent())!, ['answer'])).toBe(true);
+      expect(await claimDelivery()).not.toBeNull();
+      expect(await claimDelivery()).toBeNull();
+    }, 30_000);
+
+    it('reports what is waiting for a key from cleanup', async () => {
+      const target = await db.endpoint();
+      await deliver(target, text(user('waiting-send'), 'x'));
+      await settleUnderNewKey((await claimEvent())!);
+      await withoutOldKey();
+      await cleanup();
+
+      expect(lines).toContain('{"event":"whatsapp_key_unconfigured","events":0,"deliveries":1}');
+
+      await secrets.keys(['k1', 1]);
+      await deliver(target, text(user('waiting-event'), 'x'));
+      await withoutOldKey();
+      await cleanup();
+
+      expect(lines).toContain('{"event":"whatsapp_key_unconfigured","events":1,"deliveries":1}');
+    });
+
+    it('charges a bounded retry for a corrupted reply under a configured key', async () => {
+      await answered();
+      await db.rows('UPDATE whatsapp_deliveries SET content=content || decode(\'00\', \'hex\')');
+
+      expect(await sendNext()).toBe('pending');
+      expect((await deliveries())[0]).toMatchObject({ state: 'pending', attempts: 1 });
+      expect(lines).toContain('{"event":"whatsapp_send_unreadable"}');
+      expect(meta.requests).toHaveLength(0);
+    });
+  });
 });
