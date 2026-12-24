@@ -238,6 +238,27 @@ it.skipIf(!paired)('prepares anonymously by voice and file, then books after sig
     expect(view.status === 'image' && createHash('sha256').update(view.data).digest('hex')).toBe(file.sha256);
     expect(memory.objects.has(file.object_key)).toBe(true);
 
+    // ADR-012 MM-A06: after sign-out the same chat can neither add, remove nor have Core read a file.
+    const another = frame({ ...site, slot, mode: 'customer', upload: randomUUID(), declared_type: 'image/png' }, new Uint8Array(image));
+    const attach = async (body: Uint8Array) => (await attachmentPost(new NextRequest(`${own}/api/chat/attachments`, { method: 'POST', body, headers: headers('application/octet-stream', true) }))).status;
+    const added = await (await attachmentPost(new NextRequest(`${own}/api/chat/attachments`, { method: 'POST', body: another, headers: headers('application/octet-stream', true) }))).json();
+    const live = (await observer.query('SELECT conversation_id, actor_id, content_revision FROM chat_attachments WHERE id=$1', [added.id])).rows[0];
+    const ask = async (path: string, body: object) => (await fetch(`http://127.0.0.1:${process.env.P4_BRIDGE_PORT}/api/internal/chat/attachments/${path}`, { method: 'POST', headers: { 'x-internal-service-key': process.env.INTERNAL_API_SECRET! }, body: JSON.stringify({ organization: 1, conversation: live.conversation_id, actor: live.actor_id, ...body }) })).status;
+    const reads = async () => [await ask('manifest', { attachments: [added.id] }), await ask('content', { attachment: added.id, revision: live.content_revision, representation: 'image', purpose: 'send' })];
+
+    expect(await reads(), explain()).toEqual([200, 200]);
+
+    const stale = cookie;
+
+    expect((await chat({ action: 'customer-end' })).status).toBe(200);
+
+    cookie = stale;
+
+    expect(await attach(another)).toBe(403);
+    expect(await attach(frame({ ...site, slot, mode: 'customer', remove: added.id }, new Uint8Array()))).toBe(403);
+    expect(await reads(), explain()).toEqual([404, 404]);
+    expect((await observer.query('SELECT delete_requested_at FROM chat_attachments WHERE id=$1', [added.id])).rows[0].delete_requested_at).toBeNull();
+
     process.stdout.write(`PAIRED_TRANSCRIPT ${JSON.stringify({ recap, booked })}\n`);
   } finally {
     bridge.close();

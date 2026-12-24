@@ -1024,6 +1024,70 @@ describe.skipIf(!isolated)('customer files', { timeout: 30_000 }, () => {
     expect(await row(id)).toMatchObject({ state: 'stored', bound_ordinal: 1 });
   });
 
+  // ADR-012 MM-A05: the limits the upload checks do not reach.
+  it('takes at most three files on a message, holds the anonymous byte quota and cannot raise the platform maxima', async () => {
+    const who = await participant();
+    const calls = core();
+    const four = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+
+    expect(await sendVisitor(who, { retry: randomUUID(), revision: null, text: 'x', attachments: four })).toBeNull();
+    expect((await manifest(who, four)).status).toBe(422);
+    expect(calls).toEqual([]);
+
+    const file = pdf(['one']);
+    vi.stubEnv('DIALOGCART_ATTACHMENT_POLICY', JSON.stringify({ ...policy, anonymous: { ...policy.anonymous, bytes: file.length + 10 } }));
+
+    expect((await send(who, file)).body).toMatchObject({ type: 'pdf' });
+    expect((await send(who, pdf(['two']))).body).toEqual({ rejected: 'quota' });
+    expect(await count(who)).toBe(1);
+
+    for (const anonymous of [{ ...policy.anonymous, files: 6 }, { ...policy.anonymous, bytes: 15 * 1024 * 1024 + 1 }]) {
+      vi.stubEnv('DIALOGCART_ATTACHMENT_POLICY', JSON.stringify({ ...policy, anonymous }));
+
+      expect((await send(await participant(), pdf())).status, JSON.stringify(anonymous)).toBe(503);
+    }
+  });
+
+  // ADR-012 MM-A17: each modality has its own platform switch and business setting.
+  it.each([
+    ['voice', 'platform'],
+    ['voice', 'business'],
+    ['attachments', 'platform'],
+    ['attachments', 'business'],
+  ])('serves %s alone when the other is off at the %s level', async (on, level) => {
+    const who = await participant();
+    const voice = on === 'voice';
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+    vi.stubEnv('DIALOGCART_CUSTOMER_VOICE', level === 'platform' && !voice ? '0' : '1');
+    vi.stubEnv('DIALOGCART_CUSTOMER_ATTACHMENTS', level === 'platform' && voice ? '0' : '1');
+    if (level === 'business') {
+      await connection.query('UPDATE organization_speech_settings SET incoming=$1, attachments=$2 WHERE organization_id=1', [voice, !voice]);
+    }
+    const calls = core(url => Response.json(url.endsWith('/history')
+      ? { revision: 1, read: 0, unread: false, messages: [] }
+      : url.endsWith('/send-audio') ? { revision: 1, input: 1, reply: 2 } : load('attachment-send').responses.accepted));
+
+    const uploaded = await send(who, pdf());
+
+    expect(uploaded.status).toBe(voice ? 503 : 200);
+
+    const recorded = await audio(new NextRequest(`${own}/api/chat/audio`, {
+      method: 'POST',
+      body: frame({ installation: who.installation, origin: who.origin, slot: who.slot, retry: randomUUID(), revision: null, mode: 'visitor' }, new Uint8Array([1, 2])),
+      duplex: 'half',
+      headers: { 'content-type': 'application/octet-stream', 'sec-fetch-site': 'same-origin', 'origin': own, 'cookie': `__Host-dc-${who.installation}-${who.slot}=${who.token}` },
+    } as never));
+
+    expect(recorded.status).toBe(voice ? 200 : 409);
+    expect(calls.filter(call => call.url.endsWith('/send-audio'))).toHaveLength(voice ? 1 : 0);
+
+    const shown = await widgetHistory(who, { revision: null, read: null, after: 0 });
+
+    expect([!!(shown as { voice?: true }).voice, !!(shown as { attachments?: true }).attachments]).toEqual([voice, !voice]);
+    // Typed messages are unaffected either way.
+    expect(await sendVisitor(who, { retry: randomUUID(), revision: null, text: 'hello' })).toEqual(load('attachment-send').responses.accepted);
+  });
+
   it('grants the runtime role no delete and no write of the storage record', async () => {
     const client = await connection.connect();
     try {
