@@ -30,8 +30,9 @@ async function main() {
     }
     const result = await reconcileAttachments({ limit }, line => console.error(line));
     console.log(JSON.stringify({ operation: 'reconcile_chat_attachments', ...result }));
-    // Erasure is not complete while any erased file remains.
-    if (!result.matched || result.erasure_outstanding) {
+    // Exits non-zero while storage does not match its record, or any erased, offboarded or sensitive file
+    // remains: none of those deletions is complete until then.
+    if (!result.matched || result.erasure_outstanding || result.offboarding_outstanding || result.sensitive_outstanding) {
       process.exitCode = 1;
     }
   } finally {
