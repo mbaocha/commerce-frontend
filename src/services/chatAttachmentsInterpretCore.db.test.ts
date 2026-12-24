@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { deflateSync } from 'node:zlib';
 
 import { NextRequest } from 'next/server';
 import sharp from 'sharp';
@@ -42,6 +43,30 @@ function pdf(texts: string[]) {
   return Buffer.from(body, 'latin1');
 }
 
+// A scanned page: one grey image, black in its upper half, and a short line of text set in a font the file
+// does not embed. `mode` 3 makes the line invisible, as in an OCR layer.
+function scanPdf(font: string, mode = 0) {
+  const image = deflateSync(Buffer.concat([Buffer.alloc(600 * 300), Buffer.alloc(600 * 300, 255)])).toString('latin1');
+  const content = `q 612 0 0 792 0 0 cm /Im Do Q BT /F1 24 Tf ${mode} Tr 1 0 0 1 60 60 Tm (Clinic stamp) Tj ET`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> /XObject << /Im 5 0 R >> >> /Contents 6 0 R >>',
+    `<< /Type /Font /Subtype /TrueType /BaseFont /${font} /Encoding /WinAnsiEncoding >>`,
+    `<< /Type /XObject /Subtype /Image /Width 600 /Height 600 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${image.length} >>\nstream\n${image}\nendstream`,
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+  ];
+  let body = '%PDF-1.7\n';
+  const offsets = objects.map((value, i) => {
+    const at = body.length;
+    body += `${i + 1} 0 obj\n${value}\nendobj\n`;
+    return at;
+  });
+  const start = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map(at => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`;
+  return Buffer.from(body, 'latin1');
+}
+
 it.skipIf(!paired)('reads files through the content and state routes', { timeout: 200000 }, async () => {
   const own = 'https://chat.example.org';
   const site = { installation: randomUUID(), origin: 'https://shop.example.net' };
@@ -67,6 +92,9 @@ it.skipIf(!paired)('reads files through the content and state routes', { timeout
     'Thank you': { stage1: decision('GENERAL_INQUIRY'), stage2: inquiry },
     'Are you there': { stage1: decision('GENERAL_INQUIRY'), stage2: inquiry },
     'And now': { stage1: decision('GENERAL_INQUIRY'), stage2: inquiry },
+    'Here is my stamped form': { stage1: decision('GENERAL_INQUIRY'), stage2: inquiry },
+    'And this scanned copy': read('referral'),
+    'What does the stamped form say': { stage1: decision('GENERAL_INQUIRY'), original: 'pdf', category: 'referral' },
   }));
 
   type Handler = (request: Request, context: { params: Promise<{ organizationId: string }> }) => Promise<Response>;
@@ -277,7 +305,36 @@ it.skipIf(!paired)('reads files through the content and state routes', { timeout
     expect(eighth.calls.filter(item => item.name === 'state').map(item => [item.request.state, item.status])).toEqual([['processing', 200], ['failed', 200]]);
     expect((await row(broken)).state).toBe('failed');
 
-    report.ids = { image, letter, scan, unread, medical, broken };
+    // 9. A scanned page whose text the renderer cannot reproduce: no page image leaves and the file stays unread.
+    const stamped = await upload(scanPdf('Calibri'), 'application/pdf');
+    const ninth = await say('refusedFont', 'Here is my stamped form', [stamped]);
+    const contents = (calls: typeof ninth.calls) => calls.filter(item => item.name === 'content').map(item => [item.request.representation, item.request.pages, item.status]);
+
+    expect(contents(ninth.calls)).toEqual([['text', undefined, 200], ['image', [1], 415]]);
+    expect(ninth.calls.filter(item => item.name === 'state')).toEqual([]);
+    expect((await row(stamped)).state).toBe('failed');
+    // The conversation holds another unread file, so the reply does not speak for all of them.
+    expect((report.refusedFont as { reply: string }).reply).toContain('I couldn’t read one of your files. Please send a photo or image of it.');
+    expect((report.refusedFont as { reply: string }).reply).not.toContain('yet');
+    expect(asked().filter(item => item.text === 'Here is my stamped form').flatMap(item => item.attachments ?? []).find((item: { id: string }) => item.id === stamped)?.content ?? []).toEqual([]);
+
+    // 10. A Flate scan with an invisible OCR layer in the same font is read from its page image.
+    const layered = await upload(scanPdf('Calibri', 3), 'application/pdf');
+    const tenth = await say('ocrScan', 'And this scanned copy', [layered]);
+
+    expect(contents(tenth.calls)).toEqual([['text', undefined, 200], ['image', [1], 200]]);
+    expect((await row(layered)).state).toBe('ready');
+
+    // 11. A later turn asks for the original: the failed file is refused without another render.
+    const eleventh = await say('askOriginal', 'What does the stamped form say');
+
+    // Core asks for the text, then the page: both are refused before any render.
+    expect(eleventh.calls.filter(item => item.name === 'content' && item.request.attachment === stamped)
+      .map(item => [item.request.representation, item.request.purpose, item.status]))
+      .toEqual([['text', 'continue', 404], ['image', 'continue', 404]]);
+    expect((await row(stamped)).state).toBe('failed');
+
+    report.ids = { image, letter, scan, unread, medical, broken, stamped, layered };
     report.states = (await connection.query('SELECT state,state_version,delete_reason FROM chat_attachments ORDER BY created_at')).rows;
 
     expect(memory.objects.size).toBeGreaterThan(0);

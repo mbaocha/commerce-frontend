@@ -2,6 +2,7 @@
 // result on stdout. Not an OS sandbox and not malware scanning: the parent bounds time, memory and count.
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 
 const MAX_PAGES = 10;
@@ -256,8 +257,149 @@ async function derive(bytes, type, limit) {
   return { type: format, data: data.toString('base64') };
 }
 
-// Renders the named pages and nothing else: every one is returned, or the whole file is refused. A truncated
-// or partly corrupt image stream that a decoder accepts is padded silently and is NOT detected here.
+// ADR-012 5C.4 §2.5: the font allow rule, shared by every render. pdf.js draws a font it cannot substitute as
+// blank space and reports success, so only these pass: an embedded font that loads, or a simple non-embedded
+// font with one of these names (a comma read as a hyphen). It does not establish that a page is legible: a
+// damaged embedded font can pass and paint nothing.
+const SUBSTITUTED = new Set([
+  'Helvetica',
+  'Helvetica-Bold',
+  'Helvetica-Oblique',
+  'Helvetica-BoldOblique',
+  'Times-Roman',
+  'Times-Bold',
+  'Times-Italic',
+  'Times-BoldItalic',
+  'Courier',
+  'Courier-Bold',
+  'Courier-Oblique',
+  'Courier-BoldOblique',
+  'Symbol',
+  'ZapfDingbats',
+  'Arial',
+  'Arial-Bold',
+  'Arial-Italic',
+  'Arial-BoldItalic',
+  'ArialMT',
+  'Arial-BoldMT',
+  'Arial-ItalicMT',
+  'Arial-BoldItalicMT',
+  'TimesNewRoman',
+  'TimesNewRoman-Bold',
+  'TimesNewRoman-Italic',
+  'TimesNewRoman-BoldItalic',
+  'TimesNewRomanPSMT',
+  'TimesNewRomanPS-BoldMT',
+  'TimesNewRomanPS-ItalicMT',
+  'TimesNewRomanPS-BoldItalicMT',
+]);
+const SIMPLE = new Set(['Type1', 'TrueType', 'MMType1']);
+// Plain paths: pdf.js reads these with `fs`, which does not take the file URL it is given by default.
+const PDFJS_DATA = fileURLToPath(new URL('../node_modules/pdfjs-dist/', import.meta.url));
+
+// Every string of glyphs an operator list paints, with its font, except in text rendering mode 3 (invisible,
+// as in an OCR layer).
+function paintedText(list, OPS) {
+  const shown = [];
+  const opens = new Set([OPS.save, OPS.paintFormXObjectBegin, OPS.beginGroup, OPS.beginAnnotation]);
+  const closes = new Set([OPS.restore, OPS.paintFormXObjectEnd, OPS.endGroup, OPS.endAnnotation]);
+  function walk({ fnArray, argsArray }) {
+    let font = null;
+    let mode = 0;
+    const stack = [];
+    // Tiling patterns carry their own operator list inside an argument.
+    const nested = (value) => {
+      if (Array.isArray(value)) {
+        value.forEach(nested);
+      } else if (value?.fnArray) {
+        walk(value);
+      }
+    };
+    fnArray.forEach((operator, index) => {
+      const args = argsArray[index];
+      if (opens.has(operator)) {
+        stack.push([font, mode]);
+        if (operator === OPS.beginAnnotation) {
+          font = null;
+          mode = 0;
+        }
+      } else if (closes.has(operator)) {
+        [font, mode] = stack.pop() ?? [null, 0];
+      } else if (operator === OPS.setFont) {
+        font = args[0];
+      } else if (operator === OPS.setGState) {
+        args[0].filter(([key]) => key === 'Font').forEach(([, value]) => {
+          font = value[0];
+        });
+      } else if (operator === OPS.setTextRenderingMode) {
+        mode = args[0];
+      } else if (operator === OPS.showText) {
+        const glyphs = args[0].filter(glyph => glyph && typeof glyph === 'object');
+        if (mode !== 3 && glyphs.length) {
+          shown.push({ font, glyphs });
+        }
+      } else {
+        nested(args);
+      }
+    });
+  }
+  walk(list);
+  return shown;
+}
+
+const loadedFont = (page, id) => {
+  const font = id && page.commonObjs.has(id) ? page.commonObjs.get(id) : null;
+  return font && typeof font === 'object' ? font : null;
+};
+
+// Why a painted page is refused, or null. `page` and `list` are the render's; `bare` is the same page of the
+// file opened with no font data, where `missingFile` means "not embedded".
+async function fontRefusal(page, list, bare, OPS) {
+  const shown = paintedText(list, OPS);
+  const other = paintedText(await bare.getOperatorList(), OPS);
+  if (shown.length !== other.length) {
+    return 'unknown-state';
+  }
+  for (const [index, { font: id, glyphs }] of shown.entries()) {
+    const font = loadedFont(page, id);
+    const without = loadedFont(bare, other[index].font);
+    if (!font || !without) {
+      return 'unknown-font';
+    }
+    if (font.isType3Font) {
+      return 'type3';
+    }
+    if (font.missingFile) {
+      return 'no-font-file';
+    }
+    // `type` is read without font data: with it, a substitute rewrites it.
+    if (without.missingFile && !(SIMPLE.has(without.type) && SUBSTITUTED.has(font.name.replace(',', '-')))) {
+      return 'unproven-substitute';
+    }
+    for (const glyph of glyphs) {
+      if (/^\s+$/.test(glyph.unicode)) {
+        continue;
+      }
+      const key = `${font.loadedName}_path_${glyph.fontChar}`;
+      if (!page.commonObjs.has(key) || !page.commonObjs.get(key)?.path?.length) {
+        return 'empty-glyph';
+      }
+    }
+  }
+  return null;
+}
+
+// The operator list the last render of this page used, or null. A second getOperatorList() would be a new
+// evaluation with new image ids whose data has not arrived. `_intentStates` is private to pdf.js (locked,
+// 5.6.205 in unpdf 1.6.2): any other shape reads as null and the file is refused.
+function renderedList(page) {
+  const states = page._intentStates instanceof Map ? [...page._intentStates.values()] : [];
+  const list = states.length === 1 ? states[0]?.operatorList : null;
+  return list?.lastChunk === true && Array.isArray(list.fnArray) && Array.isArray(list.argsArray) ? list : null;
+}
+
+// Renders the named pages and nothing else: every one is returned, or the whole file is refused. A truncated,
+// short or partly corrupt image stream that a decoder accepts is padded silently and is NOT detected here.
 async function render(bytes, numbers) {
   const failures = [];
   // pdf.js reports through the console, and stdout carries only the result.
@@ -273,11 +415,14 @@ async function render(bytes, numbers) {
   const { createIsomorphicCanvasFactory, getDocumentProxy, getResolvedPDFJS } = await import('unpdf');
   const CanvasFactory = await createIsomorphicCanvasFactory(() => import('@napi-rs/canvas'));
   const { OPS } = await getResolvedPDFJS();
-  const document = await getDocumentProxy(new Uint8Array(bytes), { CanvasFactory, stopAtErrors: false, isEvalSupported: false, disableFontFace: true, useSystemFonts: false, maxImageSize: MAX_PIXELS, verbosity: 1 });
+  // `fontExtraProperties` also keeps glyph outlines after a render, for the font rule to read.
+  const options = { stopAtErrors: false, isEvalSupported: false, disableFontFace: true, useSystemFonts: false, verbosity: 1, cMapUrl: `${PDFJS_DATA}cmaps/`, cMapPacked: true, fontExtraProperties: true };
+  const document = await getDocumentProxy(new Uint8Array(bytes), { ...options, CanvasFactory, maxImageSize: MAX_PIXELS, standardFontDataUrl: `${PDFJS_DATA}standard_fonts/` });
+  let bare;
+  const judged = new Set();
 
-  // True when an image the page paints is missing.
-  async function missing(page) {
-    const { fnArray, argsArray } = await page.getOperatorList();
+  // True when an image the render painted is missing.
+  function missing(page, { fnArray, argsArray }) {
     return fnArray.some((operator, index) => {
       if (operator !== OPS.paintImageXObject && operator !== OPS.paintImageXObjectRepeat) {
         return false;
@@ -288,14 +433,37 @@ async function render(bytes, numbers) {
     });
   }
 
+  // The font rule on the page just painted. The second opening reads fonts only: its images are dropped.
+  async function refused(page, list, number) {
+    console.log = console.info = console.warn = () => {};
+    try {
+      // Nothing exists at this path, so no font data can be read.
+      bare ??= await getDocumentProxy(new Uint8Array(bytes), { ...options, maxImageSize: 1, standardFontDataUrl: `${PDFJS_DATA}none/` });
+      const other = await bare.getPage(number);
+      const reason = await fontRefusal(page, list, other, OPS);
+      other.cleanup();
+      return reason;
+    } finally {
+      console.log = console.info = console.warn = note;
+    }
+  }
+
   async function draw(number, edge) {
     const page = await document.getPage(number);
     const base = page.getViewport({ scale: 1 });
     const viewport = page.getViewport({ scale: edge / Math.max(base.width, base.height) });
     const { canvas, context } = new CanvasFactory().create(Math.floor(viewport.width), Math.floor(viewport.height));
     await page.render({ canvas, canvasContext: context, viewport }).promise;
-    if (await missing(page) || failures.length) {
+    const list = renderedList(page);
+    if (!list || missing(page, list) || failures.length) {
       throw new Rejected('malformed');
+    }
+    // Once per page: a second pass at the smaller edge paints the same text.
+    if (!judged.has(number)) {
+      if (await refused(page, list, number)) {
+        throw new Rejected('font');
+      }
+      judged.add(number);
     }
     const png = canvas.toBuffer('image/png');
     const data = png.length <= MAX_PAGE_IMAGE ? png : canvas.toBuffer('image/jpeg', 90);
@@ -327,6 +495,7 @@ async function render(bytes, numbers) {
     }
     throw new Rejected('size');
   } finally {
+    await bare?.destroy?.();
     await document.destroy?.();
   }
 }

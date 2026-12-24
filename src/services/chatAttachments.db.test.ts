@@ -13,6 +13,7 @@ import { POST as contentRoute } from '@/app/api/internal/chat/attachments/conten
 import { POST as manifestRoute } from '@/app/api/internal/chat/attachments/manifest/route';
 import { POST as stateRoute } from '@/app/api/internal/chat/attachments/state/route';
 import { connection } from '@/libs/DB';
+import { renderPages } from '@/services/attachmentInspect';
 import { reconcileAttachments } from '@/services/attachmentReconcile';
 import { authorizeVisitor, issueVisitor, sendVisitor, widgetHistory } from '@/services/chatAdmission';
 import { frame, frameReader } from '@/services/chatFrame';
@@ -809,6 +810,58 @@ describe.skipIf(!isolated)('customer files', () => {
       };
 
       expect((await content(other, await stored(other))).status).toBe(503);
+    });
+
+    // The same bytes with a font the renderer cannot reproduce: the page cannot be made an image.
+    const unrenderable = () => Buffer.from(pdf(['First page']).toString('latin1').replace('/BaseFont /Helvetica', '/BaseFont /Calibri  '), 'latin1');
+
+    it('answers 415 for a file it cannot make readable, failing one never read and keeping one read', async () => {
+      const who = await participant();
+      const id = await stored(who, unrenderable());
+      const image = (purpose = 'send') => content(who, id, 'image', purpose, { pages: [1] });
+
+      expect(await now(id)).toEqual(['stored', 2]);
+      // A page the file does not have is a wrong request, and changes nothing.
+      expect((await content(who, id, 'image', 'send', { pages: [2] })).status).toBe(404);
+      expect((await content(who, id, 'text')).status).toBe(200);
+      expect(await now(id)).toEqual(['stored', 2]);
+      expect((await image()).status).toBe(415);
+      expect(await now(id)).toEqual(['failed', 3]);
+      // A continuation is not offered it again; a send may try once more.
+      expect((await image('continue')).status).toBe(404);
+      expect((await image()).status).toBe(415);
+      expect(await now(id)).toEqual(['failed', 3]);
+
+      for (const state of ['ready', 'unknown']) {
+        await connection.query('UPDATE chat_attachments SET state=$2 WHERE id=$1', [id, state]);
+
+        expect((await image()).status, state).toBe(415);
+        expect(await now(id), state).toEqual([state, 3]);
+      }
+    });
+
+    it('treats a photograph no copy can be made from the same way', async () => {
+      const who = await participant();
+      const png = await sharp({ create: { width: 3, height: 3, channels: 3, background: 'red' } }).png().toBuffer();
+      const picture = (await send(who, png, { declared_type: 'image/png' })).body.id as string;
+      const found = await row(picture);
+      const broken = Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), Buffer.from('not an image')]);
+      memory.write(found.object_key, broken);
+      await connection.query('UPDATE chat_attachments SET sha256=$2 WHERE id=$1', [picture, createHash('sha256').update(broken).digest('hex')]);
+
+      expect((await content(who, picture, 'image')).status).toBe(415);
+      expect(await now(picture)).toEqual(['failed', 3]);
+    });
+
+    it('leaves a file alone when both parser slots are busy', async () => {
+      const who = await participant();
+      const id = await stored(who, unrenderable());
+      const held = [renderPages(pdf(), [1]), renderPages(pdf(), [1])];
+
+      expect((await content(who, id, 'image', 'send', { pages: [1] })).status).toBe(503);
+      expect(await now(id)).toEqual(['stored', 2]);
+
+      await Promise.all(held);
     });
 
     it('moves a file by compare-and-set, and repeats a report without moving it again', async () => {

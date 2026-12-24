@@ -13,6 +13,9 @@ export async function POST(request: Request) {
   }
   try {
     const content = await attachmentContent(parsed.data);
+    if (content === 'unreadable') {
+      return fail('Attachments unavailable', 415);
+    }
     return content
       ? new Response(new Uint8Array(content.data), { headers: { 'Content-Type': content.contentType, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' } })
       : fail('Attachments unavailable', 404);

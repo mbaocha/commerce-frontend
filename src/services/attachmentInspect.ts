@@ -8,7 +8,7 @@ import { z } from 'zod';
 // ADR-012 5C.1: runs scripts/attachment-inspect.mjs on one file under time, memory and count bounds.
 
 export type FileType = 'pdf' | 'png' | 'jpeg';
-export type RejectCode = 'type' | 'size' | 'pixels' | 'pages' | 'text' | 'encrypted' | 'active' | 'malformed' | 'quota' | 'unsupported' | 'removed';
+export type RejectCode = 'type' | 'size' | 'pixels' | 'pages' | 'text' | 'encrypted' | 'active' | 'malformed' | 'quota' | 'unsupported' | 'removed' | 'font';
 
 export const MAX_FILE = 5_242_880;
 export const INSPECT_LIMITS = { timeout: 10_000, memory: 512 * 1024 * 1024 };
@@ -131,7 +131,7 @@ export async function deriveImage(type: 'png' | 'jpeg', bytes: Buffer, limits = 
 }
 
 const rendered = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(false), code: z.enum(['size', 'pages', 'malformed']) }),
+  z.object({ ok: z.literal(false), code: z.enum(['size', 'pages', 'malformed', 'font']) }),
   z.object({ ok: z.literal(true), pages: z.array(z.object({ page: z.number().int().min(1).max(10), data: z.string().min(1) })).min(1).max(10) }),
 ]);
 

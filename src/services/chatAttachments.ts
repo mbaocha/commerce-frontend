@@ -319,7 +319,8 @@ const readable = { send: ['stored', 'ready', 'failed', 'unknown'], continue: ['s
 
 type Content = { type: FileType; sha256: string; object_key: string; text_key: string | null };
 
-// The bytes of one representation, or null without saying why. Nothing derived is stored.
+// The bytes of one representation, or null without saying why. 'unreadable': the file is there, but no image
+// of it can be made. Nothing derived is stored.
 export async function attachmentContent({ organization, conversation, actor, attachment, revision, representation, purpose, pages }: z.infer<typeof contentRequest>) {
   if (!await attachmentsEnabled(connection, organization)) {
     return null;
@@ -334,6 +335,18 @@ export async function attachmentContent({ organization, conversation, actor, att
   if (!row || (representation === 'text' && !row.text_key) || scanned !== (pages !== undefined)) {
     return null;
   }
+  // A file never read becomes `failed`, so no later turn renders it again unless it is sent again. One already
+  // read keeps its state. A busy slot throws and changes nothing.
+  const unreadable = async () => {
+    if (!await current()) {
+      return null;
+    }
+    await connection.query(`
+      UPDATE chat_attachments SET state='failed', state_version=state_version+1, state_at=clock_timestamp()
+      WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND content_revision=$5 AND state='stored'
+        AND delete_requested_at IS NULL AND expires_at>clock_timestamp()`, [organization, conversation, actor, attachment, revision]);
+    return 'unreadable' as const;
+  };
   let data = await attachmentObject('get', representation === 'text' ? row.text_key! : row.object_key);
   let contentType = representation === 'text' ? 'application/json' : mime[row.type];
   if (representation !== 'text' && sha256(data) !== row.sha256) {
@@ -342,14 +355,15 @@ export async function attachmentContent({ organization, conversation, actor, att
   if (scanned) {
     const images = await renderPages(data, pages!);
     if ('rejected' in images) {
-      return null;
+      // A page the file does not have is a wrong request, not an unreadable file.
+      return images.rejected === 'pages' ? null : unreadable();
     }
     data = Buffer.from(JSON.stringify(images));
     contentType = 'application/json';
   } else if (representation === 'image') {
     const copy = await deriveImage(row.type as 'png' | 'jpeg', data);
     if ('rejected' in copy) {
-      return null;
+      return unreadable();
     }
     data = copy.data;
     contentType = mime[copy.type];
@@ -358,7 +372,8 @@ export async function attachmentContent({ organization, conversation, actor, att
   return await current() ? { data, contentType } : null;
 }
 
-// Compare-and-set on `state_version`, the only writer of `state` after upload. The new version, or null for a
+// Compare-and-set on `state_version`, the writer of `state` for readings Core reports; `attachmentContent` also
+// moves a `stored` file it cannot make readable to `failed`. The new version, or null for a
 // stale, removed, expired or disallowed change. `processing` needs a live grant and attachments on, as it
 // precedes a dispatch; how a reading ended is taken from the turn that started it.
 export async function attachmentState(input: z.infer<typeof stateRequest>) {
