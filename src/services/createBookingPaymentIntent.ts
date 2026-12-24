@@ -5,7 +5,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 
 import { db } from '@/libs/DB';
@@ -13,6 +13,7 @@ import { stripeKey } from '@/libs/stripeMode.mjs';
 import {
   bookingsSchema,
   catalogItemsSchema,
+  chatVisitorGrants,
   organizationsSchema,
 } from '@/models/Schema';
 import {
@@ -48,6 +49,9 @@ export type CreateBookingPaymentIntentInput = {
   overrideCurrency?: string;
   method: 'stripe';
   recoveryCustomerId?: number;
+  // The server-bound chat turn that asked for checkout; used only to link back to that chat.
+  conversationId?: string;
+  actorId?: string;
 };
 
 export type VerifiedCheckoutTerms = { amount: number; currency: string; expires_at: string };
@@ -91,7 +95,10 @@ type CheckoutIssuance = {
   itemName: string;
   returnUrl: string;
   expiresAt: number | null;
+  origin?: CheckoutOrigin;
 };
+
+type CheckoutOrigin = { reference: string; installationId: string; conversationId: string };
 
 type PaymentReference = {
   payment_intent_id?: unknown;
@@ -545,6 +552,27 @@ function checkoutReturnUrl(): string | null {
   }
 }
 
+// The actor's own grant names the channel; the caller never supplies an installation.
+async function checkoutOrigin(
+  tx: Tx,
+  { organizationId, bookingId, conversationId, actorId }: CreateBookingPaymentIntentInput,
+): Promise<CheckoutOrigin | null> {
+  if (process.env.CHECKOUT_RETURN_LINK !== '1' || !conversationId || !actorId) {
+    return null;
+  }
+  const [grant] = await tx.select({ installationId: chatVisitorGrants.installationId })
+    .from(chatVisitorGrants)
+    .where(and(
+      eq(chatVisitorGrants.organizationId, organizationId),
+      eq(chatVisitorGrants.conversationId, conversationId),
+      eq(chatVisitorGrants.actorId, actorId),
+    ))
+    .limit(1);
+  return grant
+    ? { reference: `${bookingId}.${randomUUID()}`, installationId: grant.installationId, conversationId }
+    : null;
+}
+
 function readCheckoutIssuance(value: unknown): CheckoutIssuance | null {
   const candidate = normalizeMeta(value);
   if (candidate.version !== 1 || typeof candidate.id !== 'string'
@@ -818,6 +846,7 @@ export async function createBookingPaymentIntent(
         const started = new Date();
         const nativeExpiry = Math.floor((booking.holdExpiresAt?.getTime() ?? 0) / 1000);
         const remaining = nativeExpiry - Math.ceil(started.getTime() / 1000);
+        const origin = original ? null : await checkoutOrigin(tx, input);
         checkoutIssuance = original ?? {
           version: 1,
           id: randomUUID(),
@@ -828,8 +857,9 @@ export async function createBookingPaymentIntent(
           currency: chargeResult.currency,
           amount: chargeResult.amountInMinor,
           itemName: booking.itemName,
-          returnUrl,
+          returnUrl: origin ? `${returnUrl}?r=${origin.reference}` : returnUrl,
           expiresAt: remaining >= 30 * 60 && remaining <= 24 * 60 * 60 ? nativeExpiry : null,
+          ...(origin ? { origin } : {}),
         };
         await tx.update(bookingsSchema).set({
           meta: { ...booking.meta, checkout_issuance_started: true, checkout_issuance: checkoutIssuance },

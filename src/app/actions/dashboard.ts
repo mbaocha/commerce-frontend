@@ -3005,6 +3005,15 @@ function bookingSelection() {
   };
 }
 
+// The checkout return reference stays server side: the browser copy omits it.
+function withoutCheckoutReturn(meta: any) {
+  if (!meta?.checkout_issuance) {
+    return meta;
+  }
+  const { origin, returnUrl, ...issuance } = meta.checkout_issuance;
+  return { ...meta, checkout_issuance: issuance };
+}
+
 function toDashboardBooking(row: any, timezone: string): DashboardBooking {
   const startsAt: Date = row.startsAt instanceof Date ? row.startsAt : new Date(row.startsAt ?? Date.now());
   const toDateOrNull = (value: unknown): Date | null => {
@@ -3070,7 +3079,7 @@ function toDashboardBooking(row: any, timezone: string): DashboardBooking {
     damageFees: parseNumericLike(checkOutMeta?.damageFees),
     damageDescription: resolveString(checkOutMeta?.damageDescription),
     finalNotes: resolveString(checkOutMeta?.finalNotes),
-    meta: row.meta ?? null,
+    meta: withoutCheckoutReturn(row.meta ?? null),
     bookedFor: parseStoredBookedFor(row.bookedFor),
     createdBy: resolveString(row.createdBy) ?? null,
     updatedBy: resolveString(row.updatedBy) ?? null,
