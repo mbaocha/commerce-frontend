@@ -18,6 +18,13 @@ const policy = z.object({
   unsent_seconds: z.number().int().min(1).max(3600),
   retention_seconds: z.number().int().min(1).max(604800),
   anonymous: z.object({ enabled: z.boolean(), files: z.number().int().min(0).max(5), bytes: z.number().int().min(0).max(15 * 1024 * 1024) }).strict(),
+  // ADR-012 5C.4: platform retention classes for files kept with a booking, and the category names a
+  // published document requirement may use. No defaults: without them no document field can be published.
+  classes: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,39}$/), z.object({
+    seconds: z.number().int().min(1).max(315_360_000),
+    label: z.string().trim().min(1).max(80),
+  }).strict()).optional(),
+  categories: z.array(z.string().min(1).max(40)).max(20).optional(),
 }).strict();
 
 export function attachmentPolicy() {

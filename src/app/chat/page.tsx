@@ -259,6 +259,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
     if (result?.removed !== true) {
       throw new Error('Request unavailable');
     }
+    return result.retained === 'booking';
   }
 
   async function uploadFile(item: Picked) {
@@ -358,14 +359,17 @@ function Widget({ site, name }: { site: Site; name: string }) {
   // Removes a file a message already names.
   async function removeSent(id: string) {
     await voiceAction(async (active) => {
+      let kept: boolean;
       try {
-        await removeFile(active, id);
+        kept = await removeFile(active, id);
       } catch {
         setStatus('We couldn’t remove that file. Try again.');
         return;
       }
       setPage(current => current && { ...current, messages: current.messages.map(row => row.attachments ? { ...row, attachments: row.attachments.map(item => item.id === id ? { ...item, state: 'removed' } : item) } : row) });
-      setStatus('File removed. Messages that already mention it stay until they expire.');
+      setStatus(kept
+        ? 'File removed from this chat. A copy is kept with your booking. Messages that already mention it stay until they expire.'
+        : 'File removed. Messages that already mention it stay until they expire.');
     });
   }
 

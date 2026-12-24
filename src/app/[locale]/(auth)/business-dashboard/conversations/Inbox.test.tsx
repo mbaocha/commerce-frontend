@@ -374,9 +374,9 @@ describe('ADR-012 5A staff Return to AI follows the server hint', () => {
 
 describe('ADR-012 5A dashboard while assistance is off or unknown', () => {
   const states = [['off', () => vi.mocked(loadAssistance).mockResolvedValue(false)], ['refused', () => vi.mocked(loadAssistance).mockResolvedValue(null)], ['unknown', () => vi.mocked(loadAssistance).mockRejectedValue(new Error('offline'))]] as const;
-  const rights = { reply: true, triage: false, history: false, reassign: false, customer_identity: false };
+  const rights = { reply: true, triage: false, history: false, reassign: false, customer_identity: false, documents: false };
   const member = { orgId: 'org', actor: 'user', user: 'staff', name: 'Sam', active: true, membership: 'm', revision: 'r', rights };
-  const labels = ['Reply', 'Triage', 'Wider history', 'Reassign', 'Customer identity'];
+  const labels = ['Reply', 'Triage', 'Wider history', 'Reassign', 'Customer identity', 'Booking documents'];
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -413,9 +413,9 @@ describe('ADR-012 5A dashboard while assistance is off or unknown', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load members', hidden: true }));
     await screen.findByText('Membership refreshed.');
 
-    expect(labels.filter(name => screen.queryByRole('checkbox', { name, hidden: true }))).toEqual(['Customer identity']);
+    expect(labels.filter(name => screen.queryByRole('checkbox', { name, hidden: true }))).toEqual(['Customer identity', 'Booking documents']);
     expect(screen.getByRole('button', { name: 'Revoke all', hidden: true })).toBeInTheDocument();
-    expect(screen.getByText(/grant customer identity again/)).toBeInTheDocument();
+    expect(screen.getByText(/grant them again if they are still needed/)).toBeInTheDocument();
   });
 
   it('on: keeps the heading, categories and every permission', async () => {

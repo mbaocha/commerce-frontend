@@ -94,6 +94,8 @@ const commerceServiceRoutes: Record<string, RegExp[]> = {
   ],
   POST: [
     /^\/(?:customers|faq\/(?:retrieve|media)|bookings(?:\/(?:intent|exact-create\/(?:outcome|quote)))?)\/?$/,
+    // Core's file callbacks (ADR-012 5C.1-5C.4); each handler checks the internal service key.
+    /^\/chat\/attachments\/(?:manifest|bind|content|state|hold(?:\/(?:bind|release))?)\/?$/,
     /^\/bookings\/[^/]+\/(?:cancel(?:\/outcome)?|reschedule(?:\/outcome)?|payment-url)\/?$/,
   ],
   PATCH: [/^\/organizations\/[^/]+\/customers\/[^/]+\/?$/],
@@ -202,7 +204,8 @@ export default function middleware(
   // Note: sign-in and sign-up routes should NOT require auth - they're used to authenticate
   const needsAuth = isProtectedRoute(request)
     || request.nextUrl.pathname.startsWith('/api/internal')
-    || request.nextUrl.pathname === '/api/customer-binding';
+    || request.nextUrl.pathname === '/api/customer-binding'
+    || request.nextUrl.pathname === '/api/booking-documents';
 
   // Always run Clerk middleware for sign-in/sign-up routes and protected routes
   // This allows Clerk to handle authentication flows properly
@@ -294,6 +297,7 @@ export const config = {
     '/',
     '/api/auth(.*)', // Allow Clerk API routes
     '/api/customer-binding', // Operator customer identity (handler checks the operator right)
+    '/api/booking-documents', // Staff view of booking documents (handler checks the operator right)
     '/api/internal(.*)', // Include internal API routes for Clerk auth
     '/:locale/api/internal(.*)', // Include localized internal API routes
     '/api/stripe/create-checkout-session',

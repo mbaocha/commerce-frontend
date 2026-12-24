@@ -7,6 +7,7 @@ import {
   organizationEntityPublicationsSchema,
   organizationsSchema,
 } from '@/models/Schema';
+import { attachmentPolicy } from '@/services/attachmentGate';
 import { resolveOrganizationTimezone } from '@/utils/whatsapp-formatting';
 
 type CatalogGroup = {
@@ -76,11 +77,14 @@ export async function getOrganizationDetails(organizationId: number, includePubl
     : null;
 
   const { publication } = row;
+  // ADR-012 5C.4: what Core tells a customer about how long a booking document is kept.
+  const classes = includePublication ? attachmentPolicy()?.classes : undefined;
   return {
     organization: {
       ...organization,
       timezone: resolveOrganizationTimezone(organization),
       ...(publication?.entityConfiguration && { entity_configuration: publication.entityConfiguration }),
+      ...(classes && { document_classes: Object.fromEntries(Object.entries(classes).map(([name, { label, seconds }]) => [name, { label, seconds }])) }),
     },
     catalog,
     availability,

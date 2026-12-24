@@ -42,7 +42,7 @@ const origin = 'https://shop.example.net';
 const site = { installation: randomUUID(), origin };
 const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const other = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
+const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false, documents: false };
 
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
 function jwt(sub: string, sid: string, change: Record<string, unknown> = {}, key = keys.privateKey) {
@@ -135,7 +135,7 @@ beforeAll(async () => {
     ? { data: [{ organization: { id: 'one' } }], totalCount: 1 }
     : { data: [], totalCount: 0 });
   auth.mockResolvedValue({ orgId: 'one', userId: 'owner', orgRole: 'org:admin' });
-  await setOperator({ orgId: 'one', actor: 'owner', user: 'staff', membership: 's', revision: null, rights: { ...none, customer_identity: true } });
+  await setOperator({ orgId: 'one', actor: 'owner', user: 'staff', membership: 's', revision: null, rights: { ...none, customer_identity: true, documents: false } });
 });
 
 afterAll(async () => {

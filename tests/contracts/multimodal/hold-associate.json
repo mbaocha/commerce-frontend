@@ -1,0 +1,70 @@
+{
+  "routes": {
+    "hold": "Core -> Commerce POST /api/internal/chat/attachments/hold",
+    "bind": "Core -> Commerce POST /api/internal/chat/attachments/hold/bind",
+    "release": "Core -> Commerce POST /api/internal/chat/attachments/hold/release",
+    "operation": "Commerce -> Core POST /api/attachments/operation"
+  },
+  "hold_request": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "operation_key": "service-create:confirmation:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "items": [
+      {
+        "attachment": "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+        "revision": 1,
+        "sha256": "1759310ab11053297113c688c781bd6829682f06d4e0b6d32e4be1c83d8ff5db",
+        "requirement": "requirement_referral_1a2b3c4d"
+      }
+    ]
+  },
+  "hold_response": {
+    "success": true,
+    "data": {
+      "held_until": 1798003600000
+    },
+    "message": null
+  },
+  "refused_response": {
+    "success": true,
+    "data": {
+      "refused": [
+        "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47"
+      ]
+    },
+    "message": null
+  },
+  "bind_request": {
+    "organization": 1,
+    "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+    "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+    "operation_key": "service-create:confirmation:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "release_request": {
+    "organization": 1,
+    "operation_key": "service-create:confirmation:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "create_members": {
+    "operation_key": "service-create:confirmation:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "attachments": [
+      {
+        "attachment": "9a2f4c61-7b0e-4d38-8f15-3c6a9e2d1b47",
+        "revision": 1,
+        "sha256": "1759310ab11053297113c688c781bd6829682f06d4e0b6d32e4be1c83d8ff5db",
+        "requirement": "requirement_referral_1a2b3c4d",
+        "requirement_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  },
+  "operation_request": {
+    "organization": 1,
+    "operation_key": "service-create:confirmation:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "operation_statuses": [
+    "none",
+    "pending",
+    "succeeded",
+    "failed"
+  ]
+}

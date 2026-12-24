@@ -155,6 +155,13 @@
       "when": 1798039573827,
       "tag": "0021_chat_attachment_states",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798089166568,
+      "tag": "0022_chat_attachment_association",
+      "breakpoints": true
     }
   ]
 }

@@ -39,6 +39,8 @@ it('passes classified service and signed methods to their handlers and denies ot
     ['HEAD', '/api/internal/organizations/7/speech'],
     ['POST', '/api/internal/faq/media'],
     ['POST', '/api/internal/payments/webhook'],
+    ...['manifest', 'bind', 'content', 'state', 'hold', 'hold/bind', 'hold/release']
+      .map(route => ['POST', `/api/internal/chat/attachments/${route}`]),
     ['POST', '/api/internal/bookings/exact-create/quote'],
     ['POST', '/api/internal/bookings/intent'],
     ['HEAD', '/api/internal/availability/services'],

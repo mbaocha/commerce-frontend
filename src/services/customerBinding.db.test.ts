@@ -18,7 +18,7 @@ const isolated = process.env.RUN_EXACT_CREATE_DB_TESTS === '1' && process.env.DB
 const observer = new Client({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.CHAT_FIXTURE_USER, database: 'dialogcart_test_chat' });
 
 const orgId = 'one';
-const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
+const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false, documents: false };
 const key = () => randomBytes(32).toString('base64url');
 
 let counter = 0;
@@ -67,7 +67,7 @@ beforeAll(async () => {
   });
   auth.mockResolvedValue({ orgId, userId: 'owner', orgRole: 'org:admin' });
   getUser.mockResolvedValue({ publicMetadata: {} });
-  await setOperator({ orgId, actor: 'owner', user: 'staff', membership: 's', revision: null, rights: { ...none, customer_identity: true } });
+  await setOperator({ orgId, actor: 'owner', user: 'staff', membership: 's', revision: null, rights: { ...none, customer_identity: true, documents: false } });
 });
 
 afterAll(async () => {

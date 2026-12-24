@@ -26,6 +26,7 @@ let nodes: { options: any }[];
 let upload: (header: Record<string, any>) => Answer | Promise<Answer>;
 let send: (body: Record<string, any>) => Answer;
 let revoked: string[];
+let removal: object;
 
 const snapshot = () => ({ messages, revision: 3, control: 'ai', read: 0, unread: false, pending, ...hints });
 const read = (blob: Blob) => new Promise<Uint8Array>((resolve) => {
@@ -72,6 +73,7 @@ beforeEach(() => {
   let next = 0;
   upload = () => [200, { id: fileId(++next), revision: 1, type: 'pdf', bytes: 3, pages: 1, expires: Date.now() + 600_000 }];
   send = accepted;
+  removal = { removed: true };
   const top = { postMessage: vi.fn() };
   vi.stubGlobal('parent', top);
   vi.stubGlobal('top', top);
@@ -80,7 +82,7 @@ beforeEach(() => {
     if (url === '/api/chat/attachments') {
       const request = await framed(init);
       uploads.push(request);
-      return respond(request.header.remove ? [200, { removed: true }] : await upload(request.header));
+      return respond(request.header.remove ? [200, removal] : await upload(request.header));
     }
     if (url === '/api/chat/audio') {
       const { header } = await framed(init);
@@ -354,6 +356,15 @@ describe('sending files', () => {
 
     expect(await screen.findByText('File removed. Messages that already mention it stay until they expire.')).toBeVisible();
     expect(uploads[0]!.header).toMatchObject({ remove: fileId(1), mode: 'visitor' });
+  });
+
+  it('says a copy is kept when the file belongs to a booking', async () => {
+    messages = [...messages, { ordinal: 3, kind: 'visitor', body: 'here', attachments: [{ id: fileId(1), type: 'png', state: 'available' }] }];
+    removal = { removed: true, retained: 'booking' };
+    await opened();
+    await press('Remove file 1');
+
+    expect(await screen.findByText('File removed from this chat. A copy is kept with your booking. Messages that already mention it stay until they expire.')).toBeVisible();
   });
 });
 

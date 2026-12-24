@@ -34,6 +34,7 @@ import {
   staffSchema,
 } from '@/models/Schema';
 import { resolveServiceBookingHoldMinutes } from '@/libs/validation/servicePaymentSettings';
+import { associateAttachments } from '@/services/attachmentHold';
 import { claimIdempotencyKey, completeIdempotencyKey, failIdempotencyKey, readIdempotencyReceipt } from '@/services/idempotency';
 import { getAvailabilitySettings } from '@/services/availabilitySettings';
 import { acquireServiceStaffSchedulingLocks, NON_BLOCKING_SERVICE_SCHEDULE_STATUSES } from '@/services/schedulingLock';
@@ -205,6 +206,8 @@ function fingerprintExactServiceBooking(payload: ServiceBookingPayload, end: Dat
     bookedFor: payload.bookedFor ?? null,
     addons: payload.addons,
     ...(payload.financialFingerprint ? { financialFingerprint: payload.financialFingerprint } : {}),
+    // Only when present, so every other request keeps its fingerprint.
+    ...(payload.attachments ? { operationKey: payload.operationKey, attachments: payload.attachments } : {}),
   }, (_, value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       return value;
@@ -562,6 +565,9 @@ async function exactFinancialTerms(
   const draft = fingerprintExactServiceBooking({
     ...payload,
     financialFingerprint: undefined,
+    // Files are not financial terms: the quote is read without them.
+    operationKey: undefined,
+    attachments: undefined,
     addons: payload.addons.map(({ id, quantity }) => ({ id, quantity: quantity ?? 1 }))
       .sort((left, right) => left.id - right.id),
   }, payload.expectedEndTime!);
@@ -853,6 +859,9 @@ async function placeServiceBooking(
 
     if (!created) {
       throw new BookingError('BOOKING_CREATION_FAILED');
+    }
+    if (payload.attachments) {
+      await associateAttachments(trx, payload.organizationId, payload.operationKey!, payload.attachments, created.id);
     }
 
     return {

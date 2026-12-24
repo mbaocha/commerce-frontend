@@ -151,7 +151,7 @@ describe.skipIf(!isolated)('attachment deletion and reconciliation', () => {
     }
     memory.pageSize = 2;
 
-    expect(await removeAttachment(who.grant, id)).toBe(true);
+    expect(await removeAttachment(who.grant, id)).toBe('removed');
     expect(memory.objects.size).toBe(0);
   });
 
@@ -183,7 +183,7 @@ describe.skipIf(!isolated)('attachment deletion and reconciliation', () => {
     const lines: string[] = [];
 
     if (name !== 'the database is empty but the bucket is not') {
-      expect(await removeAttachment(who.grant, removed)).toBe(true);
+      expect(await removeAttachment(who.grant, removed)).toBe('removed');
       expect(await finishDeletion(1, erased)).toBe('uncertain');
     }
     for (const key of [orphan, ...objectKeys]) {

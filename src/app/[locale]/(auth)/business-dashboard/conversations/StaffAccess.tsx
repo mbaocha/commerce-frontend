@@ -9,8 +9,8 @@ import { getI18nPath } from '@/utils/Helpers';
 
 import { loadStaff, saveStaff } from './actions';
 
-const labels = { reply: 'Reply', triage: 'Triage', history: 'Wider history', reassign: 'Reassign', customer_identity: 'Customer identity' };
-const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
+const labels = { reply: 'Reply', triage: 'Triage', history: 'Wider history', reassign: 'Reassign', customer_identity: 'Customer identity', documents: 'Booking documents' };
+const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false, documents: false };
 type Row = NonNullable<Awaited<ReturnType<typeof loadStaff>>>[number];
 export default function StaffAccess({ assistance, resetSelf }: { assistance: boolean; resetSelf: () => void }) {
   const { locale } = useParams<{ locale: string }>();
@@ -58,7 +58,7 @@ export default function StaffAccess({ assistance, resetSelf }: { assistance: boo
       <p className="text-sm">
         {assistance
           ? 'Administrators can grant conversation permissions after a member accepts an invitation. Scheduling access alone grants none.'
-          : 'Conversation assistance is off. You can grant customer identity or revoke access. Revoke all also removes customer identity, so grant customer identity again if it is still needed.'}
+          : 'Conversation assistance is off. You can grant customer identity and booking documents, or revoke access. Revoke all also removes those two, so grant them again if they are still needed.'}
         {' '}
         Saving permissions turns off email alerts for that member.
       </p>
@@ -83,7 +83,7 @@ export default function StaffAccess({ assistance, resetSelf }: { assistance: boo
               </legend>
               <p className="text-sm">{active ? 'Current member' : 'Membership ended or changed. These permissions are inactive. Revoke to clear them.'}</p>
               <div className="flex flex-wrap gap-3">
-                {(Object.keys(labels) as (keyof Change['rights'])[]).filter(key => assistance || key === 'customer_identity').map(key => (
+                {(Object.keys(labels) as (keyof Change['rights'])[]).filter(key => assistance || key === 'customer_identity' || key === 'documents').map(key => (
                   <label key={key}>
                     <input
                       type="checkbox"

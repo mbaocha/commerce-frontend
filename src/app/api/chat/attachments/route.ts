@@ -62,7 +62,8 @@ export async function POST(request: NextRequest) {
     }
     if ('remove' in input) {
       await reader.bytes(0, 5000);
-      return await removeAttachment(grant, input.remove) ? reply({ removed: true }) : deny();
+      const removed = await removeAttachment(grant, input.remove);
+      return removed ? reply({ removed: true, ...(removed === 'retained' ? { retained: 'booking' } : {}) }) : deny();
     }
     const refused = await admitUpload(grant, installation);
     if (refused) {

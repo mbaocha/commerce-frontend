@@ -113,7 +113,8 @@ function core(answer: (url: string, body: any) => Response | Promise<Response> =
   return calls;
 }
 
-describe.skipIf(!isolated)('customer files', () => {
+// Every PDF upload now also renders its pages once (ADR-012 5C.4), so cases with several uploads take longer.
+describe.skipIf(!isolated)('customer files', { timeout: 30_000 }, () => {
   beforeEach(async () => {
     memory.reset();
     vi.stubEnv('CHAT_COMMERCE_ORIGIN', own);

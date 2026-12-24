@@ -18,7 +18,10 @@ const result = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), type: z.enum(['pdf', 'png', 'jpeg']), pages: z.number().int().min(1).max(10), chars: z.number().int().min(0).max(60000), text: z.array(z.string()).optional(), data: z.string().optional() }),
 ]);
 
-export type Inspected = { type: FileType; pages: number; chars: number; data: Buffer; text?: string[] };
+// ADR-012 5C.4: whether staff can be shown the file. 'font': the font allow rule refused a page. 'no':
+// anything else stopped the render, a rule error, time, memory and crash included.
+export type Showable = 'yes' | 'font' | 'no';
+export type Inspected = { type: FileType; pages: number; chars: number; data: Buffer; text?: string[]; showable: Showable };
 
 const signatures: Record<FileType, Buffer> = {
   pdf: Buffer.from('%PDF-'),
@@ -78,8 +81,25 @@ function run(type: FileType, bytes: Buffer, limits: typeof INSPECT_LIMITS, extra
   });
 }
 
+const rendered = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(false), code: z.enum(['size', 'pages', 'malformed', 'font']) }),
+  z.object({ ok: z.literal(true), pages: z.array(z.object({ page: z.number().int().min(1).max(10), data: z.string().min(1) })).min(1).max(10) }),
+]);
+
+// The staff render, run over all pages at intake with its images discarded: the same code, rule and bounds
+// as a staff view. A separate run, inside the slot already held, so its failure cannot reject the upload.
+async function showableAsStaffSee(bytes: Buffer, pages: number, limits: typeof INSPECT_LIMITS): Promise<Showable> {
+  try {
+    const numbers = Array.from({ length: pages }, (_, index) => index + 1);
+    const parsed = rendered.parse(JSON.parse(await run('pdf', bytes, limits, [`render:${numbers.join(',')}`])));
+    return parsed.ok ? 'yes' : parsed.code === 'font' ? 'font' : 'no';
+  } catch {
+    return 'no';
+  }
+}
+
 // A rejected file is an answer; only a full queue throws.
-export async function inspectAttachment(type: FileType, bytes: Buffer, limits = INSPECT_LIMITS): Promise<Inspected | { rejected: RejectCode }> {
+export async function inspectAttachment(type: FileType, bytes: Buffer, limits = INSPECT_LIMITS, renderLimits = RENDER_LIMITS): Promise<Inspected | { rejected: RejectCode }> {
   if (!bytes.length || bytes.length > MAX_FILE) {
     return { rejected: 'size' };
   }
@@ -96,7 +116,9 @@ export async function inspectAttachment(type: FileType, bytes: Buffer, limits = 
       return { rejected: parsed.code };
     }
     const { pages, chars, text } = parsed;
-    return { type: parsed.type, pages, chars, text, data: parsed.data === undefined ? bytes : Buffer.from(parsed.data, 'base64') };
+    // Stored images are re-encoded copies and are shown to staff as stored.
+    const showable = parsed.type === 'pdf' ? await showableAsStaffSee(bytes, pages, renderLimits) : 'yes';
+    return { type: parsed.type, pages, chars, text, showable, data: parsed.data === undefined ? bytes : Buffer.from(parsed.data, 'base64') };
   } catch {
     // Crash, timeout, memory kill or unreadable output.
     return { rejected: 'malformed' };
@@ -129,11 +151,6 @@ export async function deriveImage(type: 'png' | 'jpeg', bytes: Buffer, limits = 
     running--;
   }
 }
-
-const rendered = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(false), code: z.enum(['size', 'pages', 'malformed', 'font']) }),
-  z.object({ ok: z.literal(true), pages: z.array(z.object({ page: z.number().int().min(1).max(10), data: z.string().min(1) })).min(1).max(10) }),
-]);
 
 // ADR-012 5C.2: page images of a stored PDF, made in memory by the same child and the same two slots. All the
 // pages asked for, or a rejection; nothing is stored. A failure leaves the file unread.

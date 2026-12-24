@@ -28,6 +28,7 @@ import { normalizeToE164, parseE164 } from '@/utils/phone';
 import { formatUserName } from '@/utils/user';
 
 import { formatPersistedPaymentAmount } from '../formatPersistedPaymentAmount';
+import { BookingDocuments } from './BookingDocuments';
 import { formatCollectionMinor } from './formatCollectionMinor';
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { ReversePaymentModal } from './ReversePaymentModal';
@@ -1599,6 +1600,8 @@ export function EditBookingDrawer({
               }
               return null;
             })()}
+
+            {booking?.bookingType === 'service' && <BookingDocuments bookingId={booking.bookingId} />}
 
             {/* More Actions Section */}
             {booking && (

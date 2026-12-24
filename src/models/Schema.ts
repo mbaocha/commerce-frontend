@@ -819,6 +819,15 @@ export const chatAttachments = pgTable('chat_attachments', {
   lastPutAt: timestamp('last_put_at', { withTimezone: true }),
   putsStarted: integer('puts_started').notNull().default(0),
   putsConfirmed: integer('puts_confirmed').notNull().default(0),
+  // ADR-012 5C.4: the hold of one booking attempt, then the booking the file is kept with.
+  holdKey: text('hold_key'),
+  heldUntil: timestamp('held_until', { withTimezone: true }),
+  holdBound: boolean('hold_bound').notNull().default(false),
+  bookingId: integer('booking_id'),
+  requirements: jsonb('requirements'),
+  retainUntil: timestamp('retain_until', { withTimezone: true }),
+  // Whether staff can be shown the file: 'yes', 'font' or 'no'. Null: a row from before this column.
+  showable: text('showable'),
 }, table => ({
   identity: primaryKey({ name: 'chat_attachments_pk', columns: [table.organizationId, table.id] }),
   upload: uniqueIndex('chat_attachment_upload').on(table.organizationId, table.conversationId, table.actorId, table.upload),
@@ -826,6 +835,9 @@ export const chatAttachments = pgTable('chat_attachments', {
   due: index('chat_attachment_due').on(table.expiresAt).where(sql`${table.deleteRequestedAt} IS NULL`),
   intent: index('chat_attachment_intent').on(table.deleteRequestedAt).where(sql`${table.deleteRequestedAt} IS NOT NULL AND ${table.purgedAt} IS NULL`),
   object: uniqueIndex('chat_attachment_object').on(table.objectKey),
+  held: index('chat_attachment_held').on(table.organizationId, table.holdKey).where(sql`${table.holdKey} IS NOT NULL`),
+  booking: index('chat_attachment_booking').on(table.organizationId, table.bookingId).where(sql`${table.bookingId} IS NOT NULL`),
+  showable: check('chat_attachment_showable', sql`${table.showable} IN ('yes', 'font', 'no')`),
   state: check('chat_attachment_state', sql`${table.state} IN ('received', 'stored', 'processing', 'ready', 'failed', 'unknown')`),
   type: check('chat_attachment_type', sql`${table.type} IN ('pdf', 'png', 'jpeg')`),
   reason: check('chat_attachment_reason', sql`(${table.deleteReason} IS NULL) = (${table.deleteRequestedAt} IS NULL)`),
@@ -880,6 +892,7 @@ export const chatOperatorAccess = pgTable('chat_operator_access', {
   history: boolean('history').default(false).notNull(),
   reassign: boolean('reassign').default(false).notNull(),
   customerIdentity: boolean('customer_identity').default(false).notNull(),
+  documents: boolean('documents').default(false).notNull(),
 }, table => ({
   identity: primaryKey({ columns: [table.organizationId, table.userId] }),
   principal: check('chat_operator_principal', sql`length(btrim(${table.userId})) > 0 AND length(btrim(${table.membershipId})) > 0`),

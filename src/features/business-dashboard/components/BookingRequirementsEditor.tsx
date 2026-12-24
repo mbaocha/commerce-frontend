@@ -18,6 +18,10 @@ type Change = {
   type?: Definition['type'];
   currency?: string;
   unit?: string;
+  formats?: string[];
+  retention_class?: string;
+  category?: string;
+  acknowledge?: boolean;
   activate_on_selection?: boolean;
   role?: 'booking_subject';
   display_label?: string;
@@ -30,7 +34,7 @@ type Change = {
   required_when?: Rule | null;
 };
 type Document = {
-  schema_version: 1 | 2;
+  schema_version: 1 | 2 | 3;
   entities: Record<string, Change>;
   service_overrides: Record<string, Record<string, Change>>;
 };
@@ -117,10 +121,25 @@ const answerTypes = [
   ['decimal', 'Decimal'],
   ['money', 'Money'],
   ['calendar_date', 'Calendar date'],
+  ['document', 'Document'],
 ] as const;
 
+const formatLabels = [['pdf', 'PDF'], ['png', 'PNG'], ['jpeg', 'JPEG']] as const;
+
 function typed(type: Change['type']) {
-  return !!type && !['text', 'enum', 'catalog'].includes(type);
+  return !!type && !['text', 'enum', 'catalog', 'document'].includes(type);
+}
+
+// The publication version a draft needs: 3 for document fields and acknowledgement, which must also be
+// dropped again when none remain, so that an earlier Core can read the tenant (rollback).
+function versionFor(document: Document, needsTwo: boolean): Document['schema_version'] {
+  if (Object.values(document.entities).some(field => field.type === 'document' || field.acknowledge)) {
+    return 3;
+  }
+  if (document.schema_version === 3) {
+    return 2;
+  }
+  return needsTwo ? 2 : document.schema_version;
 }
 
 const empty = (): Document => ({ schema_version: 1, entities: {}, service_overrides: {} });
@@ -299,7 +318,7 @@ export default function BookingRequirementsEditor() {
       const configuration = result.data.entity_configuration as Partial<Document> | null;
       // ADR-012 D03: a retired service_assistance key is not carried, so the next save removes it.
       const current: Document = {
-        schema_version: configuration?.schema_version === 2 ? 2 : 1,
+        schema_version: configuration?.schema_version === 2 || configuration?.schema_version === 3 ? configuration.schema_version : 1,
         entities: configuration?.entities ?? {},
         service_overrides: configuration?.service_overrides ?? {},
       };
@@ -491,6 +510,10 @@ export default function BookingRequirementsEditor() {
       setEditorError('Select at least one answer for each condition.');
       return;
     }
+    if (type === 'document' && (!editing.change.formats?.length || !editing.change.retention_class)) {
+      setEditorError('Choose the accepted file types and how long the file is kept.');
+      return;
+    }
     const key = editing.key || `requirement_${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '').slice(0, 35).replace(/_+$/g, '') || 'detail'}_${crypto.randomUUID().slice(0, 8)}`;
     const entities = { ...document.entities };
@@ -513,7 +536,22 @@ export default function BookingRequirementsEditor() {
     update.type = type ?? 'text';
     delete update.currency;
     delete update.unit;
-    if (typed(type)) {
+    delete update.formats;
+    delete update.retention_class;
+    delete update.category;
+    delete update.acknowledge;
+    if (type !== 'document' && editing.change.acknowledge) {
+      update.acknowledge = true;
+    }
+    if (type === 'document') {
+      // A file is not a detail about who the booking is for.
+      delete update.role;
+      update.formats = editing.change.formats;
+      update.retention_class = editing.change.retention_class;
+      if (editing.change.category) {
+        update.category = editing.change.category;
+      }
+    } else if (typed(type)) {
       delete update.role;
       update.applicable = false;
       if (type === 'money') {
@@ -522,7 +560,7 @@ export default function BookingRequirementsEditor() {
       if ((type === 'integer' || type === 'decimal') && editing.change.unit?.trim()) {
         update.unit = editing.change.unit.trim();
       }
-    } else if (!editing.key || typed(prior.type)) {
+    } else if (!editing.key || typed(prior.type) || prior.type === 'document') {
       update.role = 'booking_subject';
     }
     if (type === 'enum') {
@@ -565,10 +603,8 @@ export default function BookingRequirementsEditor() {
         delete assignedOverrides[id];
       }
     }
-    const version = typed(type) || Object.values(serviceRules).some(rule => rule.activate_on_selection !== undefined)
-      ? 2
-      : document.schema_version;
-    modify({ ...document, schema_version: version, entities, service_overrides: assignedOverrides });
+    const next: Document = { ...document, entities, service_overrides: assignedOverrides };
+    modify({ ...next, schema_version: versionFor(next, typed(type) || Object.values(serviceRules).some(rule => rule.activate_on_selection !== undefined)) });
     setEditing(null);
   };
 
@@ -591,7 +627,8 @@ export default function BookingRequirementsEditor() {
         delete service_overrides[serviceKey];
       }
     }
-    modify({ ...document, entities, service_overrides });
+    const next: Document = { ...document, entities, service_overrides };
+    modify({ ...next, schema_version: versionFor(next, false) });
   };
 
   async function save() {
@@ -605,8 +642,9 @@ export default function BookingRequirementsEditor() {
         service_id: Number(id),
         completion_operation,
       }));
-      const result = changes.length || baseline.schema_version === 2
-        ? await publishBookingRequirements(document, snapshot.revision, changes, baseline.schema_version === 2 ? 2 : undefined)
+      const written = baseline.schema_version === 1 ? undefined : baseline.schema_version;
+      const result = changes.length || written
+        ? await publishBookingRequirements(document, snapshot.revision, changes, written)
         : await publishBookingRequirements(document, snapshot.revision);
       if (!result.ok) {
         const conflict = result.code === 'stale' || result.code === 'changed';
@@ -757,6 +795,12 @@ export default function BookingRequirementsEditor() {
                             <li key={field.name} className="bi-row py-2.5 text-[13px]">
                               <div className="min-w-0 break-words">
                                 <p className="text-sm font-bold">{name}</p>
+                                {effective.type === 'document' && activeServices.some((entry) => {
+                                  const rules = { ...effective, ...document.service_overrides[String(entry.id)]?.[field.name] };
+                                  return isInformation(entry) && rules.applicable !== false && (rules.required || rules.required_when);
+                                }) && (
+                                  <p role="alert" className="text-xs text-red-700 dark:text-red-300">Required for a non-scheduled service. Make it optional or not applicable there before saving.</p>
+                                )}
                                 <p className="text-xs text-muted-foreground">
                                   {effective.type === 'enum'
                                     ? ['Choice', ...[effective.values?.map(item => item.value).join(', ')].filter(Boolean)].join(' · ')
@@ -960,6 +1004,53 @@ export default function BookingRequirementsEditor() {
                         ))}
                       </div>
                       {typed(drawerField.type) && <p className="text-sm">Available for non-scheduled services only.</p>}
+                      {drawerField.type === 'document' && (
+                        <div className="space-y-3">
+                          <fieldset className="space-y-1">
+                            <legend className="text-[13px] font-bold">Accepted file types</legend>
+                            {formatLabels.map(([format, label]) => (
+                              <label key={format} className="mr-4 inline-flex items-center gap-2 text-sm">
+                                <input
+                                  type="checkbox"
+                                  checked={drawerField.formats?.includes(format) ?? false}
+                                  onChange={(event) => {
+                                    const formats = drawerField.formats ?? [];
+                                    changeEditing({ formats: event.target.checked ? [...formats, format] : formats.filter(item => item !== format) });
+                                  }}
+                                />
+                                {label}
+                              </label>
+                            ))}
+                            {drawerField.formats?.includes('pdf') && (
+                              <p className="text-xs text-muted-foreground">Some PDFs can’t be shown to staff and are refused. The customer is then asked for a photo or image.</p>
+                            )}
+                          </fieldset>
+                          <label className="block text-sm">
+                            Keep with the booking for
+                            <select className={input} value={drawerField.retention_class ?? ''} onChange={event => changeEditing({ retention_class: event.target.value })}>
+                              <option value="" disabled>Choose a period</option>
+                              {Object.entries(snapshot?.document_classes ?? {}).map(([name, item]) => <option key={name} value={name}>{item.label}</option>)}
+                            </select>
+                          </label>
+                          {drawerField.retention_class && snapshot?.document_classes[drawerField.retention_class] && (
+                            <p className="text-xs text-muted-foreground">
+                              Kept for
+                              {' '}
+                              {snapshot.document_classes[drawerField.retention_class]!.label}
+                              , counted from when the booking is made, so it may end before the appointment.
+                            </p>
+                          )}
+                          {(snapshot?.document_categories.length ?? 0) > 0 && (
+                            <label className="block text-sm">
+                              Category (optional)
+                              <select className={input} value={drawerField.category ?? ''} onChange={event => changeEditing({ category: event.target.value })}>
+                                <option value="">None</option>
+                                {snapshot?.document_categories.map(name => <option key={name}>{name}</option>)}
+                              </select>
+                            </label>
+                          )}
+                        </div>
+                      )}
                       {drawerField.type === 'money' && (
                         <label className="block text-sm">
                           Currency
@@ -1060,6 +1151,15 @@ export default function BookingRequirementsEditor() {
                         </>
                       )}
                     </fieldset>
+                  )}
+                  {drawerField.type !== 'document' && (
+                    <label className="flex items-start gap-2 text-sm">
+                      <input type="checkbox" className="mt-1" checked={drawerField.acknowledge === true} onChange={event => changeEditing({ acknowledge: event.target.checked })} />
+                      <span>
+                        Ask the customer to confirm a value read from a document
+                        <small className="block text-xs text-muted-foreground">For sensitive or consequential details.</small>
+                      </span>
+                    </label>
                   )}
                   <RuleControls
                     rules={drawerField}

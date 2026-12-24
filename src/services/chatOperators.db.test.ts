@@ -39,7 +39,7 @@ it.skipIf(!isolated || !!process.env.CHAT_RESTART)('binds grants to live members
   vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
   await connection.query('UPDATE organizations SET clerk_org_id=CASE WHEN id=1 THEN \'one\' ELSE \'two\' END');
   await connection.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,\'owner\',\'owner\')');
-  const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
+  const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false, documents: false };
   const cmd = { orgId, actor, user, membership: 's', revision: null, rights: { ...none, reply: true } };
   const allowed = vi.fn(async () => true);
   auth.mockResolvedValue(operator);
@@ -142,7 +142,7 @@ it.skipIf(!isolated || !process.env.CHAT_RESTART)('rechecks the same stored perm
     auth.mockResolvedValue({ userId: actor, orgId, orgRole: 'org:admin' });
     const { revision } = (await connection.query('SELECT revision FROM chat_operator_access WHERE organization_id=1 AND user_id=$1', [user])).rows[0];
 
-    expect(await setOperator({ orgId, actor, user, membership, revision, rights: { reply: true, history: false, triage: false, reassign: false, customer_identity: false } })).toBeTruthy();
+    expect(await setOperator({ orgId, actor, user, membership, revision, rights: { reply: true, history: false, triage: false, reassign: false, customer_identity: false, documents: false } })).toBeTruthy();
 
     return;
   }
@@ -171,9 +171,9 @@ it.skipIf(!isolated || !!process.env.CHAT_RESTART)('ADR-012 5A: an off tenant gr
   await connection.query('UPDATE organizations SET clerk_org_id=CASE WHEN id=1 THEN \'one\' ELSE \'two\' END');
   await connection.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,\'owner\',\'owner\') ON CONFLICT DO NOTHING');
   auth.mockResolvedValue({ orgId, userId: actor, orgRole: 'org:admin' });
-  const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
+  const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false, documents: false };
   const cmd = { orgId, actor, user, membership: 'o', revision: null as string | null, rights: none };
-  const stored = async () => (await connection.query('SELECT reply,triage,history,reassign,customer_identity,revision FROM chat_operator_access WHERE organization_id=1 AND user_id=$1', [user])).rows[0];
+  const stored = async () => (await connection.query('SELECT reply,triage,history,reassign,customer_identity,documents,revision FROM chat_operator_access WHERE organization_id=1 AND user_id=$1', [user])).rows[0];
   const lists = (on: string, drain = '') => {
     vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', on);
     vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', drain);
@@ -207,11 +207,11 @@ it.skipIf(!isolated || !!process.env.CHAT_RESTART)('ADR-012 5A: an off tenant gr
   expect(await stored()).toEqual(before);
   expect(await auditCount('chat_access_changed')).toBe(kept);
 
-  const identity = await setOperator({ ...cmd, revision: granted, rights: { ...none, reply: true, history: true, customer_identity: true } });
+  const identity = await setOperator({ ...cmd, revision: granted, rights: { ...none, reply: true, history: true, customer_identity: true, documents: false } });
 
   expect(identity).toBeTruthy();
 
-  const narrowed = await setOperator({ ...cmd, revision: identity, rights: { ...none, customer_identity: true } });
+  const narrowed = await setOperator({ ...cmd, revision: identity, rights: { ...none, customer_identity: true, documents: false } });
 
   expect(narrowed).toBeTruthy();
   expect(await setOperator({ ...cmd, revision: narrowed, rights: none })).toBeTruthy();

@@ -10,6 +10,7 @@ export type BookingErrorCode =
   | 'IDEMPOTENCY_CONFLICT'
   | 'IDEMPOTENCY_IN_PROGRESS'
   | 'BOOKING_CONFLICT'
+  | 'ATTACHMENT_UNAVAILABLE'
   | 'BOOKING_FINANCIAL_TERMS_CHANGED'
   | 'BOOKING_FINANCIAL_TERMS_UNAVAILABLE'
   | 'INVALID_DATE_RANGE'
@@ -41,6 +42,7 @@ export const BOOKING_ERRORS: Record<BookingErrorCode, BookingErrorDescriptor> = 
   BOOKING_FINANCIAL_TERMS_CHANGED: { http: 409, message: 'The booking financial terms changed' },
   BOOKING_FINANCIAL_TERMS_UNAVAILABLE: { http: 422, message: 'The booking financial terms are unavailable' },
   BOOKING_CONFLICT: { http: 409, message: 'No non-overlapping slot available in the selected time window' },
+  ATTACHMENT_UNAVAILABLE: { http: 409, message: 'A document for this booking is no longer available' },
   INVALID_DATE_RANGE: { http: 422, message: 'Invalid date range' },
   NO_INVENTORY: { http: 409, message: 'No rooms available for the selected dates' },
   MIN_STAY_VIOLATION: { http: 422, message: 'Minimum stay not satisfied' },

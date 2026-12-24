@@ -11,13 +11,13 @@ import { assistanceState } from './chatAssistance';
 import { dispatchInbox, fetchInbox, type InboxInput, inboxInput, localInbox, staffActor } from './chatInbox';
 
 const key = z.string().trim().min(1).max(255);
-const rights = z.object({ reply: z.boolean(), triage: z.boolean(), history: z.boolean(), reassign: z.boolean(), customer_identity: z.boolean() }).strict();
+const rights = z.object({ reply: z.boolean(), triage: z.boolean(), history: z.boolean(), reassign: z.boolean(), customer_identity: z.boolean(), documents: z.boolean() }).strict();
 const change = z.object({ orgId: key, actor: key, user: key, membership: key, revision: z.string().uuid().nullable(), rights }).strict();
 export type Change = z.infer<typeof change>;
 type Grant = Change['rights'] & { user_id: string;membership_id: string;revision: string;email_alert_grant: string | null;alert_revision: string };
 type Member = { membership: string; name: string; role: string };
 type Scope = { client: PoolClient;id: number;actor: string;orgId: string };
-const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false };
+const none = { reply: false, triage: false, history: false, reassign: false, customer_identity: false, documents: false };
 function required(value: unknown): asserts value {
   if (!value) {
     throw new Error('Access unavailable');
@@ -132,7 +132,7 @@ export async function setOperator(input: Change) {
     const { user, membership, revision, rights: next } = cmd;
     const prior = (await client.query<Grant>('SELECT * FROM chat_operator_access WHERE organization_id=$1 AND user_id=$2 FOR UPDATE', [id, user])).rows[0];
     required((prior?.revision ?? null) === revision);
-    // Off: conversation rights may be kept or removed, never added. Customer identity stays grantable.
+    // Off: conversation rights may be kept or removed, never added. Customer identity and documents stay grantable.
     required(assistanceState(id) !== 'off' || (['reply', 'triage', 'history', 'reassign'] as const).every(right => !next[right] || prior?.[right]));
     const granting = Object.values(next).some(Boolean);
     const check = async () => {
@@ -144,16 +144,32 @@ export async function setOperator(input: Change) {
       }
     };
     await check();
-    const values = [id, user, membership, next.reply, next.triage, next.history, next.reassign, next.customer_identity];
+    const values = [id, user, membership, next.reply, next.triage, next.history, next.reassign, next.customer_identity, next.documents];
     const saved = await client.query<{ revision: string }>(prior
-      ? 'UPDATE chat_operator_access SET membership_id=$3,reply=$4,triage=$5,history=$6,reassign=$7,customer_identity=$8,email_alert_grant=NULL,revision=gen_random_uuid() WHERE organization_id=$1 AND user_id=$2 RETURNING revision'
-      : 'INSERT INTO chat_operator_access(organization_id,user_id,membership_id,reply,triage,history,reassign,customer_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING revision', values);
+      ? 'UPDATE chat_operator_access SET membership_id=$3,reply=$4,triage=$5,history=$6,reassign=$7,customer_identity=$8,documents=$9,email_alert_grant=NULL,revision=gen_random_uuid() WHERE organization_id=$1 AND user_id=$2 RETURNING revision'
+      : 'INSERT INTO chat_operator_access(organization_id,user_id,membership_id,reply,triage,history,reassign,customer_identity,documents) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING revision', values);
     const updated = saved.rows[0]?.revision;
     required(updated);
     await client.query(`INSERT INTO audit_logs(organization_id,entity_type,entity_id,action,user_id,metadata,created_at)
       VALUES($1,'organization',$1,'chat_access_changed',$2,$3,clock_timestamp() AT TIME ZONE 'UTC')`, [id, actor, { target: user, membership, revision: updated, resetEmailAlerts: prior ? optedIn(prior) : false, before: prior ? rights.strip().parse(prior) : none, after: next }]);
     await check();
     return updated;
+  });
+}
+
+// The same administrator and membership check as a permission change, for another administrator action
+// (ADR-012 5C.4 document deletion). `required` denies; anything thrown rolls back and returns null.
+export function asAdministrator<T>(run: (scope: Scope & { membership: string }) => Promise<T>) {
+  return transaction(true, async (scope) => {
+    const check = async () => {
+      const member = (await directory(scope.orgId, [scope.actor])).get(scope.actor);
+      required(member?.role === 'org:admin');
+      return member.membership;
+    };
+    const membership = await check();
+    const result = await run({ ...scope, membership });
+    required(await check() === membership);
+    return result;
   });
 }
 

@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { authoringSchema, publicationDocument } from './organizationEntityPublication';
+import { authoringSchema, publicationDocument, validatePublication } from './organizationEntityPublication';
 
-vi.mock('@/libs/DB', () => ({ db: {} }));
+vi.mock('@/libs/DB', () => ({ db: {}, connection: {} }));
+const { enabled, policy } = vi.hoisted(() => ({ enabled: vi.fn(), policy: vi.fn() }));
+vi.mock('@/services/attachmentGate', () => ({ attachmentsEnabled: enabled, attachmentPolicy: policy }));
 vi.mock('@/services/organizationServices', () => ({ getOrganizationServices: vi.fn() }));
 vi.mock('@/services/organizationStaff', () => ({ getOrganizationStaff: vi.fn() }));
 vi.mock('@/services/serviceImages', () => ({ reconcileOptionImages: vi.fn() }));
@@ -37,5 +39,26 @@ describe('authoringSchema value objects', () => {
 
   it('strips an unknown committed key rather than carrying it (booking enhancement deferred)', () => {
     expect(authoringSchema.parse(view([{ value: 'Sea view', committed: true }])).definitions[0]?.values).toEqual([{ value: 'Sea view' }]);
+  });
+});
+
+// ADR-012 5C.4: what a business may publish as a document requirement.
+describe('document requirements', () => {
+  const field = { type: 'document', formats: ['pdf'], retention_class: 'short', category: 'referral' };
+  const document = (change: object = {}) => publicationDocument.parse({ ...base, schema_version: 3, entities: { referral: { ...field, ...change } } });
+
+  it('accepts schema version 3', () => {
+    expect(document().schema_version).toBe(3);
+  });
+
+  it.each([
+    ['files are off for the business', false, {}, 'need customer file uploads'],
+    ['the retention class is not configured', true, { retention_class: 'forever' }, 'available retention period'],
+    ['the category is unknown', true, { category: 'passport' }, 'available document category'],
+  ])('is refused when %s', async (_, on, change, message) => {
+    enabled.mockResolvedValue(on);
+    policy.mockReturnValue({ classes: { short: { seconds: 60, label: '1 minute' } }, categories: ['referral'] });
+
+    await expect(validatePublication(1, null, document(change), 3)).rejects.toThrow(message);
   });
 });

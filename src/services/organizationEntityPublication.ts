@@ -8,15 +8,16 @@ import { isDeepStrictEqual } from 'node:util';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
-import { db } from '@/libs/DB';
+import { connection, db } from '@/libs/DB';
 import { catalogItemsSchema, organizationEntityPublicationsSchema as publications, organizationsSchema } from '@/models/Schema';
 import { getOrganizationServices } from '@/services/organizationServices';
 import { getOrganizationStaff } from '@/services/organizationStaff';
 
+import { attachmentPolicy, attachmentsEnabled } from '@/services/attachmentGate';
 import { reconcileOptionImages } from '@/services/serviceImages';
 
 const requestScope = { organization_id: z.number().int().positive().max(2147483647) };
-export const expectedSchemaVersion = z.literal(2).optional();
+export const expectedSchemaVersion = z.union([z.literal(2), z.literal(3)]).optional();
 const writeScope = {
   ...requestScope,
   expected_revision: z.string().uuid().nullable(),
@@ -26,7 +27,7 @@ const jsonMap = z.custom<Record<string, unknown>>(
   value => value !== null && typeof value === 'object' && !Array.isArray(value),
 );
 export const publicationDocument = z.object({
-  schema_version: z.union([z.literal(1), z.literal(2)]),
+  schema_version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   entities: jsonMap,
   service_overrides: jsonMap,
   // ADR-012 D03: the retired service_assistance key is rejected by .strict().
@@ -58,7 +59,11 @@ const conditionSchema = z.record(z.array(z.string()));
 export const authoringSchema = z.object({
   definitions: z.array(z.object({
     name: z.string(),
-    type: z.enum(['text', 'enum', 'catalog', 'boolean', 'integer', 'decimal', 'money', 'calendar_date']),
+    type: z.enum(['text', 'enum', 'catalog', 'boolean', 'integer', 'decimal', 'money', 'calendar_date', 'document']),
+    formats: z.array(z.string()).optional(),
+    retention_class: z.string().optional(),
+    category: z.string().optional(),
+    acknowledge: z.boolean().optional(),
     unit: z.string().optional(),
     currency: z.string().optional(),
     origin: z.enum(['platform', 'vertical', 'business']),
@@ -186,6 +191,7 @@ async function validate(snapshot: object, authoring = false) {
         'Too many enabled custom entity fields': 'Disable or remove some custom booking requirements.',
         'Too many potentially applicable booking subject fields': 'Reduce the number of booking details for that service.',
         'Unverified service identity': 'Reload the service list and retry with an active or retained service.',
+        'Mandatory document requires a scheduled service': 'A document can be required only for scheduled services. Make it optional or not applicable for non-scheduled services.',
       };
       throw new PublicationError('invalid', messages[invalid.reason] ?? 'Review the booking requirements and try again.');
     }
@@ -207,9 +213,33 @@ export async function inspectPublication(organizationId: number) {
   return { organization_id: organizationId, ...state };
 }
 
-function requireCompatibleWriter(document: Record<string, unknown> | null, expected?: 2) {
-  if ((document?.schema_version === 2) !== (expected === 2)) {
+function requireCompatibleWriter(document: Record<string, unknown> | null, expected?: 2 | 3) {
+  const version = document?.schema_version;
+  if ((version === 2 || version === 3 ? version : undefined) !== expected) {
     throw new PublicationError('invalid', 'Use a compatible publisher for these service requirements.');
+  }
+}
+
+// ADR-012 5C.4: a document field needs files to be on for this business, a retention class with a maximum
+// and, when it names one, a category the platform knows. Core treats both names as opaque.
+async function requireDocumentPolicy(organizationId: number, document: PublicationDocument) {
+  const fields = Object.values(document.entities)
+    .map(field => field as { type?: unknown; retention_class?: unknown; category?: unknown } | null)
+    .filter(field => field?.type === 'document');
+  if (!fields.length) {
+    return;
+  }
+  if (!await attachmentsEnabled(connection, organizationId)) {
+    throw new PublicationError('invalid', 'Document requirements need customer file uploads to be enabled for this business.');
+  }
+  const policy = attachmentPolicy();
+  for (const field of fields) {
+    if (typeof field!.retention_class !== 'string' || !Object.hasOwn(policy?.classes ?? {}, field!.retention_class)) {
+      throw new PublicationError('invalid', 'Choose an available retention period for each document.');
+    }
+    if (field!.category !== undefined && !policy?.categories?.includes(field!.category as string)) {
+      throw new PublicationError('invalid', 'Choose an available document category.');
+    }
   }
 }
 
@@ -228,15 +258,21 @@ export async function inspectPublicationAuthoring(organizationId: number) {
   if (!authoring) {
     throw validatorFailure();
   }
-  return { ...state, ...authoring, services };
+  const policy = attachmentPolicy();
+  // Offered only when a document requirement could be published for this business.
+  const documents = await attachmentsEnabled(connection, organizationId)
+    ? { document_classes: policy?.classes ?? {}, document_categories: policy?.categories ?? [] }
+    : { document_classes: {}, document_categories: [] };
+  return { ...state, ...authoring, services, ...documents };
 }
 
 export async function validatePublication(
   organizationId: number,
   expectedRevision: string | null,
   input: PublicationDocument,
-  expected?: 2,
+  expected?: 2 | 3,
 ) {
+  await requireDocumentPolicy(organizationId, input);
   const document = { ...input, revision: randomUUID() };
   const original = await publicationSnapshot(organizationId, expectedRevision, true);
   requireCompatibleWriter(original.state.entity_configuration, expected);
@@ -278,6 +314,9 @@ export async function writePublication(
   const organizationId = request.organization_id;
   const original = await publicationSnapshot(organizationId, request.expected_revision, request.action === 'publish');
   requireCompatibleWriter(original.state.entity_configuration, request.expected_schema_version);
+  if (request.action === 'publish') {
+    await requireDocumentPolicy(organizationId, request.document);
+  }
   const revision = randomUUID();
   const document = request.action === 'publish' ? { ...request.document, revision } : null;
   const inherited = owner ? await validate(original.state, true) : null;
@@ -346,7 +385,7 @@ export async function writePublication(
       || (validated && !isDeepStrictEqual(validated.manifest, await servingManifest()))) {
       throw validatorFailure();
     }
-    if (request.expected_schema_version === 2) {
+    if (request.expected_schema_version !== undefined) {
       await tx.execute(sql`SELECT set_config('dialogcart.publication_revision', ${state.revision}, true)`);
     }
     for (const change of changes) {

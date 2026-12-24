@@ -101,11 +101,28 @@ const serviceBookingSchema = z
       .optional(),
     expected_end_time: z.string().datetime({ offset: true }).optional(),
     financial_fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    // ADR-012 5C.4: the files held for this attempt under `operation_key`.
+    operation_key: z.string().min(1).max(255).optional(),
+    attachments: z.array(z.object({
+      attachment: z.string().uuid().regex(/^[a-f0-9-]+$/),
+      revision: z.number().int().positive().safe(),
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      requirement: z.string().min(1).max(64),
+      requirement_revision: z.string().regex(/^[a-f0-9]{64}$/),
+    }).strict()).min(1).max(10).optional(),
     addons: addonsSchema,
     booked_for: z.unknown().optional(),
     booking_subject: z.unknown().optional(),
   })
   .superRefine((data, ctx) => {
+    if (!!data.attachments !== !!data.operation_key || (data.attachments && !data.expected_end_time)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'attachments and operation_key are required together, on an exact booking',
+        path: ['attachments'],
+      });
+    }
+
     if (data.expected_end_time && (
       data.end_time !== undefined || new Date(data.expected_end_time) <= new Date(data.start_time)
     )) {
@@ -157,6 +174,7 @@ const serviceBookingSchema = z
       startTime: new Date(data.start_time),
       windowEndTime: data.end_time ? new Date(data.end_time) : null,
       ...(data.expected_end_time ? { expectedEndTime: new Date(data.expected_end_time) } : {}),
+      ...(data.attachments ? { operationKey: data.operation_key!, attachments: data.attachments } : {}),
       addons: data.addons,
       bookedFor,
       ...(data.financial_fingerprint ? { financialFingerprint: data.financial_fingerprint } : {}),

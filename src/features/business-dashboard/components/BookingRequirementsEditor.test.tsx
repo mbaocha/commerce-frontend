@@ -33,6 +33,8 @@ const snapshot: Snapshot = {
   business_category_id: 'dental',
   revision: 'original',
   entity_configuration: configuration,
+  document_classes: {},
+  document_categories: [],
   definitions: [
     { name: 'service', origin: 'platform', type: 'catalog' },
     { name: 'patient_name', origin: 'vertical', type: 'text', required: true },
@@ -458,4 +460,37 @@ it('offers no chat handling control and drops a legacy mandate map on the next s
     service_overrides: { 1: { patient_name: { required: true } } },
   }, 'original');
   expect(save.mock.calls[0]?.[0]).not.toHaveProperty('service_assistance');
+});
+
+it('publishes a document requirement with its file types and retention period, as version 3', async () => {
+  read.mockResolvedValue({ ok: true, data: { ...snapshot, document_classes: { short: { label: '30 days', seconds: 2_592_000 } }, document_categories: ['referral'] } });
+  render(<BookingRequirementsEditor />);
+  fireEvent.click(await screen.findByRole('button', { name: /add information/i }));
+  const drawer = screen.getByRole('dialog');
+  fireEvent.change(within(drawer).getByRole('textbox', { name: 'Name' }), { target: { value: 'Referral letter' } });
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Document' }));
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Save' }));
+
+  expect(within(drawer).getByRole('alert')).toHaveTextContent('Choose the accepted file types and how long the file is kept.');
+
+  fireEvent.click(within(drawer).getByRole('checkbox', { name: 'PDF' }));
+
+  expect(within(drawer).getByText('Some PDFs can’t be shown to staff and are refused. The customer is then asked for a photo or image.')).toBeVisible();
+
+  fireEvent.change(within(drawer).getByRole('combobox', { name: 'Keep with the booking for' }), { target: { value: 'short' } });
+
+  expect(within(drawer).getByText(/counted from when the booking is made/)).toHaveTextContent('30 days');
+  expect(within(drawer).queryByRole('checkbox', { name: /confirm a value read from a document/ })).not.toBeInTheDocument();
+
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Save' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+
+  const [payload] = save.mock.calls[0]!;
+  const draft = payload as { schema_version: number; entities: Record<string, Record<string, unknown>> };
+  const key = Object.keys(draft.entities).find(name => name.startsWith('requirement_referral_letter_'))!;
+
+  expect(draft.schema_version).toBe(3);
+  expect(draft.entities[key]).toMatchObject({ type: 'document', formats: ['pdf'], retention_class: 'short', display_label: 'Referral letter' });
+  expect(draft.entities[key]).not.toHaveProperty('role');
 });

@@ -816,3 +816,36 @@ describe('font allow rule', () => {
     expect(found).toHaveLength(10);
   }, 60_000);
 });
+
+// ADR-012 5C.4: whether staff could be shown the file is decided once, at intake, over every page.
+describe('showable verdict', () => {
+  const verdict = async (bytes: Buffer, type: 'pdf' | 'png' = 'pdf', render = RENDER_LIMITS) => {
+    const result = await inspectAttachment(type, bytes, INSPECT_LIMITS, render);
+    if ('rejected' in result) {
+      throw new Error(result.rejected);
+    }
+    return result.showable;
+  };
+  const unreadableImage: Picture = { width: 32, height: 32, filter: 'JPXDecode', data: Buffer.from('not an image at all') };
+
+  it('is yes for a PDF every page of which renders, and for a stored image', async () => {
+    expect(await verdict(pdf({ text: ['First', 'Second'] }))).toBe('yes');
+    expect(await verdict(await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).png().toBuffer(), 'png')).toBe('yes');
+  }, 30_000);
+
+  it('is font when the typeface cannot be shown', async () => {
+    const file = Buffer.from(pdf({ text: ['Words'] }).toString('latin1').replace('/BaseFont /Helvetica', '/BaseFont /Wingdings1'), 'latin1');
+
+    expect(await verdict(file)).toBe('font');
+  }, 30_000);
+
+  it('is no when a later page cannot be rendered, while the upload is still accepted', async () => {
+    expect(await verdict(scanned(['Printed words', unreadableImage]))).toBe('no');
+  }, 30_000);
+
+  it('is no, not a refused upload, when the second run fails or times out', async () => {
+    expect(await verdict(pdf(), 'pdf', { ...RENDER_LIMITS, timeout: 1 })).toBe('no');
+    // Sending it again checks again.
+    expect(await verdict(pdf())).toBe('yes');
+  }, 30_000);
+});

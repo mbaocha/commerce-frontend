@@ -13,6 +13,7 @@ vi.mock('@/app/actions/dashboard', () => ({
   reversePayment: vi.fn(),
 }));
 vi.mock('@/app/actions/users', () => ({ getUsersInfo: vi.fn() }));
+vi.mock('@/app/actions/booking-documents', () => ({ loadBookingDocuments: async () => null, removeBookingDocument: vi.fn() }));
 
 vi.mock('./RecordPaymentModal', () => ({
   RecordPaymentModal: ({ isOpen, balanceDue, onRecord }: {

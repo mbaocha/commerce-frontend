@@ -159,10 +159,10 @@ async function insert(grant: Grant, current: () => Promise<Grant | null>, upload
         const key = () => `attachments/${grant.organizationId}/${randomUUID()}`;
         const text = file.type === 'pdf' ? key() : null;
         outcome = (await client.query<Row>(`INSERT INTO chat_attachments
-          (organization_id, id, conversation_id, actor_id, upload, input_sha256, type, bytes, sha256, pages, object_key, text_key, extracted_chars, expires_at)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
+          (organization_id, id, conversation_id, actor_id, upload, input_sha256, type, bytes, sha256, pages, object_key, text_key, extracted_chars, showable, expires_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$16,
             least(clock_timestamp()+make_interval(secs => $14::int), to_timestamp($15::float8/1000)))
-          RETURNING ${columns}`, [grant.organizationId, id, grant.conversationId, grant.actorId, upload, input, file.type, file.data.length, sha256(file.data), file.pages, key(), text, file.chars, policy.unsent_seconds, grant.expires])).rows[0]!;
+          RETURNING ${columns}`, [grant.organizationId, id, grant.conversationId, grant.actorId, upload, input, file.type, file.data.length, sha256(file.data), file.pages, key(), text, file.chars, policy.unsent_seconds, grant.expires, file.showable])).rows[0]!;
       }
     }
     await client.query('COMMIT');
@@ -233,15 +233,16 @@ export async function storeUpload(grant: Grant, current: () => Promise<Grant | n
 }
 
 // Commits the intent conditional on a still-valid grant, so it can stop an in-flight send. Removal is
-// never gated by activation.
-export async function removeAttachment(grant: Grant, id: string) {
-  const changed = await connection.query(`
+// never gated by activation. 'retained': the file leaves the chat at once but stays with a booking.
+export async function removeAttachment(grant: Grant, id: string): Promise<'removed' | 'retained' | null> {
+  const changed = await connection.query<{ retained: boolean }>(`
     UPDATE chat_attachments SET delete_reason=coalesce(delete_reason,'removed'),
       delete_requested_at=coalesce(delete_requested_at,clock_timestamp()), state_version=state_version+1
     WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4
-      AND EXISTS (SELECT 1 ${liveGrant} AND g.token_digest=$5)`, [grant.organizationId, grant.conversationId, grant.actorId, id, grant.digest]);
+      AND EXISTS (SELECT 1 ${liveGrant} AND g.token_digest=$5)
+    RETURNING hold_key IS NOT NULL OR coalesce(retain_until>clock_timestamp(),false) AS retained`, [grant.organizationId, grant.conversationId, grant.actorId, id, grant.digest]);
   if (!changed.rowCount) {
-    return false;
+    return null;
   }
   // The file is unusable now; anything unfinished is retried by reconciliation.
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -252,7 +253,7 @@ export async function removeAttachment(grant: Grant, id: string) {
     }),
   ]);
   clearTimeout(timer);
-  return true;
+  return changed.rows[0]!.retained ? 'retained' : 'removed';
 }
 
 const uuid = z.string().uuid().regex(/^[a-f0-9-]+$/);
@@ -263,11 +264,12 @@ const scope = z.object({
   actor: uuid,
   attachments: z.array(uuid).min(1).max(3).refine(ids => new Set(ids).size === ids.length),
 });
-export const manifestRequest = scope.strict();
+// `showable` is asked for, so a Core that does not know it keeps its exact row keys.
+export const manifestRequest = scope.extend({ showable: z.literal(true).optional() }).strict();
 export const bindRequest = scope.extend({ retry: uuid, ordinal: positive, message_expires: positive }).strict();
 
 // All or nothing, without saying why or whether an id exists.
-export async function attachmentManifest({ organization, conversation, actor, attachments }: z.infer<typeof manifestRequest>) {
+export async function attachmentManifest({ organization, conversation, actor, attachments, showable }: z.infer<typeof manifestRequest>) {
   if (!await attachmentsEnabled(connection, organization)) {
     return null;
   }
@@ -275,9 +277,11 @@ export async function attachmentManifest({ organization, conversation, actor, at
   if (!grant.rowCount) {
     return null;
   }
-  const found = await connection.query<{ id: string; revision: number; state_version: number; type: FileType; bytes: number; sha256: string; pages: number; extracted_chars: number; expires: number }>(`
+  const found = await connection.query<{ id: string; revision: number; state_version: number; type: FileType; bytes: number; sha256: string; pages: number; extracted_chars: number; expires: number; used?: boolean; showable?: string | null }>(`
     SELECT id, content_revision AS revision, state_version, type, bytes, sha256, pages, extracted_chars,
-      floor(extract(epoch FROM expires_at)*1000)::float8 AS expires
+      floor(extract(epoch FROM expires_at)*1000)::float8 AS expires,
+      -- A booking, or a hold whose claim is durable. An unbound hold is judged only by hold itself.
+      booking_id IS NOT NULL OR (hold_key IS NOT NULL AND hold_bound) AS used${showable ? ', showable' : ''}
     FROM chat_attachments WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=ANY($4::uuid[])
       AND state<>'received' AND delete_requested_at IS NULL AND expires_at>clock_timestamp()`, [organization, conversation, actor, attachments]);
   const rows = attachments.map(id => found.rows.find(row => row.id === id)!);
@@ -285,7 +289,7 @@ export async function attachmentManifest({ organization, conversation, actor, at
     || rows.reduce((sum, row) => sum + row.extracted_chars, 0) > 60000) {
     return null;
   }
-  return rows;
+  return rows.map(({ used, ...row }) => used ? { ...row, used: true as const } : row);
 }
 
 // Replaces the unsent expiry once a message holds the file: never past the message or the retention
