@@ -99,9 +99,19 @@ describe.skipIf(!isolatedDatabase)('manual booking confirmation in isolated Post
       .toEqual(paymentsBefore);
   });
 
-  it.each(['room', 'reservation'] as const)('confirms a pending %s through its legacy alias', async (bookingType) => {
+  // 'reservation' is a catalogue type and an API alias stored as 'room'; no booking row can hold it.
+  it('cannot store a reservation booking for confirmation to meet', async () => {
     const values = await fixture();
-    const booking = await insertNonService(values, bookingType, 'STORED', 'LEGACY');
+
+    await expect(insertNonService(values, 'reservation', 'STORED', 'LEGACY')).rejects.toMatchObject({
+      code: '23514',
+      constraint: 'bookings_booking_type_check',
+    });
+  });
+
+  it('confirms a pending room through its legacy alias', async () => {
+    const values = await fixture();
+    const booking = await insertNonService(values, 'room', 'STORED', 'LEGACY');
 
     const response = await confirmBooking(values.organizationId, 'LEGACY');
 

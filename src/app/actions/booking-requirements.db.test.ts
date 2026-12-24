@@ -18,6 +18,9 @@ const actor = (orgId: string, userId: string) => ({ orgId, userId });
 const head = randomUUID();
 const first = actor(`clerk-owner-${head}`, `owner-${head}`);
 const second = actor(`clerk-peer-${head}`, `peer-${head}`);
+// Every validation or publication starts Python validator processes, so tests that chain many of them
+// outlast the 5 s default (measured: up to 10 s with a compiled validator, 16 s without).
+const manyValidations = { timeout: 30_000 };
 const draft = {
   schema_version: 1,
   entities: { booking_note: { type: 'text', role: 'booking_subject' } },
@@ -71,6 +74,33 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     auth.mockImplementation(() => actors.getStore() ?? {});
     actions = await import('./booking-requirements');
   });
+
+  // A publication runs the Core validator processes before it opens the commit transaction, so the
+  // time to reach the row lock depends on the host. Wait for the observed lock, stop as soon as the
+  // attempt settles without one, and give up at the validator's own per-process limit.
+  async function waitForCommitLock(attempt: Promise<unknown>) {
+    const settled: { outcome?: string } = {};
+    attempt.then(
+      (result) => {
+        settled.outcome = `it returned ${JSON.stringify(result)}`;
+      },
+      (error) => {
+        settled.outcome = `it threw ${String(error)}`;
+      },
+    );
+    const deadline = Date.now() + 15_000;
+    while (settled.outcome === undefined && Date.now() < deadline) {
+      const activity = await admin.query(
+        'SELECT 1 FROM pg_stat_activity WHERE usename=$1 AND wait_event_type=\'Lock\' AND query LIKE \'%lock_owner_entity_publication%\'',
+        [process.env.DB_USER],
+      );
+      if (activity.rowCount) {
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    throw new Error(`Owner action did not reach the competing commit lock: ${settled.outcome ?? 'still running'}.`);
+  }
 
   afterAll(async () => {
     if (admin) {
@@ -162,7 +192,7 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       .toMatchObject({ ok: true });
   });
 
-  it('publishes service operations with the validated revision and preserves omissions', async () => {
+  it('publishes service operations with the validated revision and preserves omissions', manyValidations, async () => {
     const read = () => actors.run(first, actions.readBookingRequirements);
     const initial = await read();
     if (!initial.ok) {
@@ -239,11 +269,16 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
 
   it('rejects malformed versions in both the owner function and the table without advancing revision', async () => {
     const read = () => actors.run(first, actions.readBookingRequirements);
+    // The table check only runs for a matched row, so the UPDATE below needs one even when run alone.
+    await admin.query(
+      'INSERT INTO organization_entity_publications (organization_id,revision) VALUES ($1,gen_random_uuid()) ON CONFLICT DO NOTHING',
+      [firstId],
+    );
     const before = await read();
     if (!before.ok) {
       throw new Error(before.message);
     }
-    for (const version of [undefined, '2', 3, null, true]) {
+    for (const version of [undefined, '2', 4, null, true]) {
       const revision = randomUUID();
       const document = JSON.stringify({ ...draft, revision, schema_version: version });
       const result = await connection.query(
@@ -260,7 +295,7 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     }
   });
 
-  it('requires explicit awareness of the current typed document across edits and rollback', async () => {
+  it('requires explicit awareness of the current typed document across edits and rollback', manyValidations, async () => {
     const read = () => actors.run(first, actions.readBookingRequirements);
     const initial = await read();
     if (!initial.ok) {
@@ -363,25 +398,12 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     expect(await publish(draft, removed.data.revision, off)).toMatchObject({ ok: true });
   });
 
-  it('rejects changed catalogue, staff or ownership after validation', async () => {
+  it('rejects changed catalogue, staff or ownership after validation', manyValidations, async () => {
     const current = await actors.run(first, actions.readBookingRequirements);
     if (!current.ok) {
       throw new Error('Owner could not read configuration');
     }
     const previous = current.data.revision;
-    const waitForCommitLock = async () => {
-      for (let index = 0; index < 35; index++) {
-        const activity = await admin.query(
-          'SELECT 1 FROM pg_stat_activity WHERE usename=$1 AND wait_event_type=\'Lock\' AND query LIKE \'%lock_owner_entity_publication%\'',
-          [process.env.DB_USER],
-        );
-        if (activity.rowCount) {
-          return;
-        }
-        await new Promise(resolve => setTimeout(resolve, 30));
-      }
-      throw new Error('Owner action did not reach the competing commit lock.');
-    };
     for (const change of [
       'UPDATE catalog_items SET name=\'Changed independently\' WHERE organization_id=$1',
       'UPDATE staff SET name=\'Changed independently\' WHERE organization_id=$1',
@@ -389,12 +411,13 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       'UPDATE organization_members SET role=\'member\' WHERE organization_id=$1 AND role=\'owner\'',
     ]) {
       const contender = await (change.startsWith('UPDATE organization_members') ? admin : connection).connect();
+      let attempt: Promise<unknown> | undefined;
       try {
         await contender.query('BEGIN');
         await contender.query('SELECT id FROM organizations WHERE id=$1 FOR UPDATE', [firstId]);
         await contender.query(change, [firstId]);
-        const attempt = actors.run(first, () => actions.publishBookingRequirements(draft, previous));
-        await waitForCommitLock();
+        attempt = actors.run(first, () => actions.publishBookingRequirements(draft, previous));
+        await waitForCommitLock(attempt);
         if (change.startsWith('UPDATE catalog_items')) {
           const peer = await actors.run(second, () => actions.publishBookingRequirements(draft, null));
 
@@ -420,6 +443,7 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       } finally {
         await contender.query('ROLLBACK');
         contender.release();
+        await attempt?.catch(() => {});
       }
     }
   });
@@ -435,23 +459,12 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     }
     const contender = await admin.connect();
     vi.stubEnv('DIALOGCART_SERVING_VALIDATOR_MANIFEST', path);
+    let attempt: Promise<unknown> | undefined;
     try {
       await contender.query('BEGIN');
       await contender.query('SELECT id FROM organizations WHERE id=$1 FOR UPDATE', [secondId]);
-      const attempt = actors.run(second, () => actions.publishBookingRequirements(draft, before.data.revision));
-      let waiting = false;
-      for (let index = 0; index < 35 && !waiting; index++) {
-        const activity = await admin.query(
-          'SELECT 1 FROM pg_stat_activity WHERE usename=$1 AND wait_event_type=\'Lock\' AND query LIKE \'%lock_owner_entity_publication%\'',
-          [process.env.DB_USER],
-        );
-        waiting = Boolean(activity.rowCount);
-        if (!waiting) {
-          await new Promise(resolve => setTimeout(resolve, 30));
-        }
-      }
-
-      expect(waiting).toBe(true);
+      attempt = actors.run(second, () => actions.publishBookingRequirements(draft, before.data.revision));
+      await waitForCommitLock(attempt);
 
       writeFileSync(path, JSON.stringify({ ...spec, serving_artifacts: [...spec.serving_artifacts, 'f'.repeat(64)] }));
       await contender.query('COMMIT');
@@ -461,6 +474,7 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     } finally {
       await contender.query('ROLLBACK');
       contender.release();
+      await attempt?.catch(() => {});
       vi.unstubAllEnvs();
     }
   });
