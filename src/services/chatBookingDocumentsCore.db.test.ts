@@ -1,24 +1,27 @@
 import { Buffer } from 'node:buffer';
 import { createHash, createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
-import { NextRequest } from 'next/server';
+import { type NextFetchEvent, NextRequest } from 'next/server';
 import { Client } from 'pg';
 import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
 
 import { POST as attachmentPost } from '@/app/api/chat/attachments/route';
+import { POST as audioPost } from '@/app/api/chat/audio/route';
 import { POST } from '@/app/api/chat/route';
 import { connection } from '@/libs/DB';
+import middleware from '@/middleware';
 import { viewBookingDocument } from '@/services/bookingDocuments';
 
 import { memory } from '../../tests/support/attachmentStore';
 import { frame } from './chatFrame';
 
 // ADR-012 5C.4 paired: a signed-in web booking with a required document. Commerce routes (as the runtime
-// role) against a real Core and the real NLU pipeline; only object storage, the provider and Clerk are
-// stand-ins.
+// role) against a real Core and the real NLU pipeline; only object storage, the provider, the transcriber
+// and Clerk are stand-ins. 5D: Core's calls pass the application middleware before their route, and a
+// recording at the recap books nothing.
 const { auth, orgList, userList, updateUser } = vi.hoisted(() => ({ auth: vi.fn(), orgList: vi.fn(), userList: vi.fn(), updateUser: vi.fn() }));
 vi.mock('@clerk/nextjs/server', async original => ({
   ...await original<typeof import('@clerk/nextjs/server')>(),
@@ -47,6 +50,7 @@ it.skipIf(!paired)('books with a document held, associated and shown to staff', 
   vi.stubEnv('CUSTOMER_IDENTITY_KEY_ID', 'k1');
   vi.stubEnv('CUSTOMER_IDENTITY_DIGEST_KEY', randomBytes(32).toString('base64url'));
   vi.stubEnv('DIALOGCART_CUSTOMER_ATTACHMENTS', '1');
+  vi.stubEnv('DIALOGCART_CUSTOMER_VOICE', '1');
   vi.stubEnv('DIALOGCART_ATTACHMENT_POLICY', JSON.stringify({ unsent_seconds: 600, retention_seconds: 604800, anonymous: { enabled: true, files: 5, bytes: 15_000_000 }, classes: { short: { seconds: 2_592_000, label: '30 days' } } }));
   for (const [name, value] of Object.entries({ ENDPOINT: 'http://127.0.0.1:9', REGION: 'r', BUCKET: 'files', ENVIRONMENT: 'test', ACCESS_KEY_ID: 'run', SECRET_ACCESS_KEY: 's', CLEANUP_ACCESS_KEY_ID: 'clean', CLEANUP_SECRET_ACCESS_KEY: 's' })) {
     vi.stubEnv(`ATTACHMENT_S3_${name}`, value);
@@ -78,6 +82,7 @@ it.skipIf(!paired)('books with a document held, associated and shown to staff', 
   await observer.query('INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at) VALUES (1,$1,$2,true,now()-interval \'1 hour\')', [site.installation, site.origin]);
   userList.mockResolvedValue({ data: [], totalCount: 0 });
 
+  const spoken = process.env.VOICE_TRANSCRIPT!;
   const booking = (values: object) => ({ entities: {}, text_ownership: { customer_contact_name: null }, calendar_assertion: { weekday: 'none', day: 0 }, semantic_availability: 'direct', date: { start: '' }, availability_branches: [], excluded_dates: [], ...values });
   const decision = (intent: string) => ({ intent, response_act: null, secondary_intent: null, has_material_condition: false });
   writeFileSync(process.env.P4_SCRIPT!, JSON.stringify({
@@ -85,11 +90,14 @@ it.skipIf(!paired)('books with a document held, associated and shown to staff', 
     'My name is Liz Stone': { stage1: decision('CREATE_APPOINTMENT'), stage2: booking({ entities: { customer_contact_name: 'Liz Stone' }, text_ownership: { customer_contact_name: 'REQUESTED_ANSWER' } }) },
     'Here is my referral': { stage1: decision('CREATE_APPOINTMENT'), stage2: booking({}), satisfies: [referral] },
     'yes': { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
+    // The recording's words are the runner's; run with VOICE_TRANSCRIPT=yes for the spoken-yes case.
+    [spoken]: { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
   }));
 
   // Every internal route Core calls, served by the real route module.
   const modules = import.meta.glob<Route>('../app/api/internal/**/route.ts');
   const served: { method: string; path: string; status: number; body: string }[] = [];
+  const admitted: string[] = [];
   const bridge = createServer(async (req, res) => {
     const url = new URL(req.url!, 'http://127.0.0.1');
     const chunks: Buffer[] = [];
@@ -106,7 +114,12 @@ it.skipIf(!paired)('books with a document held, associated and shown to staff', 
       return matches ? { file, pattern, literal: pattern.filter(part => !part.startsWith('[')).length } : null;
     }).filter(item => !!item).sort((a, b) => b.literal - a.literal)[0];
     const handler = found ? (await modules[found.file]!())[req.method!] : undefined;
-    if (found && handler) {
+    // The application middleware decides first: only what it passes on reaches a route.
+    const gate = await middleware(new NextRequest(url, { method: req.method, headers: req.headers as Record<string, string> }), {} as NextFetchEvent);
+    if (gate?.headers.get('x-middleware-next') !== '1') {
+      response = new Response(null, { status: gate?.status ?? 500 });
+    } else if (found && handler) {
+      admitted.push(`${req.method} ${url.pathname.replace('/api/internal/', '')}`);
       const params = Object.fromEntries(found.pattern.flatMap((part, i) => part.startsWith('[') ? [[part.slice(1, -1), segments[i]!]] : []));
       response = await handler(new NextRequest(url, { method: req.method, headers: req.headers as Record<string, string>, ...(body.length ? { body } : {}) }), { params: Promise.resolve(params) });
     }
@@ -173,17 +186,55 @@ it.skipIf(!paired)('books with a document held, associated and shown to staff', 
 
     expect(recap, explain()).toContain('Referral letter: your file (required). It will be kept with your booking, visible to authorised staff, for 30 days.');
 
+    // A recording at the recap approves nothing; only the typed yes books.
+    const wav = Buffer.from(JSON.parse(readFileSync('tests/contracts/multimodal/voice-send.json', 'utf8')).wav_hex, 'hex');
+    const recorded = await audioPost(new NextRequest(`${own}/api/chat/audio`, { method: 'POST', body: frame({ ...site, slot, mode: 'customer', retry: randomUUID(), revision: current }, new Uint8Array(wav)), headers: headers('application/octet-stream', true) }));
+    const receipt = await recorded.json();
+
+    expect([recorded.status, typeof receipt.reply], JSON.stringify(receipt) + explain()).toEqual([200, 'number']);
+
+    current = receipt.revision;
+    const heard = await chat({ action: 'customer-history', revision: null, after: 0, read: null });
+
+    expect(heard.body.messages.find((item: { ordinal: number }) => item.ordinal === receipt.input), explain())
+      .toMatchObject({ body: spoken, modality: 'audio' });
+    expect((await observer.query('SELECT 1 FROM bookings WHERE organization_id=1')).rowCount, explain()).toBe(0);
+
     const booked = await say('yes');
     const rows = (await observer.query('SELECT id FROM bookings WHERE organization_id=1')).rows;
 
     expect(rows, explain()).toHaveLength(1);
 
-    const file = (await observer.query('SELECT * FROM chat_attachments WHERE id=$1', [uploaded.id])).rows[0];
+    const row = async (id: string) => (await observer.query('SELECT * FROM chat_attachments WHERE id=$1', [id])).rows[0];
+    const file = await row(uploaded.id);
 
     expect(file, explain()).toMatchObject({ booking_id: rows[0].id, requirements: [referral], hold_key: null, hold_bound: false });
     expect(file.retain_until.getTime() - Date.now()).toBeGreaterThan(2_500_000_000);
     expect(served.filter(item => /hold|bookings$/.test(item.path) && item.method === 'POST').map(item => `${item.path} ${item.status}`), explain())
       .toEqual(['chat/attachments/hold 200', 'chat/attachments/hold/bind 200', 'bookings 201']);
+
+    // Every call Core made reached its route through the middleware.
+    expect(admitted).toEqual(served.map(item => `${item.method} ${item.path}`));
+
+    for (const path of ['chat/attachments/manifest', 'chat/attachments/bind', 'chat/attachments/content', 'chat/attachments/state', 'chat/attachments/hold', 'chat/attachments/hold/bind', 'organizations/1/details', 'organizations/1/speech', 'bookings']) {
+      expect(served.some(item => item.path === path && item.status < 300), path + explain()).toBe(true);
+    }
+
+    // The same bridge refuses a missing key and an unclassified method or path. A release of an unknown
+    // operation changes nothing and shows that route too is reachable.
+    const probe = async (method: string, path: string, key?: string, body?: object) =>
+      (await fetch(`http://127.0.0.1:${process.env.P4_BRIDGE_PORT}/api/internal/${path}`, { method, headers: key ? { 'x-internal-service-key': key } : {}, ...(body ? { body: JSON.stringify(body) } : {}) })).status;
+    const release = { organization: 1, operation_key: 'unknown-operation-key' };
+    const key = process.env.INTERNAL_API_SECRET!;
+
+    for (const path of ['manifest', 'bind', 'content', 'state', 'hold', 'hold/bind', 'hold/release']) {
+      expect(await probe('POST', `chat/attachments/${path}`, undefined, {}), path).toBe(401);
+      expect(await probe('POST', `chat/attachments/${path}`, 'wrong', {}), path).toBe(401);
+      expect(await probe('GET', `chat/attachments/${path}`, key), path).toBe(404);
+    }
+
+    expect(await probe('POST', 'chat/attachments/hold/release', key, release)).toBe(200);
+    expect(await row(uploaded.id)).toEqual(file);
 
     // Staff with the right see the kept image.
     await observer.query('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,documents) VALUES(1,\'staff\',\'s\',true)');

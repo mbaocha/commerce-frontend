@@ -16,6 +16,7 @@ import { connection } from '@/libs/DB';
 import { renderPages } from '@/services/attachmentInspect';
 import { reconcileAttachments } from '@/services/attachmentReconcile';
 import { authorizeVisitor, issueVisitor, sendVisitor, widgetHistory } from '@/services/chatAdmission';
+import { attachmentManifest, bindAttachments, type Grant, storeUpload } from '@/services/chatAttachments';
 import { frame, frameReader } from '@/services/chatFrame';
 
 import { memory } from '../../tests/support/attachmentStore';
@@ -1003,6 +1004,26 @@ describe.skipIf(!isolated)('customer files', { timeout: 30_000 }, () => {
   });
 
   // The runtime role: it may record files, never remove rows, and only read the storage record.
+  // ADR-012 MM-A18: intake takes a server-verified principal; the web adapter is one way to obtain it.
+  it('takes, lists and binds a file for a principal built without a request, cookie or origin', async () => {
+    const who = await participant();
+    const found = (await connection.query('SELECT token_digest, floor(extract(epoch FROM expires_at)*1000)::float8 AS expires FROM chat_visitor_grants WHERE organization_id=1 AND conversation_id=$1 AND actor_id=$2', [who.conversation, who.actor])).rows[0];
+    const principal: Grant = { organizationId: 1, conversationId: who.conversation, actorId: who.actor, digest: found.token_digest, expires: found.expires, signedIn: false };
+    vi.stubEnv('CHAT_COMMERCE_ORIGIN', '');
+    vi.stubEnv('CHAT_INSTALL_ORIGINS', '');
+
+    const stored = await storeUpload(principal, async () => principal, randomUUID(), PDF, pdf());
+
+    expect(stored).toMatchObject({ status: 200, body: { type: 'pdf', pages: 3 } });
+
+    const id = (stored as { body: { id: string } }).body.id;
+    const scoped = { organization: 1, conversation: who.conversation, actor: who.actor, attachments: [id] };
+
+    expect(await attachmentManifest(scoped)).toEqual([expect.objectContaining({ id, type: 'pdf' })]);
+    expect(await bindAttachments({ ...scoped, retry: randomUUID(), ordinal: 1, message_expires: Date.now() + 3_600_000 })).toBe(true);
+    expect(await row(id)).toMatchObject({ state: 'stored', bound_ordinal: 1 });
+  });
+
   it('grants the runtime role no delete and no write of the storage record', async () => {
     const client = await connection.connect();
     try {
