@@ -93,3 +93,37 @@ it.skipIf(!isolated)('serializes owner settings and returns only current tenant 
     await admin.end();
   }
 });
+
+it.skipIf(!isolated)('keeps saved spoken-reply values when voice intake and files change', async () => {
+  const admin = new Pool({ host: process.env.DB_HOST, database: process.env.DB_NAME, port: Number(process.env.DB_PORT) });
+  const userId = randomUUID();
+  const orgId = randomUUID();
+  try {
+    const { rows: [row] } = await admin.query(
+      'INSERT INTO organizations(user_id,business_name,clerk_org_id,business_category_id) VALUES ($1,\'Test\',$2,\'other_services\') RETURNING id',
+      [userId, orgId],
+    );
+    await admin.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES ($1,$2,\'owner\')', [row.id, userId]);
+    auth.mockResolvedValue({ userId, orgId });
+    const earlier = await saveSpeechSettings({
+      ...await loadSpeechSettings(),
+      outgoing: true,
+      defaultAudio: true,
+      voice: 'british-2',
+    });
+    const spoken = { outgoing: true, defaultAudio: true, language: 'en', voice: 'british-2' };
+
+    expect(earlier).toMatchObject(spoken);
+
+    const changed = await saveSpeechSettings({ ...await loadSpeechSettings(), incoming: true });
+
+    expect(changed).toMatchObject({ ...spoken, incoming: true });
+
+    await saveSpeechSettings({ ...await loadSpeechSettings(), attachments: true });
+
+    expect(await loadSpeechSettings()).toMatchObject({ ...spoken, incoming: true, attachments: true });
+  } finally {
+    await admin.query('DELETE FROM organizations WHERE clerk_org_id=$1', [orgId]);
+    await admin.end();
+  }
+});
