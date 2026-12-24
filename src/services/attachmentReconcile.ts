@@ -54,7 +54,7 @@ export async function reconcileAttachments({ limit = 100 } = {}, log: (line: str
     UPDATE chat_attachments SET delete_reason='expired', delete_requested_at=clock_timestamp(), state_version=state_version+1
     WHERE delete_requested_at IS NULL AND expires_at<=clock_timestamp()
       AND (state<>'received' OR created_at<=clock_timestamp()-interval '15 minutes')`)).rowCount ?? 0;
-  const counts = { matched, abandoned, expired, ...holds, deleted: 0, pending: 0, uncertain: 0, retained: 0, orphans: 0, erasure_outstanding: 0, offboarding_outstanding: 0 };
+  const counts = { matched, abandoned, expired, ...holds, deleted: 0, pending: 0, uncertain: 0, retained: 0, orphans: 0, erasure_outstanding: 0, offboarding_outstanding: 0, sensitive_outstanding: 0 };
   let purged = 0;
 
   const intents = await connection.query<{ organization_id: number; id: string }>(`
@@ -99,6 +99,7 @@ export async function reconcileAttachments({ limit = 100 } = {}, log: (line: str
     SELECT count(*)::int AS count FROM chat_attachments WHERE delete_reason=$1 AND purged_at IS NULL`, [reason])).rows[0]!.count;
   counts.erasure_outstanding = await outstanding('erasure');
   counts.offboarding_outstanding = await outstanding('offboarding');
+  counts.sensitive_outstanding = await outstanding('sensitive');
   return counts;
 }
 

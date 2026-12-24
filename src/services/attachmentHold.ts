@@ -132,11 +132,11 @@ export async function associateAttachments(tx: BookingTx, organizationId: number
       throw new BookingError('ATTACHMENT_UNAVAILABLE');
     }
     // One file may answer several requirements of one booking: it is kept for the longest of them. An
-    // erased or offboarded file gets no retention, so it is purged as soon as the hold is gone.
+    // erased, offboarded or sensitive file gets no retention, so it is purged as soon as the hold is gone.
     const updated = await tx.execute(sql`
       UPDATE chat_attachments SET booking_id=${bookingId},
         requirements=${JSON.stringify(items.map(item => item.requirement).sort())}::jsonb,
-        retain_until=CASE WHEN delete_reason IN ('erasure','offboarding') THEN NULL
+        retain_until=CASE WHEN delete_reason IN ('erasure','offboarding','sensitive') THEN NULL
           ELSE clock_timestamp()+make_interval(secs => ${Math.max(...kept as number[])}::int) END,
         hold_key=NULL, held_until=NULL, hold_bound=false, state_version=state_version+1
       WHERE organization_id=${organizationId} AND id=${id}::uuid AND hold_key=${key}

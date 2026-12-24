@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
@@ -77,4 +78,59 @@ export async function finishDeletion(organizationId: number, id: string): Promis
   const done = await connection.query(`UPDATE chat_attachments SET purged_at=clock_timestamp(), state_version=state_version+1
     WHERE organization_id=$1 AND id=$2 AND delete_requested_at IS NOT NULL AND core_deleted_at IS NOT NULL`, [organizationId, id]);
   return done.rowCount ? 'deleted' : 'uncertain';
+}
+
+// A new delete intent, or a stronger reason on an earlier one: retention is cleared and Core is told again.
+// `erasure` and `sensitive` are never downgraded, and a staff `removed` never relabels `offboarding`.
+export async function commitDeletion(client: PoolClient, organization: number, attachment: string, reason: 'removed' | 'offboarding') {
+  const changed = await client.query(`
+    UPDATE chat_attachments SET retain_until=NULL,
+      delete_reason=CASE WHEN delete_reason IN ('erasure','sensitive') OR (delete_reason='offboarding' AND $3::text='removed')
+        THEN delete_reason ELSE $3::text END,
+      delete_requested_at=coalesce(delete_requested_at,clock_timestamp()),
+      core_deleted_at=CASE WHEN delete_reason IN ('erasure','sensitive') OR (delete_reason='offboarding' AND $3::text='removed')
+        THEN core_deleted_at ELSE NULL END,
+      state_version=state_version+1
+    WHERE organization_id=$1 AND id=$2 AND purged_at IS NULL`, [organization, attachment, reason]);
+  return !!changed.rowCount;
+}
+
+// The tenant was not identified: proven before any write, so nothing was deleted.
+export class OffboardingRefused extends Error {}
+
+// ADR-012 5D: commits the deletion intent for every file of one tenant and switches its uploads off, in one
+// transaction. Deleting is left to reconciliation; Core and storage are not called here. The caller must have
+// drained all writers. Returns the files that carry an intent and are not yet purged.
+export async function offboardAttachments(organization: number, clerkOrganization: string) {
+  const client = await connection.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL lock_timeout = \'3s\'');
+    await client.query('SET LOCAL statement_timeout = \'30s\'');
+    // Both identifiers must name the same tenant; the numeric id alone is never enough.
+    const tenant = await client.query('SELECT 1 FROM organizations WHERE id=$1 AND clerk_org_id=$2 FOR UPDATE', [organization, clerkOrganization]);
+    if (!tenant.rowCount) {
+      const unlinked = await client.query('SELECT 1 FROM organizations WHERE id=$1 AND clerk_org_id IS NULL', [organization]);
+      throw new OffboardingRefused(unlinked.rowCount
+        ? 'The organization has no Clerk organization id; nothing was deleted'
+        : 'No organization has that id and Clerk organization id; nothing was deleted');
+    }
+    // The new revision refuses a settings save that was loaded before this run.
+    await client.query(`INSERT INTO organization_speech_settings (organization_id,attachments,revision) VALUES ($1,false,gen_random_uuid())
+      ON CONFLICT (organization_id) DO UPDATE SET attachments=false, revision=gen_random_uuid()`, [organization]);
+    const files = await client.query<{ id: string }>('SELECT id FROM chat_attachments WHERE organization_id=$1 AND purged_at IS NULL ORDER BY id FOR UPDATE', [organization]);
+    for (const file of files.rows) {
+      await commitDeletion(client, organization, file.id, 'offboarding');
+    }
+    // No RETURNING: the runtime role may only insert here.
+    await client.query(`INSERT INTO audit_logs(organization_id,entity_type,entity_id,action,metadata,created_at)
+      VALUES($1,'organization',$1,'chat_attachments_offboarded',$2,clock_timestamp() AT TIME ZONE 'UTC')`, [organization, { files: files.rows.length }]);
+    await client.query('COMMIT');
+    return files.rows.length;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }

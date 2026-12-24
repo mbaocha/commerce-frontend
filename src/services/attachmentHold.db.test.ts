@@ -1,6 +1,9 @@
 import { Buffer } from 'node:buffer';
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import process from 'node:process';
+import { promisify } from 'node:util';
 
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
@@ -16,11 +19,11 @@ import { POST as manifestRoute } from '@/app/api/internal/chat/attachments/manif
 import { connection, db } from '@/libs/DB';
 import { validateBookingPayload } from '@/libs/validation/booking';
 import { bookingsSchema } from '@/models/Schema';
-import { finishDeletion } from '@/services/attachmentDeletion';
+import { commitDeletion, finishDeletion, offboardAttachments } from '@/services/attachmentDeletion';
 import { releaseHold } from '@/services/attachmentHold';
 import { renderPages } from '@/services/attachmentInspect';
 import { reconcileAttachments } from '@/services/attachmentReconcile';
-import { commitDeletion, deleteBookingDocument, listBookingDocuments, viewBookingDocument } from '@/services/bookingDocuments';
+import { deleteBookingDocument, listBookingDocuments, viewBookingDocument } from '@/services/bookingDocuments';
 import { createBooking, lookupExactServiceCreate } from '@/services/bookings';
 import { issueVisitor } from '@/services/chatAdmission';
 import { setOperator } from '@/services/chatOperators';
@@ -539,6 +542,197 @@ describe.skipIf(!isolated)('documents kept with a booking', () => {
     expect(await finishDeletion(shop.org, value.attachment)).toBe('deleted');
   });
 
+  // --- ADR-012 5D: tenant offboarding --------------------------------------
+
+  describe('tenant offboarding', () => {
+    const uploads = (org: number) => owner.query(`INSERT INTO organization_speech_settings (organization_id,attachments) VALUES ($1,true)
+      ON CONFLICT (organization_id) DO UPDATE SET attachments=true`, [org]);
+
+    async function linked() {
+      const shop = await business();
+      const clerk = `org_${randomUUID().replaceAll('-', '')}`;
+      await owner.query('UPDATE organizations SET clerk_org_id=$2 WHERE id=$1', [shop.org, clerk]);
+      await uploads(shop.org);
+      return { ...shop, clerk };
+    }
+    const settings = async (org: number) => (await owner.query('SELECT * FROM organization_speech_settings WHERE organization_id=$1', [org])).rows[0];
+    const files = async (org: number) => (await owner.query('SELECT * FROM chat_attachments WHERE organization_id=$1 ORDER BY id', [org])).rows;
+    const audits = async (org: number) => (await owner.query('SELECT entity_type, entity_id, user_id, metadata FROM audit_logs WHERE organization_id=$1 AND action=\'chat_attachments_offboarded\'', [org])).rows;
+    const intent = (value: Stored, reason: string) => owner.query('UPDATE chat_attachments SET delete_reason=$2, delete_requested_at=now(), core_deleted_at=now() WHERE id=$1', [value.attachment, reason]);
+    const gone = { delete_reason: 'removed', delete_requested_at: new Date(), core_deleted_at: new Date(), purged_at: new Date() };
+    async function keep(shop: Business, values: Stored[]) {
+      const key = operation();
+      await hold(shop, key, values);
+      await book(shop, key, values);
+    }
+
+    it('deletes every file of one tenant once Core confirms and holds settle, and nothing of another', async () => {
+      const shop = await linked();
+      const other = await linked();
+      const [stored, held, kept, removed, erased, sensitive] = [await file(shop, { state: 'stored' }), await file(shop), await file(shop), await file(shop), await file(shop), await file(shop)];
+      const purged = await file(shop, gone);
+      const heldKey = operation();
+      await hold(shop, heldKey, [held]);
+      await keep(shop, [kept, removed, erased, sensitive]);
+      await intent(removed, 'removed');
+      await intent(erased, 'erasure');
+      await intent(sensitive, 'sensitive');
+      const theirs = [await file(other, { state: 'stored' }), await file(other)];
+      await keep(other, [theirs[1]!]);
+      const before = { files: await files(other.org), settings: await settings(other.org), purged: await row(purged.attachment), revision: (await settings(shop.org)).revision };
+
+      expect(await offboardAttachments(shop.org, shop.clerk)).toBe(6);
+
+      for (const value of [stored, held, kept, removed]) {
+        expect(await row(value.attachment)).toMatchObject({ delete_reason: 'offboarding', core_deleted_at: null, retain_until: null });
+      }
+
+      expect(await row(erased.attachment)).toMatchObject({ delete_reason: 'erasure', core_deleted_at: expect.any(Date), retain_until: null });
+      expect(await row(sensitive.attachment)).toMatchObject({ delete_reason: 'sensitive', core_deleted_at: expect.any(Date), retain_until: null });
+      expect(await row(purged.attachment)).toEqual(before.purged);
+      expect((await settings(shop.org)).attachments).toBe(false);
+      expect((await settings(shop.org)).revision).not.toBe(before.revision);
+      expect(await audits(shop.org)).toEqual([{ entity_type: 'organization', entity_id: shop.org, user_id: null, metadata: { files: 6 } }]);
+
+      const calls = core('none');
+
+      expect(await reconcileAttachments()).toMatchObject({ deleted: 5, retained: 1, offboarding_outstanding: 1, erasure_outstanding: 0, sensitive_outstanding: 0 });
+      expect(calls.map(call => call.body.reason)).toEqual(['offboarding', 'offboarding', 'offboarding', 'offboarding']);
+      expect(memory.objects.has(held.key)).toBe(true);
+
+      await owner.query('UPDATE chat_attachments SET held_until=now()-interval \'1 second\' WHERE id=$1', [held.attachment]);
+
+      expect(await reconcileAttachments()).toMatchObject({ holds_released: 1, deleted: 1, offboarding_outstanding: 0 });
+
+      for (const value of [stored, held, kept, removed, erased, sensitive]) {
+        expect(memory.objects.has(value.key)).toBe(false);
+      }
+      for (const value of theirs) {
+        expect(memory.objects.has(value.key)).toBe(true);
+      }
+
+      expect(await files(other.org)).toEqual(before.files);
+      expect(await settings(other.org)).toEqual(before.settings);
+      expect(await audits(other.org)).toEqual([]);
+    });
+
+    it('counts every unpurged intent while Core is unavailable', async () => {
+      const shop = await linked();
+      for (const reason of ['erasure', 'sensitive', 'offboarding']) {
+        const value = await file(shop);
+        await owner.query('UPDATE chat_attachments SET delete_reason=$2, delete_requested_at=now() WHERE id=$1', [value.attachment, reason]);
+      }
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
+
+      expect(await reconcileAttachments()).toMatchObject({ deleted: 0, uncertain: 3, erasure_outstanding: 1, sensitive_outstanding: 1, offboarding_outstanding: 1 });
+    });
+
+    it('books a held sensitive file without retaining it', async () => {
+      const shop = await business();
+      const value = await file(shop);
+      const key = operation();
+      await hold(shop, key, [value]);
+      await owner.query('UPDATE chat_attachments SET delete_reason=\'sensitive\', delete_requested_at=now() WHERE id=$1', [value.attachment]);
+
+      await book(shop, key, [value]);
+
+      expect(await row(value.attachment)).toMatchObject({ booking_id: expect.any(Number), retain_until: null, hold_key: null });
+      expect(await finishDeletion(shop.org, value.attachment)).toBe('deleted');
+    });
+
+    it('deletes a booked file in the state a restore leaves it when run again', async () => {
+      const shop = await linked();
+      const value = await file(shop);
+      await keep(shop, [value]);
+
+      expect(await row(value.attachment)).toMatchObject({ delete_reason: null, retain_until: expect.any(Date) });
+      expect((await settings(shop.org)).attachments).toBe(true);
+      expect(await offboardAttachments(shop.org, shop.clerk)).toBe(1);
+      expect(await reconcileAttachments()).toMatchObject({ deleted: 1, offboarding_outstanding: 0 });
+      expect((await settings(shop.org)).attachments).toBe(false);
+      expect(memory.objects.has(value.key)).toBe(false);
+    });
+
+    it('leaves files added after the tenant returns to reconciliation untouched', async () => {
+      const shop = await linked();
+      const old = await file(shop);
+      await offboardAttachments(shop.org, shop.clerk);
+      await uploads(shop.org);
+      const later = await file(shop);
+      await keep(shop, [later]);
+      const kept = await row(later.attachment);
+
+      expect(await reconcileAttachments()).toMatchObject({ deleted: 1, offboarding_outstanding: 0 });
+      expect(memory.objects.has(old.key)).toBe(false);
+      expect(memory.objects.has(later.key)).toBe(true);
+      expect(await row(later.attachment)).toEqual(kept);
+    });
+
+    it('keeps erasure and sensitive, and purged rows, when run again', async () => {
+      const shop = await linked();
+      const [erased, sensitive, plain] = [await file(shop), await file(shop), await file(shop)];
+      const purged = await file(shop, gone);
+      await intent(erased, 'erasure');
+      await intent(sensitive, 'sensitive');
+      const before = [await row(erased.attachment), await row(sensitive.attachment), await row(purged.attachment)];
+
+      expect(await offboardAttachments(shop.org, shop.clerk)).toBe(3);
+      expect(await offboardAttachments(shop.org, shop.clerk)).toBe(3);
+
+      expect(await row(erased.attachment)).toMatchObject({ delete_reason: 'erasure', core_deleted_at: before[0].core_deleted_at });
+      expect(await row(sensitive.attachment)).toMatchObject({ delete_reason: 'sensitive', core_deleted_at: before[1].core_deleted_at });
+      expect(await row(plain.attachment)).toMatchObject({ delete_reason: 'offboarding' });
+      expect(await row(purged.attachment)).toEqual(before[2]);
+    });
+
+    it('changes nothing for a wrong, unknown or missing Clerk organization id', async () => {
+      const shop = await linked();
+      const unlinked = await linked();
+      await owner.query('UPDATE organizations SET clerk_org_id=NULL WHERE id=$1', [unlinked.org]);
+      await file(shop);
+      await file(unlinked);
+      const state = async () => [await files(shop.org), await settings(shop.org), await audits(shop.org), await files(unlinked.org), await settings(unlinked.org), await audits(unlinked.org)];
+      const before = await state();
+
+      await expect(offboardAttachments(shop.org, unlinked.clerk)).rejects.toThrow('No organization has that id and Clerk organization id; nothing was deleted');
+      await expect(offboardAttachments(2147483647, shop.clerk)).rejects.toThrow('nothing was deleted');
+      await expect(offboardAttachments(unlinked.org, unlinked.clerk)).rejects.toThrow('has no Clerk organization id; nothing was deleted');
+      expect(await state()).toEqual(before);
+    });
+
+    it('rolls everything back when a row cannot be locked in time', async () => {
+      const shop = await linked();
+      const value = await file(shop);
+      const before = [await row(value.attachment), await settings(shop.org)];
+      await owner.query('BEGIN');
+      try {
+        await owner.query('SELECT 1 FROM chat_attachments WHERE id=$1 FOR UPDATE', [value.attachment]);
+
+        await expect(offboardAttachments(shop.org, shop.clerk)).rejects.toThrow('lock timeout');
+      } finally {
+        await owner.query('ROLLBACK');
+      }
+
+      expect([await row(value.attachment), await settings(shop.org)]).toEqual(before);
+      expect(await audits(shop.org)).toEqual([]);
+    }, 20_000);
+
+    // The real script as its own process, with the runtime database role and no Core or storage.
+    it('acknowledges the committed intent as its only output, and exits non-zero on a mismatch', async () => {
+      const shop = await linked();
+      const value = await file(shop);
+      const run = (clerk: string) => promisify(execFile)('node_modules/.bin/tsx', ['scripts/offboard-attachments.ts', '--organization', String(shop.org), '--clerk-organization', clerk], {
+        env: { ...process.env, DB_USER: 'dcart_app' },
+      });
+
+      await expect(run('org_other')).rejects.toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('nothing was deleted') });
+      expect((await row(value.attachment)).delete_reason).toBeNull();
+      expect((await run(shop.clerk)).stdout).toBe('chat-offboarding-committed 1\n');
+      expect((await row(value.attachment)).delete_reason).toBe('offboarding');
+      expect(await audits(shop.org)).toHaveLength(1);
+    }, 60_000);
+  });
+
   it('releases idempotently, and a late or repeated release leaves a booked file kept', async () => {
     const shop = await business();
     const value = await file(shop);
@@ -847,6 +1041,30 @@ describe.skipIf(!isolated)('documents kept with a booking', () => {
 
       expect(await viewBookingDocument(target(value))).toEqual({ status: 'denied' });
       expect(await audits(shop.org)).toEqual([]);
+    });
+
+    it('keeps offboarding, and Core\'s confirmation, when a stale page deletes the file', async () => {
+      const shop = await business();
+      const value = await booked(shop);
+      await operator(shop, { role: 'org:admin' });
+      const client = await connection.connect();
+      try {
+        await commitDeletion(client, shop.org, value.attachment, 'offboarding');
+      } finally {
+        client.release();
+      }
+      await owner.query('UPDATE chat_attachments SET core_deleted_at=now() WHERE id=$1', [value.attachment]);
+      const before = await row(value.attachment);
+      const calls = core('none');
+
+      expect(await deleteBookingDocument(target(value))).toBe(true);
+
+      const after = await row(value.attachment);
+
+      expect(after).toMatchObject({ delete_reason: 'offboarding', retain_until: null });
+      expect(after.core_deleted_at).toEqual(before.core_deleted_at);
+      expect(calls).toEqual([]);
+      expect(after.purged_at).not.toBeNull();
     });
 
     it('lets only an administrator with the right delete, purging once, with an audit entry', async () => {

@@ -7,7 +7,7 @@ import { z } from 'zod';
 
 import { attachmentObject } from '@/utils/storage';
 
-import { finishDeletion } from './attachmentDeletion';
+import { commitDeletion, finishDeletion } from './attachmentDeletion';
 import { InspectionBusy, renderPages } from './attachmentInspect';
 import { asAdministrator, withOperator } from './chatOperators';
 
@@ -101,19 +101,6 @@ export async function viewBookingDocument(input: unknown): Promise<DocumentView>
     return true;
   });
   return still ? view : { status: 'denied' };
-}
-
-// A new delete intent, or a stronger reason on an earlier one: retention is cleared and Core is told again.
-// `erasure` and `sensitive` are never downgraded. Tenant offboarding (5D) commits the same change.
-export async function commitDeletion(client: PoolClient, organization: number, attachment: string, reason: 'removed' | 'offboarding') {
-  const changed = await client.query(`
-    UPDATE chat_attachments SET retain_until=NULL,
-      delete_reason=CASE WHEN delete_reason IN ('erasure','sensitive') THEN delete_reason ELSE $3 END,
-      delete_requested_at=coalesce(delete_requested_at,clock_timestamp()),
-      core_deleted_at=CASE WHEN delete_reason IN ('erasure','sensitive') THEN core_deleted_at ELSE NULL END,
-      state_version=state_version+1
-    WHERE organization_id=$1 AND id=$2 AND purged_at IS NULL`, [organization, attachment, reason]);
-  return !!changed.rowCount;
 }
 
 export async function deleteBookingDocument(input: unknown) {
