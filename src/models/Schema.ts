@@ -1,6 +1,9 @@
+import type { Buffer } from 'node:buffer';
+
 import { sql } from 'drizzle-orm';
 import {
   bigint,
+  bigserial,
   boolean,
   check,
   customType,
@@ -763,6 +766,128 @@ export const whatsappEndpoints = pgTable('whatsapp_endpoints', {
   name: check('whatsapp_endpoint_display_name', sql`length(${table.displayName}) BETWEEN 1 AND 128`),
   displayNumber: check('whatsapp_endpoint_display_phone_number', sql`${table.displayPhoneNumber} ~ '^[+][0-9]{6,15}$'`),
   consent: check('whatsapp_endpoint_consent_mode', sql`${table.consentMode} IN ('notice', 'explicit')`),
+}));
+
+// ADR-012 Phase 6 (6C-1): durable WhatsApp transport. User and message identifiers are keyed
+// digests; addresses and text are ciphertext. Every row is bound to one endpoint.
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
+
+export const whatsappThreads = pgTable('whatsapp_threads', {
+  organizationId: integer('organization_id').notNull(),
+  installationId: uuid('installation_id').notNull(),
+  id: uuid('id').notNull(),
+  userDigest: text('user_digest').notNull(),
+  digestKeyId: text('digest_key_id').notNull(),
+  address: bytea('address'),
+  addressKeyId: text('address_key_id'),
+  retiredAt: timestamp('retired_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, table => ({
+  identity: primaryKey({ columns: [table.organizationId, table.installationId, table.id] }),
+  endpoint: foreignKey({
+    name: 'whatsapp_thread_endpoint',
+    columns: [table.organizationId, table.installationId],
+    foreignColumns: [whatsappEndpoints.organizationId, whatsappEndpoints.installationId],
+  }),
+  liveUser: uniqueIndex('whatsapp_thread_live_user').on(table.organizationId, table.installationId, table.userDigest).where(sql`${table.retiredAt} IS NULL`),
+  addressKey: check('whatsapp_thread_address_key', sql`(${table.address} IS NULL) = (${table.addressKeyId} IS NULL)`),
+  retired: check('whatsapp_thread_retired', sql`(${table.retiredAt} IS NULL) = (${table.address} IS NOT NULL)`),
+}));
+
+export const whatsappEvents = pgTable('whatsapp_events', {
+  organizationId: integer('organization_id').notNull(),
+  installationId: uuid('installation_id').notNull(),
+  id: uuid('id').notNull(),
+  threadId: uuid('thread_id').notNull(),
+  messageDigest: text('message_digest').notNull(),
+  digestKeyId: text('digest_key_id').notNull(),
+  seq: bigserial('seq', { mode: 'number' }).notNull(),
+  kind: text('kind').notNull(),
+  contentType: text('content_type').notNull(),
+  content: bytea('content'),
+  contentKeyId: text('content_key_id'),
+  sentAt: timestamp('sent_at', { withTimezone: true }).notNull(),
+  receivedAt: timestamp('received_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  state: text('state').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  availableAt: timestamp('available_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  leaseToken: uuid('lease_token'),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  outcome: text('outcome'),
+  settledAt: timestamp('settled_at', { withTimezone: true }),
+}, table => ({
+  identity: primaryKey({ columns: [table.organizationId, table.installationId, table.id] }),
+  endpoint: foreignKey({
+    name: 'whatsapp_event_endpoint',
+    columns: [table.organizationId, table.installationId],
+    foreignColumns: [whatsappEndpoints.organizationId, whatsappEndpoints.installationId],
+  }),
+  thread: foreignKey({
+    name: 'whatsapp_event_thread',
+    columns: [table.organizationId, table.installationId, table.threadId],
+    foreignColumns: [whatsappThreads.organizationId, whatsappThreads.installationId, whatsappThreads.id],
+  }),
+  message: uniqueIndex('whatsapp_event_message').on(table.organizationId, table.installationId, table.messageDigest),
+  claim: index('whatsapp_event_claim').on(table.state, table.availableAt),
+  order: index('whatsapp_event_order').on(table.organizationId, table.installationId, table.threadId, table.seq),
+  age: index('whatsapp_event_age').on(table.receivedAt),
+  kinds: check('whatsapp_event_kind', sql`${table.kind} IN ('message', 'identity_change')`),
+  contentTypes: check('whatsapp_event_content_type', sql`${table.contentType} IN ('text', 'unsupported')`),
+  states: check('whatsapp_event_state', sql`${table.state} IN ('pending', 'claimed', 'done', 'failed', 'expired')`),
+  change: check('whatsapp_event_identity_change', sql`${table.kind} <> 'identity_change' OR ${table.state} = 'done'`),
+  contentKey: check('whatsapp_event_content_key', sql`(${table.content} IS NULL) = (${table.contentKeyId} IS NULL)`),
+  held: check('whatsapp_event_content_held', sql`${table.content} IS NULL OR ${table.state} IN ('pending', 'claimed')`),
+  lease: check('whatsapp_event_lease', sql`(${table.state} = 'claimed') = (${table.leaseToken} IS NOT NULL AND ${table.leaseUntil} IS NOT NULL)`),
+}));
+
+export const whatsappDeliveries = pgTable('whatsapp_deliveries', {
+  organizationId: integer('organization_id').notNull(),
+  installationId: uuid('installation_id').notNull(),
+  id: uuid('id').notNull(),
+  eventId: uuid('event_id').notNull(),
+  threadId: uuid('thread_id').notNull(),
+  part: integer('part').notNull(),
+  content: bytea('content'),
+  contentKeyId: text('content_key_id'),
+  state: text('state').notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0),
+  availableAt: timestamp('available_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  leaseToken: uuid('lease_token'),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  providerDigest: text('provider_digest'),
+  providerKeyId: text('provider_key_id'),
+  errorCode: integer('error_code'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+  readAt: timestamp('read_at', { withTimezone: true }),
+  finalAt: timestamp('final_at', { withTimezone: true }),
+}, table => ({
+  identity: primaryKey({ columns: [table.organizationId, table.installationId, table.id] }),
+  endpoint: foreignKey({
+    name: 'whatsapp_delivery_endpoint',
+    columns: [table.organizationId, table.installationId],
+    foreignColumns: [whatsappEndpoints.organizationId, whatsappEndpoints.installationId],
+  }),
+  event: foreignKey({
+    name: 'whatsapp_delivery_event',
+    columns: [table.organizationId, table.installationId, table.eventId],
+    foreignColumns: [whatsappEvents.organizationId, whatsappEvents.installationId, whatsappEvents.id],
+  }),
+  thread: foreignKey({
+    name: 'whatsapp_delivery_thread',
+    columns: [table.organizationId, table.installationId, table.threadId],
+    foreignColumns: [whatsappThreads.organizationId, whatsappThreads.installationId, whatsappThreads.id],
+  }),
+  parts: uniqueIndex('whatsapp_delivery_part').on(table.organizationId, table.installationId, table.eventId, table.part),
+  provider: uniqueIndex('whatsapp_delivery_provider').on(table.organizationId, table.installationId, table.providerDigest).where(sql`${table.providerDigest} IS NOT NULL`),
+  claim: index('whatsapp_delivery_claim').on(table.state, table.availableAt),
+  order: index('whatsapp_delivery_order').on(table.organizationId, table.installationId, table.threadId),
+  age: index('whatsapp_delivery_age').on(table.createdAt),
+  states: check('whatsapp_delivery_state', sql`${table.state} IN ('pending', 'sending', 'accepted', 'sent', 'delivered', 'read', 'unknown', 'failed', 'expired')`),
+  contentKey: check('whatsapp_delivery_content_key', sql`(${table.content} IS NULL) = (${table.contentKeyId} IS NULL)`),
+  held: check('whatsapp_delivery_content_held', sql`${table.content} IS NULL OR ${table.state} IN ('pending', 'sending')`),
+  providerKey: check('whatsapp_delivery_provider_key', sql`(${table.providerDigest} IS NULL) = (${table.providerKeyId} IS NULL)`),
 }));
 
 export const chatVisitorGrants = pgTable('chat_visitor_grants', {

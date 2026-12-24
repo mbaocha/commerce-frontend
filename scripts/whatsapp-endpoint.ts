@@ -11,7 +11,8 @@ const usage = `Usage: npm run --silent whatsapp:endpoint -- <verb> --organizatio
   set-web  --actor --installation --revision (--web-installation <id> | --clear)
   qualify  --actor --installation --revision --gate Q1..Q8 --evidence <reference>
   show     --installation
-verify, enable and rotate refuse until a Meta verifier exists. Never pass a secret value.`;
+verify, enable and rotate call Meta with the credential file. disable waits for in-flight work.
+Never pass a secret value.`;
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -49,13 +50,14 @@ async function main() {
   loadEnvConfig(process.cwd(), process.env.NODE_ENV === 'development');
   const { connection } = await import('../src/libs/DB');
   const endpoints = await import('../src/services/whatsappEndpoints');
+  const { createMetaClient } = await import('../src/services/whatsappMeta');
+  const meta = createMetaClient();
   // The commands validate every value; absent options arrive as undefined and are refused.
   const organizationId = Number(values.organization);
   const installationId = values.installation!;
   const actor = values.actor!;
   const change = { organizationId, installationId, actor, revision: values.revision! };
   const consentMode = values['consent-mode'] as 'notice' | 'explicit' | undefined;
-  // No Meta verifier is passed: the production client arrives with a later increment.
   const commands: Record<string, () => Promise<unknown>> = {
     'create': () => endpoints.createEndpoint(connection, {
       organizationId,
@@ -68,10 +70,10 @@ async function main() {
       production: !values['non-production'],
       consentMode,
     }),
-    'verify': () => endpoints.verifyEndpoint(connection, change),
-    'enable': () => endpoints.enableEndpoint(connection, { ...change, contactVerified: values['contact-verified']!, consentMode }),
+    'verify': () => endpoints.verifyEndpoint(connection, change, meta),
+    'enable': () => endpoints.enableEndpoint(connection, { ...change, contactVerified: values['contact-verified']!, consentMode }, meta),
     'disable': () => endpoints.disableEndpoint(connection, change),
-    'rotate': () => endpoints.rotateEndpoint(connection, { ...change, credentialRef: values['credential-ref']! }),
+    'rotate': () => endpoints.rotateEndpoint(connection, { ...change, credentialRef: values['credential-ref']! }, meta),
     'set-web': () => {
       if (!values.clear === !values['web-installation']) {
         throw new endpoints.WhatsappRefusal('Pass exactly one of --web-installation and --clear');

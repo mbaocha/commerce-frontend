@@ -38,3 +38,8 @@ export function assistanceConfigured() {
     && process.env.DIALOGCART_ASSISTANCE_DRAIN_TENANTS !== undefined
     && lists() !== null;
 }
+
+// Off only when both lists are defined, well formed and do not name the organization.
+export function assistanceOff(org: number) {
+  return assistanceConfigured() && assistanceState(org) === 'off';
+}

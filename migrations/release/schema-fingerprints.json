@@ -3,6 +3,7 @@
   "predecessor": "e5870bae687568b88166995052728328006809afdc6b78f80dd061b259728829",
   "beforeTypedPublications": "07d633c8510ad44ed8e21fcb7b5c741a34baa054d36fe6e2bb497c77036edd07",
   "release": "pending-database-regeneration",
+  "beforeWhatsappTransport": "pending-database-regeneration",
   "beforeWhatsappEndpoints": "8b1f7d49a13dfc7911eb7959de99b2966f86701cacef9cb58f8eb5609e76b686",
   "beforeAttachmentAssociation": "f1e272c0bbfe0ddb43328d5f683665350cf843d06ac95096d8e5595b06465d44",
   "beforeAttachmentStates": "8bbfaf63c0e9773890e734c2a2945bc74eda36882e3413396b6130813267255a",

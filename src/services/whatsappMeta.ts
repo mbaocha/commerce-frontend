@@ -1,0 +1,144 @@
+// ADR-012 Phase 6 (6C-1): the only code that calls Meta. Errors are reduced to numeric codes:
+// a response body or a fetch error may carry the token, the address or the text.
+import { Buffer } from 'node:buffer';
+
+import type { WhatsappVerifier } from './whatsappEndpoints';
+import { accessToken } from './whatsappSecrets';
+
+export const GRAPH_VERSION = 'v27.0';
+const RESPONSE_LIMIT = 256 * 1024;
+const notTransmitted = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED']);
+const retryable = new Set([4, 80007, 130429, 131048, 131056, 190]);
+const uncertain = new Set([1, 2, 131000, 131016]);
+
+// Meta's error codes are stored in int4 columns: anything that does not fit is no code.
+export const errorCode = (value: unknown) =>
+  typeof value === 'number' && Number.isInteger(value) && value >= -0x80000000 && value <= 0x7FFFFFFF ? value : null;
+
+export type SendOutcome =
+  | { kind: 'accepted'; messageId: string }
+  | { kind: 'retry' | 'failed' | 'unknown' | 'window_closed'; code: number | null }
+  // The caller refused immediately before the request; nothing was transmitted.
+  | { kind: 'aborted' };
+
+export type SendInput = {
+  credentialRef: string;
+  phoneNumberId: string;
+  address: { userId: string; waId?: string };
+  text: string;
+  deliveryId: string;
+  ready?: () => Promise<boolean>;
+};
+
+async function bounded(response: Response) {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of (response.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
+    size += chunk.length;
+    if (size > RESPONSE_LIMIT) {
+      throw new Error('Response too large');
+    }
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+// Every address attempt must have failed before the request was written.
+function provenUnsent(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: string; errors?: { code?: string }[] } }).cause;
+  if (cause?.errors?.length) {
+    return cause.errors.every(item => notTransmitted.has(item.code ?? ''));
+  }
+  return notTransmitted.has(cause?.code ?? '');
+}
+
+export function classify(status: number, body: any): SendOutcome {
+  const messageId = body?.messages?.[0]?.id;
+  if (status >= 200 && status < 300 && typeof messageId === 'string' && messageId) {
+    return { kind: 'accepted', messageId };
+  }
+  const code = errorCode(body?.error?.code);
+  if (status < 400 || status >= 500 || code === null || uncertain.has(code)) {
+    return { kind: 'unknown', code };
+  }
+  if (code === 131047) {
+    return { kind: 'window_closed', code };
+  }
+  return { kind: retryable.has(code) ? 'retry' : 'failed', code };
+}
+
+export function createMetaClient(options: {
+  baseUrl?: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+} = {}) {
+  const base = `${options.baseUrl ?? 'https://graph.facebook.com'}/${GRAPH_VERSION}`;
+  const request = options.fetch ?? fetch;
+  const call = (path: string, token: string, body?: unknown) => request(`${base}/${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+  });
+
+  async function send(input: SendInput): Promise<SendOutcome> {
+    let token: string;
+    try {
+      token = await accessToken(input.credentialRef);
+    } catch {
+      return { kind: 'retry', code: null };
+    }
+    if (input.ready && !await input.ready()) {
+      return { kind: 'aborted' };
+    }
+    try {
+      const response = await call(`${encodeURIComponent(input.phoneNumberId)}/messages`, token, {
+        messaging_product: 'whatsapp',
+        ...(input.address.waId ? { to: input.address.waId } : { recipient: input.address.userId }),
+        type: 'text',
+        text: { body: input.text },
+        biz_opaque_callback_data: input.deliveryId,
+      });
+      return classify(response.status, await bounded(response));
+    } catch (error) {
+      return { kind: provenUnsent(error) ? 'retry' : 'unknown', code: null };
+    }
+  }
+
+  // Proves that the credential can see the number; not the app secret or the webhook subscription.
+  const verify: WhatsappVerifier['verify'] = async (input) => {
+    const refused = { ok: false, displayName: '', displayPhoneNumber: '' };
+    try {
+      const token = await accessToken(input.credentialRef);
+      let after = '';
+      for (let page = 0; page < 10; page += 1) {
+        const response = await call(`${encodeURIComponent(input.wabaId)}/phone_numbers?fields=id,verified_name,display_phone_number&limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`, token);
+        const body = await bounded(response);
+        if (!response.ok || !Array.isArray(body?.data)) {
+          return refused;
+        }
+        const number = body.data.find((item: { id?: unknown }) => item?.id === input.phoneNumberId);
+        if (number) {
+          const digits = typeof number.display_phone_number === 'string' ? number.display_phone_number.replace(/\D/gu, '') : '';
+          return {
+            ok: true,
+            displayName: typeof number.verified_name === 'string' ? number.verified_name : '',
+            displayPhoneNumber: digits ? `+${digits}` : '',
+          };
+        }
+        after = body.paging?.next ? String(body.paging?.cursors?.after ?? '') : '';
+        if (!after) {
+          break;
+        }
+      }
+      return refused;
+    } catch {
+      return refused;
+    }
+  };
+
+  return { send, verify };
+}
+
+export type MetaClient = ReturnType<typeof createMetaClient>;

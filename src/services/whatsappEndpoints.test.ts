@@ -98,17 +98,17 @@ describe('whatsApp operator commands', () => {
     const result = spawnSync('node_modules/.bin/tsx', ['scripts/whatsapp-endpoint.ts', ...args], {
       encoding: 'utf8',
       timeout: 60000,
-      env: { ...process.env, DB_HOST: '/nonexistent', DB_PORT: '1' },
+      env: { ...process.env, DB_HOST: '/nonexistent', DB_PORT: '1', DIALOGCART_ASSISTANCE_TENANTS: '7', DIALOGCART_ASSISTANCE_DRAIN_TENANTS: '' },
     });
     return { status: result.status, output: `${result.stdout}${result.stderr}` };
   }
   const target = ['--organization', '7', '--actor', 'ops', '--installation', randomUUID(), '--revision', randomUUID()];
 
   it.each([
-    ['verify', [], 'no Meta verifier'],
-    ['enable', ['--contact-verified', '+447700900123'], 'no Meta verifier'],
-    ['rotate', ['--credential-ref', 'wa-second'], 'no Meta verifier'],
-    ['rotate', ['--credential-ref', 'EAAGsecret'], 'no Meta verifier'],
+    ['verify', [], 'command failed'],
+    ['enable', ['--contact-verified', '+447700900123'], 'Assistance tenant lists'],
+    ['rotate', ['--credential-ref', 'wa-second'], 'command failed'],
+    ['rotate', ['--credential-ref', 'EAAGsecret'], 'Invalid credentialRef'],
     ['qualify', ['--gate', 'EAAGsecret', '--evidence', 'x'], 'Invalid gate'],
     ['set-web', [], 'exactly one of'],
     ['EAAGsecret', [], 'Unknown verb'],

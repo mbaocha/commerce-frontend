@@ -169,6 +169,13 @@
       "when": 1798144739444,
       "tag": "0023_whatsapp_endpoints",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798144751821,
+      "tag": "0024_whatsapp_transport",
+      "breakpoints": true
     }
   ]
 }

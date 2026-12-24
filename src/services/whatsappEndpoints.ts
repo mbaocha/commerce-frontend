@@ -281,9 +281,29 @@ export async function enableEndpoint(pool: Pool, input: z.input<typeof enableInp
   });
 }
 
+// Claimed turns and sends still running for one endpoint, once the stop flag has stopped new ones.
+async function drain(pool: Pool, target: { organizationId: number; installationId: string }, timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { rows: [busy] } = await pool.query<{ events: number; deliveries: number }>(`
+      SELECT
+        (SELECT count(*) FROM whatsapp_events WHERE organization_id=$1 AND installation_id=$2
+          AND state='claimed' AND lease_until > clock_timestamp())::int AS events,
+        (SELECT count(*) FROM whatsapp_deliveries WHERE organization_id=$1 AND installation_id=$2
+          AND state='sending' AND lease_until > clock_timestamp())::int AS deliveries`, [target.organizationId, target.installationId]);
+    if (!busy!.events && !busy!.deliveries) {
+      return null;
+    }
+    if (Date.now() >= deadline) {
+      return busy!;
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.min(250, Math.max(deadline - Date.now(), 0))));
+  }
+}
+
 // Two transactions: the stop flag commits first and takes no installation lock, so a held turn
-// cannot block it. 6C-1 adds the bounded drain between them.
-export async function disableEndpoint(pool: Pool, input: z.input<typeof changeInput>, options: { lockTimeoutMs?: number } = {}) {
+// cannot block it. Between them, in-flight work gets a bounded time to finish.
+export async function disableEndpoint(pool: Pool, input: z.input<typeof changeInput>, options: { lockTimeoutMs?: number; drainTimeoutMs?: number } = {}) {
   const data = parse(changeInput, input);
   const revision = randomUUID();
   const row = await transaction(pool, async (client) => {
@@ -292,6 +312,15 @@ export async function disableEndpoint(pool: Pool, input: z.input<typeof changeIn
     await audit(client, data.organizationId, 'disable', data.actor, auditFields(data, current, revision, ['active']));
     return current;
   });
+  const inFlight = await drain(pool, data, options.drainTimeoutMs ?? 30_000);
+  if (inFlight) {
+    return {
+      revision,
+      installationDisabled: false,
+      reason: 'The stop flag is set, but work is still in flight and the installation stays enabled; run disable again',
+      inFlight,
+    };
+  }
   try {
     await transaction(pool, async (client) => {
       await client.query('SELECT set_config(\'lock_timeout\', $1, true)', [`${options.lockTimeoutMs ?? 5000}ms`]);
