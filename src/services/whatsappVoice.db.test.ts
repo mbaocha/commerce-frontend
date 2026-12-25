@@ -33,6 +33,7 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
   let resolveAnswers: Answer[] = [];
   let calls: Call[] = [];
   let mediaCalls: string[] = [];
+  let redirects: (string | undefined)[] = [];
   let lookup: Record<string, unknown> = {};
   let lookupStatus = 200;
   let download: () => Response;
@@ -49,10 +50,12 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
     const url = String(input);
     if (url.startsWith('https://graph.facebook.com/')) {
       mediaCalls.push('lookup');
+      redirects.push(init?.redirect);
       return json(lookup, lookupStatus);
     }
     if (url.startsWith('https://media.') || url.startsWith('https://evil.')) {
       mediaCalls.push('download');
+      redirects.push(init?.redirect);
       return download();
     }
     if (!url.startsWith('https://core:8000/')) {
@@ -105,6 +108,7 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
     await db.rows(`INSERT INTO organization_speech_settings(organization_id,incoming) VALUES (1,true),(2,true)
       ON CONFLICT (organization_id) DO UPDATE SET incoming=true`);
     meta.requests.splice(0);
+    redirects = [];
     [calls, mediaCalls, audioAnswers, resolveAnswers, lookupStatus] = [[], [], [], [], 200];
     lookup = { url: MEDIA_URL, mime_type: 'audio/ogg', file_size: RECORDING.length };
     download = () => new Response(RECORDING);
@@ -171,6 +175,8 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
     expect(await speak(target, from)).toBe('settled');
     expect(await flush()).toEqual(['the answer']);
     expect(mediaCalls).toEqual(['lookup', 'download']);
+    // The token must never follow a redirect.
+    expect(redirects).toEqual(['manual', 'manual']);
     expect(of('send-audio')).toHaveLength(1);
     expect(of('send-audio')[0]!.audio).toBe(WAV);
     expect(of('send-audio')[0]!.header).toMatchObject({ contract: 'voice-v1', channel: 'whatsapp', revision: null, purpose: 'ordinary-v1', restricted: { version: 1 } });
