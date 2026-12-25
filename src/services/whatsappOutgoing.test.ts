@@ -8,6 +8,11 @@ EG29 ES24 FI18 FK18 FO18 FR27 GB22 GE22 GI23 GL18 GR27 GT28 HN28 HR21 HU28 IE22 
 LC32 LI21 LT20 LU20 LV21 LY25 MC27 MD24 ME22 MK19 MN20 MR27 MT31 MU30 NI28 NL18 NO15 OM23 PK24 PL28 PS29 PT25 QA29 RO24
 RS22 RU33 SA24 SC31 SD18 SE24 SI19 SK24 SM27 SO23 ST25 SV28 TL23 TN24 TR26 UA29 VA22 VG24 XK20 YE30`.split(/\s+/);
 
+// In use outside the registry (lengths: ibantools and, for the first 22, Wikipedia's IBAN-style table), and the
+// territory codes of the French and Finnish entries.
+const inUse = `AO25 BF28 BJ28 CF27 CG27 CI28 CM27 CV25 DZ26 GA27 GQ27 GW25 IR26 KM27 MA28 MG27 ML28 MZ25 NE28 SN28 TD27
+TG28 AX18 BL27 GF27 GP27 MF27 MQ27 NC27 PF27 PM27 RE27 TF27 WF27 YT27`.split(/\s+/);
+
 // A checksum-valid value of the given country code and total length, with letters in its account part.
 function iban(country: string, length: number) {
   const bban = 'WEST12345698765432109876543210987'.slice(0, length - 4);
@@ -35,7 +40,7 @@ describe('whatsApp outgoing check', () => {
     }
   });
 
-  it.each(registry)('masks an IBAN of %s, compact and spaced', (entry) => {
+  it.each([...registry, ...inUse])('masks an IBAN of %s, compact and spaced', (entry) => {
     const value = iban(entry.slice(0, 2), Number(entry.slice(2)));
     const masked = `pay **** ${value.slice(-2)} now`;
 
@@ -44,7 +49,7 @@ describe('whatsApp outgoing check', () => {
     expect(maskAccountNumbers(`pay ${value.toLowerCase()} now`)).toBe(`pay **** ${value.slice(-2).toUpperCase()} now`);
   });
 
-  it('leaves checksum-valid values that are not an IBAN: unregistered country or wrong length', () => {
+  it('leaves checksum-valid values that are not an IBAN: unknown country or wrong length', () => {
     for (const value of [iban('CG', 16), iban('ZZ', 22), iban('GB', 21), iban('GB', 23), iban('NO', 16), iban('DE', 15)]) {
       for (const written of [value, spaced(value)]) {
         expect(maskAccountNumbers(`ref ${written} end`)).toBe(`ref ${written} end`);
