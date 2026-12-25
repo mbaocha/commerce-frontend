@@ -1,6 +1,6 @@
 -- ADR-012 Phase 6 6H: publication version 4 (channel restriction flag). Replaces the definitions of
 -- 0022 with 4 added to the document check, the owner commit and the typed-writer guard.
--- Provisional migration number; it is assigned at integration.
+-- 0026 belongs to 6F-1 (voice). Its journal index is positional until 6F-1 is integrated.
 ALTER TABLE public.organization_entity_publications
     DROP CONSTRAINT organization_entity_publications_document_check,
     ADD CONSTRAINT organization_entity_publications_document_check CHECK (

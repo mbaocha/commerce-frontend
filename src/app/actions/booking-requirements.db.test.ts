@@ -398,6 +398,90 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     expect(await publish(draft, removed.data.revision, off)).toMatchObject({ ok: true });
   });
 
+  it('publishes a channel-restricted version 4 document, refuses stale writers and rolls it back', manyValidations, async () => {
+    const owner = <T>(work: () => Promise<T>) => actors.run(first, work);
+    const read = () => owner(actions.readBookingRequirements);
+    const initial = await read();
+    if (!initial.ok) {
+      throw new Error('Read failed');
+    }
+    const note = { type: 'text', role: 'booking_subject' };
+    const restricted = {
+      schema_version: 4,
+      entities: {
+        private_note: { ...note, channel_restricted: true },
+        consent_note: { ...note, acknowledge: true },
+      },
+      service_overrides: {},
+    };
+    const acknowledged = { ...restricted, schema_version: 3, entities: { private_note: note, consent_note: restricted.entities.consent_note } };
+    const unflagged = { schema_version: 2, entities: { private_note: note }, service_overrides: {} };
+    const publish = async (document: unknown, revision: string | null, version?: number) => {
+      const result = await owner(() => actions.publishBookingRequirements(document, revision, undefined, version));
+      if (!result.ok) {
+        throw new Error(result.message);
+      }
+      return result.data.revision;
+    };
+
+    const revision = await publish(restricted, initial.data.revision);
+    const current = await read();
+
+    expect(current).toMatchObject({ data: { entity_configuration: { ...restricted, revision } } });
+    expect(await owner(actions.readBookingRequirementsEditor))
+      .toMatchObject({ ok: true, data: { entity_configuration: restricted } });
+
+    // Editors that predate version 4 declare 3, 2 or nothing and may neither replace nor remove it.
+    for (const version of [3, 2, undefined]) {
+      expect(await owner(() => actions.publishBookingRequirements(acknowledged, revision, undefined, version)))
+        .toMatchObject({ ok: false, code: 'invalid' });
+      expect(await owner(() => actions.removeBookingRequirements(revision, version)))
+        .toMatchObject({ ok: false, code: 'invalid' });
+    }
+
+    expect(await owner(() => actions.publishBookingRequirements(acknowledged, initial.data.revision, undefined, 4)))
+      .toMatchObject({ ok: false, code: 'stale' });
+    expect(await owner(() => actions.removeBookingRequirements(initial.data.revision!, 4)))
+      .toMatchObject({ ok: false, code: 'stale' });
+
+    // The database itself refuses a writer that never declares the revision it is replacing.
+    await expect(admin.query(
+      'UPDATE organization_entity_publications SET entity_configuration=NULL WHERE organization_id=$1',
+      [firstId],
+    )).rejects.toThrow('cannot replace typed');
+
+    const downgrade = randomUUID();
+    const commit = (expected: string | null) => connection.query(
+      'SELECT public.commit_owner_entity_publication($1,$2,$3,$4,$5,$6) AS status',
+      [firstId, first.userId, first.orgId, expected, downgrade, JSON.stringify({ ...draft, revision: downgrade })],
+    );
+
+    await expect(commit(revision)).rejects.toThrow('cannot replace typed');
+    expect((await commit(initial.data.revision)).rows[0].status).toBe('stale');
+    expect(await read()).toEqual(current);
+
+    // A lower version cannot carry the flag, so rollback means republishing without it.
+    expect(await owner(() => actions.publishBookingRequirements({ ...restricted, schema_version: 3 }, revision, undefined, 4)))
+      .toMatchObject({ ok: false, code: 'invalid' });
+
+    const rolledBack = await publish(acknowledged, revision, 4);
+
+    expect(await read()).toMatchObject({ data: { entity_configuration: { ...acknowledged, revision: rolledBack } } });
+    expect(await owner(() => actions.publishBookingRequirements(restricted, rolledBack, undefined, 4)))
+      .toMatchObject({ ok: false, code: 'invalid' });
+
+    const again = await publish(restricted, rolledBack, 3);
+    const lower = await publish(unflagged, again, 4);
+
+    expect(await read()).toMatchObject({ data: { entity_configuration: { ...unflagged, revision: lower } } });
+
+    const removed = await owner(() => actions.removeBookingRequirements(lower, 2));
+    if (!removed.ok) {
+      throw new Error(removed.message);
+    }
+    await publish(draft, removed.data.revision);
+  });
+
   it('rejects changed catalogue, staff or ownership after validation', manyValidations, async () => {
     const current = await actors.run(first, actions.readBookingRequirements);
     if (!current.ok) {
