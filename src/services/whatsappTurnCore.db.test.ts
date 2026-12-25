@@ -256,4 +256,38 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
     expect(sends().map(item => item.status)).toEqual([200, 200]);
     expect(await flush()).toEqual([reply]);
   });
+
+  // W-08: Core stamps each message for 7 days. Moving every stored time back stands in for the wait.
+  it.each([
+    ['a minute short of', '6 days 23 hours 59 minutes', true],
+    ['a minute past', '7 days 1 minute', false],
+  ] as const)('a thread idle %s the 7-day message expiry resumes only while its history is retained', async (name, idle, retained) => {
+    const chat = await start(name);
+    await say(chat, 'hello');
+    await flush();
+    const conversation = conversationOf();
+    for (const table of ['conversation_messages', 'conversation_actors']) {
+      await coreDb.query(`UPDATE core_state.${table} SET created_at=created_at - $2::interval, expires_at=expires_at - $2::interval WHERE conversation_id=$1`, [conversation, idle]);
+    }
+    await db.rows(`UPDATE chat_visitor_grants SET issued_at=issued_at - interval '${idle}', expires_at=expires_at - interval '${idle}'`);
+    const stored = async () => (await coreDb.query('SELECT ordinal, expires_at FROM core_state.conversation_messages WHERE conversation_id=$1 ORDER BY ordinal', [conversation])).rows;
+    const before = await stored();
+    await deliver(chat, chat.from, 'back again');
+    await exhaust();
+
+    if (retained) {
+      expect(sends().map(item => item.status)).toEqual([200, 200]);
+      expect(sends()[1]!.request.conversation).toBe(conversation);
+      // Renewal does not extend what was already stored.
+      expect((await stored()).slice(0, before.length)).toEqual(before);
+      expect(await flush()).toEqual([reply]);
+    } else {
+      expect(sends().slice(1).map(item => item.status)).toEqual(Array.from({ length: ATTEMPTS }, () => 403));
+      expect(await stored()).toEqual(before);
+      expect(await flush()).toEqual([ABANDONED_REPLY]);
+      expect(await say(chat, 'hello again')).toBe('settled');
+      expect(sends().at(-1)!.request.conversation).not.toBe(conversation);
+      expect(await flush()).toEqual([reply]);
+    }
+  });
 });

@@ -567,4 +567,35 @@ describe.skipIf(!isolated)('whatsApp turn cases owed before review', () => {
       await db.rows('DELETE FROM organization_speech_settings WHERE organization_id=1');
     }
   });
+
+  // ---- W-17: erasure of an unbound grant ----
+
+  it('erasing the conversation of an unbound grant leaves no event or delivery content', async () => {
+    const { target, from } = await start('erased-content');
+    await say(target, from, 'a private question');
+    await deliver(target, text(from, 'another private question'));
+    const content = () => db.rows(`SELECT
+      (SELECT count(*) FROM whatsapp_events WHERE content IS NOT NULL OR content_key_id IS NOT NULL)::int AS events,
+      (SELECT count(*) FROM whatsapp_deliveries WHERE content IS NOT NULL OR content_key_id IS NOT NULL)::int AS deliveries`);
+
+    expect(await db.rows('SELECT customer_binding_id AS binding FROM chat_visitor_grants WHERE thread_id IS NOT NULL')).toEqual([{ binding: null }]);
+
+    const [held] = await content();
+
+    expect(held.events).toBeGreaterThan(0);
+    expect(held.deliveries).toBeGreaterThan(0);
+
+    // Core has erased the conversation and every one that would replace it.
+    sendAlways = 410;
+    for (let attempt = 0; attempt <= ATTEMPTS && (await events())[1].state !== 'done'; attempt += 1) {
+      await turn();
+    }
+
+    expect((await events())[1]).toMatchObject({ state: 'done', outcome: 'abandoned' });
+    expect((await grants()).every(grant => grant.revoked)).toBe(true);
+
+    await flush();
+
+    expect(await content()).toEqual([{ events: 0, deliveries: 0 }]);
+  });
 });

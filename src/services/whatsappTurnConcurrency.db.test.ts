@@ -635,4 +635,130 @@ describe.skipIf(!isolated)('whatsApp text turn concurrency and recovery on Postg
     expect(await flush()).toEqual([]);
     expect((await events())[0]).toMatchObject({ state: 'pending', attempts: 0, dispatched: 0 });
   });
+
+  // ---- W-09: continuous overlapping turns ----
+
+  const bounded = <T>(work: Promise<T>, ms = 15_000) => new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`did not finish in ${ms} ms: deadlock or starvation`)), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+  const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+  const worker = async (done: () => boolean) => {
+    while (!done()) {
+      const claim = await claimEvent();
+      if (claim) {
+        await runTurn(claim);
+      } else {
+        await pause(10);
+      }
+    }
+  };
+
+  it('disabling the endpoint completes while turns keep overlapping and more messages wait', async () => {
+    const target = await db.endpoint();
+    let calls = 0;
+    let open = 0;
+    let most = 0;
+    let overlapping = () => {};
+    const underway = new Promise<void>((resolve) => {
+      overlapping = resolve;
+    });
+    onSend = async () => {
+      calls += 1;
+      open += 1;
+      most = Math.max(most, open);
+      if (calls >= 8 && open >= 2) {
+        overlapping();
+      }
+      await pause(60 + (calls % 4) * 40);
+      open -= 1;
+    };
+    for (let person = 0; person < 6; person += 1) {
+      const from = user(`busy${person}`);
+      await deliver(target, ...Array.from({ length: 6 }, (_, n) => text(from, `message ${n}`)));
+    }
+    let stop = false;
+    const workers = Promise.all(Array.from({ length: 4 }, () => worker(() => stop)));
+    await bounded(underway);
+    const revision = (await db.rows('SELECT revision FROM whatsapp_endpoints WHERE installation_id=$1', [target.installationId]))[0].revision;
+
+    const result = await bounded(disableEndpoint(db.operator, { organizationId: target.organizationId, installationId: target.installationId, actor: 'operator', revision }, { lockTimeoutMs: 2000, drainTimeoutMs: 5000 }));
+    const after = calls;
+    await due();
+    await pause(400);
+    stop = true;
+    await bounded(workers);
+
+    expect(most).toBeGreaterThan(1);
+    expect(result).toMatchObject({ installationDisabled: true });
+    expect(open).toBe(0);
+    expect(calls).toBe(after);
+    expect((await events()).some(event => event.state === 'pending')).toBe(true);
+  }, 40_000);
+
+  it('turns, erasure, revocation by cleanup, an identity change and disablement run together without deadlock', async () => {
+    const target = await db.endpoint();
+    const idle = Array.from({ length: 4 }, (_, n) => user(`idle${n}`));
+    const busy = Array.from({ length: 5 }, (_, n) => user(`active${n}`));
+    await deliver(target, ...idle.map(from => text(from, 'long ago')));
+    for (let n = 0; n < idle.length; n += 1) {
+      await turn();
+    }
+    await flush();
+    // These threads are old enough for cleanup to retire them and revoke their grants.
+    await db.rows('UPDATE whatsapp_threads SET created_at=created_at - interval \'31 days\'');
+    await db.rows('UPDATE whatsapp_events SET received_at=received_at - interval \'31 days\'');
+    core.requests.splice(0);
+    // Core reports some conversations erased while the turns run.
+    sendStatus = Array.from({ length: 60 }, (_, n) => n % 3 === 0 ? 410 : 0);
+    onSend = () => pause(40);
+    for (const from of busy) {
+      await deliver(target, ...Array.from({ length: 4 }, (_, n) => text(from, `message ${n}`)));
+    }
+    let stop = false;
+    const workers = Promise.all(Array.from({ length: 4 }, () => worker(() => stop)));
+    const others = Promise.all([
+      (async () => {
+        for (let n = 0; n < 5; n += 1) {
+          await cleanup();
+          await pause(30);
+        }
+      })(),
+      (async () => {
+        await pause(50);
+        await deliver(target, change(busy[0]!, user('renumbered')));
+      })(),
+    ]);
+    await bounded(others);
+    await bounded((async () => {
+      while (sends().length < 12) {
+        await due();
+        await pause(20);
+      }
+    })());
+    const revision = (await db.rows('SELECT revision FROM whatsapp_endpoints WHERE installation_id=$1', [target.installationId]))[0].revision;
+    const result = await bounded(disableEndpoint(db.operator, { organizationId: target.organizationId, installationId: target.installationId, actor: 'operator', revision }, { lockTimeoutMs: 2000, drainTimeoutMs: 5000 }));
+    stop = true;
+    await bounded(workers);
+    const [left] = await db.rows(`SELECT
+      (SELECT count(*) FROM whatsapp_events WHERE state='claimed')::int AS claimed,
+      (SELECT count(*) FROM chat_visitor_grants g JOIN whatsapp_threads t ON t.id=g.thread_id
+        WHERE t.retired_at IS NOT NULL AND g.revoked_at IS NULL)::int AS unrevoked,
+      (SELECT count(*) FROM whatsapp_threads WHERE retired_at IS NOT NULL)::int AS retired,
+      (SELECT count(*) FROM chat_visitor_grants g JOIN whatsapp_threads t ON t.id=g.thread_id
+        WHERE t.retired_at IS NULL AND g.revoked_at IS NOT NULL)::int AS erased`);
+
+    expect(result).toMatchObject({ installationDisabled: true });
+    expect(left.claimed).toBe(0);
+    expect(left.retired).toBeGreaterThanOrEqual(idle.length);
+    // Turns revoked grants of erased conversations on threads that stayed in use.
+    expect(left.erased).toBeGreaterThan(0);
+
+    // A grant of a thread retired after the last cleanup pass is revoked by the next one.
+    await cleanup();
+
+    expect((await db.rows(`SELECT count(*)::int AS count FROM chat_visitor_grants g JOIN whatsapp_threads t ON t.id=g.thread_id
+      WHERE t.retired_at IS NOT NULL AND g.revoked_at IS NULL`))[0].count).toBe(0);
+    expect((await grants()).filter(grant => grant.revoked).length).toBeGreaterThan(idle.length);
+  }, 60_000);
 });
