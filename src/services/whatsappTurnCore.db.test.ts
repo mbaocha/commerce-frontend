@@ -2,9 +2,13 @@
 // starts Core and stubs its engine: a text containing "fail-turn" raises; one containing "offer-options" asks
 // QUESTION and offers OPTIONS, with Core's DIALOGCART_SERVICE_IMAGES set to 1 ("images-off": 0); a later turn
 // answers what the engine was given (seen()); anything else answers ANSWER.
+// Core reads the business's restricted fields from Commerce before each turn: this file serves the real route on
+// CORE_CONTRACT_INTERNAL_PORT, and the harness points Core's INTERNAL_API_BASE_URL at it (same INTERNAL_API_SECRET).
 // CORE_CONTRACT_GAPS names what that Core has not built yet (default: M1 `withhold`, M2 410).
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
+import type { Server } from 'node:http';
+import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import pg from 'pg';
@@ -17,7 +21,7 @@ import { captureConsole, database, entry, fakeMeta, isolated, payload, secretDir
 import { ingest } from './whatsappIngress';
 import { createMetaClient } from './whatsappMeta';
 import { ABANDONED_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
-import { ATTEMPTS, claimDelivery, claimEvent, sendDelivery } from './whatsappQueue';
+import { ATTEMPTS, claimDelivery, claimEvent, cleanup, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
 
 const coreUrl = process.env.CORE_CONTRACT_URL ?? '';
@@ -36,6 +40,9 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
   let meta: Awaited<ReturnType<typeof fakeMeta>>;
   let coreDb: pg.Client;
   let lose: 'send' | 'history' | null = null;
+  let commerce: Server;
+  let down = false;
+  const reads: number[] = [];
   const exchanges: Exchange[] = [];
   const realFetch = globalThis.fetch;
 
@@ -46,6 +53,18 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
     db = database();
     coreDb = new pg.Client({ host: process.env.CORE_CONTRACT_DB_HOST, port: Number(process.env.CORE_CONTRACT_DB_PORT), user: process.env.CHAT_FIXTURE_USER, database: 'dialogcart_core' });
     await coreDb.connect();
+    const { GET } = await import('@/app/api/internal/organizations/[organizationId]/details/route');
+    commerce = createServer(async (req, res) => {
+      const url = new URL(req.url!, 'http://127.0.0.1');
+      const organizationId = /^\/api\/internal\/organizations\/(\d+)\/details$/u.exec(url.pathname)?.[1];
+      const response = down || !organizationId
+        ? new Response(null, { status: down ? 503 : 404 })
+        : await GET(new Request(url, { headers: req.headers as Record<string, string> }), { params: Promise.resolve({ organizationId }) });
+      reads.push(response.status);
+      res.writeHead(response.status, { 'content-type': 'application/json' });
+      res.end(Buffer.from(await response.arrayBuffer()));
+    });
+    await new Promise<void>(resolve => commerce.listen(Number(process.env.CORE_CONTRACT_INTERNAL_PORT), '127.0.0.1', resolve));
     // Record what crosses the wire; `lose` drops one answer after Core has handled the request.
     vi.stubGlobal('fetch', async (input: any, init?: any) => {
       const url = String(input);
@@ -78,6 +97,8 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
     await db.clear();
     meta.requests.splice(0);
     lose = null;
+    down = false;
+    reads.splice(0);
   });
 
   afterAll(async () => {
@@ -86,6 +107,7 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
     }
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    commerce?.close();
     await meta?.close();
     await coreDb?.end();
     await db?.operator.end();
@@ -165,6 +187,48 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
     expect([one!.status, two!.status]).toEqual([200, 200]);
     expect(two!.response).toEqual(one!.response);
     expect(await flush()).toEqual([reply]);
+  });
+
+  it('while the organization cannot be read no turn runs; the message waits, then is answered or recorded as expired', async () => {
+    const chat = await start('outage');
+    await say(chat, 'hello');
+    await flush();
+    const taken = async () => Number((await coreDb.query('SELECT count(*) FROM core_state.conversation_messages m JOIN core_state.conversation_actors a USING (organization_id,conversation_id,actor_id) WHERE m.conversation_id=$1 AND a.kind=\'visitor\'', [conversationOf()])).rows[0].count);
+
+    expect(reads).toEqual([200]);
+
+    down = true;
+
+    expect(await say(chat, 'do you have a slot')).toBe('released');
+
+    for (let run = 0; run < ATTEMPTS; run += 1) {
+      expect(await turn()).toBe('released');
+    }
+
+    // More runs than there are attempts, and none is charged: the message is still held.
+    expect(sends().slice(1).map(item => item.status)).toEqual(Array.from({ length: ATTEMPTS + 1 }, () => 409));
+    expect(reads.slice(1)).toEqual(Array.from({ length: ATTEMPTS + 1 }, () => 503));
+    expect(await taken()).toBe(1);
+    expect((await events())[1]).toMatchObject({ state: 'pending', outcome: null, attempts: 0, dispatched: 0 });
+    expect(await flush()).toEqual([]);
+
+    down = false;
+
+    expect(await turn()).toBe('settled');
+    expect(await taken()).toBe(2);
+    expect(await flush()).toEqual([reply]);
+
+    // An outage outlasting the queue's own age limit ends the message with a recorded outcome and no reply.
+    down = true;
+
+    expect(await say(chat, 'and tomorrow')).toBe('released');
+
+    await db.rows('UPDATE whatsapp_events SET received_at=received_at - interval \'23 hours\' WHERE state=\'pending\'');
+    await cleanup();
+
+    expect((await events())[2]).toMatchObject({ state: 'expired', outcome: 'retention' });
+    expect(await taken()).toBe(2);
+    expect(await flush()).toEqual([]);
   });
 
   // Commerce gives up a turn by starting a new conversation, so the open turn is made directly in Core.
