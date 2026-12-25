@@ -89,9 +89,6 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
     meta = await fakeMeta();
     vi.stubEnv('DIALOGCART_WHATSAPP_SECRET_DIR', secrets.dir);
     db = database();
-    // Stands in for the migration, which is not yet numbered: only this disposable database.
-    await db.operator.query('ALTER TABLE whatsapp_events DROP CONSTRAINT whatsapp_event_content_type');
-    await db.operator.query('ALTER TABLE whatsapp_events ADD CONSTRAINT whatsapp_event_content_type CHECK (content_type IN (\'text\',\'unsupported\',\'audio\'))');
   });
 
   beforeEach(async () => {

@@ -1,0 +1,2 @@
+ALTER TABLE "whatsapp_events" DROP CONSTRAINT "whatsapp_event_content_type";--> statement-breakpoint
+ALTER TABLE "whatsapp_events" ADD CONSTRAINT "whatsapp_event_content_type" CHECK ("whatsapp_events"."content_type" IN ('text', 'audio', 'unsupported'));

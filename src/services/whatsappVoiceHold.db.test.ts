@@ -68,8 +68,6 @@ describe.skipIf(!isolated || process.env.WHATSAPP_VOICE_MEASURE !== '1')('whatsA
     secrets = await secretDirectory();
     vi.stubEnv('DIALOGCART_WHATSAPP_SECRET_DIR', secrets.dir);
     db = database();
-    await db.operator.query('ALTER TABLE whatsapp_events DROP CONSTRAINT whatsapp_event_content_type');
-    await db.operator.query('ALTER TABLE whatsapp_events ADD CONSTRAINT whatsapp_event_content_type CHECK (content_type IN (\'text\',\'unsupported\',\'audio\'))');
   });
 
   beforeEach(async () => {

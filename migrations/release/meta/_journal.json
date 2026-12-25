@@ -183,6 +183,13 @@
       "when": 1798156403005,
       "tag": "0025_whatsapp_thread_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798194845854,
+      "tag": "0026_whatsapp_voice",
+      "breakpoints": true
     }
   ]
 }

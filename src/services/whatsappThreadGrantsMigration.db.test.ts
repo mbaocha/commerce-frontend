@@ -88,7 +88,7 @@ describe.skipIf(!isolated)('migration 0025 on a database at 0024', () => {
     await pool.query(webGrant, [organization, web, revision, digest(), ids.conversation, randomUUID()]);
     before = await snapshot();
 
-    expect(migrate(resolve('scripts/commerce-migrate.mjs'))).toContain('matches 26 migration(s)');
+    expect(migrate(resolve('scripts/commerce-migrate.mjs'))).toContain('matches 27 migration(s)');
   }, 300_000);
 
   afterAll(async () => {
@@ -110,7 +110,7 @@ describe.skipIf(!isolated)('migration 0025 on a database at 0024', () => {
   });
 
   it('runs again without change', async () => {
-    expect(migrate(resolve('scripts/commerce-migrate.mjs'))).toContain('matches 26 migration(s)');
+    expect(migrate(resolve('scripts/commerce-migrate.mjs'))).toContain('matches 27 migration(s)');
   }, 120_000);
 
   // As the application role, which is how previous code runs against the new schema.
