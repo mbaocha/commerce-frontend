@@ -1,6 +1,14 @@
+import { z } from 'zod';
+
 import { error as errorResponse, fail, ok } from '@/libs/http/responses';
 import { assertInternalServiceAuth } from '@/libs/internalAuth';
 import { getPaymentUrl, recoverPaymentUrl } from '@/services/paymentUrl';
+
+// Optional chat origin: a malformed value is dropped, never a failed payment.
+const chatOrigin = z.object({
+  conversation_id: z.string().uuid().optional().catch(undefined),
+  actor_id: z.string().uuid().optional().catch(undefined),
+});
 
 type RouteContext = {
   params: Promise<{
@@ -69,6 +77,7 @@ export async function POST(request: Request, context: RouteContext) {
     || !Number.isSafeInteger(customerId) || customerId <= 0) {
     return fail('Invalid booking scope.', 422);
   }
-  const result = await recoverPaymentUrl(organizationId, bookingCode, customerId);
+  const { conversation_id: conversationId, actor_id: actorId } = chatOrigin.parse(Object.fromEntries(query));
+  const result = await recoverPaymentUrl(organizationId, bookingCode, customerId, { conversationId, actorId });
   return result ? ok(result, 200) : fail('Booking not found.', 404);
 }

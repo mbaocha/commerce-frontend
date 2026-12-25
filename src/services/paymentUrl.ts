@@ -165,7 +165,13 @@ export async function getPaymentUrl(
   };
 }
 
-export async function recoverPaymentUrl(organizationId: number, bookingCode: string, customerId: number) {
+export async function recoverPaymentUrl(
+  organizationId: number,
+  bookingCode: string,
+  customerId: number,
+  // Used only if this recovery is the first issuance.
+  chat: { conversationId?: string; actorId?: string } = {},
+) {
   const booking = await fetchBookingWithRelations(organizationId, bookingCode, db);
   if (!booking || booking.customerId !== customerId || booking.bookingType !== 'service') {
     return null;
@@ -176,6 +182,7 @@ export async function recoverPaymentUrl(organizationId: number, bookingCode: str
     recoveryCustomerId: customerId,
     requestedAmount: 0,
     method: 'stripe',
+    ...chat,
   });
   if (!outcome.ok) {
     return { booking_code: booking.bookingCode ?? bookingCode, payment_url: null, checkout_status: outcome.code === 'checkout_pending' ? 'pending' : 'unavailable' };
