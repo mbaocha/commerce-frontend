@@ -58,7 +58,12 @@ describe.skipIf(!isolated)('migration 0025 on a database at 0024', () => {
     const path = join(root, 'migrations/release/meta/_journal.json');
     const journal = JSON.parse(readFileSync(path, 'utf8'));
     writeFileSync(path, JSON.stringify({ ...journal, entries: journal.entries.slice(0, BEFORE) }));
-    return join(root, 'scripts/commerce-migrate.mjs');
+    // That release's migrator knew no table added after it.
+    const script = join(root, 'scripts/commerce-migrate.mjs');
+    writeFileSync(script, readFileSync(script, 'utf8')
+      .replace('(\'chat_conversation_bindings\', \'arw\'), ', '')
+      .replace('await backfillConversationBindings(client, target.db);', ''));
+    return script;
   }
 
   const snapshot = async () => {
