@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { DECODER_TOOLS, decodeVoice } from './voiceDecode';
-import { note, page, tone } from './voiceDecode.fixtures';
+import { note, page } from './voiceDecode.fixtures';
 
 // ADR-012 6F-1 (W-21): the real module and the real prlimit. Stub programs stand in for opusdec
 // except in the last block, which needs the opus-tools package and is skipped without it.
@@ -163,11 +163,58 @@ sys.stdout.buffer.write(json.dumps(report).encode().ljust(32000))`);
 
 const OPUSENC = '/usr/bin/opusenc';
 
+// A 440 Hz tone. The fixtures' alternating samples are at 8 kHz, which Opus filters out.
+function speech(samples: number, quiet = 0) {
+  const pcm = Buffer.alloc(samples * 2);
+  for (let i = quiet; i < samples - quiet; i++) {
+    pcm.writeInt16LE(Math.round(8000 * Math.sin(2 * Math.PI * 440 * i / 16000)), i * 2);
+  }
+  return pcm;
+}
+
+// The Ogg page checksum, taken with the checksum field zeroed.
+function checksum(data: Buffer) {
+  let crc = 0;
+  for (const byte of data) {
+    crc ^= byte << 24;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = crc & 0x80000000 ? (crc << 1) ^ 0x04C11DB7 : crc << 1;
+    }
+  }
+  return crc >>> 0;
+}
+
+// Makes the chosen packets of the first audio page onwards invalid Opus (a count-coded packet with
+// no frames) and recomputes each page checksum, so only the Opus data is bad. Pages 0 and 1 are the
+// headers; libopusenc does not split a packet of this size across pages.
+function corrupt(ogg: Buffer, chosen: (packet: number) => boolean) {
+  const copy = Buffer.from(ogg);
+  let packet = 0;
+  for (let offset = 0, index = 0; offset < copy.length; index++) {
+    const data = offset + 27 + copy[offset + 26]!;
+    let end = data;
+    let start = true;
+    for (let i = offset + 27; i < data; i++) {
+      if (index >= 2 && start && chosen(packet++)) {
+        copy[end] = copy[end]! | 0x03;
+        copy[end + 1] = 0;
+      }
+      start = copy[i]! < 255;
+      end += copy[i]!;
+    }
+    copy.writeUInt32LE(0, offset + 22);
+    copy.writeUInt32LE(checksum(copy.subarray(offset, end)), offset + 22);
+    offset = end;
+  }
+  return copy;
+}
+
 describe.runIf([DECODER_TOOLS.opusdec, DECODER_TOOLS.prlimit, OPUSENC].every(file => existsSync(file)))('decodeVoice with opusdec', () => {
   const encode = (pcm: Buffer, channels = 1) => execFileSync(OPUSENC, ['--quiet', '--raw', '--raw-rate', '16000', '--raw-chan', String(channels), '-', '-'], { input: pcm, maxBuffer: 4 * 1024 * 1024 });
+  const exitCode = (input: Buffer) => spawnSync(DECODER_TOOLS.opusdec, ['--quiet', '--rate', '16000', '-', '-'], { input }).status;
 
   it('decodes a note to the same number of 16 kHz samples', async () => {
-    const result = await decodeVoice(encode(tone(48000, 8000, 3200, 3200)));
+    const result = await decodeVoice(encode(speech(48000, 3200)));
     if (!result.ok) {
       throw new Error(result.reason);
     }
@@ -177,11 +224,37 @@ describe.runIf([DECODER_TOOLS.opusdec, DECODER_TOOLS.prlimit, OPUSENC].every(fil
   });
 
   it('refuses silence, stereo, truncation and over-long audio', async () => {
-    const good = encode(tone(48000));
+    const good = encode(speech(48000));
 
     expect(await decodeVoice(encode(Buffer.alloc(96000)))).toEqual(unclear);
-    expect(await decodeVoice(encode(tone(48000), 2))).toEqual(unclear);
+    expect(await decodeVoice(encode(speech(48000), 2))).toEqual(unclear);
     expect(await decodeVoice(Buffer.from(good.subarray(0, -10)))).toEqual(unclear);
-    expect(await decodeVoice(encode(tone(61 * 16000)))).toEqual({ ok: false, reason: 'too_long' });
+    expect(await decodeVoice(encode(speech(61 * 16000)))).toEqual({ ok: false, reason: 'too_long' });
+  });
+
+  it('exits non-zero, and is refused, when no audio packet in valid Ogg pages can be decoded', async () => {
+    const bad = corrupt(encode(speech(48000)), () => true);
+
+    expect(exitCode(bad)).toBeGreaterThan(0);
+    expect(await decodeVoice(bad)).toEqual(unclear);
+  });
+
+  // A known gap, recorded so that a change in the decoder's behaviour is noticed.
+  it('skips one corrupt packet in a valid Ogg page, exits zero and returns shortened audio', async () => {
+    // Quiet edges, so nothing is padded and the length is the decoder's own.
+    const good = encode(speech(48000, 3200));
+    const bad = corrupt(good, index => index === 60);
+
+    expect(exitCode(good)).toBe(0);
+    expect(exitCode(bad)).toBe(0);
+
+    const result = await decodeVoice(bad);
+    if (!result.ok) {
+      throw new Error(result.reason);
+    }
+    const samples = (result.wav.length - 44) / 2;
+
+    expect(samples).toBeLessThan(48000);
+    expect(samples).toBeGreaterThan(47000);
   });
 });

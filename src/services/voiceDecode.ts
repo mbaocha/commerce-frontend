@@ -4,8 +4,9 @@ import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 
 // ADR-012 6F-1: turns one WhatsApp voice note (mono Ogg/Opus) into the accepted voice-v1 WAV.
-// Unwired. The pinned opus-tools package is not yet in the worker image; without opusdec or
-// prlimit every note is refused.
+// Called by the WhatsApp worker (whatsappTurn). The worker image pins the opus-tools package;
+// without opusdec or prlimit every note is refused. opusdec skips a damaged packet or page and
+// still exits zero, so a note damaged in places decodes to shortened audio.
 
 export type VoiceRefusal = 'unavailable' | 'too_long' | 'unclear';
 export type DecodedVoice = { ok: true; wav: Buffer } | { ok: false; reason: VoiceRefusal };
