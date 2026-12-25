@@ -1,5 +1,7 @@
 // ADR-012 6C-2 contract recheck §3: WhatsApp turns against a real Core with NLU stubbed. Run by a harness that
-// starts Core and stubs its engine: a text containing "fail-turn" raises, anything else answers ANSWER.
+// starts Core and stubs its engine: a text containing "fail-turn" raises; one containing "offer-options" asks
+// QUESTION and offers OPTIONS, with Core's DIALOGCART_SERVICE_IMAGES set to 1 ("images-off": 0); a later turn
+// answers what the engine was given (seen()); anything else answers ANSWER.
 // CORE_CONTRACT_GAPS names what that Core has not built yet (default: M1 `withhold`, M2 410).
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -21,6 +23,10 @@ import { runTurn } from './whatsappTurn';
 const coreUrl = process.env.CORE_CONTRACT_URL ?? '';
 const gaps = (process.env.CORE_CONTRACT_GAPS ?? 'M1,M2').split(',');
 const ANSWER = 'the stubbed answer';
+const OPTIONS = ['White', 'Silver'];
+const QUESTION = 'Which finish: White or Silver?';
+// The harness's echo of the engine's input: the turn's text and the displayed choices Core holds for it.
+const seen = (value: string) => `engine saw '${value}' against ['White', 'Silver']`;
 
 type Exchange = { scenario: string; path: string; request: any; status: number; response: any; lost: boolean };
 
@@ -64,6 +70,7 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
     vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
     vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
     vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');
+    vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '');
     vi.stubEnv('CORE_BASE_URL', coreUrl);
     vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'a'.repeat(64));
     vi.stubEnv('WHATSAPP_RESTRICTED_POLICY', JSON.stringify({ version: 1, fields: ['card_number'] }));
@@ -289,5 +296,104 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
       expect(sends().at(-1)!.request.conversation).not.toBe(conversation);
       expect(await flush()).toEqual([reply]);
     }
+  });
+
+  // 6D-1: the stubbed engine stands for the question only. The options, their history and the turn a tap
+  // makes are real Core's; binding the label to a choice happens in the engine and is not shown here.
+  it('native controls come from real Core history, and a tap is the typed label to Core, also after the grant lapses', async () => {
+    vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
+    const target = await db.endpoint();
+    const client = createMetaClient({ baseUrl: meta.url, timeoutMs: 1000 });
+    const received = async () => {
+      for (let claim = await claimDelivery(); claim; claim = await claimDelivery()) {
+        await sendDelivery(claim, client);
+      }
+      return meta.requests.splice(0).map(request => request.body).filter(body => body.text?.body !== 'the notice');
+    };
+    // One inbound message, run to the end: what it sent to Core and what Meta received.
+    const exchange = async (from: User, message: object) => {
+      const before = mine().length;
+      await ingest(target.appRef, payload(entry(target, { messages: [message] })));
+
+      expect(await turn()).toBe('settled');
+
+      const calls = mine().slice(before);
+      return {
+        sends: calls.filter(item => item.path === 'send'),
+        history: calls.filter(item => item.path === 'history'),
+        sent: await received(),
+      };
+    };
+    const offer = async (name: string, body = 'offer-options') => {
+      const from = user(name);
+      return { from, ...await exchange(from, text(from, body)) };
+    };
+    const tap = (from: User, id: string, title: string) => (
+      { ...text(from, 'x'), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: { id, title } } });
+    const buttons = (sent: any[]) => sent.find(body => body.type === 'interactive')!.interactive.action.buttons.map((button: any) => button.reply);
+    const visitorMessages = async (conversation: string) => (await coreDb.query(
+      'SELECT count(*)::int AS count FROM core_state.conversation_messages m JOIN core_state.conversation_actors a '
+      + 'USING (organization_id,conversation_id,actor_id) WHERE m.conversation_id=$1 AND a.kind=\'visitor\'',
+      [conversation],
+    )).rows[0].count as number;
+
+    // Real Core history carries the options, which leave as buttons.
+    const tapper = await offer('tapper');
+
+    expect(tapper.history[0]!.request.channel).toBe('whatsapp');
+    expect(tapper.history[0]!.response.messages.at(-1).presentation).toMatchObject({ kind: 'options', options: OPTIONS });
+
+    const choices = buttons(tapper.sent);
+
+    expect(choices.map((choice: any) => choice.title)).toEqual(OPTIONS);
+    expect(tapper.sent.at(-1).interactive.body.text).toBe(QUESTION);
+
+    // A tap and the typed label reach Core as the same turn, with the same displayed choices.
+    const typist = await offer('typist');
+    const tapped = await exchange(tapper.from, tap(tapper.from, choices[1].id, choices[1].title));
+    const typed = await exchange(typist.from, text(typist.from, 'Silver'));
+    const turnOf = ({ request }: Exchange) => ({ members: Object.keys(request).sort(), text: request.text, channel: request.channel, restricted: request.restricted });
+
+    expect([tapped.sends.length, typed.sends.length]).toEqual([1, 1]);
+    expect(turnOf(tapped.sends[0]!)).toEqual(turnOf(typed.sends[0]!));
+    expect(tapped.sends[0]!.request).toMatchObject({ text: 'Silver', channel: 'whatsapp' });
+    expect(tapped.sent.map(body => body.text?.body)).toEqual([seen('Silver')]);
+    expect(typed.sent.map(body => body.text?.body)).toEqual([seen('Silver')]);
+
+    // Core's images flag off: no presentation, so the same question is plain text.
+    const plain = await offer('plain', 'images-off offer-options');
+
+    expect(plain.history[0]!.request.channel).toBe('whatsapp');
+    expect(plain.history[0]!.response.messages.at(-1).presentation ?? null).toBeNull();
+    expect(plain.sent.map(body => [body.type, body.text?.body])).toEqual([['text', QUESTION]]);
+
+    // More than an hour later both sides' grant has expired: it is renewed and the tap is one turn.
+    const late = await offer('late');
+    const conversation = late.sends[0]!.request.conversation as string;
+    await coreDb.query(`UPDATE core_state.conversation_actors SET created_at=created_at - interval '61 minutes',
+      expires_at=expires_at - interval '61 minutes' WHERE conversation_id=$1 AND kind='visitor'`, [conversation]);
+    await db.rows('UPDATE chat_visitor_grants SET issued_at=issued_at - interval \'61 minutes\', expires_at=expires_at - interval \'61 minutes\'');
+    const lapsed = async () => (await coreDb.query(
+      'SELECT bool_and(expires_at <= clock_timestamp()) AS lapsed FROM core_state.conversation_actors WHERE conversation_id=$1 AND kind=\'visitor\'',
+      [conversation],
+    )).rows[0].lapsed as boolean;
+
+    // Both of Commerce's grants are backdated; only this thread's is used again.
+    const current = async () => (await db.rows(
+      `SELECT expires_at > clock_timestamp() AS current FROM chat_visitor_grants WHERE conversation_id='${conversation}'`,
+    ) as { current: boolean }[]).map(row => row.current);
+
+    expect([await lapsed(), await current()]).toEqual([true, [false]]);
+
+    const before = await visitorMessages(conversation);
+    const after = await exchange(late.from, tap(late.from, buttons(late.sent)[0].id, 'White'));
+
+    expect(after.sends.map(item => [item.status, item.request.text, item.request.conversation])).toEqual([[200, 'White', conversation]]);
+    expect(after.sent.map(body => body.text?.body)).toEqual([seen('White')]);
+    expect(await visitorMessages(conversation)).toBe(before + 1);
+    expect([await lapsed(), await current()]).toEqual([false, [true]]);
+    // Nothing is left to run or send.
+    expect(await claimEvent()).toBeNull();
+    expect(await received()).toEqual([]);
   });
 });
