@@ -1,5 +1,6 @@
 // ADR-012 6E-b: the WhatsApp side of channel links and the customer boundary, against PostgreSQL.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { Buffer } from 'node:buffer';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { NextRequest } from 'next/server';
 import type { PoolClient } from 'pg';
@@ -14,6 +15,7 @@ import { startCustomer } from './chatCustomerHost';
 import { issueLink, LINK_FAILED, linkDigest, type LinkPurpose, sealSession } from './chatLinks';
 import { verifyWhatsapp } from './chatWebLinks';
 import { establishBinding } from './customerBinding';
+import { decodeVoice } from './voiceDecode';
 import type { MetaReply, MetaRequest, User } from './whatsapp.fixtures';
 import { captureConsole, database, entry, fakeMeta, isolated, payload, secretDirectory, text, user } from './whatsapp.fixtures';
 import { resolveWhatsappEndpoint } from './whatsappEndpoints';
@@ -25,6 +27,8 @@ import { runTurn } from './whatsappTurn';
 
 const clerk = vi.hoisted(() => ({ getSession: vi.fn(), memberships: vi.fn(async () => ({ totalCount: 0, data: [] })) }));
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({ sessions: clerk, users: { getOrganizationMembershipList: clerk.memberships } }) }));
+// The decoder has its own tests, and its pinned `opusdec` is only in the worker image.
+vi.mock('./voiceDecode', async original => ({ ...await original<typeof import('./voiceDecode')>(), decodeVoice: vi.fn() }));
 
 const cases = new Map(contract.cases.map(item => [item.name, item]));
 const answered = (name: string) => cases.get(name)!.response;
@@ -736,6 +740,101 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
 
       expect(calls('send')[0]).toMatchObject({ binding: proof.bindingId });
       expect(calls('send')[0]).not.toHaveProperty('authenticated');
+    });
+
+    // Voice goes to Core framed, which the fake Core cannot read, so these three requests are answered here.
+    async function voice(run: (chat: { speak: (target: Target, from: User) => Promise<unknown>; heard: { path: string; header: Record<string, unknown> }[] }) => Promise<void>) {
+      const recording = Buffer.from('synthetic recording');
+      const heard: { path: string; header: Record<string, unknown> }[] = [];
+      const network = globalThis.fetch;
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      vi.stubGlobal('fetch', async (input: any, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith('https://graph.facebook.com/')) {
+          return json({ url: 'https://media.example.test/recording', mime_type: 'audio/ogg', file_size: recording.length });
+        }
+        if (url.startsWith('https://media.example.test/')) {
+          return new Response(recording);
+        }
+        // A resolve is the same framed request with no audio.
+        if (url.startsWith(core.url) && url.endsWith('/send-audio')) {
+          const framed = Buffer.from(init!.body as Uint8Array);
+          const header = JSON.parse(framed.subarray(4, 4 + framed.readUInt32BE(0)).toString());
+          heard.push({ path: header.resolve ? 'resolve' : 'send-audio', header });
+          // No usable answer to a recording: it stays on record and the next turn resolves it.
+          return header.resolve ? json({ resolved: 'none' }) : json({}, 500);
+        }
+        return network(input, init);
+      });
+      vi.mocked(decodeVoice).mockReset().mockResolvedValue({ ok: true, wav: Buffer.from('synthetic wav') });
+      vi.stubEnv('WHATSAPP_VOICE', '1');
+      vi.stubEnv('WHATSAPP_MEDIA_HOSTS', 'media.example.test');
+      await db.rows(`INSERT INTO organization_speech_settings(organization_id,incoming) VALUES (1,true),(2,true)
+        ON CONFLICT (organization_id) DO UPDATE SET incoming=true`);
+      const speak = async (target: Target, from: User) => {
+        await deliver(target, {
+          ...text(from, ''),
+          type: 'audio',
+          text: undefined,
+          audio: { id: '900100200300', mime_type: 'audio/ogg; codecs=opus', sha256: createHash('sha256').update(recording).digest('base64'), voice: true },
+        });
+        return turn();
+      };
+      try {
+        await run({ speak, heard });
+      } finally {
+        vi.unstubAllGlobals();
+        vi.stubEnv('WHATSAPP_VOICE', '');
+      }
+    }
+
+    it('says so on the audio and resolve requests of a live bound chat', async () => {
+      const { target, from, proof } = await bound('voice-authenticated');
+      await voice(async ({ speak, heard }) => {
+        expect(await speak(target, from)).toBe('released');
+
+        await turn();
+
+        expect(heard.map(item => item.path).slice(0, 2)).toEqual(['send-audio', 'resolve']);
+
+        for (const { header } of heard) {
+          expect(header).toMatchObject({ channel: 'whatsapp', binding: proof.bindingId, authenticated: true });
+        }
+      });
+    });
+
+    it('never says so on those requests for an unbound chat', async () => {
+      const { target, from } = await start('voice-unbound');
+      await voice(async ({ speak, heard }) => {
+        expect(await speak(target, from)).toBe('released');
+
+        await turn();
+
+        expect(heard.map(item => item.path).slice(0, 2)).toEqual(['send-audio', 'resolve']);
+
+        for (const { header } of heard) {
+          expect(header).not.toHaveProperty('authenticated');
+          expect(header).not.toHaveProperty('binding');
+        }
+      });
+    });
+
+    it('never says so on those requests once the sign-in has lapsed', async () => {
+      const { target, from, proof } = await bound('voice-lapsed');
+      await voice(async ({ speak, heard }) => {
+        expect(await speak(target, from)).toBe('released');
+
+        sessions.delete(proof.session);
+        heard.splice(0);
+        await turn();
+
+        expect(heard.filter(item => 'authenticated' in item.header)).toEqual([]);
+
+        heard.splice(0);
+        await speak(target, from);
+
+        expect(heard.filter(item => 'authenticated' in item.header)).toEqual([]);
+      });
     });
 
     it('never says so for a chat with no customer, or once the grant is revoked', async () => {
