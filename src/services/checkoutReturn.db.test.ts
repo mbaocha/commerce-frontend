@@ -258,6 +258,85 @@ describe.skipIf(!isolatedDatabase)('checkout return link in isolated PostgreSQL'
     expect(await follow(at(reference))).toBe(404);
   });
 
+  // Checkout was unavailable at creation, so the chat's payment-link request issues the first one.
+  it.each(['web', 'WhatsApp'])('returns a checkout first issued by recovery to the %s actor', async (channel) => {
+    const ids = await fixture();
+    const conversationId = randomUUID();
+    const [make, makeOther] = channel === 'web' ? [grant, threadGrant] : [threadGrant, grant];
+    const actor = await make(ids.organizationId, conversationId, new Date(Date.now() - 60_000));
+    const other = await makeOther(ids.organizationId, conversationId, new Date());
+    const recover = (actorId: string) =>
+      recoverPaymentUrl(ids.organizationId, ids.bookingCode, ids.customerId, { conversationId, actorId });
+
+    await recover(actor.actorId);
+    const original = await storedIssuance(ids.bookingId);
+
+    expect(original.origin.installationId).toBe(actor.installationId);
+    expect(stripe.create.mock.calls[0]![0].success_url).toBe(original.returnUrl);
+    expect(await follow(original)).toBe(actor.origin);
+
+    const url = 'https://checkout.fixture.invalid/session';
+    const session = {
+      id: `cs_${randomUUID()}`,
+      mode: 'payment',
+      status: 'open',
+      payment_status: 'unpaid',
+      livemode: false,
+      metadata: { booking_id: String(ids.bookingId), booking_type: 'service' },
+      amount_total: 500,
+      currency: 'usd',
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      url,
+      payment_intent: null,
+    };
+    stripe.create.mockResolvedValue(session);
+    stripe.retrieve.mockResolvedValue(session);
+
+    // Another actor on the conversation replays it, then reads the issued session.
+    expect(await recover(other.actorId)).toMatchObject({ payment_url: url });
+    expect(await recover(other.actorId)).toMatchObject({ payment_url: url });
+    expect(await storedIssuance(ids.bookingId)).toEqual(original);
+    expect(await follow(original)).toBe(actor.origin);
+  });
+
+  // Fixtures stay on the suite's connection; only the public resolver runs as the application role.
+  it('resolves web and WhatsApp destinations as the application role', async () => {
+    const cases = [];
+    for (const make of [grant, threadGrant]) {
+      const ids = await fixture();
+      const conversationId = randomUUID();
+      const actor = await make(ids.organizationId, conversationId, new Date());
+      cases.push({ actor, issuance: await checkout(ids, { conversationId, actorId: actor.actorId }) });
+    }
+    const shared = globalThis as unknown as { connection?: unknown; db?: unknown };
+    const suite = { connection: shared.connection, db: shared.db };
+    shared.connection = undefined;
+    vi.stubEnv('DB_USER', 'dcart_app');
+    vi.resetModules();
+    try {
+      const app = await import('@/libs/DB');
+      const resolver = await import('@/app/api/checkout-return/route');
+      try {
+        expect((await app.connection.query('SELECT current_user AS role')).rows[0].role).toBe('dcart_app');
+
+        for (const { actor, issuance } of cases) {
+          const response = await resolver.GET(new Request(
+            `http://localhost/api/checkout-return${new URL(issuance.returnUrl).search}`,
+          ));
+
+          expect(response.status).toBe(200);
+          expect((await response.json()).href).toBe(actor.origin);
+        }
+      } finally {
+        await app.connection.end();
+      }
+    } finally {
+      Object.assign(shared, suite);
+      // Later dynamic imports must not get the closed pool.
+      vi.resetModules();
+    }
+  });
+
   // The first issuance fixes the return URL, whatever the flag or the replaying actor is later.
   it.each([
     { path: 'rejected request retried', first: '1', later: '0' },
@@ -334,14 +413,22 @@ describe.skipIf(!isolatedDatabase)('checkout return link in isolated PostgreSQL'
     expect(await follow(original)).toBe(first === '1' ? issuer.origin : 404);
   });
 
-  it.each(['absent actor', 'unknown actor', 'foreign conversation'])('stores no origin for %s', async (kind) => {
+  it.each(['creation', 'recovery'].flatMap(path =>
+    ['absent actor', 'unknown actor', 'foreign conversation'].map(kind => ({ path, kind })),
+  ))('stores no origin at $path for $kind', async ({ path, kind }) => {
     const ids = await fixture();
     const conversationId = randomUUID();
     const { actorId } = await grant(ids.organizationId, conversationId, new Date());
-    const issuance = await checkout(ids, {
+    const chat = {
       conversationId: kind === 'foreign conversation' ? randomUUID() : conversationId,
       actorId: kind === 'absent actor' ? undefined : kind === 'unknown actor' ? randomUUID() : actorId,
-    });
+    };
+    if (path === 'recovery') {
+      await recoverPaymentUrl(ids.organizationId, ids.bookingCode, ids.customerId, chat);
+    } else {
+      await pay(ids, chat);
+    }
+    const issuance = await storedIssuance(ids.bookingId);
 
     expect(issuance).not.toHaveProperty('origin');
     expect(issuance.returnUrl).toBe('https://fixture.invalid/checkout-return.html');
