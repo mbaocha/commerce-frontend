@@ -1,0 +1,130 @@
+import { randomUUID } from 'node:crypto';
+
+import type { PoolClient } from 'pg';
+
+import { connection } from '@/libs/DB';
+
+import { commerceOrigin } from './chatEmbed';
+import { authorizeLinkedActor, coreConfig, issueLink, type Link, linkingEnabled, openSession } from './chatLinks';
+import { sessionLiveness } from './chatSession';
+import { findBinding } from './customerBinding';
+
+// The WhatsApp side of channel links: the links a chat sends out, and what a return message needs.
+
+type Scope = { organizationId: number; installationId: string };
+type Conversation = { conversationId: string; actorId: string };
+
+const linkUrl = (secret: string) => `${commerceOrigin()}/chat/link#${secret}`;
+const issuable = () => linkingEnabled() && commerceOrigin() !== null;
+
+// A link names its endpoint by the WhatsApp installation's revision, as the web side does.
+async function endpointRevision(client: PoolClient, scope: Scope) {
+  const { rows: [row] } = await client.query<{ revision: string }>(
+    'SELECT revision FROM chat_installations WHERE organization_id=$1 AND id=$2 AND channel=\'whatsapp\'',
+    [scope.organizationId, scope.installationId],
+  );
+  return row?.revision;
+}
+
+/** A flow 1 link for this thread's actor, or null when none can be issued. */
+export async function verificationLink(client: PoolClient, scope: Scope, grant: Conversation, bindingId: string | null) {
+  const revision = issuable() ? await endpointRevision(client, scope) : undefined;
+  if (!revision) {
+    return null;
+  }
+  const { secret } = await issueLink(client, { organizationId: scope.organizationId, purpose: 'whatsapp_verify', ...grant, bindingId, endpoint: { id: scope.installationId, revision } });
+  return linkUrl(secret);
+}
+
+/** A flow 3 link, only to the endpoint's own web installation while it is enabled. */
+export async function webLink(client: PoolClient, scope: Scope, grant: Conversation, bindingId: string) {
+  if (!issuable()) {
+    return null;
+  }
+  const { rows: [web] } = await client.query<{ installationId: string; revision: string; endpointRevision: string }>(`
+    SELECT i.id AS "installationId", i.revision, w.revision AS "endpointRevision"
+    FROM whatsapp_endpoints e JOIN chat_installations i ON i.organization_id=e.organization_id AND i.id=e.web_installation_id
+    JOIN chat_installations w ON w.organization_id=e.organization_id AND w.id=e.installation_id
+    WHERE e.organization_id=$1 AND e.installation_id=$2 AND i.channel='web' AND i.enabled AND i.verified_at<=clock_timestamp()`, [scope.organizationId, scope.installationId]);
+  if (!web) {
+    return null;
+  }
+  const { secret } = await issueLink(client, { organizationId: scope.organizationId, purpose: 'join_web', conversationId: grant.conversationId, actorId: grant.actorId, bindingId, endpoint: { id: scope.installationId, revision: web.endpointRevision }, web: { installationId: web.installationId, revision: web.revision } });
+  return linkUrl(secret);
+}
+
+/** Whether a link names this endpoint as it now is. */
+export async function forEndpoint(client: PoolClient, scope: Scope, link: Link) {
+  return link.organizationId === scope.organizationId && link.endpointId === scope.installationId
+    && link.endpointRevision === await endpointRevision(client, scope);
+}
+
+/**
+ * The session a link or a bound grant proved, asked of the provider. Called with no lock held.
+ * `linkId` is the link that sealed it.
+ */
+export async function boundLiveness(organizationId: number, linkId: string, sealed: string, bindingId: string) {
+  let sessionId: string;
+  try {
+    sessionId = await openSession(organizationId, linkId, sealed);
+  } catch {
+    return 'unavailable' as const;
+  }
+  return sessionLiveness(sessionId, async user => await findBinding(organizationId, 'clerk', user) === bindingId);
+}
+
+export type Target = Conversation & {
+  // Null only for a chat joining a conversation that has no customer.
+  bindingId: string | null;
+  // An actor already in the conversation, and how Core knows it.
+  member: { actorId: string; channel: 'web' | 'whatsapp'; binding: string | null };
+};
+
+export type Admission =
+  | { ok: true; actorId: string; expires: number; revision: number | null }
+  | { ok: false; reason: 'failed' | 'unchecked' | 'retry' };
+
+/**
+ * Between the two redemption transactions, with no Commerce lock held: the proven session is checked,
+ * then Core is asked to add the new actor. `expires` is the expiry of the grant written afterwards.
+ */
+export async function admitLinkedActor(organizationId: number, target: Target, proof: { linkId: string; sealed: string } | null, seconds: number): Promise<Admission> {
+  const core = coreConfig();
+  if (!core) {
+    return { ok: false, reason: 'retry' };
+  }
+  if (target.bindingId) {
+    if (!proof) {
+      return { ok: false, reason: 'failed' };
+    }
+    const live = await boundLiveness(organizationId, proof.linkId, proof.sealed, target.bindingId);
+    if (live !== 'live') {
+      return { ok: false, reason: live === 'lapsed' ? 'failed' : 'retry' };
+    }
+  }
+  const actorId = randomUUID();
+  const expires = Date.now() + seconds * 1000;
+  const added = await authorizeLinkedActor(core, {
+    organizationId,
+    conversationId: target.conversationId,
+    actorId,
+    member: target.member,
+    channel: 'whatsapp',
+    binding: target.bindingId,
+    expires,
+  });
+  if (added.ok) {
+    return { ok: true, actorId, expires, revision: added.revision };
+  }
+  return { ok: false, reason: added.reason === 'boundary' ? 'failed' : added.reason === 'unchecked' ? 'unchecked' : 'retry' };
+}
+
+/** A grant that can speak for the conversation: a web grant, or a WhatsApp one, with this binding. */
+export async function conversationMember(organizationId: number, conversationId: string, bindingId: string | null) {
+  const { rows: [row] } = await connection.query<{ actorId: string; channel: 'web' | 'whatsapp' }>(`
+    SELECT actor_id AS "actorId", CASE WHEN thread_id IS NULL THEN 'web' ELSE 'whatsapp' END AS channel
+    FROM chat_visitor_grants
+    WHERE organization_id=$1 AND conversation_id=$2 AND customer_binding_id IS NOT DISTINCT FROM $3
+    ORDER BY revoked_at NULLS FIRST, issued_at DESC LIMIT 1`, [organizationId, conversationId, bindingId]);
+  return row ? { ...row, binding: bindingId } : null;
+}

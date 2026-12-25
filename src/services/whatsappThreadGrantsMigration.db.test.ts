@@ -61,6 +61,7 @@ describe.skipIf(!isolated)('migration 0025 on a database at 0024', () => {
     // That release's migrator knew no table added after it.
     const script = join(root, 'scripts/commerce-migrate.mjs');
     writeFileSync(script, readFileSync(script, 'utf8')
+      .replace('(\'chat_channel_links\', \'arwd\'), ', '')
       .replace('(\'chat_conversation_bindings\', \'arw\'), ', '')
       .replace('await backfillConversationBindings(client, target.db);', ''));
     return script;
@@ -93,7 +94,7 @@ describe.skipIf(!isolated)('migration 0025 on a database at 0024', () => {
     await pool.query(webGrant, [organization, web, revision, digest(), ids.conversation, randomUUID()]);
     before = await snapshot();
 
-    expect(migrate(resolve('scripts/commerce-migrate.mjs'))).toContain('matches 29 migration(s)');
+    expect(migrate(resolve('scripts/commerce-migrate.mjs'))).toContain('matches 30 migration(s)');
   }, 300_000);
 
   afterAll(async () => {
@@ -103,7 +104,7 @@ describe.skipIf(!isolated)('migration 0025 on a database at 0024', () => {
   it('keeps every row and gives the new columns their defaults', async () => {
     const after = await snapshot();
     const added = {
-      grants: { thread_id: null, core_revision: null },
+      grants: { thread_id: null, core_revision: null, link_id: null, session_ciphertext: null },
       threads: { address_sent_at: null, notice_version: null },
       events: { dispatch_conversation_id: null, dispatch_actor_id: null, dispatch_revision: null, dispatch_retry_id: null, dispatch_count: 0, dispatch_restarted: false },
       deliveries: { reply_ordinal: null, unaltered: false },
@@ -115,7 +116,7 @@ describe.skipIf(!isolated)('migration 0025 on a database at 0024', () => {
   });
 
   it('runs again without change', async () => {
-    expect(migrate(resolve('scripts/commerce-migrate.mjs'))).toContain('matches 29 migration(s)');
+    expect(migrate(resolve('scripts/commerce-migrate.mjs'))).toContain('matches 30 migration(s)');
   }, 120_000);
 
   // As the application role, which is how previous code runs against the new schema.

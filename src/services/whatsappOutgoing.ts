@@ -21,6 +21,20 @@ export const BOUND_DISPATCHED_REPLY = 'I can\'t show the result of an earlier re
 export const UNPROCESSED_REPLY = 'That message could not be processed. Please send it again.';
 export const STALE_TAP_REPLY = 'Please use our latest message, or type your choice.';
 
+// ---- Channel links (6E-b). Those that carry a URL are stored as written, without masking. ----
+
+/** A bound chat whose sign-in no longer stands. Without a link only "new chat" is left. */
+export const verificationChoices = (url: string | null) => url
+  ? `Please verify it's you to continue this chat: ${url}\n\nOr send "new chat" to start again.`
+  : BOUND_REPLY;
+export const PART_NOT_SENT_REPLY = 'Part of a reply wasn\'t sent because this chat needs you to verify.';
+export const JOIN_OFFER_REPLY = 'Tap Join, or reply "join", to continue your web chat here. Any other message carries on with this chat.';
+export const JOIN_VERIFY_REPLY = (url: string) => `To continue your web chat here, please verify it's you: ${url}`;
+export const LINKED_REPLY = 'You\'re verified. You can carry on here.';
+export const JOINED_REPLY = 'You\'re now continuing your web chat here.';
+export const UNCHECKED_REPLY = 'I can\'t continue that web chat here. Send "new chat" to start a new one.';
+export const CONTINUE_WEB_REPLY = (url: string) => `Continue on the web to finish: ${url}`;
+
 // Digits or letters separated by the spaces and dashes people type between groups.
 const separator = '[ \\-\\u00A0\\u2010-\\u2015\\u202F]';
 const digitRun = new RegExp(`\\d+(?:${separator}\\d+)*`, 'g');
@@ -142,17 +156,20 @@ export function outgoing(text: string, core?: { withhold: unknown }) {
 export type Controls = { form: 'buttons' | 'list'; labels: string[] };
 
 const optionsPresentation = z.object({ kind: z.literal('options'), options: z.array(z.string()).min(1).max(8) });
+// Core sends this only with a complete recap.
+const confirmPresentation = z.object({ kind: z.literal('confirm_create'), labels: z.tuple([z.string()]) });
 
 /**
  * The controls a published reply may carry, or null for plain text. Lengths are code units, so an
  * error falls toward text. A label is never cut: one that does not fit changes the form.
  */
 export function nativeControls(body: string, presentation: unknown): Controls | null {
-  const parsed = optionsPresentation.safeParse(presentation);
-  if (!parsed.success) {
+  const options = optionsPresentation.safeParse(presentation);
+  const confirm = confirmPresentation.safeParse(presentation);
+  const labels = options.success ? options.data.options : confirm.success ? confirm.data.labels : null;
+  if (!labels) {
     return null;
   }
-  const labels = parsed.data.options;
   if (new Set(labels).size !== labels.length
     || !labels.every(label => label.trim() && !label.includes('\0') && outgoing(label).unaltered)) {
     return null;

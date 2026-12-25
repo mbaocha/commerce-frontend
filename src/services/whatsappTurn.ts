@@ -13,15 +13,17 @@ import { connection } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { assistanceOff } from './chatAssistance';
-import { conversationAllows } from './chatConversationBinding';
+import { conversationAllows, recordConversationBinding, revokeUnrecorded } from './chatConversationBinding';
 import { frame } from './chatFrame';
+import { coreConfig, findLink, LINK_FAILED, linkingEnabled, useLink } from './chatLinks';
 import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { speechSettings } from './speechSettings';
 import { decodeVoice } from './voiceDecode';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
-import { decodeTap } from './whatsappIngress';
+import { decodeLink, decodeTap } from './whatsappIngress';
+import { admitLinkedActor, boundLiveness, conversationMember, forEndpoint, verificationLink, webLink } from './whatsappLinks';
 import { createMetaClient } from './whatsappMeta';
-import { ABANDONED_REPLY, BOUND_DISPATCHED_REPLY, BOUND_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
+import { ABANDONED_REPLY, BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, JOIN_OFFER_REPLY, JOIN_VERIFY_REPLY, JOINED_REPLY, LINKED_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNCHECKED_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY, verificationChoices, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, type EventClaim, key, lockThread, releaseEvent, revokeThreadGrants, settleEvent, type Settlement, transaction, uncleared } from './whatsappQueue';
 import { signal } from './whatsappSecrets';
 
@@ -56,24 +58,13 @@ const policySchema = z.object({
 }).strict();
 const noticeSchema = z.object({ version: label(64), text: label(TEXT_BYTES) }).strict();
 
-function coreConfig() {
-  const secret = process.env.COMMERCE_TO_CORE_CHAT_KEY;
-  const base = process.env.CORE_BASE_URL;
-  if (!secret || !/^[a-f0-9]{64}$/.test(secret) || secret === process.env.INTERNAL_API_SECRET
-    || (base !== 'https://core:8000' && !(process.env.DIALOGCART_LOCAL_DEVELOPMENT === '1'
-      && process.env.NODE_ENV !== 'production' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(base ?? '')))) {
-    return null;
-  }
-  return { base: base!, secret };
-}
-
 // ---- Core ----
 
 const position = z.number().int().safe().nonnegative();
 // Not the web receipt: `withhold` is read here, and anything but `false` withholds.
 const sendReply = z.union([
   z.object({ failed: z.string() }),
-  z.object({ revision: position.positive(), input: position.positive(), reply: position.positive().nullable(), withhold: z.unknown() }),
+  z.object({ revision: position.positive(), input: position.positive(), reply: position.positive().nullable(), withhold: z.unknown(), continue_on_web: z.unknown().optional() }),
 ]);
 const resolveReply = z.union([z.object({ resolved: z.literal('none') }), ...sendReply.options]);
 const historyReply = z.object({
@@ -135,7 +126,7 @@ async function loadVoice(claim: EventClaim & { content: { type: 'audio' } }, cre
 
 // ---- The thread grant and the dispatch record ----
 
-type Grant = { conversationId: string; actorId: string; revision: string; coreRevision: string | null; expiresAt: Date; current: boolean };
+type Grant = { conversationId: string; actorId: string; revision: string; coreRevision: string | null; expiresAt: Date; current: boolean; bindingId: string | null; linkId: string | null; sealed: string | null };
 
 type Dispatch = {
   count: number;
@@ -149,10 +140,11 @@ type Dispatch = {
 
 const threadGrant = 'organization_id=$1 AND installation_id=$2 AND thread_id=$3 AND revoked_at IS NULL';
 
-async function readGrant(client: PoolClient, claim: EventClaim, lock = false) {
+async function readGrant(client: Pick<PoolClient, 'query'>, claim: EventClaim, lock = false) {
   const { rows: [grant] } = await client.query<Grant>(`
     SELECT conversation_id AS "conversationId", actor_id AS "actorId", installation_revision AS revision,
-      core_revision AS "coreRevision", expires_at AS "expiresAt", expires_at > clock_timestamp() AS current
+      core_revision AS "coreRevision", expires_at AS "expiresAt", expires_at > clock_timestamp() AS current,
+      customer_binding_id AS "bindingId", link_id AS "linkId", session_ciphertext AS sealed
     FROM chat_visitor_grants WHERE ${threadGrant} ${lock ? 'FOR UPDATE' : ''}`, [...key(claim), claim.threadId]);
   return grant;
 }
@@ -165,10 +157,22 @@ async function readDispatch(client: PoolClient, claim: EventClaim) {
   return record!;
 }
 
-// A thread's grant carries no customer binding, so any conversation record closes the conversation to
-// it. Read in its own statement, after the grant.
+// Closed to the grant: the conversation record names another customer than the grant's own, or none.
+// Read in its own statement, after the grant.
 const isBound = async (client: PoolClient, claim: EventClaim, grant: Grant | undefined) =>
-  !!grant && !await conversationAllows(client, claim.organizationId, grant.conversationId, null);
+  !!grant && !await conversationAllows(client, claim.organizationId, grant.conversationId, grant.bindingId);
+
+// Ahead of the grant in the lock order. False when the binding no longer stands.
+async function lockBinding(client: PoolClient, claim: EventClaim, bindingId: string | null | undefined) {
+  if (!bindingId) {
+    return true;
+  }
+  const { rowCount } = await client.query(
+    'SELECT 1 FROM customer_identity_bindings WHERE organization_id=$1 AND id=$2 AND state=\'active\' FOR SHARE',
+    [claim.organizationId, bindingId],
+  );
+  return rowCount === 1;
+}
 
 // Held to the end of the transaction, ahead of the grant and the thread.
 async function lockInstallation(client: PoolClient, claim: EventClaim) {
@@ -187,17 +191,61 @@ const revokeGrant = (client: PoolClient, claim: EventClaim) => revokeThreadGrant
   [...key(claim), claim.threadId],
 );
 
+// The turn's own revocation. False means the conversation is recorded, so the thread stays on it.
+async function detach(client: PoolClient, claim: EventClaim) {
+  const grant = await readGrant(client, claim);
+  return !grant || revokeUnrecorded(client, claim.organizationId, grant.conversationId, () => revokeGrant(client, claim));
+}
+
+type NewGrant = {
+  revision: string;
+  conversationId: string;
+  actorId: string;
+  // Epoch milliseconds Core was told, or null for a grant of the usual length.
+  expires: number | null;
+  coreRevision: number | null;
+  bound: { bindingId: string; linkId: string; sealed: string } | null;
+};
+
+async function insertGrant(client: PoolClient, claim: EventClaim, grant: NewGrant) {
+  await client.query(`
+    WITH changed AS (INSERT INTO chat_visitor_grants
+      (organization_id,installation_id,installation_revision,thread_id,conversation_id,actor_id,issued_at,expires_at,
+        core_revision,customer_binding_id,link_id,session_ciphertext,customer_upgraded_at)
+    VALUES ($1,$2,$3,$4,$5,$6,statement_timestamp(),
+      COALESCE(to_timestamp($7::bigint / 1000.0), statement_timestamp() + make_interval(secs => $8)),
+      $9,$10::uuid,$11,$12,CASE WHEN $10::uuid IS NOT NULL THEN statement_timestamp() END)
+      RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
+    ${auditInsert},'chat_issued',NULL,jsonb_build_object('principal','system',${grantTarget}),${auditTime}`, [
+    ...key(claim),
+    grant.revision,
+    claim.threadId,
+    grant.conversationId,
+    grant.actorId,
+    grant.expires,
+    GRANT_SECONDS,
+    grant.coreRevision,
+    grant.bound?.bindingId ?? null,
+    grant.bound?.linkId ?? null,
+    grant.bound?.sealed ?? null,
+  ]);
+}
+
 // Transaction A. An admitted message that was never dispatched renews the grant or replaces a stale
 // one; a dispatched one leaves it as it is, so that the fence judges it.
 async function ensureGrant(claim: EventClaim) {
   await transaction(async (client) => {
     const revision = await lockInstallation(client, claim);
+    await lockBinding(client, claim, (await readGrant(client, claim))?.bindingId);
     let grant = await readGrant(client, claim, true);
     if (!await lockThread(client, claim, claim.threadId) || (await readDispatch(client, claim)).count > 0) {
       return;
     }
     if (grant && grant.revision !== revision) {
-      await revokeGrant(client, claim);
+      // A recorded conversation keeps its grant, neither renewed nor replaced, until it is verified again.
+      if (!await detach(client, claim)) {
+        return;
+      }
       grant = undefined;
     }
     // A closed grant is kept, unrenewed: revoking it would detach the thread. Only "new chat" does.
@@ -209,12 +257,7 @@ async function ensureGrant(claim: EventClaim) {
         WHERE ${threadGrant}`, [...key(claim), claim.threadId, GRANT_SECONDS]);
       return;
     }
-    await client.query(`
-      WITH changed AS (INSERT INTO chat_visitor_grants
-        (organization_id,installation_id,installation_revision,thread_id,conversation_id,actor_id,issued_at,expires_at)
-      VALUES ($1,$2,$3,$4,$5,$6,statement_timestamp(),statement_timestamp() + make_interval(secs => $7))
-        RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
-      ${auditInsert},'chat_issued',NULL,jsonb_build_object('principal','system',${grantTarget}),${auditTime}`, [...key(claim), revision, claim.threadId, randomUUID(), randomUUID(), GRANT_SECONDS]);
+    await insertGrant(client, claim, { revision, conversationId: randomUUID(), actorId: randomUUID(), expires: null, coreRevision: null, bound: null });
   });
 }
 
@@ -295,22 +338,20 @@ async function displayed(client: PoolClient, claim: EventClaim, conversationId: 
   return latest?.whole && latest.at ? { ordinal: Number(latest.ordinal), at: latest.at.getTime() } : undefined;
 }
 
-// A tap stands for typing its label only while its delivery is this conversation's latest reply and
-// the customer was sent that reply unaltered. Sound while only WhatsApp turns write the
-// conversation: a web reply leaves no delivery, so 6E must replace this before linking them.
-async function currentTap(client: PoolClient, claim: EventClaim, deliveryId: string) {
+// A tap stands for typing its label when its delivery is this conversation's, in this thread, and the
+// customer was sent that reply unaltered. Core judges whether the reply is still the latest.
+async function tappedOrdinal(client: PoolClient, claim: EventClaim, deliveryId: string) {
   const grant = await readGrant(client, claim);
   if (!grant) {
-    return false;
+    return undefined;
   }
-  const { rows: [latest] } = await client.query<{ id: string; unaltered: boolean }>(`
-    SELECT d.id, d.unaltered
+  const { rows: [tapped] } = await client.query<{ ordinal: string }>(`
+    SELECT d.reply_ordinal AS ordinal
     FROM whatsapp_deliveries d JOIN whatsapp_events e
       ON e.organization_id=d.organization_id AND e.installation_id=d.installation_id AND e.id=d.event_id
-    WHERE d.organization_id=$1 AND d.installation_id=$2 AND d.thread_id=$3 AND d.reply_ordinal IS NOT NULL
-      AND e.dispatch_conversation_id=$4
-    ORDER BY d.reply_ordinal DESC LIMIT 1`, [...key(claim), claim.threadId, grant.conversationId]);
-  return latest?.id === deliveryId && latest.unaltered;
+    WHERE d.organization_id=$1 AND d.installation_id=$2 AND d.thread_id=$3 AND d.id=$5 AND d.unaltered
+      AND d.reply_ordinal IS NOT NULL AND e.dispatch_conversation_id=$4`, [...key(claim), claim.threadId, grant.conversationId, deliveryId]);
+  return tapped ? Number(tapped.ordinal) : undefined;
 }
 
 // ---- The turn ----
@@ -327,7 +368,8 @@ const lost: End = { commit: false, result: 'lost' };
 const settled: End = { commit: true, result: 'settled' };
 const later = (delayMs: number, commit = false, charge = false): End => ({ commit, result: 'released', delayMs, charge });
 
-async function inTurn(claim: EventClaim, run: (client: PoolClient) => Promise<End>): Promise<TurnResult> {
+// `bindingId` is that of a grant this turn is about to write; a bound grant's own is found here.
+async function inTurn(claim: EventClaim, run: (client: PoolClient) => Promise<End>, bindingId?: string | null): Promise<TurnResult> {
   const client = await connection.connect();
   const started = Date.now();
   let broken = false;
@@ -336,6 +378,7 @@ async function inTurn(claim: EventClaim, run: (client: PoolClient) => Promise<En
     await client.query('BEGIN');
     await client.query('SELECT set_config(\'idle_in_transaction_session_timeout\', \'0\', true)');
     await lockInstallation(client, claim);
+    await lockBinding(client, claim, bindingId ?? (await readGrant(client, claim))?.bindingId);
     await readGrant(client, claim, true);
     // A retired thread: releaseEvent expires the event.
     end = await lockThread(client, claim, claim.threadId) ? await run(client) : later(0);
@@ -355,6 +398,116 @@ async function inTurn(claim: EventClaim, run: (client: PoolClient) => Promise<En
     await releaseEvent(claim, end.delayMs, end.charge);
   }
   return end.result;
+}
+
+// ---- Return messages (6E-b) ----
+
+// The join this thread was offered and has not taken up.
+async function offeredJoin(claim: EventClaim) {
+  const { rows: [offer] } = await connection.query<{ digest: string }>(`
+    SELECT l.secret_digest AS digest FROM chat_channel_links l
+    JOIN chat_visitor_grants g ON g.organization_id=l.organization_id AND g.actor_id=l.grant_actor_id
+    WHERE g.organization_id=$1 AND g.installation_id=$2 AND g.thread_id=$3 AND g.revoked_at IS NULL
+      AND l.purpose='join_whatsapp' AND l.used_at IS NULL AND l.superseded_at IS NULL AND l.expires_at > clock_timestamp()
+    ORDER BY l.issued_at DESC LIMIT 1`, [...key(claim), claim.threadId]);
+  return offer?.digest ?? null;
+}
+
+type Notice = z.infer<typeof noticeSchema>;
+
+// Every failed redemption gets the one neutral reply, whatever was wrong with the link.
+async function redeem(claim: EventClaim, digest: string, join: boolean, notice: Notice): Promise<TurnResult> {
+  const answer = (result: Partial<Exclude<Settlement, { failed: string }>>) => inTurn(claim, async client =>
+    await settleEvent(client, claim, { parts: [], outcome: 'fixed', ...result, notice }) ? settled : lost);
+  const failed = () => answer({ parts: [LINK_FAILED] });
+
+  const grant = await readGrant(connection, claim);
+  const link = linkingEnabled() ? await findLink(connection, digest) : null;
+  const client = await connection.connect();
+  let here: boolean;
+  try {
+    here = !!link && await forEndpoint(client, claim, link);
+  } finally {
+    client.release();
+  }
+  if (!grant || !link || !here) {
+    return failed();
+  }
+
+  if (link.purpose === 'join_whatsapp') {
+    // Nothing is joined until the customer says so.
+    if (!join) {
+      return inTurn(claim, async (tx) => {
+        await tx.query('UPDATE chat_channel_links SET grant_actor_id=$2 WHERE id=$1 AND used_at IS NULL', [link.id, grant.actorId]);
+        return await settleEvent(tx, claim, { parts: [JOIN_OFFER_REPLY], outcome: 'fixed', presentation: process.env.WHATSAPP_NATIVE_INTERACTIONS === '1' ? { kind: 'options', options: ['Join'] } : undefined, notice }) ? settled : lost;
+      });
+    }
+    // A conversation with a customer also needs this customer verified from this thread.
+    if (link.bindingId) {
+      return inTurn(claim, async (tx) => {
+        const url = await verificationLink(tx, claim, { conversationId: link.conversationId, actorId: grant.actorId }, link.bindingId);
+        await tx.query('UPDATE chat_channel_links SET superseded_at=clock_timestamp() WHERE id=$1 AND used_at IS NULL', [link.id]);
+        return await settleEvent(tx, claim, { parts: [], after: [url ? JOIN_VERIFY_REPLY(url) : LINK_FAILED], outcome: 'fixed', notice }) ? settled : lost;
+      });
+    }
+  } else if (link.purpose !== 'whatsapp_verify' || link.actorId !== grant.actorId
+    || !link.bindingId || !link.sessionDigest || !link.sessionCiphertext) {
+    return failed();
+  }
+
+  const { conversationId, bindingId } = link;
+  const same = conversationId === grant.conversationId;
+  const member = same
+    ? { actorId: grant.actorId, channel: 'whatsapp' as const, binding: grant.bindingId }
+    : await conversationMember(claim.organizationId, conversationId, bindingId);
+  if (!member || !await conversationAllows(connection, claim.organizationId, conversationId, bindingId)) {
+    return failed();
+  }
+  const proof = bindingId ? { linkId: link.id, sealed: link.sessionCiphertext! } : null;
+  const admitted = await admitLinkedActor(claim.organizationId, { conversationId, actorId: grant.actorId, bindingId, member }, proof, GRANT_SECONDS);
+  if (!admitted.ok) {
+    if (admitted.reason === 'retry' && claim.attempts + 1 < ATTEMPTS) {
+      await releaseEvent(claim, BUSY_DELAY_MS, true);
+      return 'released';
+    }
+    return admitted.reason === 'unchecked' ? answer({ parts: [UNCHECKED_REPLY] }) : failed();
+  }
+
+  // Core has the actor. Anything that changed meanwhile leaves it with no grant, so nothing admits it.
+  return inTurn(claim, async (tx) => {
+    const settle = async (result: Exclude<Settlement, { failed: string }>) =>
+      await settleEvent(tx, claim, { ...result, notice }) ? settled : lost;
+    const current = await readGrant(tx, claim);
+    const fresh = await findLink(tx, digest, true);
+    if (!await lockBinding(tx, claim, bindingId) || current?.actorId !== grant.actorId
+      || !fresh || !await forEndpoint(tx, claim, fresh)
+      || !await conversationAllows(tx, claim.organizationId, conversationId, bindingId)) {
+      return settle({ parts: [LINK_FAILED], outcome: 'fixed' });
+    }
+    const { rowCount: unsettled } = await tx.query(`
+      SELECT 1 FROM whatsapp_events e WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.thread_id=$3
+        AND ${uncleared('e')} LIMIT 1`, [...key(claim), claim.threadId]);
+    const revision = await lockInstallation(tx, claim);
+    await revokeGrant(tx, claim);
+    await insertGrant(tx, claim, {
+      revision,
+      conversationId,
+      actorId: admitted.actorId,
+      expires: admitted.expires,
+      coreRevision: admitted.revision,
+      bound: bindingId ? { bindingId, ...proof! } : null,
+    });
+    // Another writer won: everything here is undone and the message is tried again.
+    if ((bindingId && !await recordConversationBinding(tx, claim.organizationId, conversationId, bindingId))
+      || !await useLink(tx, link.id, { conversationId, actorId: admitted.actorId, expiresAt: new Date(admitted.expires) })) {
+      return later(BUSY_DELAY_MS, false, true);
+    }
+    const done = same ? LINKED_REPLY : JOINED_REPLY;
+    // An earlier message may have gone through; saying so clears it before the chat resumes.
+    return unsettled
+      ? settle({ parts: [BOUND_DISPATCHED_REPLY, done], outcome: 'abandoned' })
+      : settle({ parts: [done], outcome: 'fixed' });
+  }, bindingId);
 }
 
 export async function runTurn(claim: EventClaim): Promise<TurnResult> {
@@ -384,7 +537,21 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
     : text === null
       ? UNSUPPORTED_REPLY
       : !text.trim() || text.includes('\0') || Buffer.byteLength(text) > TEXT_BYTES ? UNREADABLE_REPLY : null;
-  if (!newChat && !fixed) {
+  const digest = !tap && stored !== null ? decodeLink(stored) : null;
+  const join = text !== null && linkingEnabled() && /^join$/i.test(text.trim()) ? await offeredJoin(claim) : null;
+  if (digest || join) {
+    await ensureGrant(claim);
+    return redeem(claim, (digest ?? join)!, !digest, notice);
+  }
+
+  // A bound chat is admitted only while the sign-in behind it stands, asked with no lock held.
+  const held = !newChat && !fixed ? await readGrant(connection, claim) : undefined;
+  const liveness = held?.bindingId ? await boundLiveness(claim.organizationId, held.linkId!, held.sealed!, held.bindingId) : null;
+  if (liveness === 'unavailable') {
+    await releaseEvent(claim, BUSY_DELAY_MS);
+    return 'released';
+  }
+  if (!newChat && !fixed && liveness !== 'lapsed') {
     await ensureGrant(claim);
   }
 
@@ -410,12 +577,25 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       if (!newChat && await bound()) {
         return refused();
       }
-      await revokeGrant(client, claim);
+      // "new chat" is the customer's own way out; the turn itself never leaves a recorded conversation.
+      await (newChat ? revokeGrant(client, claim) : detach(client, claim));
       return settle({ parts: [reply], outcome: 'abandoned' });
     };
+    // Verification choices. Dispatch records stay, to be reported when the chat is verified again.
+    const suspended = async (grant: Grant) => settle({ parts: [], after: [verificationChoices(await verificationLink(client, claim, grant, grant.bindingId))], outcome: 'fixed' });
 
     if (!newChat && await bound()) {
       return refused();
+    }
+    const current = !newChat && !fixed ? await readGrant(client, claim) : undefined;
+    if (current?.bindingId) {
+      // Verified again, or first bound, since the check above.
+      if (current.linkId !== held?.linkId) {
+        return later(0);
+      }
+      if (liveness === 'lapsed' || current.revision !== await lockInstallation(client, claim)) {
+        return suspended(current);
+      }
     }
     const { rowCount: blocked } = await client.query(`
       SELECT 1 FROM whatsapp_events e WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.thread_id=$3 AND e.id<>$4
@@ -427,7 +607,8 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       return abandon(NEW_CHAT_REPLY);
     }
     // Once dispatched, the same text is sent again without another check.
-    if (tap && (await readDispatch(client, claim)).count === 0 && !await currentTap(client, claim, tap.deliveryId)) {
+    const tapped = tap ? await tappedOrdinal(client, claim, tap.deliveryId) : undefined;
+    if (tap && tapped === undefined && (await readDispatch(client, claim)).count === 0) {
       return settle({ parts: [STALE_TAP_REPLY], outcome: 'fixed' });
     }
     if (fixed) {
@@ -450,6 +631,7 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       deadline: Math.min(issued + 60_000, expires),
       expires,
       purpose: 'ordinary-v1',
+      ...(grant.bindingId ? { binding: grant.bindingId } : {}),
     });
     const message = (record: Dispatch) => ({
       retry: record.retry,
@@ -457,10 +639,11 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       channel: 'whatsapp',
       sent_at: Math.min(claim.sentAt.getTime(), record.receivedAt.getTime()),
       restricted: policy,
+      ...(tapped === undefined ? {} : { tapped }),
     });
 
     // Core's receipt of an accepted turn: read its reply and settle with it.
-    const deliver = async (grant: Grant, receipt: { revision: number; reply: number | null; withhold?: unknown }) => {
+    const deliver = async (grant: Grant, receipt: { revision: number; reply: number | null; withhold?: unknown; continue_on_web?: unknown }) => {
       if (receipt.reply === null) {
         return unresolved();
       }
@@ -488,9 +671,12 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
         revision: receipt.revision,
         after: receipt.reply - 1,
         read: null,
-        // Core returns a reply's presentation only to a history read that names a channel.
-        ...(native ? { channel: 'whatsapp' } : {}),
+        channel: 'whatsapp',
+        ...(grant.bindingId ? { binding: grant.bindingId } : {}),
       });
+      if (history.status === 423) {
+        return refused();
+      }
       const page = historyReply.safeParse(history.json);
       // Only the reply itself is delivered: never staff text or another turn's.
       const answer = page.success
@@ -499,8 +685,15 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       if (!answer) {
         return unresolved();
       }
+      // The rest is finished on the web; a chat with no customer is verified first.
+      const url = receipt.continue_on_web !== true
+        ? null
+        : grant.bindingId
+          ? await webLink(client, claim, grant, grant.bindingId)
+          : await verificationLink(client, claim, grant, null);
       return settle({
         parts: [answer.body],
+        after: url ? [CONTINUE_WEB_REPLY(url)] : undefined,
         // A system notice reports no outcome, so it clears nothing.
         outcome: answer.kind === 'system' ? 'notice' : 'replied',
         reply: {
@@ -532,6 +725,9 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
         });
         if (asked.status === 409) {
           return later(BUSY_DELAY_MS, true);
+        }
+        if (asked.status === 423) {
+          return refused();
         }
         // Gone after a dispatch: never a new grant.
         if (asked.status === 410) {
@@ -611,11 +807,19 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
         await undoDispatch(client, claim);
         return refused();
       }
-      await revokeGrant(client, claim);
+      const moved = await detach(client, claim);
       await undoDispatch(client, claim);
+      if (!moved) {
+        return refused();
+      }
       await client.query(`UPDATE whatsapp_events SET dispatch_restarted=true
         WHERE organization_id=$1 AND installation_id=$2 AND id=$3`, [...key(claim), claim.eventId]);
       return later(0, true);
+    }
+    // The customer boundary: not accepted, and the thread stays where it is.
+    if (sent.status === 423) {
+      await undoDispatch(client, claim);
+      return refused();
     }
     if (sent.json === undefined) {
       return [0, 403, 408, 429].includes(sent.status) || sent.status >= 500 || sent.status < 300 ? unresolved(inFlight()) : abandon();

@@ -5,6 +5,8 @@ import { connection } from '@/libs/DB';
 
 import { associateCustomer, type AudioInput, authorizeVisitor, ChatLimit, findAssociation, verifiedDigest, type visitorControl, withdrawAssociation } from './chatAdmission';
 import { assistanceState } from './chatAssistance';
+import { authorizeLinkedActor, coreConfig, linkingEnabled } from './chatLinks';
+import { sessionLiveness } from './chatSession';
 import { businessAccount, customerAccount, establishBinding, findBinding, lockAccount, sessionDigests, unlinkCustomer } from './customerBinding';
 import { type CustomerIdentity, customerModeConfigured as configured, verifyCustomerToken } from './customerSession';
 
@@ -116,12 +118,18 @@ export async function identifyCustomer(identity: CustomerIdentity, site: Site) {
   if (!configured()) {
     return 'closed' as const;
   }
-  const { tenant } = found;
+  return await establishCustomer(identity, found.tenant) ? true : null;
+}
+
+// The account's binding in this business, made now if it has none. Also the step a WhatsApp link's
+// web confirmation takes, where no web installation is involved.
+export async function establishCustomer(identity: CustomerIdentity, tenant: number): Promise<string | null> {
   if (await business(identity.subject)) {
     return null;
   }
-  if (await findBinding(tenant, ISSUER, identity.subject)) {
-    return true;
+  const existing = await findBinding(tenant, ISSUER, identity.subject);
+  if (existing) {
+    return existing;
   }
   throttle(`identify:${identity.subject}`, 5);
   if (!await noMemberships(identity.subject)) {
@@ -148,7 +156,7 @@ export async function identifyCustomer(identity: CustomerIdentity, site: Site) {
       return null;
     }
     await client.query('COMMIT');
-    return true;
+    return id;
   } catch {
     await client.query('ROLLBACK').catch(() => {});
     return null;
@@ -191,6 +199,45 @@ async function associated(tenant: number, identity: VerifiedCustomer, visitor: V
   return found && { bindingId, ...found };
 }
 
+// ADR-012 6E §6/§7: a bound chat whose sign-in ended returns under a new session of the same account,
+// with the same browser credential. The return writes a later grant expiry, so Core is asked to authorize
+// the same actor until then, with no Commerce lock held; nothing changes unless Core agrees.
+// false: not such a return. null: refused. 'closed': ask again.
+async function returnLapsed(tenant: number, identity: VerifiedCustomer, visitor: Visitor) {
+  const bindingId = await findBinding(tenant, ISSUER, identity.subject);
+  const core = coreConfig();
+  if (!bindingId || !core || identity.until <= performance.now()) {
+    return false;
+  }
+  const match = [tenant, visitor.installation, verifiedDigest(visitor.token, { organizationId: tenant, bindingId }), bindingId];
+  const where = `organization_id=$1 AND installation_id=$2 AND token_digest=$3 AND customer_binding_id=$4
+    AND thread_id IS NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()`;
+  const grant = (await connection.query<{ conversation_id: string; actor_id: string; expires: number }>(`
+    SELECT conversation_id,actor_id,floor(extract(epoch FROM clock_timestamp())*1000)::float8 + ${GRANT_MS} AS expires
+    FROM chat_visitor_grants WHERE ${where}`, match)).rows[0];
+  // Asked before any lock, and never inferred from the token alone.
+  if (!grant || await sessionLiveness(identity.session, identity.subject) !== 'live' || !await noMemberships(identity.subject)) {
+    return false;
+  }
+  const actor = { actorId: grant.actor_id, channel: 'web' as const, binding: bindingId };
+  const authorized = await authorizeLinkedActor(core, {
+    organizationId: tenant,
+    conversationId: grant.conversation_id,
+    ...actor,
+    member: actor,
+    expires: grant.expires,
+  });
+  if (!authorized.ok) {
+    return authorized.reason === 'stale' ? 'closed' as const : null;
+  }
+  if (identity.until <= performance.now()) {
+    return null;
+  }
+  await connection.query(`UPDATE chat_visitor_grants SET provider_session_digest=$5, expires_at=to_timestamp($6::float8/1000)
+    WHERE ${where}`, [...match, sessionDigests(tenant, ISSUER, identity.subject, identity.session)[0], grant.expires]);
+  return await associated(tenant, identity, visitor) ? { token: visitor.token, expires: grant.expires } : null;
+}
+
 export async function startCustomer(identity: VerifiedCustomer, visitor: Visitor): Promise<Started | 'closed' | null> {
   const found = await siteTenant(visitor);
   if (!found) {
@@ -205,6 +252,13 @@ export async function startCustomer(identity: VerifiedCustomer, visitor: Visitor
     return { customer: true };
   }
   throttle(`start:${identity.subject}`, 10);
+  const returned = linkingEnabled() && await returnLapsed(tenant, identity, visitor);
+  if (returned === 'closed' || returned === null) {
+    return returned;
+  }
+  if (returned) {
+    return { customer: true, ...returned };
+  }
   const scope = await authorizeVisitor(visitor, 'read', true);
   if (!scope || scope.organizationId !== tenant) {
     return null;
@@ -256,7 +310,7 @@ export async function customerGrant(identity: VerifiedCustomer, visitor: Visitor
   };
 }
 
-export async function customerSend(identity: VerifiedCustomer, visitor: Visitor, input: { contact_phone?: string; retry: string; text: string; revision: number | null; attachments?: string[]; supersedes?: string }) {
+export async function customerSend(identity: VerifiedCustomer, visitor: Visitor, input: { contact_phone?: string; retry: string; text: string; revision: number | null; attachments?: string[]; supersedes?: string; displayed?: number }) {
   const found = await siteTenant(visitor);
   if (!found || !configured()) {
     return null;

@@ -17,6 +17,8 @@ export const page = z.object({
     body: z.string().max(65536),
     // ADR-012 5C.1: ids from Core; only a customer's message with files may have no words.
     attachments: z.array(z.string().uuid()).min(1).max(3).optional(),
+    // ADR-012 6E: Core adds this to history that names its channel. The webchat does not draw it.
+    presentation: z.object({ kind: z.string() }).passthrough().optional(),
   }).strict().refine(staffTranscript).refine(linkedAnswer)
     .refine(row => !row.attachments || row.kind === 'visitor' || row.kind === 'customer')
     .refine(row => !!row.body || !!row.attachments)).max(50),

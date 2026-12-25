@@ -12,8 +12,9 @@ import { assistanceConfigured, assistanceOff } from './chatAssistance';
 import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
 import type { InboundContent, Status } from './whatsappIngress';
+import { boundLiveness, verificationLink } from './whatsappLinks';
 import type { MetaClient, SendOutcome } from './whatsappMeta';
-import { type Controls, nativeControls, outgoing } from './whatsappOutgoing';
+import { type Controls, nativeControls, outgoing, PART_NOT_SENT_REPLY, verificationChoices } from './whatsappOutgoing';
 import type { DataKeys, Scope } from './whatsappSecrets';
 import { addressAad, contentAad, dataKeys, decrypt, digest, digests, encrypt, signal } from './whatsappSecrets';
 
@@ -327,6 +328,10 @@ export type Settlement = { failed: string } | {
   outcome?: 'replied' | 'fixed' | 'notice' | 'abandoned';
   // For a Core reply: its ordinal in the conversation, and whether Core lets it be sent.
   reply?: { ordinal: number; withhold: unknown; presentation?: unknown };
+  // Fixed texts carrying a link, stored as written after the parts. They are not what Core said.
+  after?: string[];
+  // Controls for a fixed reply.
+  presentation?: unknown;
   // The privacy notice, sent ahead of the first reply and again only when its version changes.
   notice?: { version: string; text: string };
 };
@@ -370,10 +375,13 @@ export async function settleEvent(tx: PoolClient, claim: EventClaim, result: Set
     // Controls only on a Core reply that the customer receives whole, as Core wrote it.
     const controls = reply?.withhold === false && unaltered && texts.length === 1 && texts[0] === clean
       ? nativeControls(clean, reply.presentation)
-      : null;
+      : !reply && texts.length === 1 ? nativeControls(clean, result.presentation) : null;
     for (const text of texts) {
       deliveries.push({ text, ordinal: reply?.ordinal ?? null, unaltered, controls });
     }
+  }
+  for (const text of result.after ?? []) {
+    deliveries.push({ text, ordinal: null, unaltered: false });
   }
   // A blank reply has nothing to send, yet older controls must stop being current.
   const unsent = reply && !deliveries.some(delivery => delivery.ordinal === reply.ordinal);
@@ -415,6 +423,44 @@ const deliveryFrom = `whatsapp_deliveries d JOIN whatsapp_events e
   JOIN whatsapp_threads t
   ON t.organization_id=d.organization_id AND t.installation_id=d.installation_id AND t.id=d.thread_id`;
 
+// The grant a queued Core reply would be sent under.
+const replyGrant = `
+  SELECT g.conversation_id AS "conversationId", g.actor_id AS "actorId", g.customer_binding_id AS "bindingId",
+    g.link_id AS "linkId", g.session_ciphertext AS sealed, g.revoked_at IS NOT NULL AS revoked,
+    g.installation_revision IS DISTINCT FROM i.revision AS stale, c.state='active' AS standing,
+    b.binding_id IS NULL OR b.binding_id IS DISTINCT FROM g.customer_binding_id AS closed
+  FROM whatsapp_deliveries d
+  JOIN whatsapp_events e ON e.organization_id=d.organization_id AND e.installation_id=d.installation_id AND e.id=d.event_id
+  JOIN chat_conversation_bindings b ON b.organization_id=e.organization_id AND b.conversation_id=e.dispatch_conversation_id
+  LEFT JOIN chat_visitor_grants g ON g.organization_id=e.organization_id AND g.conversation_id=e.dispatch_conversation_id
+    AND g.actor_id=e.dispatch_actor_id
+  LEFT JOIN chat_installations i ON i.organization_id=g.organization_id AND i.id=g.installation_id
+  LEFT JOIN customer_identity_bindings c ON c.organization_id=g.organization_id AND c.id=g.customer_binding_id
+  WHERE d.organization_id=$1 AND d.installation_id=$2 AND d.id=$3 AND d.reply_ordinal IS NOT NULL`;
+
+type ReplyGrant = {
+  conversationId: string;
+  actorId: string;
+  bindingId: string | null;
+  linkId: string | null;
+  sealed: string | null;
+  revoked: boolean;
+  stale: boolean;
+  standing: boolean | null;
+  closed: boolean;
+};
+
+// Said once for each suspension: the delivery takes the id of the verification that lapsed, and goes
+// ahead of the reply's parts so their expiry does not take it too.
+async function partNotSent(client: PoolClient, claim: Scope & { threadId: string; eventId: string }, grant: ReplyGrant) {
+  const url = await verificationLink(client, claim, grant, grant.bindingId);
+  const content = (await dataKeys()).content[0];
+  const id = grant.linkId!;
+  await client.query(`
+    INSERT INTO whatsapp_deliveries(organization_id,installation_id,id,event_id,thread_id,part,content,content_key_id,unaltered)
+    VALUES($1,$2,$3,$4,$5,-1,$6,$7,false) ON CONFLICT DO NOTHING`, [...key(claim), id, claim.eventId, claim.threadId, encrypt(content, contentAad('deliveries', claim, id), `${PART_NOT_SENT_REPLY}\n\n${verificationChoices(url)}`), content.id]);
+}
+
 export async function claimDelivery(limits: WorkerLimits = WORKER_LIMITS): Promise<DeliveryClaim | null> {
   const configured = (await dataKeys()).content.map(item => item.id);
   const { rows } = await connection.query<Candidate & { eventId: string }>(`
@@ -423,6 +469,14 @@ export async function claimDelivery(limits: WorkerLimits = WORKER_LIMITS): Promi
     FROM ${deliveryFrom} WHERE ${claimableDelivery} AND ${capacity('d', 1)} AND ${readableDelivery(3)}
     ORDER BY e.seq, d.part LIMIT 20`, [limits.total, limits.perEndpoint, configured]);
   for (const candidate of rows) {
+    // Whether the sign-in still stands is asked over the network, before any lock.
+    const { rows: [held] } = await connection.query<ReplyGrant>(replyGrant, [...key(candidate), candidate.id]);
+    const liveness = held?.bindingId && !held.closed && !held.revoked && !held.stale && held.standing
+      ? await boundLiveness(candidate.organizationId, held.linkId!, held.sealed!, held.bindingId)
+      : null;
+    if (liveness === 'unavailable') {
+      continue;
+    }
     const claim = await transaction(async (client) => {
       await lockCapacity(client);
       if (!await lockThread(client, candidate, candidate.threadId, true)) {
@@ -443,17 +497,20 @@ export async function claimDelivery(limits: WorkerLimits = WORKER_LIMITS): Promi
         return null;
       }
       // A part carrying a Core reply is not sent once its conversation is closed to the grant of the
-      // dispatched conversation and actor. A thread grant carries no binding, so any record closes it.
-      // Fixed notices have no reply ordinal. Its own statement, after the thread lock; locks neither.
-      const { rowCount: bound } = await client.query(`
-        SELECT 1 FROM whatsapp_deliveries d
-        JOIN whatsapp_events e ON e.organization_id=d.organization_id AND e.installation_id=d.installation_id AND e.id=d.event_id
-        JOIN chat_conversation_bindings b ON b.organization_id=e.organization_id AND b.conversation_id=e.dispatch_conversation_id
-        LEFT JOIN chat_visitor_grants g ON g.organization_id=e.organization_id AND g.conversation_id=e.dispatch_conversation_id
-          AND g.actor_id=e.dispatch_actor_id
-        WHERE d.organization_id=$1 AND d.installation_id=$2 AND d.id=$3 AND d.reply_ordinal IS NOT NULL
-          AND (b.binding_id IS NULL OR b.binding_id IS DISTINCT FROM g.customer_binding_id)`, [...key(candidate), candidate.id]);
-      const reason = delivery.predecessor ? 'predecessor' : !delivery.open ? 'window_closed' : bound ? 'bound' : null;
+      // dispatched conversation and actor, or that grant may no longer act for its customer. A thread
+      // grant with no binding is closed by any record. Fixed notices have no reply ordinal. Its own
+      // statement, after the thread lock; locks neither.
+      const { rows: [grant] } = await client.query<ReplyGrant>(replyGrant, [...key(candidate), candidate.id]);
+      const detached = !!grant && (grant.closed || (!!grant.bindingId && (grant.revoked || !grant.standing)));
+      const suspended = !!grant?.bindingId && !detached && (grant.stale || liveness === 'lapsed');
+      // Verified again, or first bound, since it was asked: look again.
+      if (grant?.bindingId && !detached && !suspended && (grant.linkId !== held?.linkId || liveness !== 'live')) {
+        return null;
+      }
+      const reason = delivery.predecessor ? 'predecessor' : !delivery.open ? 'window_closed' : detached || suspended ? 'bound' : null;
+      if (suspended && reason === 'bound') {
+        await partNotSent(client, candidate, grant);
+      }
       if (reason) {
         await client.query(`UPDATE whatsapp_deliveries SET state='expired', lease_token=NULL, lease_until=NULL, ${finalize}
           WHERE organization_id=$1 AND installation_id=$2 AND id=$3`, [...key(candidate), candidate.id]);
@@ -716,6 +773,8 @@ export async function cleanup() {
     grantsRevoked: await revokeThreadGrants(connection, 'FROM whatsapp_threads AS t', `t.organization_id=g.organization_id
       AND t.installation_id=g.installation_id AND t.id=g.thread_id AND t.retired_at IS NOT NULL`),
     deleted: await deleteOld(),
+    // An unused link is kept a day past expiry; a used one goes with its binding or conversation.
+    links: (await connection.query(`DELETE FROM chat_channel_links WHERE used_at IS NULL AND expires_at <= clock_timestamp() - interval '1 day'`)).rowCount ?? 0,
   };
   const { rows: [unresolved] } = await connection.query<{ count: number }>(`
     SELECT count(*)::int AS count FROM whatsapp_events e WHERE e.state NOT IN ('pending','claimed') AND ${uncleared('e')}`);

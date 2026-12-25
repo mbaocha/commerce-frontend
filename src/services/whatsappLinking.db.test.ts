@@ -1,0 +1,736 @@
+// ADR-012 6E-b: the WhatsApp side of channel links and the customer boundary, against PostgreSQL.
+import { randomBytes, randomUUID } from 'node:crypto';
+
+import { NextRequest } from 'next/server';
+import type { PoolClient } from 'pg';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { POST } from '@/app/api/chat/route';
+import { connection } from '@/libs/DB';
+
+import contract from '../../tests/contracts/linking/boundary-responses.json';
+import { recordConversationBinding } from './chatConversationBinding';
+import { issueLink, LINK_FAILED, linkDigest, type LinkPurpose, sealSession } from './chatLinks';
+import { verifyWhatsapp } from './chatWebLinks';
+import { establishBinding } from './customerBinding';
+import type { MetaReply, MetaRequest, User } from './whatsapp.fixtures';
+import { captureConsole, database, entry, fakeMeta, isolated, payload, secretDirectory, text, user } from './whatsapp.fixtures';
+import { resolveWhatsappEndpoint } from './whatsappEndpoints';
+import { ingest } from './whatsappIngress';
+import { createMetaClient } from './whatsappMeta';
+import { BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, JOIN_OFFER_REPLY, JOINED_REPLY, LINKED_REPLY, PART_NOT_SENT_REPLY, UNCHECKED_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
+import { claimDelivery, claimEvent, sendDelivery } from './whatsappQueue';
+import { runTurn } from './whatsappTurn';
+
+const clerk = vi.hoisted(() => ({ getSession: vi.fn() }));
+vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({ sessions: clerk }) }));
+
+const cases = new Map(contract.cases.map(item => [item.name, item]));
+const answered = (name: string) => cases.get(name)!.response;
+
+describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
+  let db: ReturnType<typeof database>;
+  let secrets: Awaited<ReturnType<typeof secretDirectory>>;
+  let meta: Awaited<ReturnType<typeof fakeMeta>>;
+  let core: Awaited<ReturnType<typeof fakeMeta>>;
+  let echoed: Awaited<ReturnType<typeof fakeMeta>>['state']['reply'];
+  let ordinal = 0;
+  let sent: MetaReply[] = [];
+  let read: MetaReply[] = [];
+  let authorized: MetaReply[] = [];
+  let receipt: Record<string, unknown> = {};
+  let presentation: unknown;
+  let onSend: (() => Promise<void>) | null = null;
+  const holders: Awaited<ReturnType<ReturnType<typeof database>['holder']>>[] = [];
+  // Clerk: session id to its user; a session that is missing is gone.
+  const sessions = new Map<string, string>();
+  let outage = false;
+
+  async function fakeCore(request: MetaRequest): Promise<MetaReply> {
+    const body = request.body;
+    if (request.url.endsWith('/authorize')) {
+      return authorized.shift() ?? { body: { revision: ++ordinal } };
+    }
+    if (request.url.endsWith('/history')) {
+      if (body.revision === null) {
+        return { body: { revision: ordinal } };
+      }
+      return read.shift() ?? { body: { messages: [{ ordinal: body.after + 1, kind: 'ai', body: 'the answer', presentation }] } };
+    }
+    await onSend?.();
+    const failure = sent.shift();
+    if (failure) {
+      return failure;
+    }
+    ordinal += 2;
+    return { body: { revision: ordinal, input: ordinal - 1, reply: ordinal, withhold: false, ...receipt } };
+  }
+
+  beforeAll(async () => {
+    secrets = await secretDirectory();
+    meta = await fakeMeta();
+    core = await fakeMeta();
+    echoed = meta.state.reply;
+    core.state.reply = fakeCore;
+    vi.stubEnv('DIALOGCART_WHATSAPP_SECRET_DIR', secrets.dir);
+    db = database();
+
+    expect((await connection.query('SELECT current_user AS name')).rows[0].name).toBe('dcart_app');
+  });
+
+  beforeEach(async () => {
+    captureConsole();
+    for (const [name, value] of Object.entries({
+      DIALOGCART_ASSISTANCE_TENANTS: '',
+      DIALOGCART_ASSISTANCE_DRAIN_TENANTS: '',
+      DIALOGCART_LOCAL_DEVELOPMENT: '1',
+      CORE_BASE_URL: core.url,
+      COMMERCE_TO_CORE_CHAT_KEY: 'ab'.repeat(32),
+      WHATSAPP_RESTRICTED_POLICY: JSON.stringify({ version: 1, fields: ['card_number'] }),
+      WHATSAPP_NOTICE: JSON.stringify({ version: 'n1', text: 'the notice' }),
+      WHATSAPP_NATIVE_INTERACTIONS: '',
+      CHAT_CHANNEL_LINKING: '1',
+      CHAT_COMMERCE_ORIGIN: 'https://shop.example.test',
+      CUSTOMER_IDENTITY_KEY_ID: 'k1',
+      CUSTOMER_IDENTITY_DIGEST_KEY: randomBytes(32).toString('base64url'),
+    })) {
+      vi.stubEnv(name, value);
+    }
+    clerk.getSession.mockReset().mockImplementation(async (id: string) => {
+      if (outage) {
+        throw Object.assign(new Error('unavailable'), { status: 500 });
+      }
+      const userId = sessions.get(id);
+      if (!userId) {
+        throw Object.assign(new Error('gone'), { status: 404 });
+      }
+      return { status: 'active', userId, expireAt: Date.now() + 3_600_000, abandonAt: Date.now() + 3_600_000 };
+    });
+    await db.clear();
+    meta.requests.splice(0);
+    core.requests.splice(0);
+    meta.state.reply = echoed;
+    [sent, read, authorized, receipt, presentation, onSend, outage] = [[], [], [], {}, undefined, null, false];
+  });
+
+  const holder = async () => {
+    const client = await db.holder();
+    holders.push(client);
+    return client;
+  };
+
+  // A failed test must not leave a lock for the next one.
+  afterEach(async () => {
+    for (const client of holders.splice(0)) {
+      await client.end();
+    }
+  });
+
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await meta?.close();
+    await core?.close();
+    await db?.operator.end();
+  });
+
+  type Target = Awaited<ReturnType<ReturnType<typeof database>['endpoint']>>;
+
+  const deliver = (target: Target, ...messages: unknown[]) => ingest(target.appRef, payload(entry(target, { messages })));
+  const due = () => db.rows('UPDATE whatsapp_events SET available_at=clock_timestamp() - interval \'1 second\'');
+  const turn = async () => {
+    await due();
+    const claim = await claimEvent();
+
+    expect(claim).not.toBeNull();
+
+    return runTurn(claim!);
+  };
+  const say = async (target: Target, from: User, body: string) => {
+    await deliver(target, text(from, body));
+    return turn();
+  };
+  const outbox = async () => {
+    const client = createMetaClient({ baseUrl: meta.url, timeoutMs: 1000 });
+    for (let claim = await claimDelivery(); claim; claim = await claimDelivery()) {
+      await sendDelivery(claim, client);
+    }
+    return meta.requests.splice(0).map(request => request.body);
+  };
+  const flush = async () => (await outbox())
+    .map(body => (body.text?.body ?? body.interactive?.body?.text) as string)
+    .filter(body => body !== 'the notice');
+  const calls = (path: string) => core.requests.filter(request => request.url.endsWith(`/${path}`)).map(request => request.body);
+  const events = () => db.rows('SELECT state, outcome, attempts, dispatch_count AS dispatched FROM whatsapp_events ORDER BY seq');
+  const lastEvent = async () => (await events()).at(-1)!;
+  const grantsOf = (target: Target) => db.rows(`SELECT conversation_id AS conversation, actor_id AS actor, customer_binding_id AS binding,
+    link_id, session_ciphertext, revoked_at IS NOT NULL AS revoked FROM chat_visitor_grants
+    WHERE thread_id IS NOT NULL AND installation_id=$1 ORDER BY issued_at`, [target.installationId]);
+  const grantOf = async (target: Target, at = -1) => (await grantsOf(target)).at(at)!;
+
+  async function start(name: string) {
+    const made = { target: await db.endpoint(), from: user(name) };
+    await say(made.target, made.from, 'hello');
+    await flush();
+    core.requests.splice(0);
+    return made;
+  }
+
+  async function transaction<T>(run: (client: PoolClient) => Promise<T>) {
+    const client = await connection.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await run(client);
+      await client.query('COMMIT');
+      return result;
+    } finally {
+      client.release();
+    }
+  }
+
+  const endpointRevision = async (target: Target) =>
+    (await db.rows('SELECT revision FROM chat_installations WHERE id=$1', [target.installationId]))[0]!.revision as string;
+
+  async function link(target: Target, purpose: LinkPurpose, bindingId: string | null, about?: { conversation: string; actor: string }) {
+    const grant = about ?? await grantOf(target);
+    const revision = await endpointRevision(target);
+    return transaction(client => issueLink(client, {
+      organizationId: target.organizationId,
+      purpose,
+      conversationId: grant.conversation,
+      actorId: grant.actor,
+      bindingId,
+      endpoint: { id: target.installationId, revision },
+    }));
+  }
+
+  // What the web side leaves of a flow 1 link: the customer, their session, and a new secret.
+  async function verified(target: Target, subject = `user_${randomUUID().replaceAll('-', '')}`) {
+    const session = `sess_${randomUUID().replaceAll('-', '')}`;
+    sessions.set(session, subject);
+    const bindingId = await transaction(client => establishBinding(client, target.organizationId, 'clerk', subject));
+    const issued = await link(target, 'whatsapp_verify', bindingId);
+    const [row] = await db.rows('SELECT id FROM chat_channel_links WHERE secret_digest=$1', [linkDigest(issued.secret)]);
+    const secret = randomBytes(32).toString('base64url');
+    await db.rows('UPDATE chat_channel_links SET secret_digest=$2, session_digest=$3, session_ciphertext=$4 WHERE id=$1', [row!.id, linkDigest(secret), linkDigest(session), await sealSession(target.organizationId, row!.id, session)]);
+    return { message: `DCLINK1 ${secret}`, linkId: row!.id as string, session, bindingId: bindingId!, subject };
+  }
+
+  async function bound(name: string) {
+    const made = await start(name);
+    const proof = await verified(made.target);
+    await say(made.target, made.from, proof.message);
+
+    expect(await flush()).toEqual([LINKED_REPLY]);
+
+    core.requests.splice(0);
+    return { ...made, proof };
+  }
+
+  async function webInstallation(target: Target) {
+    const id = randomUUID();
+    await db.rows('INSERT INTO chat_installations(organization_id,id,origin,enabled,verified_at) VALUES($1,$2,$3,true,now()-interval \'1 hour\')', [target.organizationId, id, `https://w${id.slice(0, 8)}.example.test`]);
+    await db.rows('UPDATE whatsapp_endpoints SET web_installation_id=$2 WHERE installation_id=$1', [target.installationId, id]);
+  }
+
+  it('resolves the endpoint under the application role', async () => {
+    const target = await db.endpoint();
+
+    await expect(resolveWhatsappEndpoint(target)).resolves.toMatchObject({ organizationId: target.organizationId, installationId: target.installationId });
+    await expect(resolveWhatsappEndpoint({ ...target, phoneNumberId: '1' })).resolves.toBeNull();
+  });
+
+  describe('a verification return message', () => {
+    it('binds the thread, records the conversation and stores no secret', async () => {
+      const { target, from } = await start('link-flow1');
+      const before = await grantOf(target);
+      const proof = await verified(target);
+
+      expect(await say(target, from, proof.message)).toBe('settled');
+      expect(await flush()).toEqual([LINKED_REPLY]);
+
+      const grant = await grantOf(target);
+
+      expect(grant).toMatchObject({ conversation: before.conversation, binding: proof.bindingId, link_id: proof.linkId, revoked: false });
+      expect(grant.actor).not.toBe(before.actor);
+      expect(await db.rows('SELECT binding_id FROM chat_conversation_bindings WHERE conversation_id=$1', [grant.conversation])).toEqual([{ binding_id: proof.bindingId }]);
+      expect(calls('authorize')[0]).toMatchObject({ channel: 'whatsapp', binding: proof.bindingId, actor: grant.actor, conversation: grant.conversation });
+      expect(JSON.stringify(await db.rows('SELECT content FROM whatsapp_events'))).not.toContain(proof.message.slice(8));
+
+      await say(target, from, 'book me in');
+
+      expect(calls('send')[0]).toMatchObject({ channel: 'whatsapp', binding: proof.bindingId });
+      expect(calls('history').at(-1)).toMatchObject({ channel: 'whatsapp', binding: proof.bindingId });
+      expect(await flush()).toEqual(['the answer']);
+    });
+
+    it('gives one neutral reply to a replayed, expired, superseded, forwarded or foreign link', async () => {
+      const { target, from } = await start('link-neutral');
+      const refused = async (to: Target, who: User, message: string) => {
+        await say(to, who, message);
+
+        expect(await flush()).toEqual([LINK_FAILED]);
+      };
+
+      const superseded = await verified(target);
+      const current = await verified(target);
+      await refused(target, from, superseded.message);
+
+      const forwarded = await start('link-neutral-other');
+      await refused(forwarded.target, forwarded.from, current.message);
+      const elsewhere = await db.endpoint();
+      await refused(elsewhere, from, current.message);
+      await refused(target, user('link-neutral-stranger'), current.message);
+
+      await say(target, from, current.message);
+
+      expect(await flush()).toEqual([LINKED_REPLY]);
+
+      await refused(target, from, current.message);
+
+      const late = await start('link-neutral-late');
+      const expired = await verified(late.target);
+      await db.rows('UPDATE chat_channel_links SET expires_at=issued_at + interval \'1 microsecond\' WHERE id=$1', [expired.linkId]);
+      await refused(late.target, late.from, expired.message);
+      await refused(late.target, late.from, `DCLINK1 ${randomBytes(32).toString('base64url')}`);
+    });
+
+    it('gives the neutral reply for a session of another customer, and with linking off', async () => {
+      const { target, from } = await start('link-wrong');
+      const wrong = await verified(target);
+      sessions.set(wrong.session, 'user_someone_else');
+      await say(target, from, wrong.message);
+
+      expect(await flush()).toEqual([LINK_FAILED]);
+
+      const off = await verified(target);
+      vi.stubEnv('CHAT_CHANNEL_LINKING', '');
+      await say(target, from, off.message);
+
+      expect(await flush()).toEqual([LINK_FAILED]);
+      expect(calls('authorize')).toEqual([]);
+      expect(await grantOf(target)).toMatchObject({ binding: null });
+    });
+
+    it.each([
+      ['authorize_boundary', LINK_FAILED],
+      ['authorize_unchecked_conversation', UNCHECKED_REPLY],
+    ])('replays %s', async (name, reply) => {
+      const { target, from } = await start(`link-${name}`);
+      const proof = await verified(target);
+      const before = await grantOf(target);
+      authorized = [answered(name)];
+      await say(target, from, proof.message);
+
+      expect(await flush()).toEqual([reply]);
+      expect(await grantsOf(target)).toEqual([before]);
+    });
+
+    it('replays authorize_stale_revision: tries again and leaves the thread alone meanwhile', async () => {
+      const { target, from } = await start('link-stale');
+      const proof = await verified(target);
+      const before = await grantOf(target);
+      authorized = [answered('authorize_stale_revision')];
+
+      expect(await say(target, from, proof.message)).toBe('released');
+      expect(await grantsOf(target)).toEqual([before]);
+      expect(await turn()).toBe('settled');
+      expect(await flush()).toEqual([LINKED_REPLY]);
+    });
+  });
+
+  describe('joining a conversation', () => {
+    // What the web side leaves of a flow 2 link for `source`, sent from the thread of `second`.
+    async function joinMessage(second: Awaited<ReturnType<typeof start>>, source: { conversation: string; actor: string }, bindingId: string | null) {
+      const revision = await endpointRevision(second.target);
+      const { secret } = await transaction(client => issueLink(client, {
+        organizationId: second.target.organizationId,
+        purpose: 'join_whatsapp',
+        conversationId: source.conversation,
+        actorId: source.actor,
+        bindingId,
+        endpoint: { id: second.target.installationId, revision },
+      }));
+      return `DCLINK1 ${secret}`;
+    }
+
+    it('redeems the link the web chat issues', async () => {
+      const own = 'https://chat.example.org';
+      const { target, from } = await start('join-from-web');
+      await webInstallation(target);
+      const [site] = await db.rows('SELECT i.id, i.origin FROM chat_installations i JOIN whatsapp_endpoints e ON e.web_installation_id=i.id WHERE e.installation_id=$1', [target.installationId]);
+      await db.rows('UPDATE whatsapp_endpoints SET display_phone_number=$2 WHERE installation_id=$1', [target.installationId, '+447700900123']);
+      vi.stubEnv('CHAT_COMMERCE_ORIGIN', own);
+      vi.stubEnv('CHAT_INSTALL_ORIGINS', site!.origin as string);
+      const slot = randomUUID();
+      const web = (body: object, cookie = '') => POST(new NextRequest(`${own}/api/chat`, {
+        method: 'POST',
+        body: JSON.stringify({ installation: site!.id, origin: site!.origin, slot, ...body }),
+        headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'origin': own, cookie },
+      }));
+      const chat = (await web({ action: 'issue', consent: true })).headers.get('set-cookie')!.split(';')[0]!;
+      const offer = await (await web({ action: 'link-whatsapp' }, chat)).json();
+
+      expect(offer).toMatchObject({ status: 'return', url: expect.stringContaining('https://wa.me/447700900123?text=') });
+
+      const [issued] = await db.rows('SELECT conversation_id AS conversation FROM chat_channel_links WHERE organization_id=$1 AND purpose=\'join_whatsapp\'', [target.organizationId]);
+      await say(target, from, decodeURIComponent((offer.url as string).split('text=')[1]!));
+
+      expect(await flush()).toEqual([JOIN_OFFER_REPLY]);
+
+      await say(target, from, 'join');
+
+      expect(await flush()).toEqual([JOINED_REPLY]);
+      expect(await grantOf(target)).toMatchObject({ conversation: issued!.conversation, binding: null, revoked: false });
+    });
+
+    it('joins only on an explicit "join"', async () => {
+      const first = await start('join-from');
+      const second = await start('join-to');
+      const source = await grantOf(first.target);
+      const own = await grantOf(second.target);
+      // The member Core knows is the other thread; the link itself names the thread it was sent to.
+      await say(second.target, second.from, await joinMessage(second, source, null));
+
+      expect(await flush()).toEqual([JOIN_OFFER_REPLY]);
+      expect(await grantsOf(second.target)).toEqual([own]);
+      expect(calls('authorize')).toEqual([]);
+
+      await say(second.target, second.from, 'join');
+
+      expect(await flush()).toEqual([JOINED_REPLY]);
+      expect(await grantOf(second.target)).toMatchObject({ conversation: source.conversation, binding: null, revoked: false });
+    });
+
+    it('joins on a tap of the Join button', async () => {
+      vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
+      const first = await start('join-tap-from');
+      const second = await start('join-tap-to');
+      const source = await grantOf(first.target);
+      await say(second.target, second.from, await joinMessage(second, source, null));
+      const button = (await outbox()).at(-1)!.interactive.action.buttons[0].reply;
+
+      expect(button).toMatchObject({ title: 'Join', id: expect.stringMatching(/^c1\..+\.0$/u) });
+
+      await deliver(second.target, { ...text(second.from, ''), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: button } });
+
+      expect(await turn()).toBe('settled');
+      expect(await flush()).toEqual([JOINED_REPLY]);
+      expect(await grantOf(second.target)).toMatchObject({ conversation: source.conversation, revoked: false });
+      expect(calls('send')).toEqual([]);
+    });
+
+    it('joins a conversation with a customer only once that customer verifies from the thread', async () => {
+      const first = await bound('join-bound-from');
+      const second = await start('join-bound-to');
+      // The fixture endpoint has no number; the web side builds the return URL from it.
+      await db.rows('UPDATE whatsapp_endpoints SET display_phone_number=$2 WHERE installation_id=$1', [second.target.installationId, '+15550100']);
+      const source = await grantOf(first.target);
+      const own = await grantOf(second.target);
+      await say(second.target, second.from, await joinMessage(second, source, first.proof.bindingId));
+      await flush();
+      await say(second.target, second.from, 'join');
+      const [reply] = await flush();
+      const secret = /\/chat\/link#([\w-]+)/u.exec(reply!)![1]!;
+
+      expect(reply).toContain('verify it\'s you');
+      expect(await grantsOf(second.target)).toEqual([own]);
+      expect(calls('authorize')).toEqual([]);
+
+      const identity = (subject: string) => {
+        const session = `sess_${randomUUID().replaceAll('-', '')}`;
+        sessions.set(session, subject);
+        return { issuer: 'clerk' as const, subject, session, factorAge: 0, expiresAt: Date.now() + 60_000, until: performance.now() + 60_000 };
+      };
+      const stranger = `user_${randomUUID().replaceAll('-', '')}`;
+      await transaction(client => establishBinding(client, second.target.organizationId, 'clerk', stranger));
+
+      await expect(verifyWhatsapp(secret, identity(stranger))).resolves.toEqual({ status: 'failed' });
+      expect(await grantsOf(second.target)).toEqual([own]);
+
+      const returned = await verifyWhatsapp(secret, identity(first.proof.subject));
+
+      expect(returned).toMatchObject({ status: 'return' });
+
+      await say(second.target, second.from, new URL((returned as { url: string }).url).searchParams.get('text')!);
+
+      expect(await flush()).toEqual([JOINED_REPLY]);
+      expect(await grantOf(second.target)).toMatchObject({ conversation: source.conversation, binding: first.proof.bindingId, revoked: false });
+    });
+  });
+
+  describe('a bound chat', () => {
+    const untouched = async (target: Target) => expect(await grantOf(target)).toMatchObject({ revoked: false });
+
+    it('replays whatsapp_boundary_send: the dispatch is undone and the thread stays', async () => {
+      const { target, from } = await bound('boundary-send');
+      sent = [answered('whatsapp_boundary_send')];
+
+      expect(await say(target, from, 'hi')).toBe('settled');
+      expect(await flush()).toEqual([BOUND_REPLY]);
+      expect(await lastEvent()).toMatchObject({ dispatched: 0, outcome: 'fixed' });
+
+      await untouched(target);
+    });
+
+    it('replays whatsapp_boundary_send_earlier_dispatch: the earlier call is reported', async () => {
+      const { target, from } = await bound('boundary-earlier');
+      sent = [{ status: 500 }, answered('whatsapp_boundary_send_earlier_dispatch')];
+
+      expect(await say(target, from, 'hi')).toBe('released');
+      expect(await turn()).toBe('settled');
+      expect(await flush()).toEqual([BOUND_DISPATCHED_REPLY]);
+      expect(await lastEvent()).toMatchObject({ dispatched: 1, outcome: 'abandoned' });
+
+      await untouched(target);
+    });
+
+    it('replays whatsapp_boundary_history after an accepted send', async () => {
+      const { target, from } = await bound('boundary-history');
+      read = [answered('whatsapp_boundary_history')];
+
+      expect(await say(target, from, 'hi')).toBe('settled');
+      expect(await flush()).toEqual([BOUND_DISPATCHED_REPLY]);
+      expect(Object.keys(calls('history')[0]!).toSorted()).toEqual(['actor', 'after', 'binding', 'channel', 'conversation', 'deadline', 'issued', 'organization', 'read', 'revision']);
+
+      await untouched(target);
+    });
+
+    it('offers verification once the sign-in has lapsed, and charges nothing while it cannot be asked', async () => {
+      const { target, from, proof } = await bound('boundary-lapsed');
+      outage = true;
+
+      expect(await say(target, from, 'hi')).toBe('released');
+      expect(await lastEvent()).toMatchObject({ state: 'pending', attempts: 0, dispatched: 0 });
+
+      outage = false;
+      sessions.delete(proof.session);
+
+      expect(await turn()).toBe('settled');
+
+      const [reply] = await flush();
+
+      expect(reply).toMatch(/verify it's you[\s\S]*https:\/\/shop\.example\.test\/chat\/link#/u);
+      expect(calls('send')).toEqual([]);
+
+      await untouched(target);
+    });
+
+    it('neither renews nor replaces a grant of an older installation revision', async () => {
+      const { target, from } = await bound('boundary-revision');
+      const before = await grantOf(target);
+      await db.rows('UPDATE chat_installations SET revision=gen_random_uuid() WHERE id=$1', [target.installationId]);
+
+      expect(await say(target, from, 'hi')).toBe('settled');
+      expect((await flush())[0]).toContain('/chat/link#');
+      expect(await grantsOf(target)).toContainEqual(before);
+      expect(await grantOf(target)).toEqual(before);
+      expect(calls('send')).toEqual([]);
+    });
+
+    it('withholds a waiting reply from a lapsed sign-in and says so once', async () => {
+      const { target, from, proof } = await bound('boundary-recheck');
+      await say(target, from, 'hi');
+      sessions.delete(proof.session);
+      // One pass drops the reply and queues the notice; the next sends it.
+      const replies = [...await flush(), ...await flush()];
+
+      expect(replies).toHaveLength(1);
+      expect(replies[0]).toContain(PART_NOT_SENT_REPLY);
+
+      sessions.set(proof.session, proof.subject);
+      await say(target, from, 'again');
+      sessions.delete(proof.session);
+
+      expect([...await flush(), ...await flush()]).toEqual([]);
+    });
+  });
+
+  describe('what a receipt asks for', () => {
+    const guidance = (name: string) => {
+      const { withhold, continue_on_web: more } = answered(name).body as { withhold: boolean; continue_on_web: boolean };
+      return { withhold, continue_on_web: more };
+    };
+    const webUrl = /^https:\/\/shop\.example\.test\/chat\/link#/u;
+
+    it('sends a chat with no customer to verification first', async () => {
+      const { target, from } = await start('web-unbound');
+      receipt = guidance('guidance_continue_on_web');
+      await say(target, from, 'allergies');
+      const [answer, more] = await flush();
+
+      expect(answer).toBe('the answer');
+      expect(more!.startsWith(CONTINUE_WEB_REPLY(''))).toBe(true);
+      expect((await db.rows('SELECT purpose FROM chat_channel_links WHERE actor_id=$1', [(await grantOf(target)).actor]))).toEqual([{ purpose: 'whatsapp_verify' }]);
+    });
+
+    it.each([
+      ['guidance_continue_on_web', 'the answer'],
+      ['guidance_withheld', WITHHELD_REPLY],
+    ])('replays %s on a bound chat', async (name, first) => {
+      const { target, from } = await bound(`web-${name}`);
+      await webInstallation(target);
+      receipt = guidance(name);
+      await say(target, from, 'allergies');
+      const [answer, more] = await flush();
+
+      expect(answer).toBe(first);
+      expect(more!.slice(CONTINUE_WEB_REPLY('').length)).toMatch(webUrl);
+      expect((await db.rows('SELECT purpose FROM chat_channel_links WHERE actor_id=$1 AND purpose=\'join_web\'', [(await grantOf(target)).actor]))).toHaveLength(1);
+    });
+
+    it('sends no web link where the endpoint names no web installation', async () => {
+      const { target, from } = await bound('web-none');
+      receipt = guidance('guidance_continue_on_web');
+      await say(target, from, 'allergies');
+
+      expect(await flush()).toEqual(['the answer']);
+    });
+
+    it.each(['stale_tap', 'reshow_verified'] as const)('replays %s on a bound chat', async (name) => {
+      vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
+      const { target, from } = await bound(`web-${name}`);
+      const fixture = cases.get(name)!;
+      presentation = { kind: 'confirm_create', labels: ['Confirm'] };
+      await say(target, from, 'book it');
+      const button = (await outbox()).at(-1)!.interactive.action.buttons[0].reply;
+      presentation = undefined;
+      await say(target, from, 'something else');
+      await flush();
+      core.requests.splice(0);
+      sent = [fixture.response];
+      read = [fixture.followup!.response];
+      await deliver(target, name === 'stale_tap'
+        ? { ...text(from, ''), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: button } }
+        : text(from, 'Can you move it to Friday?'));
+
+      expect(await turn()).toBe('settled');
+      expect(await flush()).toEqual([fixture.followup!.response.body.messages[0]!.body]);
+      expect(Object.keys(calls('send')[0]!).toSorted()).toEqual(Object.keys(fixture.request).toSorted());
+      expect(Object.keys(calls('history')[0]!).toSorted()).toEqual(Object.keys(fixture.followup!.request).toSorted());
+      expect(calls('history')[0]).toMatchObject({ after: fixture.followup!.request.after });
+      expect(await grantOf(target)).toMatchObject({ revoked: false });
+    });
+
+    it('puts a confirm button on a complete recap and sends its tap with that reply\'s ordinal', async () => {
+      vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
+      const { target, from } = await start('tap-confirm');
+      presentation = { kind: 'confirm_create', labels: ['Confirm'] };
+      await say(target, from, 'book it');
+      const recap = ordinal;
+      const button = (await outbox()).at(-1)!.interactive.action.buttons[0].reply;
+
+      expect(button).toMatchObject({ title: 'Confirm', id: expect.stringMatching(/^c1\..+\.0$/u) });
+
+      presentation = undefined;
+      core.requests.splice(0);
+      await deliver(target, { ...text(from, ''), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: button } });
+      await turn();
+
+      expect(calls('send')[0]).toMatchObject({ text: 'Confirm', tapped: recap });
+    });
+  });
+
+  describe('against a concurrent record of the conversation', () => {
+    // Each path detaches the thread from its conversation when nothing protects it.
+    const paths = {
+      'abandon': {
+        arrange: async (_target: Target) => {
+          sent = [{ status: 401 }];
+        },
+        // Where the turn can be stopped once it has revoked, before it commits.
+        stop: 'SELECT 1 FROM whatsapp_events WHERE installation_id=$1 FOR UPDATE',
+        duringSend: true,
+      },
+      '410 restart': {
+        arrange: async (_target: Target) => {
+          sent = [{ status: 410 }];
+        },
+        stop: 'SELECT 1 FROM whatsapp_events WHERE installation_id=$1 FOR UPDATE',
+        duringSend: true,
+      },
+      'revision replacement': {
+        arrange: async (target: Target) => {
+          await db.rows('UPDATE chat_installations SET revision=gen_random_uuid() WHERE id=$1', [target.installationId]);
+        },
+        stop: 'LOCK TABLE audit_logs IN EXCLUSIVE MODE',
+        duringSend: false,
+      },
+    };
+
+    // Another grant of the same conversation signs in: its own connection, grant and binding.
+    async function signIn(name: string) {
+      const other = await start(name);
+      const bindingId = await transaction(client => establishBinding(client, other.target.organizationId, 'clerk', `user_${name.replaceAll(/\W/gu, '')}`));
+      const client = await holder();
+      return {
+        client,
+        record: async (conversation: string) => {
+          await client.query('SELECT 1 FROM chat_visitor_grants WHERE installation_id=$1 FOR SHARE', [other.target.installationId]);
+          await recordConversationBinding(client, other.target.organizationId, conversation, bindingId!);
+        },
+      };
+    }
+
+    it.each(Object.keys(paths) as (keyof typeof paths)[])('%s: a record committed first keeps the grant', async (name) => {
+      const path = paths[name];
+      const { target, from } = await start(`race-first-${name}`);
+      const before = await grantOf(target);
+      const recorder = await signIn(`race-first-other-${name}`);
+      await path.arrange(target);
+      if (path.duringSend) {
+        onSend = async () => {
+          onSend = null;
+          await recorder.record(before.conversation);
+        };
+      } else {
+        await recorder.record(before.conversation);
+      }
+      await deliver(target, text(from, 'hi'));
+      const running = turn();
+      await db.waiting();
+      await recorder.client.query('COMMIT');
+      await running;
+
+      expect(await grantsOf(target)).toEqual([expect.objectContaining({ conversation: before.conversation, actor: before.actor, revoked: false })]);
+    });
+
+    it.each(Object.keys(paths) as (keyof typeof paths)[])('%s: a revocation committed first is followed by the record', async (name) => {
+      const path = paths[name];
+      const { target, from } = await start(`race-second-${name}`);
+      const before = await grantOf(target);
+      const recorder = await signIn(`race-second-other-${name}`);
+      const stopper = await holder();
+      await path.arrange(target);
+      const stop = () => stopper.query(path.stop, path.stop.includes('$1') ? [target.installationId] : []);
+      if (path.duringSend) {
+        onSend = async () => {
+          onSend = null;
+          await stop();
+        };
+      } else {
+        await stop();
+      }
+      await deliver(target, text(from, 'hi'));
+      const running = turn();
+      await db.waiting();
+      // The turn has revoked and holds the conversation lock, so the record waits for its commit.
+      let recorded = false;
+      const recording = recorder.record(before.conversation).then(() => {
+        recorded = true;
+      });
+      await vi.waitFor(async () => {
+        expect(await db.rows('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event=\'advisory\'')).toHaveLength(1);
+      });
+
+      expect(recorded).toBe(false);
+
+      await stopper.query('ROLLBACK');
+      await running;
+      await recording;
+      await recorder.client.query('COMMIT');
+
+      expect((await grantsOf(target))[0]).toMatchObject({ actor: before.actor, revoked: true });
+      expect(await db.rows('SELECT 1 FROM chat_conversation_bindings WHERE conversation_id=$1', [before.conversation])).toHaveLength(1);
+    });
+  });
+});

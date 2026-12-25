@@ -3,6 +3,8 @@
 import { ClerkProvider, SignIn, useAuth } from '@clerk/nextjs';
 import { useEffect, useState } from 'react';
 
+import { endSession } from '../endSession';
+
 // First-party Commerce popup opened by the chat widget (ADR-011 D05-A.1): passwordless customer sign-in.
 // The only place Clerk runs for customers. It keeps the session fresh and posts
 // short-lived session JWTs to its opener on this origin only.
@@ -26,9 +28,35 @@ function post(data: object) {
   return true;
 }
 
+// Whether channel linking is on. The server answers only then; anything else keeps the earlier behaviour.
+function useLinking() {
+  const [linking, setLinking] = useState(false);
+  useEffect(() => {
+    void (async () => {
+      try {
+        const response = await fetch('/api/chat', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'linking' }) });
+        setLinking(response.ok && (await response.json() as { linking?: unknown }).linking === true);
+      } catch {}
+    })();
+  }, []);
+  return linking;
+}
+
 function Keeper() {
   const { isLoaded, isSignedIn, getToken, signOut } = useAuth();
   const [attached, setAttached] = useState(true);
+  const [unfinished, setUnfinished] = useState(false);
+  const linking = useLinking();
+
+  async function leave() {
+    setUnfinished(false);
+    // ADR-012 6E §1: the server ends the session first; the browser signs out only once that is confirmed.
+    if (linking && !await endSession(await getToken({ skipCache: true }).catch(() => null))) {
+      setUnfinished(true);
+      return;
+    }
+    await signOut({ redirectUrl: '/chat/sign-in' });
+  }
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn) {
@@ -73,7 +101,15 @@ function Keeper() {
     return <p role="status">Loading…</p>;
   }
   if (!isSignedIn) {
-    return <SignIn routing="hash" forceRedirectUrl="/chat/sign-in" signUpForceRedirectUrl="/chat/sign-in" />;
+    const form = <SignIn routing="hash" forceRedirectUrl="/chat/sign-in" signUpForceRedirectUrl="/chat/sign-in" />;
+    return linking
+      ? (
+          <section className="space-y-3">
+            <p>Signing in again ends your earlier sign-in. A WhatsApp chat that used it will pause until you verify it again.</p>
+            {form}
+          </section>
+        )
+      : form;
   }
   return (
     <section className="space-y-3">
@@ -83,7 +119,8 @@ function Keeper() {
           : 'Open this window from the chat to sign in there.'}
       </p>
       <p>Business and staff accounts cannot sign in to customer chat.</p>
-      <button type="button" className="rounded-md border px-3 py-1" onClick={() => void signOut({ redirectUrl: '/chat/sign-in' })}>Sign out</button>
+      <button type="button" className="rounded-md border px-3 py-1" onClick={() => void leave()}>Sign out</button>
+      {unfinished && <p role="alert">Sign-out didn’t finish. You’re still signed in. Try again.</p>}
     </section>
   );
 }

@@ -160,6 +160,10 @@ export default function middleware(
     })(request, event);
   }
 
+  if (pathname === '/chat/link') {
+    return new NextResponse(null, { status: 404 });
+  }
+
   if (hasUnresolvedDynamicSegment(pathname)) {
     return new NextResponse(null, { status: 404 });
   }

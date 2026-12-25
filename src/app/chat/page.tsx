@@ -13,6 +13,7 @@ import { VoiceTranscript } from '@/components/VoiceTranscript';
 import { frameHead } from '@/services/chatFrame';
 
 import { Attachments, MAX_BYTES, MAX_FILES, type Picked, problem } from './Attachments';
+import { endSession } from './endSession';
 import { ReviewEntry } from './ReviewEntry';
 import { type Clip, VoiceMessage } from './VoiceMessage';
 
@@ -50,6 +51,7 @@ class TokenNeeded extends Error {}
 class Stale extends Error {}
 
 const signInAgain = 'Sign in again in the sign-in window.';
+const unconfirmedSignOut = 'This chat is closed on this browser, but we couldn\'t end your account sign-in. You may still be signed in elsewhere, including WhatsApp.';
 const unconfirmed = 'Your message wasn’t confirmed. Retry the same action or refresh.';
 const waiting = 'Message saved. A reply is still pending. Retry to check its status.';
 
@@ -153,15 +155,31 @@ async function request(site: Site, data: object, bearer?: string) {
 export default function ChatFrame() {
   const [site, setSite] = useState<Site>();
   const [name, setName] = useState('');
+  const [linking, setLinking] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const query = new URLSearchParams(location.search);
     const origin = query.get('origin');
     const installation = query.get('installation');
-    if (!origin || !installation || parent === window || parent !== top || origin === location.origin) {
+    // ADR-012 6E-b: a chat continued from a link opens here as its own page, because its cookie is not the embed's.
+    const continued = parent === window ? query.get('slot') : null;
+    if (!origin || !installation || (parent === window && !continued) || parent !== top || origin === location.origin) {
       return;
     }
     const target = { installation, origin };
+    if (continued) {
+      if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(continued)) {
+        request(target, { action: 'site' }).then((result) => {
+          if (result.linking === true) {
+            localStorage.setItem(`dc-slot-${installation}`, continued);
+            setName(result.name);
+            setLinking(true);
+            setSite(target);
+          }
+        }).catch(() => setFailed(true));
+      }
+      return;
+    }
     function receive(event: MessageEvent) {
       if (event.source !== parent || event.origin !== origin || event.data !== 'dc-embed') {
         return;
@@ -169,6 +187,7 @@ export default function ChatFrame() {
       window.removeEventListener('message', receive);
       request(target, { action: 'site' }).then((result) => {
         setName(result.name);
+        setLinking(result.linking === true);
         setSite(target);
       }).catch(() => setFailed(true));
     }
@@ -179,10 +198,10 @@ export default function ChatFrame() {
   if (!site) {
     return failed ? <p role="status">Chat unavailable</p> : null;
   }
-  return <Widget site={site} name={name} />;
+  return <Widget site={site} name={name} linking={linking} />;
 }
 
-function Widget({ site, name }: { site: Site; name: string }) {
+function Widget({ site, name, linking }: { site: Site; name: string; linking: boolean }) {
   const key = `dc-slot-${site.installation}`;
   const [open, setOpen] = useState(false);
   const [slot, setSlot] = useState<string | null>(null);
@@ -212,6 +231,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
   // this chat is a separate explicit action. Verified history only, through the sign-in popup's JWTs.
   const [customer, setCustomer] = useState(false);
   const [identified, setIdentified] = useState(false);
+  // ADR-012 6E-b, only while linking is on: the WhatsApp offer, and a sign-out the server has not confirmed.
+  const [whatsapp, setWhatsapp] = useState<{ joined: boolean; offered: boolean; url?: string }>();
+  const [unfinished, setUnfinished] = useState(false);
+  const finishing = useRef(false);
   const popup = useRef<Window | null>(null);
   const jwt = useRef<string | null>(null);
   const wanted = useRef(false);
@@ -482,8 +505,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
           setPage(await customerHistory(active, true));
         } catch (reload) {
           if (reload instanceof SignInEnded) {
-            await request(site, { action: 'customer-end', slot: active }).catch(() => {});
-            anonymous('Your sign-in ended. Start a new chat to continue.');
+            await ended(active);
             return;
           }
         }
@@ -571,8 +593,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
         latest = await loadHistory(active);
       } catch (error) {
         if (error instanceof SignInEnded) {
-          await request(site, { action: 'customer-end', slot: active }).catch(() => {});
-          anonymous('Your sign-in ended. Start a new chat to continue.');
+          await ended(active);
         } else {
           setStatus(error instanceof TokenNeeded ? signInAgain : 'History unavailable. Your recording is kept. Try again.');
         }
@@ -691,6 +712,62 @@ function Widget({ site, name }: { site: Site; name: string }) {
     setStatus(message);
   }
 
+  // A sign-in the server no longer accepts. With linking the cookie is kept, so signing in again resumes the chat.
+  async function ended(active: string | null) {
+    if (!linking) {
+      await request(site, { action: 'customer-end', slot: active }).catch(() => {});
+      anonymous('Your sign-in ended. Start a new chat to continue.');
+      return;
+    }
+    jwt.current = null;
+    setIdentified(false);
+    setCustomer(false);
+    setDenied(true);
+    setPage(undefined);
+    setPending(undefined);
+    setHandover(undefined);
+    setStatus('Your sign-in ended. Sign in again to return to this chat.');
+  }
+
+  async function finishSignOut(token: string) {
+    if (await endSession(token).catch(() => false)) {
+      popup.current?.close();
+      popup.current = null;
+      jwt.current = null;
+      setUnfinished(false);
+      setStatus('Signed out. Start a new chat to continue.');
+    } else {
+      setStatus(unconfirmedSignOut);
+    }
+  }
+
+  async function whatsappAction(action: 'link-status' | 'link-whatsapp' | 'link-detach') {
+    if (!slot) {
+      return;
+    }
+    try {
+      const result = await request(site, { action, slot }, customer ? jwt.current ?? undefined : undefined);
+      if (action === 'link-whatsapp') {
+        if (result.status === 'return') {
+          setWhatsapp({ joined: false, offered: true, url: result.url });
+        } else {
+          setStatus('WhatsApp can’t be added right now.');
+        }
+      } else if (action === 'link-detach') {
+        setWhatsapp(undefined);
+        setStatus('WhatsApp was removed from this chat.');
+      } else {
+        setWhatsapp(previous => ({ joined: !!result.joined, offered: !!result.offered, url: result.joined ? undefined : previous?.url }));
+      }
+    } catch {
+      if (action === 'link-status') {
+        setWhatsapp(undefined);
+      } else {
+        setStatus('WhatsApp status unknown. Refresh to check.');
+      }
+    }
+  }
+
   async function customerHistory(active: string, held: boolean, read: number | null = null) {
     async function load(revision: number | null, mark: number | null) {
       let after = 0;
@@ -777,12 +854,19 @@ function Widget({ site, name }: { site: Site; name: string }) {
     let loading = false;
     try {
       if (action === 'end') {
+        // The account session ends on the server first; this browser's chat is closed whatever the answer.
+        let confirmed = true;
+        if (linking) {
+          const token = usable() ? jwt.current : await freshToken();
+          confirmed = !!token && await endSession(token).catch(() => false);
+        }
         await request(site, { action: 'customer-end', slot: active });
         popup.current?.close();
         popup.current = null;
         jwt.current = null;
         setIdentified(false);
-        anonymous('Signed out of this conversation. Start a new chat to continue.');
+        setUnfinished(!confirmed);
+        anonymous(confirmed ? 'Signed out of this conversation. Start a new chat to continue.' : unconfirmedSignOut);
         return;
       }
       if (!jwt.current || (action === 'refresh' && (pending || handover) && !usable())) {
@@ -827,8 +911,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
         if (error instanceof AccessDenied && customer && expired()) {
           setStatus(signInAgain);
         } else if (customer || action === 'refresh') {
-          await request(site, { action: 'customer-end', slot: active }).catch(() => {});
-          anonymous('Your sign-in ended. Start a new chat to continue.');
+          await ended(active);
         } else {
           setStatus('Sign-in could not be used for this chat.');
         }
@@ -921,7 +1004,10 @@ function Widget({ site, name }: { site: Site; name: string }) {
       if (tokenWait.current && data.id === tokenWait.current.id) {
         tokenWait.current.resolve(data.jwt);
       }
-      if (wanted.current) {
+      if (finishing.current) {
+        finishing.current = false;
+        void finishSignOut(data.jwt);
+      } else if (wanted.current) {
         wanted.current = false;
         void identify();
       }
@@ -1178,7 +1264,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
             }
           }
           dispatched = true;
-          const body = { slot: active, contact_phone: next.contact_phone, text: next.text, retry: next.retry, revision: next.revision, attachments: next.attachments };
+          const body = { slot: active, contact_phone: next.contact_phone, text: next.text, retry: next.retry, revision: next.revision, attachments: next.attachments, displayed: linking ? rows.at(-1)?.ordinal : undefined };
           const receipt = await (customer
             ? request(site, { action: 'customer-send', ...body }, jwt.current ?? undefined)
             : request(site, { action: 'send', ...body })
@@ -1220,8 +1306,7 @@ function Widget({ site, name }: { site: Site; name: string }) {
       if (customer) {
         // A signed-in failure keeps the sign-in, the page and any unresolved request.
         if (error instanceof SignInEnded) {
-          await request(site, { action: 'customer-end', slot }).catch(() => {});
-          anonymous('Your sign-in ended. Start a new chat to continue.');
+          await ended(slot);
         } else if (error instanceof TokenNeeded || (error instanceof AccessDenied && expired())) {
           setStatus(signInAgain);
         } else if (error instanceof Throttled) {
@@ -1345,6 +1430,16 @@ function Widget({ site, name }: { site: Site; name: string }) {
     }
   }, [open, synced, busy, pending, page, review]);
 
+  useEffect(() => {
+    if (linking && open && slot && !denied) {
+      void whatsappAction('link-status');
+    } else {
+      setWhatsapp(undefined);
+    }
+    // Asked again when the chat, its sign-in or its revision changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linking, open, slot, denied, customer, page?.revision]);
+
   if (!open) {
     return <button type="button" className="launcher" ref={launcher} onClick={() => toggle(true)}>Open chat</button>;
   }
@@ -1386,6 +1481,34 @@ function Widget({ site, name }: { site: Site; name: string }) {
       {!customer && denied && slot && identified && (
         <div>
           <button type="button" disabled={busy} onClick={() => account('start')}>Continue with your account</button>
+        </div>
+      )}
+      {unfinished && (
+        <div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              finishing.current = true;
+              popupSignIn();
+            }}
+          >
+            Finish signing out
+          </button>
+        </div>
+      )}
+      {linking && slot && whatsapp && (whatsapp.joined || whatsapp.offered) && (
+        <div>
+          {whatsapp.joined
+            ? (
+                <>
+                  <span>WhatsApp is joined to this chat.</span>
+                  <button type="button" disabled={busy} onClick={() => whatsappAction('link-detach')}>Remove WhatsApp</button>
+                </>
+              )
+            : whatsapp.url
+              ? <a href={whatsapp.url} target="_blank" rel="noopener noreferrer">Open WhatsApp</a>
+              : <button type="button" disabled={busy} onClick={() => whatsappAction('link-whatsapp')}>Continue on WhatsApp</button>}
         </div>
       )}
       {slot && customer && (

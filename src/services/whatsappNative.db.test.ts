@@ -150,6 +150,18 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     expect(bodies(await flush())).toContain(STALE_TAP_REPLY);
   }
 
+  // An older button goes to Core with its own reply's ordinal; Core finds a later one and decides.
+  async function expectOlder(target: Target, from: User, id: string) {
+    const latest = ordinal;
+    core.requests.splice(0);
+
+    expect(await tap(target, from, id, 'Haircut')).toBe('settled');
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0]!.tapped).toBeLessThan(latest);
+
+    await flush();
+  }
+
   async function expectAbandoned(target: Target, from: User, id: string) {
     core.requests.splice(0);
 
@@ -191,13 +203,13 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     expect(sends().map(body => body.text)).toEqual(['Three']);
   });
 
-  it('when off, sends plain text, names no channel and reads a tap as unsupported', async () => {
+  it('when off, sends plain text, names its channel and reads a tap as unsupported', async () => {
     vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '');
     const { target, from } = await start('native-off');
     await say(target, from, 'book');
 
     expect((await flush()).map(body => body.type)).toEqual(['text', 'text']);
-    expect(core.requests.find(request => request.url.endsWith('/history'))!.body).not.toHaveProperty('channel');
+    expect(core.requests.find(request => request.url.endsWith('/history'))!.body.channel).toBe('whatsapp');
 
     core.requests.splice(0);
     await tap(target, from, `c1.${(await replies())[0]!.id}.0`, 'Haircut');
@@ -230,7 +242,7 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     await tap(target, from, ids[0]!, 'Haircut');
     await flush();
 
-    await expectStale(target, from, ids[0]!);
+    await expectOlder(target, from, ids[0]!);
   });
 
   it('a label that reads "new chat" is sent to Core, not obeyed', async () => {
@@ -401,7 +413,7 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     expect(sent.map(body => body.type)).toEqual(sent.map(() => 'text'));
     expect(bodies(sent)).toEqual(expected());
 
-    await expectStale(target, from, ids[0]!);
+    await expectOlder(target, from, ids[0]!);
   });
 
   it('without Core service images the reply is its own text, with every label in order', async () => {
@@ -423,7 +435,7 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     expect(await flush()).toEqual([]);
     expect((await replies()).at(-1)).toMatchObject({ state: 'expired', unaltered: false, cleared: true });
 
-    await expectStale(target, from, ids[0]!);
+    await expectOlder(target, from, ids[0]!);
   });
 
   it('a reply that failed to send leaves older buttons stale, and typing still works', async () => {
@@ -436,7 +448,7 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
 
     expect((await replies()).at(-1)).toMatchObject({ state: 'failed' });
 
-    await expectStale(target, from, ids[0]!);
+    await expectOlder(target, from, ids[0]!);
     core.requests.splice(0);
     await say(target, from, 'Haircut');
 

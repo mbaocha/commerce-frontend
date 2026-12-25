@@ -58,13 +58,15 @@ async function releaseGrants(client: Query, org: number, bindingId: string, acto
   const { rows: held } = await client.query<{ conversation_id: string }>(`SELECT conversation_id FROM chat_visitor_grants WHERE ${owned} ORDER BY organization_id, conversation_id, actor_id FOR UPDATE`, [org, bindingId]);
   // A record can name this binding after its grant rows stopped carrying it.
   const { rows: recorded } = await client.query<{ conversation_id: string }>('SELECT conversation_id FROM chat_conversation_bindings WHERE organization_id=$1 AND binding_id=$2', [org, bindingId]);
-  await closeConversations(client, org, Array.from(new Set([...held, ...recorded].map(row => row.conversation_id))));
+  const closed = Array.from(new Set([...held, ...recorded].map(row => row.conversation_id)));
+  await closeConversations(client, org, closed);
   await client.query(`
     WITH changed AS (UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()
     WHERE ${owned} AND revoked_at IS NULL
     RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
     ${auditInsert},'chat_revoked',$3,jsonb_build_object('principal',$4::text,${grantTarget}),${auditTime}`, [org, bindingId, actor, principal]);
-  await client.query(`UPDATE chat_visitor_grants SET customer_binding_id=NULL, provider_session_digest=NULL WHERE ${owned}`, [org, bindingId]);
+  await client.query(`UPDATE chat_visitor_grants SET customer_binding_id=NULL, provider_session_digest=NULL, link_id=NULL, session_ciphertext=NULL WHERE ${owned}`, [org, bindingId]);
+  await client.query('DELETE FROM chat_channel_links WHERE organization_id=$1 AND (binding_id=$2 OR conversation_id=ANY($3::uuid[]))', [org, bindingId, closed]);
 }
 
 // Tenant-keyed: the same account yields unrelated digests in different tenants.

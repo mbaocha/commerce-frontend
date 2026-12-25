@@ -351,7 +351,7 @@ describe.skipIf(!isolated)('whatsApp text turns on PostgreSQL', () => {
     // The binding, alert and recovery readers need fields that a thread grant cannot hold.
     // Each change is otherwise valid, so that the thread constraint is the one that refuses it.
     const binding = 'mailbox_id=gen_random_uuid(), binding_digest=repeat(\'a\', 64), binding_verified_at=now(), binding_until=now() + interval \'1 hour\'';
-    for (const field of [`${binding}, email_alerts=true`, `${binding}, allow_recovery=true`, 'customer_upgraded_at=now(), revoked_at=now()']) {
+    for (const field of [`${binding}, email_alerts=true`, `${binding}, allow_recovery=true`]) {
       await expect(db.rows(`UPDATE chat_visitor_grants SET ${field} WHERE thread_id IS NOT NULL`))
         .rejects.toMatchObject({ constraint: 'chat_grant_thread_plain' });
     }

@@ -8,7 +8,7 @@ import type { User } from './whatsapp.fixtures';
 import { captureConsole, database, entry, fakeMeta, isolated, payload, secretDirectory, text, user } from './whatsapp.fixtures';
 import { ingest } from './whatsappIngress';
 import { createMetaClient } from './whatsappMeta';
-import { ABANDONED_REPLY, UNSUPPORTED_REPLY, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
+import { ABANDONED_REPLY, BOUND_DISPATCHED_REPLY, BOUND_REPLY, UNSUPPORTED_REPLY, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
 import type { EventClaim } from './whatsappQueue';
 import { ATTEMPTS, claimDelivery, claimEvent, reapLeases, releaseEvent, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
@@ -40,6 +40,8 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
   let download: () => Response;
   const network = globalThis.fetch;
 
+  const resolveAnswersOf = () => resolveAnswers;
+  const audioAnswersOf = () => audioAnswers;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const receipt = () => {
     ordinal += 2;
@@ -355,6 +357,31 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
     expect(await flush()).toEqual([ABANDONED_REPLY]);
     expect(await grants()).toMatchObject([{ revoked: true }]);
     expect(calls.map(call => call.path)).toEqual(['resolve']);
+  });
+
+  // ADR-012 6E-b: the customer boundary (contract cases whatsapp_boundary_send_audio and _resolve).
+  it('undoes the dispatch and keeps the thread when the boundary refuses a recording', async () => {
+    const { target, from } = await start('voice-boundary-send');
+    audioAnswers.push({ status: 423 });
+
+    expect(await speak(target, from)).toBe('settled');
+    expect(await flush()).toEqual([BOUND_REPLY]);
+    expect((await events()).at(-1)).toMatchObject({ dispatched: 0, outcome: 'fixed' });
+    expect(await grants()).toMatchObject([{ revoked: false }]);
+  });
+
+  it.each([
+    ['resolve', resolveAnswersOf, 1],
+    ['resubmission', audioAnswersOf, 1],
+  ])('reports the earlier call when the boundary refuses the %s', async (name, queue, dispatched) => {
+    const { target, from } = await start(`voice-boundary-${name}`);
+    await dispatchThenLose(target, from);
+    queue().push({ status: 423 });
+
+    expect(await turn()).toBe('settled');
+    expect(await flush()).toEqual([BOUND_DISPATCHED_REPLY]);
+    expect((await events()).at(-1)).toMatchObject({ dispatched, outcome: 'abandoned' });
+    expect(await grants()).toMatchObject([{ revoked: false }]);
   });
 
   it('submits the same identity again only after resolve finds nothing', async () => {

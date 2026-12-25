@@ -12,6 +12,7 @@ import { assistanceState } from './chatAssistance';
 import { conversationAllows, conversationOpenSql, recordConversationBinding } from './chatConversationBinding';
 import { boundedText, installed } from './chatEmbed';
 import { frame } from './chatFrame';
+import { linkingEnabled } from './chatLinks';
 import { capabilityHints, lockedChatCategories } from './chatOperators';
 import { emptyPage, historyPage, page, verifiedPage } from './chatPage';
 import { auditInsert, auditTime, businessAccount, grantTarget, lockAccount } from './customerBinding';
@@ -23,6 +24,21 @@ const cursor = z.object({
   after: position,
   read: position.positive().nullable(),
 }).strict();
+const label = (bytes: number) => z.string().min(1).refine(value => Buffer.byteLength(value) <= bytes && !value.includes('\0'));
+const policySchema = z.object({
+  version: z.union([z.number().int().safe().positive(), label(64)]),
+  fields: z.array(label(128)).max(64),
+}).strict();
+
+// The same operator-set policy, in the same form, that WhatsApp turns send.
+function restrictedPolicy() {
+  try {
+    return policySchema.parse(JSON.parse(process.env.WHATSAPP_RESTRICTED_POLICY ?? ''));
+  } catch {
+    return null;
+  }
+}
+
 const marker = z.string().regex(/^[0-9a-f]{64}$/);
 export const recoveryPage = (after: number) => z.union([
   page.extend({ discard: z.object({ marker, seen: position.positive() }).strict().optional(), control: z.enum(['ai', 'waiting', 'joined']).optional(), pending: z.object({ retry: z.string().uuid(), input: position.positive() }).strict().optional() }).refine((value) => {
@@ -44,7 +60,7 @@ const identity = z.object({
 }).strict();
 const send = identity.extend({ text: words });
 // Only a message with files may have no words. `supersedes` retires an earlier identity.
-const message = identity.extend({ text: z.union([words, z.literal('')]), attachments: files.optional(), supersedes: uuid.optional() })
+const message = identity.extend({ text: z.union([words, z.literal('')]), attachments: files.optional(), supersedes: uuid.optional(), displayed: position.positive().optional() })
   .refine(value => (value.text || value.attachments) && value.supersedes !== value.retry);
 const human = z.object({ revision: position.positive(), seen: position.positive(), retry: send.shape.retry });
 export const visitorControl = z.discriminatedUnion('action', [
@@ -883,6 +899,19 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         return await refuse();
       }
       const { audio: bytes, attachments: _files, ...header } = voice ?? {};
+      const { displayed, ...fields } = (voice ? {} : request ?? {}) as { displayed?: number };
+      // ADR-012 6E: Core refuses a bound conversation's request that names no channel. A
+      // recording's question (`resolve`) has none. The restricted policy goes on turns only.
+      const linked = linkingEnabled() && !(voice && !bytes);
+      const restricted = linked && sending ? restrictedPolicy() : null;
+      const channel = linked
+        ? {
+            channel: 'web',
+            ...(actor.customer_binding_id ? { binding: actor.customer_binding_id } : {}),
+            ...(restricted ? { restricted } : {}),
+            ...(displayed ? { displayed: { ordinal: displayed } } : {}),
+          }
+        : {};
       const payload = {
         organization: organizationId,
         conversation: actor.conversation_id,
@@ -892,7 +921,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         ...(sending ? { expires: expiry, purpose: 'ordinary-v1' } : {}),
         ...(voice
           ? { ...header, contract: 'voice-v1', ...(bytes ? {} : { resolve: true }), ...(attached ? { attachments: attached, attachment_contract: 'attachment-v1' } : {}) }
-          : { ...request, ...(attached ? { contract: 'attachment-v1' } : {}) }),
+          : { ...fields, ...(attached ? { contract: 'attachment-v1' } : {}) }),
+        ...channel,
         // The Core header of `resolve` carries the send fields.
         ...(voice && !bytes ? { expires: expiry, purpose: 'ordinary-v1' } : {}),
         ...((sending || voice) && !assistance ? { authenticated: proof ? true : undefined, sign_in_available: customerModeConfigured() } : {}),

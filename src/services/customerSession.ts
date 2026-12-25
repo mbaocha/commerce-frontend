@@ -11,6 +11,7 @@ export type CustomerIdentity = {
   subject: string;
   session: string;
   expiresAt: number; // ms epoch, from the token's exp claim
+  factorAge?: number; // minutes, from the token's fva claim; absent when the provider sends none
 };
 
 export function customerModeConfigured() {
@@ -31,11 +32,13 @@ export async function verifyCustomerToken(token: unknown): Promise<CustomerIdent
     if (org) {
       return null;
     }
-    const { sub, sid, exp } = claims as { sub?: string; sid?: string; exp?: number };
+    const { sub, sid, exp, fva } = claims as { sub?: string; sid?: string; exp?: number; fva?: unknown };
     if (!sub || !sid || typeof exp !== 'number') {
       return null;
     }
-    return { issuer: 'clerk', subject: sub, session: sid, expiresAt: exp * 1000 };
+    // Minutes since the first factor was verified; -1 and absent mean unknown.
+    const first: unknown = Array.isArray(fva) ? fva[0] : undefined;
+    return { issuer: 'clerk', subject: sub, session: sid, expiresAt: exp * 1000, ...typeof first === 'number' ? { factorAge: first } : {} };
   } catch {
     return null;
   }

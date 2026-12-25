@@ -6,6 +6,7 @@ import type { PoolClient } from 'pg';
 
 import { connection } from '@/libs/DB';
 
+import { LINK_MESSAGE, linkDigest } from './chatLinks';
 import { resolveWhatsappEndpoint } from './whatsappEndpoints';
 import { errorCode } from './whatsappMeta';
 import { applyStatus, expireThread, findDelivery } from './whatsappQueue';
@@ -56,6 +57,11 @@ export function decodeTap(stored: string) {
   return match ? { deliveryId: match[1]!, title: match[2]! } : null;
 }
 
+// A return message is stored as its digest behind NUL, so its secret is never at rest.
+const linkMarker = (digest: string) => `\0link:${digest}`;
+
+export const decodeLink = (stored: string) => /^\0link:([0-9a-f]{64})$/u.exec(stored)?.[1] ?? null;
+
 // The one place that decides what is stored from a message.
 export function inboundContent(
   message: any,
@@ -71,7 +77,9 @@ export function inboundContent(
   }
   const body = message?.text?.body;
   if (message?.type === 'text' && typed(body)) {
-    return { type: 'text', text: body };
+    // A return message's secret is never stored: only its digest, whether or not linking is on.
+    const secret = LINK_MESSAGE.exec(body.trim())?.[1];
+    return { type: 'text', text: secret ? linkMarker(linkDigest(secret)) : body };
   }
   const kind = native && message?.type === 'interactive' ? message.interactive?.type : undefined;
   const reply = kind === 'button_reply' || kind === 'list_reply' ? message.interactive[kind] : undefined;

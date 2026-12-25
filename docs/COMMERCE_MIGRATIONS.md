@@ -238,3 +238,16 @@ again after redeploying forward from a rollback. A tree without this entry
 refuses the newer ledger. Adoption treats the previous release as 28 entries
 (`beforeConversationBindings`) and this one as 29. To roll back, revert the code
 and keep the table and ledger.
+
+### 0029 channel links
+
+`chat_channel_links` holds single-use WhatsApp/web account links; only the
+secret's digest is stored. `chat_visitor_grants` gains `link_id` and
+`session_ciphertext`: a bound WhatsApp thread grant holds its binding with both
+and no session digest, a web grant holds its binding with a session digest and
+neither, and a released grant holds none of them. Anything that clears a grant's
+binding must clear all three proof columns. No backfill. A tree without this
+entry refuses the newer ledger. Adoption treats the previous release as 29
+entries (`beforeChannelLinks`) and this one as 30. To roll back, revert the code
+and keep the table, columns and ledger; before linking is ever enabled, no grant
+holds the new form.

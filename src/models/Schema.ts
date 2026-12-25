@@ -931,17 +931,20 @@ export const chatVisitorGrants = pgTable('chat_visitor_grants', {
   // A WhatsApp thread holds the grant instead of a token (6C-2); its last resolved Core revision.
   threadId: uuid('thread_id'),
   coreRevision: bigint('core_revision', { mode: 'number' }),
+  // ADR-012 6E-b: a bound thread grant is proved by its redeemed link and encrypted session id, not a session digest.
+  linkId: uuid('link_id'),
+  sessionCiphertext: text('session_ciphertext'),
 }, table => ({
-  associationPair: check('chat_grant_association_pair', sql`(${table.customerBindingId} IS NULL) = (${table.providerSessionDigest} IS NULL)`),
+  associationPair: check('chat_grant_association_pair', sql`CASE WHEN ${table.threadId} IS NULL THEN (${table.customerBindingId} IS NULL) = (${table.providerSessionDigest} IS NULL) AND ${table.linkId} IS NULL AND ${table.sessionCiphertext} IS NULL ELSE ${table.providerSessionDigest} IS NULL AND (${table.customerBindingId} IS NULL) = (${table.linkId} IS NULL) AND (${table.customerBindingId} IS NULL) = (${table.sessionCiphertext} IS NULL) END`),
   sessionDigestFormat: check('chat_grant_session_digest_format', sql`${table.providerSessionDigest} ~ '^[0-9a-f]{64}$'`),
   associationUpgraded: check('chat_grant_association_requires_upgrade', sql`${table.customerBindingId} IS NULL OR ${table.customerUpgradedAt} IS NOT NULL`),
-  activeUpgradeComplete: check('chat_grant_active_upgrade_complete', sql`${table.revokedAt} IS NOT NULL OR ${table.customerUpgradedAt} IS NULL OR (${table.customerBindingId} IS NOT NULL AND ${table.providerSessionDigest} IS NOT NULL)`),
+  activeUpgradeComplete: check('chat_grant_active_upgrade_complete', sql`${table.revokedAt} IS NOT NULL OR ${table.customerUpgradedAt} IS NULL OR (${table.customerBindingId} IS NOT NULL AND (${table.providerSessionDigest} IS NOT NULL OR (${table.threadId} IS NOT NULL AND ${table.linkId} IS NOT NULL AND ${table.sessionCiphertext} IS NOT NULL)))`),
   identity: primaryKey({ columns: [table.organizationId, table.conversationId, table.actorId] }),
   token: uniqueIndex('chat_visitor_token').on(table.tokenDigest),
   mailbox: uniqueIndex('chat_visitor_mailbox').on(table.mailboxId),
   liveThread: uniqueIndex('chat_visitor_live_thread').on(table.organizationId, table.installationId, table.threadId).where(sql`${table.threadId} IS NOT NULL AND ${table.revokedAt} IS NULL`),
   oneHolder: check('chat_grant_one_holder', sql`(${table.tokenDigest} IS NULL) <> (${table.threadId} IS NULL)`),
-  threadPlain: check('chat_grant_thread_plain', sql`${table.threadId} IS NULL OR (${table.customerUpgradedAt} IS NULL AND ${table.customerBindingId} IS NULL AND ${table.bindingDigest} IS NULL AND ${table.mailboxId} IS NULL AND ${table.alertActivatedAt} IS NULL AND NOT ${table.emailAlerts} AND NOT ${table.allowRecovery})`),
+  threadPlain: check('chat_grant_thread_plain', sql`${table.threadId} IS NULL OR (${table.bindingDigest} IS NULL AND ${table.mailboxId} IS NULL AND ${table.alertActivatedAt} IS NULL AND NOT ${table.emailAlerts} AND NOT ${table.allowRecovery})`),
   thread: foreignKey({
     name: 'chat_visitor_thread',
     columns: [table.organizationId, table.installationId, table.threadId],
@@ -961,6 +964,38 @@ export const chatConversationBindings = pgTable('chat_conversation_bindings', {
   bindingId: uuid('binding_id'),
 }, table => ({
   primary: primaryKey({ name: 'chat_conversation_bindings_primary', columns: [table.organizationId, table.conversationId] }),
+}));
+
+// ADR-012 6E-b: one single-use account link. Only the secret's digest is stored. No FK: a link may outlive what it names.
+export const chatChannelLinks = pgTable('chat_channel_links', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  organizationId: integer('organization_id').notNull(),
+  purpose: text('purpose').notNull(),
+  secretDigest: text('secret_digest').notNull(),
+  issuedAt: timestamp('issued_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  supersededAt: timestamp('superseded_at', { withTimezone: true }),
+  endpointId: uuid('endpoint_id'),
+  endpointRevision: uuid('endpoint_revision'),
+  webInstallationId: uuid('web_installation_id'),
+  webInstallationRevision: uuid('web_installation_revision'),
+  conversationId: uuid('conversation_id').notNull(),
+  actorId: uuid('actor_id').notNull(),
+  // Null only for an anonymous join from WhatsApp.
+  bindingId: uuid('binding_id'),
+  sessionDigest: text('session_digest'),
+  sessionCiphertext: text('session_ciphertext'),
+  actorExpiresAt: timestamp('actor_expires_at', { withTimezone: true }),
+  grantConversationId: uuid('grant_conversation_id'),
+  grantActorId: uuid('grant_actor_id'),
+}, table => ({
+  secret: uniqueIndex('chat_channel_link_secret').on(table.secretDigest),
+  actor: index('chat_channel_link_actor').on(table.organizationId, table.actorId, table.purpose),
+  purposes: check('chat_channel_link_purpose', sql`${table.purpose} IN ('whatsapp_verify', 'join_whatsapp', 'join_web')`),
+  secretFormat: check('chat_channel_link_secret_format', sql`${table.secretDigest} ~ '^[0-9a-f]{64}$'`),
+  binding: check('chat_channel_link_binding', sql`${table.bindingId} IS NOT NULL OR ${table.purpose} IN ('join_whatsapp', 'whatsapp_verify')`),
+  sessionFormat: check('chat_channel_link_session_digest_format', sql`${table.sessionDigest} ~ '^[0-9a-f]{64}$'`),
 }));
 
 export const chatUsage = pgTable('chat_usage', {

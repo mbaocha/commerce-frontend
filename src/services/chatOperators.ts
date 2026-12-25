@@ -10,6 +10,7 @@ import { connection } from '@/libs/DB';
 import { assistanceState } from './chatAssistance';
 import { conversationAllows } from './chatConversationBinding';
 import { dispatchInbox, fetchInbox, type InboxInput, inboxInput, localInbox, staffActor } from './chatInbox';
+import { linkingEnabled } from './chatLinks';
 
 const key = z.string().trim().min(1).max(255);
 const rights = z.object({ reply: z.boolean(), triage: z.boolean(), history: z.boolean(), reassign: z.boolean(), customer_identity: z.boolean(), documents: z.boolean() }).strict();
@@ -585,53 +586,62 @@ export async function projectRecipients(input: unknown, verify: (actor: string) 
     const site = sites.rows[0];
     required(sites.rowCount === 1 && site.organization_id === organization);
     const revision: string = site.revision;
-    const grants = await client.query(`SELECT actor_id,customer_binding_id,mailbox_id,binding_revision,alert_observed_at,
+    const grants = await client.query(`SELECT actor_id,customer_binding_id,mailbox_id,binding_revision,alert_observed_at,token_digest,
       ceil(extract(epoch FROM greatest(alert_activated_at,alert_observed_at,binding_verified_at))*1000)::float8 AS since,
       floor(extract(epoch FROM least(expires_at,CASE WHEN $5 THEN binding_until END))*1000)::float8 AS deadline
       FROM chat_visitor_grants WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3
       AND conversation_id=$4 AND thread_id IS NULL AND revoked_at IS NULL AND issued_at<=clock_timestamp() AND expires_at>clock_timestamp()
       AND (NOT $5 OR (email_alerts AND binding_digest=token_digest AND binding_until>clock_timestamp()
         AND alert_activated_at<=clock_timestamp() AND (alert_observed_at IS NULL OR alert_observed_at>=alert_activated_at))) FOR NO KEY UPDATE`, [organization, installation, revision, conversation, customer]);
-    required(grants.rowCount === 1);
+    // A joined chat may hold several web grants, only ever under one customer binding.
     const guest = grants.rows[0];
+    required(grants.rows.length === 1 || (linkingEnabled() && grants.rows.length > 1
+      && guest.customer_binding_id !== null && grants.rows.every(row => row.customer_binding_id === guest.customer_binding_id)));
     required(await conversationAllows(client, organization, conversation, guest.customer_binding_id));
-    const offer = async (candidate: Omit<NoticeProjection, 'binding' | 'expires'>, user: string | null, member: string | null, org: string | null) => {
+    const latest = Math.max(...grants.rows.map(row => row.deadline));
+    const offer = async (candidate: Omit<NoticeProjection, 'binding' | 'expires'>, user: string | null, member: string | null, org: string | null, own?: { mailbox_id: string | null; deadline: number }) => {
       const check = () => mailAuthority.safeParse(verify(candidate.actor));
       const first = check();
       if (!first.success) {
-        return;
+        return false;
       }
       const proof = first.data;
       if (proof.organization !== organization || proof.installation !== installation || proof.revision !== revision
         || proof.conversation !== conversation || proof.event !== event || proof.customer !== customer || proof.actor !== candidate.actor
         || proof.grant !== candidate.grant || proof.preference !== candidate.preference || proof.member !== member || proof.user !== user
-        || proof.org !== org || (customer && proof.binding !== guest.mailbox_id)) {
-        return;
+        || proof.org !== org || (customer && proof.binding !== own?.mailbox_id)) {
+        return false;
       }
       const verifiedSince = Math.max(candidate.verifiedSince, proof.since);
-      const expires = Math.min(proof.expires, guest.deadline);
+      const expires = Math.min(proof.expires, own?.deadline ?? latest);
       const clock = (await client.query('SELECT extract(epoch FROM clock_timestamp())::float8*1000 AS now')).rows[0].now;
       const fresh = check();
       const now = Date.now();
       if (fresh.success && JSON.stringify(fresh.data) === JSON.stringify(proof)
         && verifiedSince <= Math.min(clock, now) && expires > Math.max(clock, now)) {
         capture({ ...candidate, verifiedSince, expires, binding: proof.binding });
+        return true;
       }
+      return false;
     };
     let next: string | null = null;
     if (customer) {
-      // A crash after consent commit can interrupt observation. Never offer
-      // the recovered generation in the same transaction that observes it.
-      if (guest.alert_observed_at === null) {
-        const observed = await client.query(`UPDATE chat_visitor_grants SET alert_observed_at=clock_timestamp()
-          WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND binding_revision=$4 AND thread_id IS NULL
-            AND alert_observed_at IS NULL AND binding_until>clock_timestamp() AND expires_at>clock_timestamp()
-          RETURNING alert_observed_at>=alert_activated_at AS ready`, [organization, conversation, guest.actor_id, guest.binding_revision]);
-        required(observed.rowCount === 1 && observed.rows[0].ready === true);
-        await client.query('COMMIT');
-        return { next: null };
+      const offered = new Set<string>();
+      for (const grant of grants.rows) {
+        // A crash after consent commit can interrupt observation. Never offer
+        // the recovered generation in the same transaction that observes it.
+        if (grant.alert_observed_at === null) {
+          const observed = await client.query(`UPDATE chat_visitor_grants SET alert_observed_at=clock_timestamp()
+            WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND binding_revision=$4 AND thread_id IS NULL
+              AND token_digest=$5 AND alert_observed_at IS NULL AND binding_until>clock_timestamp() AND expires_at>clock_timestamp()
+            RETURNING alert_observed_at>=alert_activated_at AS ready`, [organization, conversation, grant.actor_id, grant.binding_revision, grant.token_digest]);
+          required(observed.rowCount === 1 && observed.rows[0].ready === true);
+        } else if (!offered.has(grant.actor_id)) {
+          if (await offer({ organization, conversation, event, customer, actor: grant.actor_id, grant: revision, preference: grant.binding_revision, verifiedSince: grant.since, history: false, reply: false, triage: false, eligible: [], unconfigured: false }, null, null, null, grant)) {
+            offered.add(grant.actor_id);
+          }
+        }
       }
-      await offer({ organization, conversation, event, customer, actor: guest.actor_id, grant: revision, preference: guest.binding_revision, verifiedSince: guest.since, history: false, reply: false, triage: false, eligible: [], unconfigured: false }, null, null, null);
     } else {
       const org = key.parse((await client.query('SELECT clerk_org_id FROM organizations WHERE id=$1 FOR SHARE', [organization])).rows[0]?.clerk_org_id);
       const rows = await client.query<Grant & { since: number | null }>(`SELECT *,ceil(extract(epoch FROM alert_observed_at)*1000)::float8 AS since

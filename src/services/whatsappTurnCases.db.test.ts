@@ -164,7 +164,7 @@ describe.skipIf(!isolated)('whatsApp turn cases owed before review', () => {
       expect(Object.keys(send).sort()).toEqual([...sent, ...('displayed' in send ? ['displayed'] : [])].sort());
     }
     for (const history of histories()) {
-      expect(Object.keys(history.body).sort()).toEqual([...shared, 'after', 'read'].sort());
+      expect(Object.keys(history.body).sort()).toEqual([...shared, 'after', 'channel', 'read'].sort());
     }
   });
 
