@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/libs/DB';
 import {
@@ -168,6 +168,19 @@ describe.skipIf(!dbConfigured)('getRescheduleAvailability (live DB)', () => {
   beforeAll(async () => {
     fixture = await seedFixture();
   }, 60_000);
+
+  // Slots are offsets from now, and an interval may not cross local midnight:
+  // pin the clock so results do not depend on the time of day of the run.
+  beforeEach(() => {
+    const pinned = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    pinned.setUTCHours(10, 0, 0, 0);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(pinned);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   afterAll(async () => {
     if (fixture?.organizationId) {
