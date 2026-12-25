@@ -123,3 +123,43 @@ describe('POST /api/internal/bookings/intent', () => {
     });
   });
 });
+
+describe('POST /api/internal/bookings/intent chat origin', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setInternalAuthSecretForTests('intent-secret');
+    vi.mocked(createBookingPaymentIntent).mockResolvedValue({
+      ok: true,
+      status: 200,
+      paymentUrl: 'https://pay.stripe.com/test',
+      replayed: false,
+    });
+  });
+
+  afterEach(() => {
+    resetInternalAuthForTests();
+  });
+
+  const id = '11111111-1111-4111-8111-111111111111';
+
+  it.each([
+    [id, id],
+    ['not-a-uuid', undefined],
+    [42, undefined],
+    [null, undefined],
+  ])('passes a well formed id and drops %s without failing the payment', async (sent, passed) => {
+    const response = await POST(makeRequest({
+      organization_id: 1,
+      booking_id: 51,
+      payment: { amount: 25, method: 'stripe' },
+      conversation_id: sent,
+      actor_id: sent,
+    }, { [INTERNAL_SERVICE_KEY_HEADER]: 'intent-secret' }));
+
+    expect(response.status).toBe(200);
+    expect(vi.mocked(createBookingPaymentIntent).mock.calls[0]![0]).toMatchObject({
+      conversationId: passed,
+      actorId: passed,
+    });
+  });
+});

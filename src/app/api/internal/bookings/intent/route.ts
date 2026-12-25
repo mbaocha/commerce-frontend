@@ -13,6 +13,9 @@ const requestSchema = z.object({
     currency: z.string().optional(),
     method: z.literal('stripe'),
   }),
+  // Optional chat origin: a malformed value is dropped, never a failed payment.
+  conversation_id: z.string().uuid().optional().catch(undefined),
+  actor_id: z.string().uuid().optional().catch(undefined),
 });
 
 export async function POST(request: Request) {
@@ -34,6 +37,8 @@ export async function POST(request: Request) {
       organization_id: organizationId,
       booking_id: bookingId,
       payment: { amount: requestedAmount, currency: overrideCurrency, method },
+      conversation_id: conversationId,
+      actor_id: actorId,
     } = parsed.data;
 
     const result = await createBookingPaymentIntent({
@@ -42,6 +47,8 @@ export async function POST(request: Request) {
       requestedAmount,
       overrideCurrency,
       method,
+      conversationId,
+      actorId,
     });
 
     if (!result.ok) {

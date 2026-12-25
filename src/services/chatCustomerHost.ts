@@ -221,7 +221,7 @@ export async function startCustomer(identity: VerifiedCustomer, visitor: Visitor
   const grant = (await connection.query<{ expires: number }>(`
     SELECT floor(extract(epoch FROM expires_at)*1000)::float8 AS expires FROM chat_visitor_grants
     WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3 AND conversation_id=$4 AND actor_id=$5
-      AND revoked_at IS NULL AND expires_at > clock_timestamp()`, [tenant, visitor.installation, scope.revision, scope.conversationId, scope.actorId])).rows[0];
+      AND thread_id IS NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()`, [tenant, visitor.installation, scope.revision, scope.conversationId, scope.actorId])).rows[0];
   if (!grant || !Number.isSafeInteger(grant.expires)) {
     return null;
   }

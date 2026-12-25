@@ -842,3 +842,98 @@ describe('createBookingPaymentIntent', () => {
     );
   });
 });
+
+describe('checkout return origin', () => {
+  const conversationId = '11111111-1111-4111-8111-111111111111';
+  const actorId = '22222222-2222-4222-8222-222222222222';
+  const installationId = '33333333-3333-4333-8333-333333333333';
+  const plain = 'https://commerce.test/checkout-return.html';
+  const org = { id: 1, country: 'US', stripeConnectAccountId: 'acct_test' };
+  const booking = { ...baseBooking, meta: { ...baseBooking.meta, service_checkout: true } };
+  const chat = { conversationId, actorId };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-31T09:05:00.000Z'));
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://commerce.test');
+    stripeMocks.retrieveAccount.mockResolvedValue({
+      id: 'acct_test',
+      charges_enabled: true,
+      capabilities: { card_payments: 'active' },
+      business_profile: { name: 'Synthetic test business' },
+    });
+    wireTransaction();
+    idempotencyMocks.claimIdempotencyKey.mockResolvedValue({ kind: 'claimed', record: { id: 10 } });
+    idempotencyMocks.readIdempotencyReceipt.mockReset().mockResolvedValue(null);
+    dbMocks.select.mockReset();
+    dbMocks.update.mockReturnValue({ set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) } as never);
+    stripeMocks.checkoutCreate.mockRejectedValue(new Error('Connection interrupted'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  // Runs one issuance and returns what was frozen into the booking.
+  async function issue(input: object, grants: object[] | null, stored: Record<string, any> = booking) {
+    mockOrganizationSelect(org);
+    mockBookingSelect(stored);
+    mockBookingSelect(stored);
+    mockOrganizationSelect(org);
+    if (grants) {
+      dbMocks.select.mockImplementationOnce(() => ({ from: () => ({ where: () => ({ limit: async () => grants }) }) }) as never);
+    }
+    await createBookingPaymentIntent({ organizationId: 1, bookingId: 51, requestedAmount: 80, method: 'stripe', ...input });
+    return dbMocks.update.mock.results[0]!.value.set.mock.calls[0][0].meta.checkout_issuance;
+  }
+
+  it('freezes the actor grant installation and a random reference into the return URL', async () => {
+    vi.stubEnv('CHECKOUT_RETURN_LINK', '1');
+    const issuance = await issue(chat, [{ installationId }]);
+
+    expect(issuance.origin).toEqual({
+      reference: expect.stringMatching(/^51\.[0-9a-f-]{36}$/),
+      installationId,
+      conversationId,
+    });
+    expect(issuance.returnUrl).toBe(`${plain}?r=${issuance.origin.reference}`);
+    expect(stripeMocks.checkoutCreate.mock.calls[0]![0].success_url).toBe(issuance.returnUrl);
+  });
+
+  it.each([
+    ['flag off', '0', chat, null],
+    ['no actor', '1', { conversationId }, null],
+    ['no conversation', '1', { actorId }, null],
+    ['no grant', '1', chat, []],
+  ] as const)('stores no origin and keeps the payment: %s', async (_name, flag, input, grants) => {
+    vi.stubEnv('CHECKOUT_RETURN_LINK', flag);
+    const issuance = await issue(input, grants ? [...grants] : null);
+
+    expect(issuance).not.toHaveProperty('origin');
+    expect(issuance.returnUrl).toBe(plain);
+    expect(dbMocks.select).toHaveBeenCalledTimes(grants ? 5 : 4);
+    expect(stripeMocks.checkoutCreate).toHaveBeenCalledOnce();
+  });
+
+  it.each(['1', '0'])('replays the original issuance unchanged with the flag %s', async (flag) => {
+    vi.stubEnv('CHECKOUT_RETURN_LINK', '1');
+    const issuance = await issue(chat, [{ installationId }]);
+    dbMocks.update.mock.results[0]!.value.set.mockClear();
+    stripeMocks.checkoutCreate.mockClear();
+    vi.stubEnv('CHECKOUT_RETURN_LINK', flag);
+    const stored = { ...booking, meta: { ...booking.meta, checkout_issuance: issuance } };
+    idempotencyMocks.readIdempotencyReceipt.mockResolvedValueOnce({
+      id: 10,
+      status: 'failed',
+      requestFingerprint: issuance.fingerprint,
+      response: { no_session_created: true, checkout_issuance_id: issuance.id },
+    });
+
+    const replayed = await issue({ conversationId: installationId, actorId: conversationId }, null, stored);
+
+    expect(replayed).toEqual(issuance);
+    expect(stripeMocks.checkoutCreate.mock.calls[0]![0].success_url).toBe(issuance.returnUrl);
+  });
+});

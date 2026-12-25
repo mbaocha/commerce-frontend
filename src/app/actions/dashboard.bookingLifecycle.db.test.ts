@@ -144,6 +144,29 @@ describe.skipIf(!isolated)('dashboard service edits and payments in isolated Pos
     }
   });
 
+  it('omits the checkout return reference from the browser copy and keeps the stored row', async () => {
+    const { booking } = await reviewedBooking();
+    const meta = {
+      approved_service_currency: 'USD',
+      checkout_issuance: {
+        currency: 'USD',
+        returnUrl: 'https://commerce.test/checkout-return.html?r=secret',
+        origin: { reference: 'secret' },
+      },
+    };
+    await db.update(bookingsSchema).set({ startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 90_000_000), meta })
+      .where(eq(bookingsSchema.id, booking.id));
+
+    const copy = (await getDashboardData()).data?.upcomingAppointments.find(row => row.id === booking.id);
+
+    expect(copy).toMatchObject({ storedCurrency: 'USD' });
+    expect(copy?.meta).toEqual({ approved_service_currency: 'USD', checkout_issuance: { currency: 'USD' } });
+
+    const [stored] = await db.select().from(bookingsSchema).where(eq(bookingsSchema.id, booking.id));
+
+    expect(stored!.meta).toEqual(meta);
+  });
+
   it('preserves scoped payment and service refund currency and status in Reports and export', async () => {
     const { booking } = await reviewedBooking();
     const member = await auth();

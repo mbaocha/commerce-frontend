@@ -9,6 +9,26 @@
     <main>
       <h1>Appointment payment</h1>
       <p>Return to your conversation for the current payment status.</p>
+      <p id="return" hidden><a id="return-link">Return to chat</a></p>
     </main>
+    <script>
+      (function () {
+        var reference = new URLSearchParams(window.location.search).get('r');
+        if (!reference) {
+          return;
+        }
+        fetch('api/checkout-return?r=' + encodeURIComponent(reference), { cache: 'no-store' })
+          .then(function (response) {
+            return response.status === 200 ? response.json() : null;
+          })
+          .then(function (body) {
+            if (body && typeof body.href === 'string' && body.href.indexOf('https://') === 0) {
+              document.getElementById('return-link').href = body.href;
+              document.getElementById('return').hidden = false;
+            }
+          })
+          .catch(function () {});
+      }());
+    </script>
   </body>
 </html>
