@@ -14,6 +14,11 @@ and adoption paths. Entry 0003 admits schema versions 1 and 2. Publish with
 compatible readers in place. To replace or remove a v2 document, supply
 `expected_schema_version` of 2 along with the current revision. Restore v1
 through validated publication before reverting to readers that only support v1.
+Entry 0027 admits schema version 4, which adds the `channel_restricted` field
+flag. To replace or remove a v4 document, supply `expected_schema_version` of 4
+along with the current revision. Before rolling Core back to a release that does
+not read v4, first republish each v4 document without the flag, as a version that
+release reads, and only then roll Core back.
 Entry 0004 adds document scope. Existing rows remain unclassified. Upgrade all
 FAQ readers before classifying sources. File-only uploads stage pending review.
 Use authenticated knowledge upload with explicit tenant or active service scope.
