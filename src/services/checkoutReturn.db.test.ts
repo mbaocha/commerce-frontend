@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { Buffer } from 'node:buffer';
+import { randomInt, randomUUID } from 'node:crypto';
 
 import { eq } from 'drizzle-orm';
 import Stripe from 'stripe';
@@ -6,7 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { GET } from '@/app/api/checkout-return/route';
 import { connection, db } from '@/libs/DB';
-import { bookingsSchema, chatInstallations, chatVisitorGrants, organizationsSchema } from '@/models/Schema';
+import { bookingsSchema, chatInstallations, chatVisitorGrants, organizationsSchema, whatsappEndpoints, whatsappThreads } from '@/models/Schema';
 
 import { createBooking } from './bookings';
 import { createBookingPaymentIntent } from './createBookingPaymentIntent';
@@ -49,6 +50,8 @@ describe.skipIf(!isolatedDatabase)('checkout return link in isolated PostgreSQL'
     try {
       for (const id of organizations) {
         await db.delete(chatVisitorGrants).where(eq(chatVisitorGrants.organizationId, id));
+        await db.delete(whatsappThreads).where(eq(whatsappThreads.organizationId, id));
+        await db.delete(whatsappEndpoints).where(eq(whatsappEndpoints.organizationId, id));
         await db.delete(chatInstallations).where(eq(chatInstallations.organizationId, id));
         await db.delete(bookingsSchema).where(eq(bookingsSchema.organizationId, id));
         await db.delete(organizationsSchema).where(eq(organizationsSchema.id, id));
@@ -85,6 +88,48 @@ describe.skipIf(!isolatedDatabase)('checkout return link in isolated PostgreSQL'
       expiresAt: new Date(issuedAt.getTime() + 3_600_000),
     });
     return { actorId, installationId, origin };
+  }
+
+  // A WhatsApp thread holding its grant, on an installation with its own number.
+  async function threadGrant(organizationId: number, conversationId: string, issuedAt: Date) {
+    const installationId = randomUUID();
+    const actorId = randomUUID();
+    const revision = randomUUID();
+    const threadId = randomUUID();
+    const number = `+44${String(randomInt(1e9, 1e10))}`;
+    await db.insert(chatInstallations).values({ organizationId, id: installationId, channel: 'whatsapp', revision, enabled: true, verifiedAt: issuedAt });
+    await db.insert(whatsappEndpoints).values({
+      organizationId,
+      installationId,
+      phoneNumberId: String(randomInt(1e9, 1e10)),
+      wabaId: '900',
+      appRef: 'main',
+      credentialRef: 'wa-fixture',
+      displayName: 'Fixture',
+      displayPhoneNumber: number,
+      active: true,
+      revision: randomUUID(),
+    });
+    await db.insert(whatsappThreads).values({
+      organizationId,
+      installationId,
+      id: threadId,
+      userDigest: randomUUID(),
+      digestKeyId: 'k1',
+      address: Buffer.from('address'),
+      addressKeyId: 'k1',
+    });
+    await db.insert(chatVisitorGrants).values({
+      organizationId,
+      installationId,
+      installationRevision: revision,
+      conversationId,
+      actorId,
+      threadId,
+      issuedAt,
+      expiresAt: new Date(issuedAt.getTime() + 3_600_000),
+    });
+    return { actorId, installationId, origin: `https://wa.me/${number.slice(1)}` };
   }
 
   async function storedIssuance(bookingId: number) {
@@ -125,6 +170,93 @@ describe.skipIf(!isolatedDatabase)('checkout return link in isolated PostgreSQL'
 
       expect(await follow(issuance)).toBe(404);
     }
+  });
+
+  it.each([0, 1])('returns web and WhatsApp actors to their own channel (newer grant %i)', async (newer) => {
+    const booked = [await fixture(), await fixture()];
+    for (const [index, ids] of booked.entries()) {
+      const conversationId = randomUUID();
+      const grants = [];
+      for (const [position, make] of [grant, threadGrant].entries()) {
+        grants.push(await make(ids.organizationId, conversationId, new Date(Date.now() - (position === newer ? 1_000 : 60_000))));
+      }
+      const actor = grants[index]!;
+      const issuance = await checkout(ids, { conversationId, actorId: actor.actorId });
+
+      expect(issuance.origin.installationId).toBe(actor.installationId);
+      expect(await follow(issuance)).toBe(actor.origin);
+
+      vi.stubEnv('CHECKOUT_RETURN_LINK', '0');
+
+      expect(await follow(issuance)).toBe(404);
+
+      vi.stubEnv('CHECKOUT_RETURN_LINK', '1');
+    }
+  });
+
+  it('links a WhatsApp number only while its endpoint and installation are usable', async () => {
+    const ids = await fixture();
+    const conversationId = randomUUID();
+    const actor = await threadGrant(ids.organizationId, conversationId, new Date());
+    const issuance = await checkout(ids, { conversationId, actorId: actor.actorId });
+    const endpoint = (patch: object) => db.update(whatsappEndpoints).set(patch)
+      .where(eq(whatsappEndpoints.installationId, actor.installationId));
+    const installation = (patch: object) => db.update(chatInstallations).set(patch)
+      .where(eq(chatInstallations.id, actor.installationId));
+    const [{ displayPhoneNumber }] = await db.select().from(whatsappEndpoints)
+      .where(eq(whatsappEndpoints.installationId, actor.installationId)) as [{ displayPhoneNumber: string }];
+
+    expect(await follow(issuance)).toBe(actor.origin);
+
+    await endpoint({ active: false });
+
+    expect(await follow(issuance)).toBe(404);
+
+    await endpoint({ active: true, displayPhoneNumber: null });
+
+    expect(await follow(issuance)).toBe(404);
+
+    await endpoint({ displayPhoneNumber });
+    // Disabled, never verified, and verified only in the future.
+    for (const unusable of [
+      { enabled: false },
+      { enabled: false, verifiedAt: null },
+      { enabled: true, verifiedAt: new Date(Date.now() + 3_600_000) },
+    ]) {
+      await installation(unusable);
+
+      expect(await follow(issuance)).toBe(404);
+    }
+    await installation({ enabled: true, verifiedAt: new Date(Date.now() - 1_000) });
+
+    expect(await follow(issuance)).toBe(actor.origin);
+  });
+
+  it('gives nothing for a foreign, altered or old reference to a WhatsApp checkout', async () => {
+    const [ids, other] = [await fixture(), await fixture()];
+    const conversationId = randomUUID();
+    const actor = await threadGrant(ids.organizationId, conversationId, new Date());
+    const issuance = await checkout(ids, { conversationId, actorId: actor.actorId });
+    const { reference } = issuance.origin;
+    const at = (value: string) => ({ returnUrl: `https://fixture.invalid/checkout-return.html?r=${value}` });
+    const store = async (bookingId: number, checkoutIssuance: object) => {
+      await db.update(bookingsSchema).set({ meta: { checkout_issuance: checkoutIssuance } })
+        .where(eq(bookingsSchema.id, bookingId));
+    };
+
+    expect(await follow(at(reference))).toBe(actor.origin);
+    expect(await follow(at(reference.replace(`${ids.bookingId}.`, `${other.bookingId}.`)))).toBe(404);
+    expect(await follow(at(`${ids.bookingId}.${randomUUID()}`))).toBe(404);
+
+    // Another organization's booking naming this endpoint.
+    const foreign = `${other.bookingId}.${randomUUID()}`;
+    await store(other.bookingId, { ...issuance, origin: { ...issuance.origin, reference: foreign } });
+
+    expect(await follow(at(foreign))).toBe(404);
+
+    await store(ids.bookingId, { ...issuance, startedAt: new Date(Date.now() - 31 * 86_400_000).toISOString() });
+
+    expect(await follow(at(reference))).toBe(404);
   });
 
   // The first issuance fixes the return URL, whatever the flag or the replaying actor is later.

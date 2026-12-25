@@ -25,14 +25,11 @@ const issuance = (patch: object = {}) => ({
 function rows(...results: object[][]) {
   const filters: any[] = [];
   for (const result of results) {
-    db.select.mockImplementationOnce(() => ({
-      from: () => ({
-        where: (filter: any) => {
-          filters.push(filter);
-          return { limit: async () => result };
-        },
-      }),
-    }));
+    const where = (filter: any) => {
+      filters.push(filter);
+      return { limit: async () => result };
+    };
+    db.select.mockImplementationOnce(() => ({ from: () => ({ where, innerJoin: () => ({ where }) }) }));
   }
   return filters;
 }
@@ -69,7 +66,7 @@ describe('GET /api/checkout-return', () => {
     ['without origin', reference, [[issuance({ origin: undefined })]]],
     ['older than 30 days', reference, [[issuance({ startedAt: new Date(Date.now() - 31 * 86_400_000).toISOString() })]]],
     ['without a start time', reference, [[issuance({ startedAt: undefined })]]],
-    ['with no usable web installation', reference, [[issuance()], []]],
+    ['with no usable installation or endpoint', reference, [[issuance()], [], []]],
   ] as [string, string, object[][]][])('answers 404 for a reference that is %s', async (_name, value, results) => {
     rows(...results);
     const response = await get(value);
@@ -77,6 +74,25 @@ describe('GET /api/checkout-return', () => {
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'not_found' });
     expect(db.select).toHaveBeenCalledTimes(results.length);
+  });
+
+  it('links a WhatsApp number from the active endpoint of the booking organization', async () => {
+    const filters = rows([issuance()], [], [{ number: '+441234567890' }]);
+    const response = await get(reference);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ href: 'https://wa.me/441234567890' });
+
+    const query = new PgDialect().sqlToQuery(filters[2]);
+
+    expect(query.params).toEqual([7, installationId, true, 'whatsapp', true]);
+    expect(query.sql).toContain('"verified_at" <= clock_timestamp()');
+  });
+
+  it('answers 404 for an endpoint without a display number', async () => {
+    rows([issuance()], [], [{ number: null }]);
+
+    expect((await get(reference)).status).toBe(404);
   });
 
   it('resolves nothing while the flag is off', async () => {

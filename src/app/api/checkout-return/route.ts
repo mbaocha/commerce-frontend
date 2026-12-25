@@ -1,10 +1,10 @@
 // ADR-012 6D-3: where the payment success page links back to. Public and read-only. The reference
-// only selects the business's own public site; it grants nothing.
+// only selects the business's own public site or WhatsApp number; it grants nothing.
 import { and, eq, sql } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 
 import { db } from '@/libs/DB';
-import { bookingsSchema, chatInstallations } from '@/models/Schema';
+import { bookingsSchema, chatInstallations, whatsappEndpoints } from '@/models/Schema';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,7 +28,6 @@ async function destination(reference: string): Promise<string | null> {
     return null;
   }
 
-  // Web chat only: the WhatsApp destination belongs to the later WhatsApp stage.
   const [installation] = await db.select({ origin: chatInstallations.origin })
     .from(chatInstallations)
     .where(and(
@@ -39,7 +38,27 @@ async function destination(reference: string): Promise<string | null> {
       sql`${chatInstallations.verifiedAt} <= clock_timestamp()`,
     ))
     .limit(1);
-  return installation?.origin ?? null;
+  if (installation) {
+    return installation.origin;
+  }
+
+  // WhatsApp: the test Commerce routes by (whatsappEndpoints.ts), plus a number to link to.
+  const [endpoint] = await db.select({ number: whatsappEndpoints.displayPhoneNumber })
+    .from(whatsappEndpoints)
+    .innerJoin(chatInstallations, and(
+      eq(chatInstallations.organizationId, whatsappEndpoints.organizationId),
+      eq(chatInstallations.id, whatsappEndpoints.installationId),
+    ))
+    .where(and(
+      eq(whatsappEndpoints.organizationId, booking.organizationId),
+      eq(whatsappEndpoints.installationId, issuance.origin.installationId),
+      eq(whatsappEndpoints.active, true),
+      eq(chatInstallations.channel, 'whatsapp'),
+      eq(chatInstallations.enabled, true),
+      sql`${chatInstallations.verifiedAt} <= clock_timestamp()`,
+    ))
+    .limit(1);
+  return endpoint?.number ? `https://wa.me/${endpoint.number.slice(1)}` : null;
 }
 
 export async function GET(request: Request) {
