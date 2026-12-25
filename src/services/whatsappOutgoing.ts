@@ -13,8 +13,8 @@ export const UNPROCESSED_REPLY = 'That message could not be processed. Please se
 // Digits or letters separated by the spaces and dashes people type between groups.
 const separator = '[ \\-\\u00A0\\u2010-\\u2015\\u202F]';
 const digitRun = new RegExp(`\\d+(?:${separator}\\d+)*`, 'g');
-// SWIFT IBAN registry: country code and exact length. Checksum alone also matches
-// random link IDs.
+// Country code and exact length. Checksum alone also matches random link IDs.
+// First the SWIFT IBAN registry, then codes in use outside it.
 const ibanLengths = new Map(`
   AD24 AE23 AL28 AT20 AZ28 BA20 BE16 BG22 BH22 BI27
   BR29 BY28 CH21 CR22 CY28 CZ24 DE22 DJ27 DK18 DO28
@@ -25,6 +25,10 @@ const ibanLengths = new Map(`
   NL18 NO15 OM23 PK24 PL28 PS29 PT25 QA29 RO24 RS22
   RU33 SA24 SC31 SD18 SE24 SI19 SK24 SM27 SO23 ST25
   SV28 TL23 TN24 TR26 UA29 VA22 VG24 XK20 YE30
+  AO25 BF28 BJ28 CF27 CG27 CI28 CM27 CV25 DZ26 GA27
+  GQ27 GW25 IR26 KM27 MA28 MG27 ML28 MZ25 NE28 SN28
+  TD27 TG28 AX18 BL27 GF27 GP27 MF27 MQ27 NC27 PF27
+  PM27 RE27 TF27 WF27 YT27
 `.trim().split(/\s+/).map(entry => [entry.slice(0, 2), Number(entry.slice(2))]));
 
 const ibanStart = /(?<![A-Z0-9])[A-Z]{2}\d{2}/gi;
