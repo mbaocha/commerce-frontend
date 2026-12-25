@@ -693,6 +693,51 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       expect(calls('send')).toEqual([]);
     });
 
+    // Each sign-in answer arrives, then `slow` of them are already older than it may be acted on.
+    async function aged(slow: number, run: () => Promise<void>, then?: () => void) {
+      const real = performance.now.bind(performance);
+      let skew = 0;
+      let left = slow;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + skew);
+      const answer = clerk.getSession.getMockImplementation()!;
+      clerk.getSession.mockImplementation(async (id: string) => {
+        const session = await answer(id);
+        if (left > 0) {
+          left -= 1;
+          skew += 11_000;
+          then?.();
+        }
+        return session;
+      });
+      try {
+        await run();
+      } finally {
+        clock.mockRestore();
+      }
+    }
+
+    it('asks again about a sign-in answered too long ago, and sends nothing if it has since ended', async () => {
+      const { target, from, proof } = await bound('authenticated-aged');
+
+      await aged(1, async () => {
+        await say(target, from, 'pay');
+      }, () => sessions.delete(proof.session));
+
+      expect(calls('send')).toEqual([]);
+      expect((await flush())[0]).toMatch(/verify it's you/u);
+    });
+
+    it('never says authenticated on an answer older than the liveness bound', async () => {
+      const { target, from, proof } = await bound('authenticated-stale');
+
+      await aged(2, async () => {
+        await say(target, from, 'pay');
+      });
+
+      expect(calls('send')[0]).toMatchObject({ binding: proof.bindingId });
+      expect(calls('send')[0]).not.toHaveProperty('authenticated');
+    });
+
     it('never says so for a chat with no customer, or once the grant is revoked', async () => {
       const anonymous = await start('authenticated-none');
       await say(anonymous.target, anonymous.from, 'book it');

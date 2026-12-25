@@ -120,7 +120,8 @@ export function coreConfig() {
 type Core = { base: string; secret: string };
 export type AuthorizeResult =
   | { ok: true; revision: number | null }
-  | { ok: false; reason: 'boundary' | 'stale' | 'unchecked' | 'unavailable' };
+  // 'refused' is Core's own refusal; 'unavailable' is no usable answer, so the same request may be tried again.
+  | { ok: false; reason: 'boundary' | 'stale' | 'unchecked' | 'refused' | 'unavailable' };
 
 async function post(core: Core, path: 'history' | 'authorize', body: object) {
   try {
@@ -140,7 +141,7 @@ async function post(core: Core, path: 'history' | 'authorize', body: object) {
 
 const refusal = (status: number): AuthorizeResult => ({
   ok: false,
-  reason: status === 423 ? 'boundary' : status === 409 ? 'stale' : status === 422 ? 'unchecked' : 'unavailable',
+  reason: status === 423 ? 'boundary' : status === 409 ? 'stale' : status === 422 ? 'unchecked' : status === 403 ? 'refused' : 'unavailable',
 });
 
 /**

@@ -581,7 +581,12 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
 
   // A bound chat is admitted only while the sign-in behind it stands, asked with no lock held.
   const held = !newChat && !fixed ? await readGrant(connection, claim) : undefined;
-  const liveness = held?.bindingId ? await boundLiveness(claim.organizationId, held.linkId!, held.sealed!, held.bindingId) : null;
+  let asked = 0;
+  const ask = async () => {
+    asked = performance.now();
+    return held?.bindingId ? boundLiveness(claim.organizationId, held.linkId!, held.sealed!, held.bindingId) : null;
+  };
+  let liveness = await ask();
   if (liveness === 'unavailable') {
     await releaseEvent(claim, BUSY_DELAY_MS);
     return 'released';
@@ -591,6 +596,17 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
   }
 
   const voice = audio ? await loadVoice(audio, endpoint!.credentialRef, policy) : null;
+  // A slow download can outlast the answer: it is asked again before anything is sent on it.
+  if (liveness === 'live' && performance.now() - asked > LIVENESS_MS) {
+    liveness = await ask();
+    if (liveness === 'unavailable') {
+      if (voice && 'wav' in voice) {
+        voice.wav.fill(0);
+      }
+      await releaseEvent(claim, BUSY_DELAY_MS);
+      return 'released';
+    }
+  }
 
   const turn = async () => inTurn(claim, async (client) => {
     const settle = async (result: Exclude<Settlement, { failed: string }>) =>
@@ -673,7 +689,7 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       purpose: 'ordinary-v1',
       // Only the sign-in asked about for this turn: never one that lapsed, or a chat with no customer.
       ...(grant.bindingId
-        ? { binding: grant.bindingId, ...(liveness === 'live' && grant.linkId === held?.linkId ? { authenticated: true } : {}) }
+        ? { binding: grant.bindingId, ...(liveness === 'live' && grant.linkId === held?.linkId && performance.now() - asked <= LIVENESS_MS ? { authenticated: true } : {}) }
         : {}),
     });
     const message = (record: Dispatch) => ({

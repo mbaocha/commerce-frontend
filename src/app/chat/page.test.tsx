@@ -620,6 +620,14 @@ describe('resuming a signed-in chat after reload (ADR-012 B2)', () => {
     await waitFor(() => expect(screen.getByLabelText('Message')).not.toHaveAttribute('readonly'));
   });
 
+  it('asks to try again, without offering the unreadable chat, while sign-in cannot be checked', async () => {
+    handlers['customer-start'] = refused(503);
+    await reload();
+    await press('Continue with your account');
+
+    expect(await screen.findByText('Sign-in is unavailable right now. Please try again.')).toBeVisible();
+  });
+
   it('stays denied for another account', async () => {
     handlers['customer-start'] = refused(403);
     await reload();

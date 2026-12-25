@@ -150,8 +150,9 @@ export async function joinWeb(secret: string, identity: VerifiedCustomer) {
     binding: bindingId,
     expires: claimed.expires,
   });
+  // An outage is not a refusal: the link stays unused.
   if (!authorized.ok) {
-    return failed;
+    return authorized.reason === 'unavailable' ? unavailable : failed;
   }
   const token = randomBytes(32).toString('hex');
   const site = await transaction(async (client) => {

@@ -246,7 +246,8 @@ export async function findAssociation(visitor: Visitor, organizationId: number, 
 }
 
 // Withdrawal only reduces authority, so possession of the slot credential is enough. The raw credential
-// never reaches the database: its digest is computed for each candidate binding (grants last one hour).
+// never reaches the database: its digest is computed for each candidate binding. A browser keeps a bound
+// chat's credential for 30 days, so an older grant has no credential left to present.
 // True when the presented grant was revoked; `only` restricts it to one binding.
 export async function withdrawAssociation(visitor: Visitor, only?: string) {
   const site = [visitor.installation, visitor.origin];
@@ -255,7 +256,7 @@ export async function withdrawAssociation(visitor: Visitor, only?: string) {
     FROM chat_visitor_grants g
     JOIN chat_installations i ON i.organization_id=g.organization_id AND i.id=g.installation_id
     JOIN customer_identity_bindings b ON b.organization_id=g.organization_id AND b.id=g.customer_binding_id AND b.state='active'
-    WHERE i.id=$1 AND i.origin=$2 AND g.revoked_at IS NULL`, site);
+    WHERE i.id=$1 AND i.origin=$2 AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp() - interval '30 days'`, site);
   const digests = candidates.rows.filter(row => only === undefined || row.binding === only)
     .map(row => verifiedDigest(visitor.token, { organizationId: row.organization_id, bindingId: row.binding }));
   if (!digests.length) {

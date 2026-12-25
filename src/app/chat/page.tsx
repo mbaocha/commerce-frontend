@@ -857,7 +857,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
         ? 'This account can’t be used for customer chat. Business and staff accounts are not allowed.'
         : error instanceof Throttled
           ? 'Too many attempts. Please wait a few minutes and try again.'
-          : 'Sign-in is unavailable right now. You can keep chatting without it.');
+          : `Sign-in is unavailable right now. ${page ? 'You can keep chatting without it.' : 'Please try again.'}`);
     } finally {
       running.current = false;
       setBusy(false);
@@ -946,7 +946,8 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
       } else if (error instanceof Conflict) {
         setStatus('This account is already open in another chat. Sign out there first.');
       } else if (error instanceof Unavailable) {
-        setStatus(loading ? 'History unavailable. Refresh to check for replies.' : 'Sign-in is unavailable right now. You can keep chatting without it.');
+        // Without a page there is no chat to read, so none to keep using.
+        setStatus(loading ? 'History unavailable. Refresh to check for replies.' : `Sign-in is unavailable right now. ${page ? 'You can keep chatting without it.' : 'Please try again.'}`);
       } else if (error instanceof Throttled) {
         setStatus('Too many attempts. Please wait a few minutes and try again.');
       } else {

@@ -8,7 +8,7 @@ import { assistanceState } from './chatAssistance';
 import { conversationOpenSql } from './chatConversationBinding';
 import { authorizeLinkedActor, coreConfig, linkingEnabled } from './chatLinks';
 import { sessionLiveness } from './chatSession';
-import { businessAccount, customerAccount, establishBinding, findBinding, lockAccount, sessionDigests, unlinkCustomer } from './customerBinding';
+import { auditInsert, auditTime, businessAccount, customerAccount, establishBinding, findBinding, grantTarget, lockAccount, sessionDigests, unlinkCustomer } from './customerBinding';
 import { type CustomerIdentity, customerModeConfigured as configured, verifyCustomerToken } from './customerSession';
 
 // ADR-011 D05-A / D05-A.1 runtime host, ADR-012 continuity. Imported only by /api/chat.
@@ -95,13 +95,14 @@ function currentSession(tenant: number, { subject, session, expiresAt, until }: 
 }
 
 // Counted Clerk Backend call: live membership check. Any organization membership makes a business account.
+// null: the memberships could not be read, which proves neither.
 async function noMemberships(subject: string) {
   try {
     const clerk = await clerkClient();
     const memberships = await clerk.users.getOrganizationMembershipList({ userId: subject, limit: 1 });
     return memberships.totalCount === 0 && memberships.data.length === 0;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -205,7 +206,7 @@ async function associated(tenant: number, identity: VerifiedCustomer, visitor: V
 // the same actor until then, with no Commerce lock held; nothing changes unless Core agrees.
 // A grant that already expired returns for as long as the browser keeps its cookie (§11.2). It is then
 // issued again from this sign-in alone: no verification or alert state of the old one is kept.
-// false: not such a return. null: refused. 'closed': ask again.
+// false: not such a return. null: refused. 'closed': ask again, which is the answer to any outage.
 async function returnLapsed(tenant: number, identity: VerifiedCustomer, visitor: Visitor) {
   const bindingId = await findBinding(tenant, ISSUER, identity.subject);
   const core = coreConfig();
@@ -222,8 +223,16 @@ async function returnLapsed(tenant: number, identity: VerifiedCustomer, visitor:
       expires_at <= clock_timestamp() AS expired
     FROM chat_visitor_grants g WHERE ${where}`, match)).rows[0];
   // Asked before any lock, and never inferred from the token alone.
-  if (!grant || await sessionLiveness(identity.session, identity.subject) !== 'live' || !await noMemberships(identity.subject)) {
+  if (!grant) {
     return false;
+  }
+  const live = await sessionLiveness(identity.session, identity.subject);
+  if (live !== 'live') {
+    return live === 'unavailable' ? 'closed' as const : false;
+  }
+  const alone = await noMemberships(identity.subject);
+  if (!alone) {
+    return alone === null ? 'closed' as const : false;
   }
   const actor = { actorId: grant.actor_id, channel: 'web' as const, binding: bindingId };
   const authorized = await authorizeLinkedActor(core, {
@@ -234,7 +243,7 @@ async function returnLapsed(tenant: number, identity: VerifiedCustomer, visitor:
     expires: grant.expires,
   });
   if (!authorized.ok) {
-    return authorized.reason === 'stale' ? 'closed' as const : null;
+    return authorized.reason === 'stale' || authorized.reason === 'unavailable' ? 'closed' as const : null;
   }
   if (identity.until <= performance.now()) {
     return null;
@@ -244,8 +253,14 @@ async function returnLapsed(tenant: number, identity: VerifiedCustomer, visitor:
       mailbox_id=NULL, binding_digest=NULL, binding_verified_at=NULL, binding_until=NULL, email_alerts=false,
       allow_recovery=false, alert_activated_at=NULL, alert_observed_at=NULL`
     : '';
-  await connection.query(`UPDATE chat_visitor_grants g SET provider_session_digest=$5, expires_at=to_timestamp($6::float8/1000)${reissued}
-    WHERE ${where}`, [...match, sessionDigests(tenant, ISSUER, identity.subject, identity.session)[0], grant.expires]);
+  const update = `UPDATE chat_visitor_grants g SET provider_session_digest=$5, expires_at=to_timestamp($6::float8/1000)${reissued}
+    WHERE ${where}`;
+  // Issuing an expired grant again is audited; extending a current one is not.
+  await connection.query(grant.expired
+    ? `WITH changed AS (${update}
+        RETURNING g.organization_id,g.installation_id,g.installation_revision,g.conversation_id,g.actor_id)
+      ${auditInsert},'chat_issued',NULL,jsonb_build_object('principal','system',${grantTarget}),${auditTime}`
+    : update, [...match, sessionDigests(tenant, ISSUER, identity.subject, identity.session)[0], grant.expires]);
   return await associated(tenant, identity, visitor) ? { token: visitor.token, expires: grant.expires } : null;
 }
 
@@ -280,8 +295,9 @@ export async function startCustomer(identity: VerifiedCustomer, visitor: Visitor
   }
   // Explicit association re-checks live membership (one counted call): an invitation accepted after
   // sign-in makes this a business account.
-  if (!await noMemberships(identity.subject)) {
-    return null;
+  const alone = await noMemberships(identity.subject);
+  if (!alone) {
+    return alone === null ? 'closed' : null;
   }
   const grant = (await connection.query<{ expires: number }>(`
     SELECT floor(extract(epoch FROM expires_at)*1000)::float8 AS expires FROM chat_visitor_grants

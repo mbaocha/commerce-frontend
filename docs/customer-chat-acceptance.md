@@ -83,6 +83,17 @@ Open Settings, then Customer Messages (`/business-dashboard/v2?section=settings&
 - [ ] Voice recording and file picking (camera, photos, files) work.
 - [ ] **[controlled host]** "View an earlier chat" and the visitor options dialog fit the screen and can be closed.
 
+## Returning after 30 days, and WhatsApp linking
+
+Use a signed-in test customer. The WhatsApp rows need a test number and `CHAT_CHANNEL_LINKING=1`; without them, record "not available". None of these have been run yet.
+
+- [ ] Return to a signed-in chat after more than one hour and less than 30 days: "Continue with your account" brings the same conversation back. After 30 days it does not.
+- [ ] Sign out of the account elsewhere, then return: the earlier conversation is not shown.
+- [ ] With the sign-in provider or Core unreachable, returning says "Sign-in is unavailable right now. Please try again." and works once it is back. A new, unstarted chat may still be used without signing in.
+- [ ] "Continue on WhatsApp" opens WhatsApp with the message ready; after sending it, the WhatsApp chat continues for the same customer.
+- [ ] A "Continue on the web" link from WhatsApp opens the chat after sign-in. An expired or already used link is refused with one plain answer.
+- [ ] With Core unreachable while opening that link, it asks to try again, and the same link still works afterwards.
+
 ## Outstanding browser obligations
 
 These come from the approved proposal (CCUI-1 is obligation 1, and so on). Component tests cover the behaviour; the parts below need a browser and remain owed until you record a result.

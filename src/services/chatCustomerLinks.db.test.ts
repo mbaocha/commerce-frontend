@@ -233,6 +233,23 @@ it.skipIf(!isolated)('asks to try again while the sign-in provider is unavailabl
   expect(await join()).toMatchObject({ status: 'joined' });
 });
 
+it.skipIf(!isolated)('asks to try again while Core is unavailable, keeps the link, and fails a refusal', async () => {
+  const who = await bound();
+  const issued = await link('join_web', { binding: who.binding });
+  const join = async () => (await account({ action: 'link-join', secret: issued.secret }, jwt(who))).json();
+
+  for (const [path, status, answer] of [['history', 500, 'unavailable'], ['authorize', 503, 'unavailable'], ['authorize', 403, 'failed']] as const) {
+    refuse = { path, status, body: {} };
+
+    expect([path, status, await join()]).toEqual([path, status, { status: answer }]);
+    expect((await linkRow(issued.id)).used_at).toBeNull();
+    expect(await grants(issued.conversation)).toEqual([]);
+  }
+  refuse = null;
+
+  expect(await join()).toMatchObject({ status: 'joined' });
+});
+
 async function joined() {
   const who = await bound();
   const issued = await link('join_web', { binding: who.binding });
@@ -262,6 +279,8 @@ it.skipIf(!isolated)('returns an expired chat for 30 days only under a new live 
     WHERE conversation_id=$1`, [issued.conversation]);
   await age(issued.conversation, '29 days');
   const [before] = await grants(issued.conversation);
+  const issues = async () => (await observer.query('SELECT 1 FROM audit_logs WHERE action=\'chat_issued\' AND metadata->>\'conversation\'=$1', [issued.conversation])).rowCount;
+  const audited = (await issues())!;
 
   // The cookie alone, or an expired grant before the return, answers nothing.
   for (const [command, signedIn] of [
@@ -296,6 +315,45 @@ it.skipIf(!isolated)('returns an expired chat for 30 days only under a new live 
   expect(after.issued_at.getTime()).toBeGreaterThan(before.expires_at.getTime());
   expect(after.customer_upgraded_at.getTime()).toBeGreaterThan(before.expires_at.getTime());
   expect(after).toMatchObject({ revoked_at: null, binding_digest: null, binding_verified_at: null, binding_until: null, email_alerts: false, allow_recovery: false, alert_activated_at: null });
+  expect(await issues()).toBe(audited + 1);
+});
+
+it.skipIf(!isolated)('asks to try again, changing nothing, while an expired chat cannot be checked', async () => {
+  const { who, issued, chat, bearer } = await joined();
+  await age(issued.conversation, '2 hours');
+  const before = await grants(issued.conversation);
+  const down = Object.assign(new Error('unavailable'), { status: 500 });
+  const outages: Record<string, () => void> = {
+    'liveness unavailable': () => getSession.mockRejectedValueOnce(down),
+    'liveness throttled': () => getSession.mockRejectedValueOnce(Object.assign(new Error('slow down'), { status: 429 })),
+    'membership read failed': () => userList.mockRejectedValueOnce(down),
+    'Core history failed': () => {
+      refuse = { path: 'history', status: 500, body: {} };
+    },
+    'Core authorize failed': () => {
+      refuse = { path: 'authorize', status: 500, body: {} };
+    },
+  };
+  for (const [label, outage] of Object.entries(outages)) {
+    outage();
+    const response = await post({ action: 'customer-start' }, { ...chat, bearer: bearer() });
+
+    expect([label, response.status, response.headers.get('set-cookie')]).toEqual([label, 503, null]);
+    expect([label, await grants(issued.conversation)]).toEqual([label, before]);
+
+    refuse = null;
+  }
+
+  expect(sessions.has(who.session)).toBe(true);
+  expect((await post({ action: 'customer-start' }, { ...chat, bearer: bearer() })).status).toBe(200);
+});
+
+it.skipIf(!isolated)('leaves a grant expired for more than 30 days to nobody, not even withdrawal', async () => {
+  const { issued, chat } = await joined();
+  await age(issued.conversation, '31 days');
+  await post({ action: 'customer-end' }, chat);
+
+  expect((await grants(issued.conversation))[0].revoked_at).toBeNull();
 });
 
 it.skipIf(!isolated)('refuses an expired chat in every other case, changing nothing', async () => {
@@ -386,7 +444,7 @@ it.skipIf(!isolated)('returns a lapsed bound chat only when Core authorizes the 
   sessions.set(again.session, { userId: again.subject });
   const start = () => post({ action: 'customer-start' }, { ...chat, bearer: jwt(again) });
 
-  for (const [core, status] of [[{ status: 403, body: {} }, 403], [found('authorize_stale_revision'), 503]] as const) {
+  for (const [core, status] of [[{ status: 403, body: {} }, 403], [found('authorize_stale_revision'), 503], [{ status: 502, body: {} }, 503]] as const) {
     refuse = { path: 'authorize', ...core };
     const response = await start();
 
