@@ -10,6 +10,7 @@ import { connection } from '@/libs/DB';
 
 import contract from '../../tests/contracts/linking/boundary-responses.json';
 import { recordConversationBinding } from './chatConversationBinding';
+import { startCustomer } from './chatCustomerHost';
 import { issueLink, LINK_FAILED, linkDigest, type LinkPurpose, sealSession } from './chatLinks';
 import { verifyWhatsapp } from './chatWebLinks';
 import { establishBinding } from './customerBinding';
@@ -22,8 +23,8 @@ import { BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, JOIN_OFFER_REP
 import { claimDelivery, claimEvent, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
 
-const clerk = vi.hoisted(() => ({ getSession: vi.fn() }));
-vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({ sessions: clerk }) }));
+const clerk = vi.hoisted(() => ({ getSession: vi.fn(), memberships: vi.fn(async () => ({ totalCount: 0, data: [] })) }));
+vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({ sessions: clerk, users: { getOrganizationMembershipList: clerk.memberships } }) }));
 
 const cases = new Map(contract.cases.map(item => [item.name, item]));
 const answered = (name: string) => cases.get(name)!.response;
@@ -458,6 +459,145 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
     });
   });
 
+  describe('a thread that joined before its conversation had a customer', () => {
+    const own = 'https://chat.example.org';
+    const identity = (subject: string) => {
+      const session = `sess_${randomUUID().replaceAll('-', '')}`;
+      sessions.set(session, subject);
+      return { issuer: 'clerk' as const, subject, session, factorAge: 0, expiresAt: Date.now() + 60_000, until: performance.now() + 60_000 };
+    };
+
+    // An anonymous web chat, joined from WhatsApp, then signed in to on the web.
+    async function signedInAfterJoin(name: string) {
+      const made = await start(name);
+      await webInstallation(made.target);
+      const [site] = await db.rows('SELECT i.id, i.origin FROM chat_installations i JOIN whatsapp_endpoints e ON e.web_installation_id=i.id WHERE e.installation_id=$1', [made.target.installationId]);
+      await db.rows('UPDATE whatsapp_endpoints SET display_phone_number=$2 WHERE installation_id=$1', [made.target.installationId, '+447700900123']);
+      vi.stubEnv('CHAT_COMMERCE_ORIGIN', own);
+      vi.stubEnv('CHAT_INSTALL_ORIGINS', site!.origin as string);
+      // Only its presence matters: the identity is given as already verified.
+      vi.stubEnv('CLERK_JWT_KEY', 'configured');
+      const slot = randomUUID();
+      const web = (body: object, cookie = '') => POST(new NextRequest(`${own}/api/chat`, {
+        method: 'POST',
+        body: JSON.stringify({ installation: site!.id, origin: site!.origin, slot, ...body }),
+        headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'origin': own, cookie },
+      }));
+      const chat = (await web({ action: 'issue', consent: true })).headers.get('set-cookie')!.split(';')[0]!;
+      const offer = await (await web({ action: 'link-whatsapp' }, chat)).json();
+      await say(made.target, made.from, decodeURIComponent((offer.url as string).split('text=')[1]!));
+      await say(made.target, made.from, 'join');
+      await flush();
+      const conversation = (await grantOf(made.target)).conversation as string;
+      const subject = `user_${randomUUID().replaceAll('-', '')}`;
+
+      const signIn = async () => {
+        // The account is already a customer of this business; this is its first chat with one.
+        await transaction(client => establishBinding(client, made.target.organizationId, 'clerk', subject));
+
+        expect(await startCustomer(identity(subject), { installation: site!.id as string, origin: site!.origin as string, token: chat.slice(chat.indexOf('=') + 1) })).toMatchObject({ customer: true });
+
+        const [record] = await db.rows('SELECT binding_id AS binding FROM chat_conversation_bindings WHERE conversation_id=$1', [conversation]);
+
+        expect(record?.binding).toBeTruthy();
+
+        // As Core does: a conversation with a customer is not read without one.
+        core.state.reply = async request => request.url.endsWith('/history') && request.body.conversation === conversation && !request.body.binding
+          ? answered('whatsapp_boundary_history')
+          : fakeCore(request);
+        core.requests.splice(0);
+        return record!.binding as string;
+      };
+      return { ...made, conversation, subject, signIn };
+    }
+
+    const verifyFrom = async (reply: string, subject: string) => {
+      const returned = await verifyWhatsapp(/\/chat\/link#([\w-]+)/u.exec(reply)![1]!, identity(subject));
+
+      expect(returned).toMatchObject({ status: 'return' });
+
+      return new URL((returned as { url: string }).url).searchParams.get('text')!;
+    };
+
+    afterEach(() => {
+      core.state.reply = fakeCore;
+    });
+
+    it('is offered verification, and is back in the conversation once verified', async () => {
+      const { target, from, conversation, subject, signIn } = await signedInAfterJoin('join-then-sign-in');
+      const bindingId = await signIn();
+
+      expect(await say(target, from, 'hi')).toBe('settled');
+
+      const [reply] = await flush();
+
+      expect(reply).toContain('verify it\'s you');
+      expect(calls('send')).toEqual([]);
+
+      await say(target, from, await verifyFrom(reply!, subject));
+
+      expect(await flush()).toEqual([LINKED_REPLY]);
+      expect(await grantOf(target)).toMatchObject({ conversation, binding: bindingId, revoked: false });
+
+      await say(target, from, 'hi again');
+
+      expect(await flush()).toEqual(['the answer']);
+      expect(calls('send').at(-1)).toMatchObject({ conversation, binding: bindingId, channel: 'whatsapp' });
+    });
+
+    it('first says that an uncleared message may have gone through', async () => {
+      const { target, from, signIn } = await signedInAfterJoin('join-unsettled');
+      sent = [{ status: 500 }];
+
+      expect(await say(target, from, 'book it')).toBe('released');
+
+      await signIn();
+
+      expect(await turn()).toBe('settled');
+      expect(await flush()).toEqual([BOUND_DISPATCHED_REPLY]);
+      expect(await lastEvent()).toMatchObject({ dispatched: 1, outcome: 'abandoned' });
+
+      await say(target, from, 'hi');
+
+      expect((await flush())[0]).toContain('/chat/link#');
+    });
+
+    it('is only refused while linking is off', async () => {
+      const { target, from, signIn } = await signedInAfterJoin('join-off');
+      await signIn();
+      vi.stubEnv('CHAT_CHANNEL_LINKING', '');
+      await say(target, from, 'hi');
+
+      expect(await flush()).toEqual([BOUND_REPLY]);
+    });
+  });
+
+  it('does not write the grant on a sign-in check older than the liveness bound', async () => {
+    const { target, from } = await start('slow-core');
+    const before = await grantOf(target);
+    const proof = await verified(target);
+    const real = performance.now.bind(performance);
+    let skew = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + skew);
+    // Core takes longer to add the actor than a liveness answer may be acted on.
+    authorized = [{ body: { revision: 99 } }];
+    core.state.reply = async (request) => {
+      if (request.url.endsWith('/authorize') && authorized.length) {
+        skew += 11_000;
+      }
+      return fakeCore(request);
+    };
+    try {
+      expect(await say(target, from, proof.message)).toBe('released');
+      expect(await grantsOf(target)).toEqual([before]);
+      expect(await turn()).toBe('settled');
+      expect(await flush()).toEqual([LINKED_REPLY]);
+    } finally {
+      clock.mockRestore();
+      core.state.reply = fakeCore;
+    }
+  });
+
   describe('a bound chat', () => {
     const untouched = async (target: Target) => expect(await grantOf(target)).toMatchObject({ revoked: false });
 
@@ -540,8 +680,12 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       sessions.set(proof.session, proof.subject);
       await say(target, from, 'again');
       sessions.delete(proof.session);
+      const links = () => db.rows('SELECT id, superseded_at FROM chat_channel_links ORDER BY issued_at');
+      const issued = await links();
 
       expect([...await flush(), ...await flush()]).toEqual([]);
+      // Nothing new was said, so the link already sent stays usable.
+      expect(await links()).toEqual(issued);
     });
   });
 

@@ -982,7 +982,7 @@ export const chatChannelLinks = pgTable('chat_channel_links', {
   webInstallationRevision: uuid('web_installation_revision'),
   conversationId: uuid('conversation_id').notNull(),
   actorId: uuid('actor_id').notNull(),
-  // Null only for an anonymous join from WhatsApp.
+  // Null for a join to WhatsApp from an anonymous chat, and a verification link before it names a customer.
   bindingId: uuid('binding_id'),
   sessionDigest: text('session_digest'),
   sessionCiphertext: text('session_ciphertext'),

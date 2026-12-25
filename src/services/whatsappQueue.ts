@@ -453,6 +453,14 @@ type ReplyGrant = {
 // Said once for each suspension: the delivery takes the id of the verification that lapsed, and goes
 // ahead of the reply's parts so their expiry does not take it too.
 async function partNotSent(client: PoolClient, claim: Scope & { threadId: string; eventId: string }, grant: ReplyGrant) {
+  // Asked first: a new link would supersede the one the customer already holds.
+  const { rowCount: said } = await client.query(
+    'SELECT 1 FROM whatsapp_deliveries WHERE organization_id=$1 AND installation_id=$2 AND (id=$3 OR (event_id=$4 AND part=-1))',
+    [...key(claim), grant.linkId, claim.eventId],
+  );
+  if (said) {
+    return;
+  }
   const url = await verificationLink(client, claim, grant, grant.bindingId);
   const content = (await dataKeys()).content[0];
   const id = grant.linkId!;

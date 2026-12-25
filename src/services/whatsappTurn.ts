@@ -13,7 +13,7 @@ import { connection } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { assistanceOff } from './chatAssistance';
-import { conversationAllows, recordConversationBinding, revokeUnrecorded } from './chatConversationBinding';
+import { conversationAllows, recordConversationBinding, recordedBinding, revokeUnrecorded } from './chatConversationBinding';
 import { frame } from './chatFrame';
 import { coreConfig, findLink, LINK_FAILED, linkingEnabled, useLink } from './chatLinks';
 import { auditInsert, auditTime, grantTarget } from './customerBinding';
@@ -21,7 +21,7 @@ import { speechSettings } from './speechSettings';
 import { decodeVoice } from './voiceDecode';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
 import { decodeLink, decodeTap } from './whatsappIngress';
-import { admitLinkedActor, boundLiveness, conversationMember, forEndpoint, verificationLink, webLink } from './whatsappLinks';
+import { admitLinkedActor, boundLiveness, conversationMember, forEndpoint, LIVENESS_MS, verificationLink, webLink } from './whatsappLinks';
 import { createMetaClient } from './whatsappMeta';
 import { ABANDONED_REPLY, BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, JOIN_OFFER_REPLY, JOIN_VERIFY_REPLY, JOINED_REPLY, LINKED_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNCHECKED_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY, verificationChoices, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, type EventClaim, key, lockThread, releaseEvent, revokeThreadGrants, settleEvent, type Settlement, transaction, uncleared } from './whatsappQueue';
@@ -457,9 +457,12 @@ async function redeem(claim: EventClaim, digest: string, join: boolean, notice: 
 
   const { conversationId, bindingId } = link;
   const same = conversationId === grant.conversationId;
-  const member = same
-    ? { actorId: grant.actorId, channel: 'whatsapp' as const, binding: grant.bindingId }
-    : await conversationMember(claim.organizationId, conversationId, bindingId);
+  const own = same ? { actorId: grant.actorId, channel: 'whatsapp' as const, binding: grant.bindingId } : null;
+  // A thread that joined before the conversation had a customer cannot read it once it does: ask as a
+  // grant that carries the customer, when there is one.
+  const member = own && own.binding === bindingId
+    ? own
+    : await conversationMember(claim.organizationId, conversationId, bindingId) ?? own;
   if (!member || !await conversationAllows(connection, claim.organizationId, conversationId, bindingId)) {
     return failed();
   }
@@ -477,6 +480,9 @@ async function redeem(claim: EventClaim, digest: string, join: boolean, notice: 
   return inTurn(claim, async (tx) => {
     const settle = async (result: Exclude<Settlement, { failed: string }>) =>
       await settleEvent(tx, claim, { ...result, notice }) ? settled : lost;
+    if (proof && performance.now() - admitted.asked > LIVENESS_MS) {
+      return later(BUSY_DELAY_MS, false, true);
+    }
     const current = await readGrant(tx, claim);
     const fresh = await findLink(tx, digest, true);
     if (!await lockBinding(tx, claim, bindingId) || current?.actorId !== grant.actorId
@@ -561,15 +567,21 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
     const settle = async (result: Exclude<Settlement, { failed: string }>) =>
       await settleEvent(client, claim, { ...result, notice }) ? settled : lost;
     const bound = async () => isBound(client, claim, await readGrant(client, claim));
+    // Verification choices. Dispatch records stay, to be reported when the chat is verified again.
+    const suspended = async (grant: Grant, bindingId = grant.bindingId) => settle({ parts: [], after: [verificationChoices(await verificationLink(client, claim, grant, bindingId))], outcome: 'fixed' });
     // The grant stays. A dispatch of this or an earlier event may have booked something, so its notice
     // says so, and settling 'abandoned' clears it.
     const refused = async () => {
       const { rowCount: unsettled } = await client.query(`
         SELECT 1 FROM whatsapp_events e WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.thread_id=$3
           AND ${uncleared('e')} LIMIT 1`, [...key(claim), claim.threadId]);
-      return unsettled
-        ? settle({ parts: [BOUND_DISPATCHED_REPLY], outcome: 'abandoned' })
-        : settle({ parts: [BOUND_REPLY], outcome: 'fixed' });
+      if (unsettled) {
+        return settle({ parts: [BOUND_DISPATCHED_REPLY], outcome: 'abandoned' });
+      }
+      // A thread that joined before its conversation had a customer can still be verified as that one.
+      const grant = linkingEnabled() ? await readGrant(client, claim) : undefined;
+      const owner = grant && !grant.bindingId ? await recordedBinding(client, claim.organizationId, grant.conversationId) : null;
+      return owner ? suspended(grant!, owner) : settle({ parts: [BOUND_REPLY], outcome: 'fixed' });
     };
     // Ends the conversation: the next message starts a new one. A closed conversation is refused
     // instead, except for "new chat", which is the way out of it.
@@ -581,9 +593,6 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       await (newChat ? revokeGrant(client, claim) : detach(client, claim));
       return settle({ parts: [reply], outcome: 'abandoned' });
     };
-    // Verification choices. Dispatch records stay, to be reported when the chat is verified again.
-    const suspended = async (grant: Grant) => settle({ parts: [], after: [verificationChoices(await verificationLink(client, claim, grant, grant.bindingId))], outcome: 'fixed' });
-
     if (!newChat && await bound()) {
       return refused();
     }

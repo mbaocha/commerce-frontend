@@ -69,3 +69,12 @@ it('stays signed in when the earlier sign-in could not be confirmed ended', asyn
 
   expect(auth.signOut).not.toHaveBeenCalled();
 });
+
+it('asks to try again, keeping the link, when the sign-in check is unavailable', async () => {
+  redeem.mockResolvedValue({ status: 'unavailable' });
+  render(<ChannelLink />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+
+  expect(await screen.findByText(/Please try again/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument();
+});

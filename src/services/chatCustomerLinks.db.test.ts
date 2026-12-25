@@ -200,6 +200,39 @@ it.skipIf(!isolated)('refuses a web continuation with one neutral answer and no 
   refuse = null;
 });
 
+it.skipIf(!isolated)('joins only while the number the link names still leads to that web chat', async () => {
+  const who = await bound();
+  const issued = await link('join_web', { binding: who.binding });
+  const reference = (web: string | null) => observer.query('UPDATE whatsapp_endpoints SET web_installation_id=$2 WHERE installation_id=$1', [whatsapp, web]);
+  const join = async () => (await account({ action: 'link-join', secret: issued.secret }, jwt(who))).json();
+  await reference(null);
+  try {
+    expect(await join()).toEqual({ status: 'failed' });
+    expect(await grants(issued.conversation)).toEqual([]);
+  } finally {
+    await reference(site.installation);
+  }
+
+  expect(await join()).toMatchObject({ status: 'joined' });
+});
+
+it.skipIf(!isolated)('asks to try again while the sign-in provider is unavailable, and keeps the link', async () => {
+  const who = await bound();
+  const issued = await link('join_web', { binding: who.binding });
+  const join = async (change: Record<string, unknown> = {}) => (await account({ action: 'link-join', secret: issued.secret }, jwt(who, change))).json();
+  const down = () => getSession.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { status: 500 }));
+
+  // Without a factor age the provider is asked for recent verification, then with one for liveness only.
+  for (const change of [{ fva: undefined }, {}]) {
+    down();
+
+    expect(await join(change)).toEqual({ status: 'unavailable' });
+    expect((await linkRow(issued.id)).used_at).toBeNull();
+  }
+
+  expect(await join()).toMatchObject({ status: 'joined' });
+});
+
 async function joined() {
   const who = await bound();
   const issued = await link('join_web', { binding: who.binding });

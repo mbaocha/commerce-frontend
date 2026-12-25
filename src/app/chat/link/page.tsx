@@ -12,6 +12,7 @@ const STORE = 'dc-link';
 const LINK_FAILED = 'That link can\u2019t be used. Please start again.';
 const EARLIER = 'Signing in again ends your earlier sign-in. A WhatsApp chat that used it will pause until you verify it again.';
 const STUCK = 'We couldn\u2019t end your earlier sign-in. Try again.';
+const RETRY = 'We couldn\u2019t check your sign-in just now. Please try again.';
 // Clerk's own shape for "verify the first factor again" (10 minutes).
 const REVERIFY = { clerk_error: { type: 'forbidden', reason: 'reverification-error', metadata: { reverification: 'strict' } } } as const;
 
@@ -79,6 +80,8 @@ function Continuation() {
         location.assign(`/chat?${new URLSearchParams({ origin: result.origin, installation: result.installation, slot: result.slot })}`);
       } else if (result?.status === 'sign-in-again' || result?.status === 'reverify') {
         setAgain(true);
+      } else if (result?.status === 'unavailable') {
+        setNotice(RETRY);
       } else {
         setLink('failed');
       }
@@ -116,7 +119,7 @@ function Continuation() {
     return <p role="alert">{LINK_FAILED}</p>;
   }
   if (!link || !isLoaded) {
-    return <p role="status">Loading\u2026</p>;
+    return <p role="status">Loading…</p>;
   }
   const web = link.purpose === 'join_web';
   return (

@@ -146,11 +146,12 @@ export default function middleware(
     return response;
   }
 
-  if (pathname === '/chat/sign-in') {
-    if (!process.env.CHAT_COMMERCE_ORIGIN || !isClerkConfigured) {
+  if (pathname === '/chat/sign-in' || pathname === '/chat/link') {
+    if (!process.env.CHAT_COMMERCE_ORIGIN || !isClerkConfigured
+      || (pathname === '/chat/link' && process.env.CHAT_CHANNEL_LINKING !== '1')) {
       return new NextResponse(null, { status: 404 });
     }
-    // First-party popup for customer sign-in. Never framed; no COOP so the widget stays its opener.
+    // First-party pages for customer sign-in (the popup and the channel link). Never framed; no COOP so the widget stays its opener.
     return clerkMiddleware(() => {
       const response = NextResponse.next();
       response.headers.set('Content-Security-Policy', 'frame-ancestors \'none\'; object-src \'none\'; base-uri \'none\'');
@@ -158,10 +159,6 @@ export default function middleware(
       response.headers.set('Referrer-Policy', 'no-referrer');
       return response;
     })(request, event);
-  }
-
-  if (pathname === '/chat/link') {
-    return new NextResponse(null, { status: 404 });
   }
 
   if (hasUnresolvedDynamicSegment(pathname)) {

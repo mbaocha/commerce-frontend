@@ -11,6 +11,9 @@ import { findBinding } from './customerBinding';
 
 // The WhatsApp side of channel links: the links a chat sends out, and what a return message needs.
 
+// Liveness is asked before any lock. An answer older than this is not acted on.
+export const LIVENESS_MS = 10_000;
+
 type Scope = { organizationId: number; installationId: string };
 type Conversation = { conversationId: string; actorId: string };
 
@@ -81,7 +84,8 @@ export type Target = Conversation & {
 };
 
 export type Admission =
-  | { ok: true; actorId: string; expires: number; revision: number | null }
+  // `asked` is when the session was checked, on the performance.now() clock.
+  | { ok: true; actorId: string; expires: number; revision: number | null; asked: number }
   | { ok: false; reason: 'failed' | 'unchecked' | 'retry' };
 
 /**
@@ -93,6 +97,7 @@ export async function admitLinkedActor(organizationId: number, target: Target, p
   if (!core) {
     return { ok: false, reason: 'retry' };
   }
+  const asked = performance.now();
   if (target.bindingId) {
     if (!proof) {
       return { ok: false, reason: 'failed' };
@@ -114,7 +119,7 @@ export async function admitLinkedActor(organizationId: number, target: Target, p
     expires,
   });
   if (added.ok) {
-    return { ok: true, actorId, expires, revision: added.revision };
+    return { ok: true, actorId, expires, revision: added.revision, asked };
   }
   return { ok: false, reason: added.reason === 'boundary' ? 'failed' : added.reason === 'unchecked' ? 'unchecked' : 'retry' };
 }

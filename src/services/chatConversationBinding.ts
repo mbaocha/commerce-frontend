@@ -52,6 +52,15 @@ export async function conversationAllows(client: Query, organizationId: number, 
   return !record || (record.binding_id !== null && record.binding_id === bindingId);
 }
 
+/** The customer a conversation's record names, or null while unrecorded or closed. */
+export async function recordedBinding(client: Query, organizationId: number, conversationId: string) {
+  const { rows: [record] } = await client.query<{ binding_id: string | null }>(
+    'SELECT binding_id FROM chat_conversation_bindings WHERE organization_id=$1 AND conversation_id=$2',
+    [organizationId, conversationId],
+  );
+  return record?.binding_id ?? null;
+}
+
 /** Sign-in: insert or compare. False means the caller must roll back. */
 export async function recordConversationBinding(client: Query, organizationId: number, conversationId: string, bindingId: string) {
   await lockConversation(client, organizationId, conversationId);

@@ -10,6 +10,7 @@ import { establishCustomer, throttle, type VerifiedCustomer } from './chatCustom
 import { authorizeLinkedActor, confirmLink, coreConfig, findLink, issueLink, type Link, LINK_MINUTES, linkDigest, type LinkPurpose, sealSession, useLink } from './chatLinks';
 import { recentVerification, sessionLiveness } from './chatSession';
 import { auditInsert, auditTime, findBinding, grantTarget, lockAccount, sessionDigests } from './customerBinding';
+import { LIVENESS_MS } from './whatsappLinks';
 
 // ADR-012 6E-b web side of channel linking. Imported only by /api/chat, which refuses every one of these
 // while CHAT_CHANNEL_LINKING is off. A link secret alone grants nothing: each redemption also needs a
@@ -17,13 +18,13 @@ import { auditInsert, auditTime, findBinding, grantTarget, lockAccount, sessionD
 
 const ISSUER = 'clerk';
 const GRANT_MS = 60 * 60_000;
-// Liveness is asked before any lock. An answer older than this is not acted on.
-const LIVENESS_MS = 10_000;
 
 type Visitor = { installation: string; origin: string; token: string };
-export type Unproven = { status: 'reverify' | 'sign-in-again' | 'failed' };
+// 'unavailable' is the provider not answering: the link is kept and the customer tries again.
+export type Unproven = { status: 'reverify' | 'sign-in-again' | 'unavailable' };
 
 const failed = { status: 'failed' } as const;
+const unavailable = { status: 'unavailable' } as const;
 
 async function transaction<T>(work: (client: PoolClient) => Promise<T | null>) {
   const client = await connection.connect();
@@ -72,12 +73,15 @@ export async function openLink(secret: string) {
 async function proven(identity: VerifiedCustomer, link: Link): Promise<Unproven | null> {
   throttle(`link:${identity.subject}`, 10);
   const recent = await recentVerification(identity, link.issuedAt.getTime());
+  if (recent === 'unavailable') {
+    return unavailable;
+  }
   if (recent !== 'recent') {
     return { status: recent === 'stale' ? 'reverify' : 'sign-in-again' };
   }
   const live = await sessionLiveness(identity.session, identity.subject);
   if (live !== 'live' || identity.until <= performance.now()) {
-    return live === 'unavailable' ? failed : { status: 'sign-in-again' };
+    return live === 'unavailable' ? unavailable : { status: 'sign-in-again' };
   }
   return null;
 }
@@ -152,6 +156,9 @@ export async function joinWeb(secret: string, identity: VerifiedCustomer) {
   const token = randomBytes(32).toString('hex');
   const site = await transaction(async (client) => {
     await lockAccount(client, ISSUER, identity.subject);
+    // Binding before link, the order erasure and retention take them.
+    const active = await client.query(`SELECT 1 FROM customer_identity_bindings
+      WHERE organization_id=$1 AND id=$2 AND state='active' FOR SHARE`, [organizationId, bindingId]);
     const locked = await findLink(client, digest, true);
     if (locked?.id !== link.id || identity.until <= performance.now() || performance.now() - asked > LIVENESS_MS) {
       return null;
@@ -159,9 +166,13 @@ export async function joinWeb(secret: string, identity: VerifiedCustomer) {
     const installation = (await client.query<{ origin: string }>(`SELECT origin FROM chat_installations
       WHERE organization_id=$1 AND id=$2 AND revision=$3 AND channel='web' AND enabled AND verified_at<=clock_timestamp()
       FOR SHARE`, [organizationId, link.webInstallationId, link.webRevision])).rows[0];
-    const active = await client.query(`SELECT 1 FROM customer_identity_bindings
-      WHERE organization_id=$1 AND id=$2 AND state='active' FOR SHARE`, [organizationId, bindingId]);
-    if (!installation || active.rowCount !== 1) {
+    // The number the link was sent from must still lead to this web chat. Endpoint changes take its
+    // installation's lock first; this role may not lock the endpoint row itself, so read it afterwards.
+    await client.query('SELECT 1 FROM chat_installations WHERE organization_id=$1 AND id=$2 FOR SHARE', [organizationId, link.endpointId]);
+    const endpoint = await client.query(`SELECT 1 FROM whatsapp_endpoints e
+      JOIN chat_installations w ON w.organization_id=e.organization_id AND w.id=e.installation_id
+      WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.web_installation_id=$3 AND e.active AND w.revision=$4`, [organizationId, link.endpointId, link.webInstallationId, link.endpointRevision]);
+    if (!installation || endpoint.rowCount !== 1 || active.rowCount !== 1) {
       return null;
     }
     await client.query(`
