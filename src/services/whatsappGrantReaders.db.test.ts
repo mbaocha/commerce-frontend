@@ -126,8 +126,40 @@ describe.skipIf(!isolated)('thread grants and the web grant readers on PostgreSQ
     expect(clerk).not.toHaveBeenCalled();
   });
 
-  it('the attachment reader finds no file through the thread grant', async () => {
-    expect(await attachmentManifest({ organization, conversation: thread.conversation, actor: thread.actor, attachments: [randomUUID()] })).toBeNull();
+  // liveGrant does not filter thread_id: this reader accepts a live thread grant. Nothing reaches it today,
+  // because a thread has no upload path, so no file is ever stored against its conversation.
+  it('the attachment reader accepts a live thread grant and returns its conversation\'s files only', async () => {
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+    vi.stubEnv('DIALOGCART_CUSTOMER_ATTACHMENTS', '1');
+    vi.stubEnv('DIALOGCART_ATTACHMENT_POLICY', JSON.stringify({ unsent_seconds: 600, retention_seconds: 604800, anonymous: { enabled: true, files: 5, bytes: 15000000 }, classes: { short: { seconds: 2592000, label: '30 days' } } }));
+    for (const [name, value] of Object.entries({ ENDPOINT: 'http://127.0.0.1:1', REGION: 'r', BUCKET: 'files', ENVIRONMENT: 'test', ACCESS_KEY_ID: 'ra', SECRET_ACCESS_KEY: 'rb', CLEANUP_ACCESS_KEY_ID: 'ca', CLEANUP_SECRET_ACCESS_KEY: 'cb' })) {
+      vi.stubEnv(`ATTACHMENT_S3_${name}`, value);
+    }
+    await db.rows(`INSERT INTO organization_speech_settings (organization_id,attachments,revision) VALUES ($1,true,gen_random_uuid())
+      ON CONFLICT (organization_id) DO UPDATE SET attachments=true`, [organization]);
+    const file = randomUUID();
+    const read = (over: Partial<Parameters<typeof attachmentManifest>[0]> = {}) =>
+      attachmentManifest({ organization, conversation: thread.conversation, actor: thread.actor, attachments: [file], ...over });
+    try {
+      // The grant is read and no file is stored: nothing to return.
+      expect(await read({ attachments: [] })).toEqual([]);
+      expect(await read()).toBeNull();
+
+      await db.rows(`INSERT INTO chat_attachments (organization_id,id,conversation_id,actor_id,type,bytes,sha256,pages,object_key,upload,input_sha256,expires_at,state)
+        VALUES ($1,$2,$3,$4,'pdf',1,repeat('a',64),1,$5,gen_random_uuid(),repeat('b',64),now()+interval '1 day','stored')`,
+      [organization, file, thread.conversation, thread.actor, `attachments/${organization}/${file}`]);
+
+      expect(await read()).toMatchObject([{ id: file }]);
+      expect(await read({ actor: randomUUID() })).toBeNull();
+      expect(await read({ conversation: randomUUID() })).toBeNull();
+
+      await db.rows('UPDATE chat_visitor_grants SET revoked_at=clock_timestamp() WHERE thread_id IS NOT NULL');
+
+      expect(await read()).toBeNull();
+    } finally {
+      await db.rows('DELETE FROM chat_attachments WHERE organization_id=$1', [organization]);
+      await db.rows('DELETE FROM organization_speech_settings WHERE organization_id=$1', [organization]);
+    }
   });
 
   // These close the paths the web readers above filter on, including binding release on unlink and erasure.
