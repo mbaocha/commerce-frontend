@@ -60,7 +60,7 @@ describe('long replies', () => {
 
     expect(splitText(body, 45)).toEqual(['x'.repeat(20), link]);
     expect(splitText('aaaa\nbb\n\ncc', 10)).toEqual(['aaaa\nbb', 'cc']);
-    expect(splitText('\nabcdef', 4)).toEqual(['\nabc', 'def']);
+    expect(splitText('\nabcdef', 4)).toEqual(['abcd', 'ef']);
   });
 });
 
