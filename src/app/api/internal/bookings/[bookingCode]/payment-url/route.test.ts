@@ -110,7 +110,11 @@ describe('POST /api/internal/bookings/{bookingCode}/payment-url', () => {
     const response = await post(chat as string);
 
     expect(response.status).toBe(200);
-    expect(recoverPaymentUrl).toHaveBeenCalledWith(1, 'BK-1', 2,
-      { conversationId: undefined, actorId: undefined, ...(kept as object) });
+    expect(recoverPaymentUrl).toHaveBeenCalledWith(
+      1,
+      'BK-1',
+      2,
+      { conversationId: undefined, actorId: undefined, ...(kept as object) },
+    );
   });
 });
