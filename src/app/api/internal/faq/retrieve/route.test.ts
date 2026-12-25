@@ -36,7 +36,7 @@ describe('FAQ booking domain retrieval', () => {
       CREATE TABLE catalog_items (id int, organization_id int, type text, canonical_key text, is_active boolean, config jsonb);
       INSERT INTO catalog_items VALUES (1,1,'service',null,true,'{"price":50,"details":"Salon","duration_minutes":40}'),(2,1,'reservation','room',true,'{"description":"Room"}'),
         (3,1,'reservation','extra',true,'{}'),(4,1,'service',null,false,'{}'),(5,2,'service',null,true,'{}');
-      CREATE TABLE knowledge_documents (id int, org_id int, status text, service_ids integer[], comparison boolean DEFAULT false);
+      CREATE TABLE knowledge_documents (id int, org_id int, status text, service_ids integer[], comparison boolean DEFAULT false, media_revision uuid, file_type text);
       INSERT INTO knowledge_documents VALUES (10,1,'indexed'),(11,1,'indexed'),
         (12,2,'indexed'),(13,1,'processing'),(14,1,'failed');
       CREATE TABLE knowledge_chunks (id int, org_id int, source_type text, source_id int, content text, distance float);
