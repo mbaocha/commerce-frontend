@@ -332,6 +332,15 @@ describe('consent', () => {
     expect(screen.queryByRole('heading')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Message')).not.toBeInTheDocument();
     expect(screen.getByText(/We save ordinary chat messages/)).toBeVisible();
+
+    // The refused text is gone, not only hidden: a new chat starts with an empty field.
+    handlers.issue = () => {
+      chat = { control: 'ai', revision: null, messages: [] };
+      return [200, {}];
+    };
+    await press('Start new chat');
+
+    expect(await screen.findByLabelText('Message')).toHaveValue('');
   });
 
   it('keeps gated starters hidden when the server hints are off, after a draft written before consent', async () => {
@@ -553,6 +562,15 @@ describe('header and action row', () => {
     expect(refreshes()[0]).toBeVisible();
   });
 
+  it.each(['waiting', 'joined'])('keeps one Refresh control for a signed-in customer (%s)', async (control) => {
+    chat.control = control;
+    await signedIn('page');
+
+    expect(refreshes()).toHaveLength(1);
+    expect(refreshes()[0]!.closest('details, header')).toBeNull();
+    expect(refreshes()[0]).toBeVisible();
+  });
+
   it.each(layouts)('keeps every signed-in action, with one visible Refresh (%s)', async (layout) => {
     await signedIn(layout);
 
@@ -622,6 +640,14 @@ describe('access and styling', () => {
     expect(css).toMatch(/:is\(input, textarea\)\s*\{[^}]*font-size:\s*16px/);
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
     expect(css).not.toContain('gradient');
+  });
+
+  it('has no selector list item that a browser would silently drop', () => {
+    const css = readFileSync('src/app/chat/widget.css', 'utf8');
+
+    // `:is()` and `:where()` discard an item that starts with a combinator.
+    expect(css).not.toMatch(/:(?:is|where)\((?:[^{]*,)?\s*[>+~]/);
+    expect(css).toMatch(/\.dc-widget\[data-layout='page'\] > p\[role\]/);
   });
 });
 
