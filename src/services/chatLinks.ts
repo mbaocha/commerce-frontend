@@ -147,7 +147,8 @@ const refusal = (status: number): AuthorizeResult => ({
 /**
  * Adds one actor to a conversation, with no Commerce lock held. `member` is an actor already in it,
  * used to read the current ownership revision. A conversation Core has never seen needs no authorization:
- * its first send creates it with the reference.
+ * its first send creates it with the reference. A member whose own access has lapsed cannot read, so a
+ * bound actor is then asked for once with no revision: Core admits only a reference it already holds.
  */
 export async function authorizeLinkedActor(core: Core, request: {
   organizationId: number;
@@ -161,19 +162,25 @@ export async function authorizeLinkedActor(core: Core, request: {
   const issued = Date.now();
   const envelope = { organization: request.organizationId, conversation: request.conversationId, issued, deadline: Math.min(issued + 2000, request.expires) };
   const read = await post(core, 'history', { ...envelope, actor: request.member.actorId, revision: null, after: 0, read: null, channel: request.member.channel, ...request.member.binding ? { binding: request.member.binding } : {} });
-  if (read.status !== 200) {
-    return refusal(read.status);
-  }
-  const revision = read.json?.revision;
-  if (revision === null) {
-    return { ok: true, revision: null };
-  }
-  if (typeof revision !== 'number') {
-    return { ok: false, reason: 'unavailable' };
+  const lapsed = read.status === 403 && request.binding !== null;
+  let revision: number | null = null;
+  if (!lapsed) {
+    if (read.status !== 200) {
+      return refusal(read.status);
+    }
+    const current = read.json?.revision;
+    if (current === null) {
+      return { ok: true, revision: null };
+    }
+    if (typeof current !== 'number') {
+      return { ok: false, reason: 'unavailable' };
+    }
+    revision = current;
   }
   const added = await post(core, 'authorize', { ...envelope, actor: request.actorId, expected_revision: revision, channel: request.channel, binding: request.binding, expires: request.expires });
   if (added.status !== 200) {
-    return refusal(added.status);
+    // A Core that predates the null revision rejects it as malformed: the read's refusal stands.
+    return refusal(lapsed && added.status === 400 ? read.status : added.status);
   }
   return typeof added.json?.revision === 'number' ? { ok: true, revision: added.json.revision } : { ok: false, reason: 'unavailable' };
 }
