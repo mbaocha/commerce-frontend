@@ -237,7 +237,7 @@ describe.skipIf(!isolated)('whatsApp text turns on PostgreSQL', () => {
     expect((await db.rows('SELECT action FROM audit_logs WHERE action=\'chat_revoked\'')).length).toBeGreaterThan(0);
   });
 
-  it.each([['terminal', 'UPDATE whatsapp_events SET state=\'done\', outcome=\'failed\', content=NULL, lease_token=NULL, lease_until=NULL'], ['expired', 'UPDATE whatsapp_events SET state=\'done\', outcome=\'expired\', content=NULL, lease_token=NULL, lease_until=NULL']])('after a %s unresolved dispatch the next message warns once and sends nothing', async (name, sql) => {
+  it.each([['terminal', 'UPDATE whatsapp_events SET state=\'done\', outcome=\'failed\', content=NULL, content_key_id=NULL, lease_token=NULL, lease_until=NULL'], ['expired', 'UPDATE whatsapp_events SET state=\'done\', outcome=\'expired\', content=NULL, content_key_id=NULL, lease_token=NULL, lease_until=NULL']])('after a %s unresolved dispatch the next message warns once and sends nothing', async (name, sql) => {
     const { target, from } = await start(`boundary-${name}`);
     sendStatus = [500];
     await say(target, from, 'hello');
@@ -349,7 +349,9 @@ describe.skipIf(!isolated)('whatsApp text turns on PostgreSQL', () => {
     await expect(copy('NULL, thread_id')).rejects.toMatchObject({ constraint: 'chat_visitor_live_thread' });
 
     // The binding, alert and recovery readers need fields that a thread grant cannot hold.
-    for (const field of ['email_alerts=true', 'allow_recovery=true', 'customer_upgraded_at=now()', 'mailbox_id=gen_random_uuid()']) {
+    // Each change is otherwise valid, so that the thread constraint is the one that refuses it.
+    const binding = 'mailbox_id=gen_random_uuid(), binding_digest=repeat(\'a\', 64), binding_verified_at=now(), binding_until=now() + interval \'1 hour\'';
+    for (const field of [`${binding}, email_alerts=true`, `${binding}, allow_recovery=true`, 'customer_upgraded_at=now(), revoked_at=now()']) {
       await expect(db.rows(`UPDATE chat_visitor_grants SET ${field} WHERE thread_id IS NOT NULL`))
         .rejects.toMatchObject({ constraint: 'chat_grant_thread_plain' });
     }

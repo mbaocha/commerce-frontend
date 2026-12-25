@@ -89,6 +89,8 @@ export function database() {
   const clear = async () => {
     await rows('DELETE FROM whatsapp_deliveries');
     await rows('DELETE FROM whatsapp_events');
+    // A thread grant references its thread, revoked or not.
+    await rows('DELETE FROM chat_visitor_grants WHERE thread_id IS NOT NULL');
     await rows('DELETE FROM whatsapp_threads');
     await rows('UPDATE whatsapp_endpoints SET active=false');
   };

@@ -20,7 +20,7 @@ const clerk = vi.hoisted(() => vi.fn());
 vi.mock('@clerk/nextjs/server', () => ({ auth: clerk, clerkClient: clerk }));
 
 describe.skipIf(!isolated)('thread grants and the web grant readers on PostgreSQL', () => {
-  const origin = 'https://readers.invalid';
+  let origin = '';
   let db: ReturnType<typeof database>;
   let secrets: Awaited<ReturnType<typeof secretDirectory>>;
   let core: Awaited<ReturnType<typeof fakeMeta>>;
@@ -50,6 +50,8 @@ describe.skipIf(!isolated)('thread grants and the web grant readers on PostgreSQ
     organization = target.organizationId;
     whatsapp = target.installationId;
     web = randomUUID();
+    // Web installations outlive clear(), and an origin is unique in its organization.
+    origin = `https://readers-${web}.invalid`;
     vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
     vi.stubEnv('DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '');
     vi.stubEnv('DIALOGCART_LOCAL_DEVELOPMENT', '1');

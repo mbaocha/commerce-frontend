@@ -272,10 +272,12 @@ describe.skipIf(!isolated)('whatsApp text turn concurrency and recovery on Postg
     expect((await grants()).map(grant => grant.revoked)).toEqual([false]);
 
     core.requests.splice(0);
+    await due();
 
-    expect(await turn()).toBe('released');
+    // The claim reads the stop flag, so nothing is handed to a turn.
+    expect(await claimEvent()).toBeNull();
     expect(sends()).toEqual([]);
-    expect((await events())[0]).toMatchObject({ dispatched: 1 });
+    expect((await events())[0]).toMatchObject({ state: 'pending', dispatched: 1 });
   });
 
   it('disabling the endpoint between claim and turn leaves nothing dispatched', async () => {
@@ -316,15 +318,33 @@ describe.skipIf(!isolated)('whatsApp text turn concurrency and recovery on Postg
     expect(core.requests).toEqual([]);
   });
 
-  it('a grant revoked during the send call stops the history read and ends the conversation', async () => {
+  // The turn holds the grant row to the settle, so a revocation cannot land between its calls.
+  it('a grant cannot be revoked while its turn is calling Core', async () => {
     const { target, from } = await start('revoked-during');
+    const revoke = 'UPDATE chat_visitor_grants SET revoked_at=clock_timestamp() WHERE thread_id IS NOT NULL';
+    let during: unknown = 'applied';
     onSend = async () => {
-      await db.rows('UPDATE chat_visitor_grants SET revoked_at=clock_timestamp() WHERE thread_id IS NOT NULL');
+      const client = await db.operator.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL lock_timeout = \'200ms\'');
+        await client.query(revoke);
+      } catch (error) {
+        during = (error as { code?: string }).code;
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
     };
 
     expect(await say(target, from, 'hello')).toBe('settled');
-    expect(histories()).toEqual([]);
-    expect(await flush()).toContain(ABANDONED_REPLY);
+    expect(during).toBe('55P03');
+    expect(histories()).toHaveLength(1);
+    expect(await flush()).toEqual(['the notice', 'the answer']);
+
+    await db.rows(revoke);
+
+    expect((await grants()).map(grant => grant.revoked)).toEqual([true]);
   });
 
   // ---- Leases ----
