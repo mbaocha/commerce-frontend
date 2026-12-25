@@ -491,13 +491,20 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
 
     it('leave another installation its text and delivery, however many notes wait', async () => {
       const voice = [await db.endpoint(), await db.endpoint()];
-      for (const target of voice) {
-        await notes(target, 12);
+      // Alternating, so that each endpoint holds one note and keeps room under its own limit.
+      for (let index = 0; index < 12; index++) {
+        for (const target of voice) {
+          await notes(target, 1);
+        }
       }
       await due();
       const held = [await claimEvent(), await claimEvent()];
 
       expect(held.map(claim => claim?.content.type)).toEqual(['audio', 'audio']);
+      // More waiting threads than one claim looks at.
+      const [{ n }] = await db.rows('SELECT count(DISTINCT (installation_id, thread_id))::int AS n FROM whatsapp_events WHERE state=\'pending\' AND content_type=\'audio\'') as [{ n: number }];
+
+      expect(n).toBe(22);
 
       const other = await db.endpoint();
       await deliver(other, text(user(`other-${randomUUID()}`), 'hello'));
