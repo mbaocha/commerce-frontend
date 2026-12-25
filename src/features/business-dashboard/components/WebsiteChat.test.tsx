@@ -90,7 +90,8 @@ it('shows the exact file text and script for the only website', async () => {
   expect(screen.getByText('i-1:r-1')).toBeInTheDocument();
   expect(screen.getByText(/^Step 2:/)).toHaveTextContent('your homepage and every page where chat should appear');
   expect(screen.getByText('<script defer src="https://chat.example.com/dialogcart-chat.js" data-installation="i-1" data-revision="r-1"></script>')).toBeInTheDocument();
-  expect(screen.getAllByRole('button', { name: 'Copy' })).toHaveLength(2);
+  expect(button('Copy file text')).toBeEnabled();
+  expect(button('Copy script')).toBeEnabled();
   expect(button('Turn on chat')).toBeEnabled();
   expect(screen.queryByRole('button', { name: 'Set up' })).not.toBeInTheDocument();
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
@@ -115,15 +116,14 @@ it('copies each part and says when it cannot', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal('navigator', { clipboard: { writeText } });
   await shown(off);
-  const [file, script] = screen.getAllByRole('button', { name: 'Copy' });
 
-  fireEvent.click(file!);
+  fireEvent.click(button('Copy file text'));
 
   expect(await screen.findByText('Copied')).toHaveAttribute('role', 'status');
   expect(writeText).toHaveBeenLastCalledWith('i-1:r-1');
 
   writeText.mockRejectedValueOnce(new Error('denied'));
-  fireEvent.click(script!);
+  fireEvent.click(button('Copy script'));
 
   expect(await screen.findByText('Couldn\'t copy. Select the text and copy it.')).toHaveAttribute('role', 'status');
   expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining('data-installation="i-1"'));
@@ -133,7 +133,7 @@ it('says it cannot copy when there is no clipboard', async () => {
   vi.stubGlobal('navigator', {});
   await shown(off);
 
-  fireEvent.click(screen.getAllByRole('button', { name: 'Copy' })[0]!);
+  fireEvent.click(button('Copy file text'));
 
   expect(await screen.findByText('Couldn\'t copy. Select the text and copy it.')).toBeInTheDocument();
 });
@@ -357,4 +357,115 @@ it('ignores a check that settles after unmount', async () => {
   await act(async () => check.resolve(null));
 
   expect(actions.loadWebsiteChat).toHaveBeenCalledTimes(1);
+});
+
+function press(name: string) {
+  button(name).focus();
+  fireEvent.click(button(name));
+}
+
+function submit(value: string) {
+  fireEvent.change(address(), { target: { value } });
+  address().focus();
+  fireEvent.submit(address().closest('form')!);
+}
+
+it.each([
+  ['is refused', () => actions.configureChat.mockResolvedValue(null)],
+  ['fails', () => actions.configureChat.mockRejectedValue(new Error('offline'))],
+])('moves focus to the website when turning chat on %s', async (_, fail) => {
+  fail();
+  await shown(off);
+
+  press('Turn on chat');
+
+  await waitFor(() => expect(row(off.origin)).toHaveFocus());
+});
+
+it('leaves focus on a control the user moved to during a check', async () => {
+  const check = deferred();
+  actions.configureChat.mockReturnValue(check.promise);
+  await shown(off);
+  press('Turn on chat');
+  button('Copy file text').focus();
+
+  await act(async () => check.resolve(null));
+
+  expect(screen.getByText(notFound)).toBeInTheDocument();
+  expect(button('Copy file text')).toHaveFocus();
+});
+
+it.each([
+  ['is rejected', () => actions.configureChat.mockResolvedValue(null), notSetUp],
+  ['errors', () => actions.configureChat.mockRejectedValue(new Error('offline')), failed],
+])('returns focus to the address when adding it %s', async (_, fail, message) => {
+  fail();
+  await shown();
+  actions.loadWebsiteChat.mockResolvedValue(data());
+
+  submit('www.example.org');
+
+  expect(await screen.findByText(message)).toBeInTheDocument();
+  expect(address()).toBeEnabled();
+  expect(address()).toHaveFocus();
+});
+
+it('focuses the address when it is invalid, but not on first load', async () => {
+  await shown();
+
+  expect(document.body).toHaveFocus();
+
+  fireEvent.click(button('Continue'));
+
+  expect(address()).toHaveFocus();
+});
+
+it('focuses the address after Add another website', async () => {
+  await shown(on);
+
+  press('Add another website');
+
+  expect(address()).toHaveFocus();
+});
+
+it('announces loading and failure in one region, and keeps focus in the section on retry', async () => {
+  actions.loadWebsiteChat.mockResolvedValueOnce(null);
+  render(<WebsiteChat />);
+  const status = screen.getByRole('status');
+
+  expect(status).toHaveTextContent('Loading...');
+  expect(await screen.findByText(loadFailure)).toBe(status);
+  expect(document.body).toHaveFocus();
+
+  press('Try again');
+
+  expect(screen.getByRole('group', { name: 'Website chat' })).toHaveFocus();
+  expect(status).toHaveTextContent('Loading...');
+  expect(await screen.findByText(off.origin)).toBeInTheDocument();
+  expect(status).toBeEmptyDOMElement();
+});
+
+it.each([
+  ['website is no longer approved', { service, sites: [{ ...off, available: false }] }, unapproved],
+  ['service is unavailable', { service: null, sites: [{ ...off, available: false }] }, 'Website chat isn\'t available right now.'],
+])('adds no message to a failed check when the %s', async (_, after, explanation) => {
+  for (const fail of [
+    () => actions.configureChat.mockResolvedValue(null),
+    () => actions.configureChat.mockRejectedValue(new Error('offline')),
+  ]) {
+    fail();
+    await shown(off);
+    actions.loadWebsiteChat.mockResolvedValue(after);
+
+    press('Turn on chat');
+
+    await waitFor(() => expect(row(off.origin)).toHaveFocus());
+
+    expect(screen.getByText(explanation)).toBeInTheDocument();
+    expect(screen.queryByText('Checking your website…')).not.toBeInTheDocument();
+    expect(screen.queryByText(notFound)).not.toBeInTheDocument();
+    expect(screen.queryByText(failed)).not.toBeInTheDocument();
+
+    cleanup();
+  }
 });

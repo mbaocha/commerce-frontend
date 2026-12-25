@@ -14,6 +14,8 @@ type Site = Data['sites'][number];
 type Notice = { at: string; text: string };
 
 const FAILED = 'Something went wrong. Try again.';
+const LOAD_FAILED = 'We couldn\'t load website chat. You may need administrator access.';
+const ADDRESS = 'website-chat-address';
 
 function websiteOrigin(value: string) {
   const text = value.trim();
@@ -28,6 +30,14 @@ function websiteOrigin(value: string) {
 
 const read = () => loadWebsiteChat().catch(() => null);
 
+const focusAddress = () => document.getElementById(ADDRESS)?.focus();
+
+// False once the user has moved to another usable control. Disabling or removing one loses focus.
+function focusIsFree() {
+  const current = document.activeElement;
+  return !current || current === document.body || current.matches(':disabled');
+}
+
 export default function WebsiteChat() {
   const [data, setData] = useState<Data | 'loading' | 'failed'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -38,6 +48,7 @@ export default function WebsiteChat() {
   const [opened, setOpened] = useState<string[]>([]);
   const [focused, setFocused] = useState('');
   const mounted = useRef(false);
+  const section = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -57,6 +68,12 @@ export default function WebsiteChat() {
       active = false;
     };
   }, [attempt]);
+
+  useEffect(() => {
+    if (focused === ADDRESS) {
+      focusAddress();
+    }
+  }, [focused]);
 
   // State after an action always comes from a fresh read, never from the action itself.
   async function refresh() {
@@ -81,6 +98,7 @@ export default function WebsiteChat() {
     const origin = websiteOrigin(address);
     if (!origin) {
       setNotice({ at: '', text: 'Enter your website\'s address, like https://www.example.com' });
+      focusAddress();
       return;
     }
     begin();
@@ -97,8 +115,13 @@ export default function WebsiteChat() {
         setAdding(false);
         setAddress('');
         setOpened(previous => [...previous, origin]);
-        setFocused(origin);
+        if (focusIsFree()) {
+          setFocused(origin);
+        }
       } else {
+        if (focusIsFree()) {
+          setFocused(ADDRESS);
+        }
         setNotice({ at: '', text: 'This website isn\'t set up for chat yet. Check the address, or contact DialogCart to add it.' });
       }
     } catch {
@@ -111,6 +134,9 @@ export default function WebsiteChat() {
       await refresh();
       if (!mounted.current) {
         return;
+      }
+      if (focusIsFree()) {
+        setFocused(ADDRESS);
       }
     }
     setBusy(false);
@@ -132,13 +158,18 @@ export default function WebsiteChat() {
     if (!mounted.current) {
       return;
     }
-    const stored = (await refresh())?.sites.find(row => row.origin === origin);
+    const value = await refresh();
+    const stored = value?.sites.find(row => row.origin === origin);
     if (!mounted.current) {
       return;
     }
+    // An off website that cannot be set up shows why instead of its steps.
+    const noSteps = stored && !stored.enabled && (!stored.available || value?.service === null);
     let text = '';
     if (action === 'disable') {
       text = stored?.enabled ? 'Chat wasn\'t turned off. Try again.' : '';
+    } else if (noSteps) {
+      text = '';
     } else if (thrown) {
       text = FAILED;
     } else if (!result && stored && !stored.enabled) {
@@ -147,7 +178,7 @@ export default function WebsiteChat() {
         : 'Your code has changed. Copy both parts again, then try again.';
     }
     setNotice(text ? { at: origin, text } : undefined);
-    if (stored && stored.enabled === (action === 'verify')) {
+    if (stored && focusIsFree()) {
       setFocused(origin);
     }
     setBusy(false);
@@ -157,21 +188,23 @@ export default function WebsiteChat() {
     setNotice(undefined);
     setData('loading');
     setAttempt(value => value + 1);
+    section.current?.focus();
   }
 
   return (
-    <div className="divide-y divide-border rounded-lg border border-border bg-card shadow-sm">
+    <div ref={section} role="group" tabIndex={-1} aria-labelledby="website-chat-title" className="divide-y divide-border rounded-lg border border-border bg-card shadow-sm">
       <div className="space-y-1 p-4">
-        <h4 className="text-sm font-medium text-foreground">Website chat</h4>
+        <h4 id="website-chat-title" className="text-sm font-medium text-foreground">Website chat</h4>
         <p className="text-sm text-muted-foreground">Let customers message you from your website.</p>
       </div>
-      {data === 'loading' && <p className="p-4 text-center text-sm text-muted-foreground">Loading...</p>}
-      {data === 'failed' && (
-        <div className="space-y-3 p-4">
-          <p role="status" className="text-sm text-foreground">We couldn&apos;t load website chat. You may need administrator access.</p>
-          <Button type="button" variant="outline" className="h-11" onClick={retry}>Try again</Button>
-        </div>
-      )}
+      {/* Stays mounted so that loading and failure text is announced. */}
+      <div className={typeof data === 'object' ? 'sr-only' : 'space-y-3 p-4'}>
+        <p role="status" className={data === 'loading' ? 'text-center text-sm text-muted-foreground' : 'text-sm text-foreground'}>
+          {data === 'loading' && 'Loading...'}
+          {data === 'failed' && LOAD_FAILED}
+        </p>
+        {data === 'failed' && <Button type="button" variant="outline" className="h-11" onClick={retry}>Try again</Button>}
+      </div>
       {typeof data === 'object' && (
         <>
           {data.service === null && <p className="p-4 text-sm text-foreground">Website chat isn&apos;t available right now.</p>}
@@ -202,10 +235,10 @@ export default function WebsiteChat() {
               {adding || data.sites.length === 0
                 ? (
                     <form noValidate className="space-y-2" onSubmit={add}>
-                      <Label htmlFor="website-chat-address">Website address</Label>
+                      <Label htmlFor={ADDRESS}>Website address</Label>
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <Input
-                          id="website-chat-address"
+                          id={ADDRESS}
                           inputMode="url"
                           autoCapitalize="none"
                           autoCorrect="off"
@@ -222,7 +255,20 @@ export default function WebsiteChat() {
                       </div>
                     </form>
                   )
-                : <Button type="button" variant="outline" className="h-11" disabled={busy} onClick={() => setAdding(true)}>Add another website</Button>}
+                : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-11"
+                      disabled={busy}
+                      onClick={() => {
+                        setAdding(true);
+                        setFocused(ADDRESS);
+                      }}
+                    >
+                      Add another website
+                    </Button>
+                  )}
               <p role="status" className="min-h-4 text-sm text-muted-foreground">{notice?.at === '' ? notice.text : ''}</p>
             </div>
           )}
@@ -269,9 +315,9 @@ function Website({ id, site, service, only, opened, busy, focused, message, onTo
       {setup && (only || opened) && (
         <div className="space-y-3 text-sm text-muted-foreground">
           <p className="break-all">{`Step 1: Create a text file at ${site.origin}/.well-known/dialogcart-chat.txt containing exactly this:`}</p>
-          <CopyBlock id={`${id}-file`} text={`${site.installation}:${site.revision}`} />
+          <CopyBlock id={`${id}-file`} label="Copy file text" text={`${site.installation}:${site.revision}`} />
           <p>Step 2: Add this script to your homepage and every page where chat should appear:</p>
-          <CopyBlock id={`${id}-script`} text={`<script defer src="${service}/dialogcart-chat.js" data-installation="${site.installation}" data-revision="${site.revision}"></script>`} />
+          <CopyBlock id={`${id}-script`} label="Copy script" text={`<script defer src="${service}/dialogcart-chat.js" data-installation="${site.installation}" data-revision="${site.revision}"></script>`} />
           <Button type="button" className="h-11" aria-describedby={id} disabled={busy} onClick={onVerify}>Turn on chat</Button>
         </div>
       )}
@@ -329,7 +375,7 @@ function Website({ id, site, service, only, opened, busy, focused, message, onTo
   );
 }
 
-function CopyBlock({ id, text }: { id: string; text: string }) {
+function CopyBlock({ id, label, text }: { id: string; label: string; text: string }) {
   // Remembers which text was copied, so a changed code is never reported as copied.
   const [result, setResult] = useState<{ text: string; message: string }>();
 
@@ -345,7 +391,7 @@ function CopyBlock({ id, text }: { id: string; text: string }) {
   return (
     <div className="space-y-2">
       <code id={id} className="block select-all break-all rounded-md bg-muted p-3 text-xs text-foreground">{text}</code>
-      <Button type="button" variant="outline" className="h-11" aria-describedby={id} onClick={copy}>Copy</Button>
+      <Button type="button" variant="outline" className="h-11" aria-describedby={id} onClick={copy}>{label}</Button>
       <p role="status" className="min-h-4 text-xs">{result?.text === text ? result.message : ''}</p>
     </div>
   );
