@@ -42,6 +42,10 @@ const command = z.discriminatedUnion('action', [
   scoped.extend({ action: z.literal('link-detach') }).strict(),
 ]);
 
+// ADR-012 6E §11.2: a browser holding a chat that has a customer keeps its credential for 30 days, as long
+// as a revoked identity association is kept. It is recognition only: no grant or sign-in is extended.
+const BOUND_COOKIE_SECONDS = 30 * 24 * 60 * 60;
+
 const cookie = (maxAge: number) => ({
   secure: true,
   httpOnly: true,
@@ -79,9 +83,9 @@ async function account(request: NextRequest, body: z.infer<typeof accountCommand
   if (result.status !== 'joined') {
     return reply(result);
   }
-  const { token, maxAge, ...opened } = result;
+  const { token, ...opened } = result;
   const response = reply(opened);
-  response.cookies.set(`__Host-dc-${opened.installation}-${opened.slot}`, token, cookie(maxAge));
+  response.cookies.set(`__Host-dc-${opened.installation}-${opened.slot}`, token, cookie(BOUND_COOKIE_SECONDS));
   return response;
 }
 
@@ -172,7 +176,7 @@ export async function POST(request: NextRequest) {
         }
         if ('token' in started) {
           const response = reply({ customer: true });
-          response.cookies.set(name, started.token, cookie(Math.max(1, Math.floor((started.expires - Date.now()) / 1000))));
+          response.cookies.set(name, started.token, cookie(linkingEnabled() ? BOUND_COOKIE_SECONDS : Math.max(1, Math.floor((started.expires - Date.now()) / 1000))));
           return response;
         }
         return reply({ customer: started.customer });

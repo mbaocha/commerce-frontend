@@ -1,5 +1,6 @@
 'use client';
 
+import { Mic } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { recording } from '@/services/chatRecording';
@@ -176,9 +177,9 @@ export function VoiceMessage({ offered, clip, busy, blocked, onRecorded, onSend,
   }
 
   return (
-    <section aria-label="Voice message" className="voice">
+    <section aria-label="Voice message" className="voice" data-active={phase !== 'idle' || !!clip || !!note || undefined}>
       {note && <p role="status">{note}</p>}
-      {!clip && offered && phase === 'idle' && <button type="button" disabled={busy || blocked} onClick={start}>Record voice message</button>}
+      {!clip && offered && phase === 'idle' && <button type="button" className="record" aria-label="Record voice message" title="Record voice message" disabled={busy || blocked} onClick={start}><Mic size={20} aria-hidden="true" /></button>}
       {phase === 'recording' && <button type="button" onClick={stop}>Stop recording</button>}
       {phase !== 'idle' && <button type="button" onClick={() => stopCapture('')}>Cancel recording</button>}
       {clip && (

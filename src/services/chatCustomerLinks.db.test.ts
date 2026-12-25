@@ -243,8 +243,34 @@ async function joined() {
   expect(body.token).toBeUndefined();
 
   const chat = { slot: body.slot as string, token: cookieToken(response)! };
-  return { who, issued, chat, bearer: () => jwt(who) };
+  return { who, issued, chat, bearer: () => jwt(who), cookie: response.headers.get('set-cookie')! };
 }
+
+it.skipIf(!isolated)('keeps a chat with a customer recognisable for 30 days, restoring nothing', async () => {
+  const { issued, chat, bearer, cookie } = await joined();
+
+  expect(cookie).toContain('Max-Age=2592000');
+
+  await observer.query(`UPDATE chat_visitor_grants SET issued_at=issued_at-interval '2 hours',expires_at=expires_at-interval '2 hours',
+    customer_upgraded_at=customer_upgraded_at-interval '2 hours' WHERE conversation_id=$1 AND customer_binding_id IS NOT NULL`, [issued.conversation]);
+  const before = await grants(issued.conversation);
+
+  // The cookie alone, then with a live sign-in: the expired grant answers neither.
+  for (const [command, signedIn] of [
+    [{ action: 'check' }, undefined],
+    [{ action: 'history', revision: null, after: 0, read: null }, undefined],
+    [{ action: 'customer-history', revision: null, after: 0, read: null }, undefined],
+    [{ action: 'customer-history', revision: null, after: 0, read: null }, bearer()],
+    [{ action: 'customer-send', retry: randomUUID(), revision: 1, text: 'Book me in.' }, bearer()],
+    [{ action: 'customer-start' }, bearer()],
+  ] as const) {
+    const response = await post(command, { ...chat, bearer: signedIn });
+
+    expect([command.action, response.status, response.headers.get('set-cookie')]).toEqual([command.action, 403, null]);
+  }
+
+  expect(await grants(issued.conversation)).toEqual(before);
+});
 
 it.skipIf(!isolated)('joins once, sends web and restricted fields, and shows a Core boundary as 403', async () => {
   const { who, issued, chat, bearer } = await joined();

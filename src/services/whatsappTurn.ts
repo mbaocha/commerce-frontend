@@ -354,6 +354,35 @@ async function tappedOrdinal(client: PoolClient, claim: EventClaim, deliveryId: 
   return tapped ? Number(tapped.ordinal) : undefined;
 }
 
+// Linking lets the web write a conversation, and a web reply leaves no delivery here. A conversation
+// that was ever joined has a web grant, revoked or not, and stays so after linking is switched off.
+async function writtenOnWeb(client: PoolClient, claim: EventClaim) {
+  const grant = await readGrant(client, claim);
+  if (!grant) {
+    return false;
+  }
+  const { rowCount } = await client.query(`
+    SELECT 1 FROM chat_visitor_grants WHERE organization_id=$1 AND conversation_id=$2 AND thread_id IS NULL LIMIT 1`, [claim.organizationId, grant.conversationId]);
+  return !!rowCount;
+}
+
+// For a conversation only WhatsApp writes, a tap is judged here: its delivery is the latest reply and
+// was sent unaltered. Core is told nothing about it, so a Core that does not know `tapped` still answers.
+async function currentTap(client: PoolClient, claim: EventClaim, deliveryId: string) {
+  const grant = await readGrant(client, claim);
+  if (!grant) {
+    return false;
+  }
+  const { rows: [latest] } = await client.query<{ id: string; unaltered: boolean }>(`
+    SELECT d.id, d.unaltered
+    FROM whatsapp_deliveries d JOIN whatsapp_events e
+      ON e.organization_id=d.organization_id AND e.installation_id=d.installation_id AND e.id=d.event_id
+    WHERE d.organization_id=$1 AND d.installation_id=$2 AND d.thread_id=$3 AND d.reply_ordinal IS NOT NULL
+      AND e.dispatch_conversation_id=$4
+    ORDER BY d.reply_ordinal DESC LIMIT 1`, [...key(claim), claim.threadId, grant.conversationId]);
+  return latest?.id === deliveryId && latest.unaltered;
+}
+
 // ---- The turn ----
 
 export type TurnResult = 'settled' | 'released' | 'lost';
@@ -616,8 +645,10 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       return abandon(NEW_CHAT_REPLY);
     }
     // Once dispatched, the same text is sent again without another check.
-    const tapped = tap ? await tappedOrdinal(client, claim, tap.deliveryId) : undefined;
-    if (tap && tapped === undefined && (await readDispatch(client, claim)).count === 0) {
+    const shared = !!tap && (linkingEnabled() || await writtenOnWeb(client, claim));
+    const tapped = tap && shared ? await tappedOrdinal(client, claim, tap.deliveryId) : undefined;
+    if (tap && (await readDispatch(client, claim)).count === 0
+      && (shared ? tapped === undefined : !await currentTap(client, claim, tap.deliveryId))) {
       return settle({ parts: [STALE_TAP_REPLY], outcome: 'fixed' });
     }
     if (fixed) {
@@ -640,7 +671,10 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       deadline: Math.min(issued + 60_000, expires),
       expires,
       purpose: 'ordinary-v1',
-      ...(grant.bindingId ? { binding: grant.bindingId } : {}),
+      // Only the sign-in asked about for this turn: never one that lapsed, or a chat with no customer.
+      ...(grant.bindingId
+        ? { binding: grant.bindingId, ...(liveness === 'live' && grant.linkId === held?.linkId ? { authenticated: true } : {}) }
+        : {}),
     });
     const message = (record: Dispatch) => ({
       retry: record.retry,

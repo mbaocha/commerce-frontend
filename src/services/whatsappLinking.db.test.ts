@@ -19,7 +19,7 @@ import { captureConsole, database, entry, fakeMeta, isolated, payload, secretDir
 import { resolveWhatsappEndpoint } from './whatsappEndpoints';
 import { ingest } from './whatsappIngress';
 import { createMetaClient } from './whatsappMeta';
-import { BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, JOIN_OFFER_REPLY, JOINED_REPLY, LINKED_REPLY, PART_NOT_SENT_REPLY, UNCHECKED_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
+import { BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, JOIN_OFFER_REPLY, JOINED_REPLY, LINKED_REPLY, PART_NOT_SENT_REPLY, STALE_TAP_REPLY, UNCHECKED_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
 import { claimDelivery, claimEvent, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
 
@@ -562,6 +562,24 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       expect((await flush())[0]).toContain('/chat/link#');
     });
 
+    it('still sends a tap to Core for a joined conversation after linking is switched off', async () => {
+      vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
+      const { target, from } = await signedInAfterJoin('join-tap');
+      vi.stubEnv('CHAT_CHANNEL_LINKING', '');
+      presentation = { kind: 'confirm_create', labels: ['Confirm'] };
+      await say(target, from, 'book it');
+      const recap = ordinal;
+      const button = (await outbox()).at(-1)!.interactive.action.buttons[0].reply;
+      presentation = undefined;
+      // A later reply on the web leaves no delivery here: only Core can tell that the recap is old.
+      ordinal += 2;
+      core.requests.splice(0);
+      await deliver(target, { ...text(from, ''), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: button } });
+      await turn();
+
+      expect(calls('send')[0]).toMatchObject({ text: 'Confirm', tapped: recap });
+    });
+
     it('is only refused while linking is off', async () => {
       const { target, from, signIn } = await signedInAfterJoin('join-off');
       await signIn();
@@ -653,6 +671,79 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       expect(calls('send')).toEqual([]);
 
       await untouched(target);
+    });
+
+    it('says a turn is authenticated only while the sign-in it asked about stands', async () => {
+      const { target, from, proof } = await bound('authenticated');
+      await say(target, from, 'book it');
+
+      expect(calls('send')[0]).toMatchObject({ binding: proof.bindingId, authenticated: true });
+      expect(calls('send')[0]).not.toHaveProperty('contact_phone');
+
+      core.requests.splice(0);
+      outage = true;
+      await say(target, from, 'pay');
+
+      expect(calls('send')).toEqual([]);
+
+      outage = false;
+      sessions.delete(proof.session);
+
+      expect(await turn()).toBe('settled');
+      expect(calls('send')).toEqual([]);
+    });
+
+    it('never says so for a chat with no customer, or once the grant is revoked', async () => {
+      const anonymous = await start('authenticated-none');
+      await say(anonymous.target, anonymous.from, 'book it');
+
+      expect(calls('send')[0]).not.toHaveProperty('authenticated');
+
+      const { target, from } = await bound('authenticated-revoked');
+      await db.rows('UPDATE chat_visitor_grants SET revoked_at=clock_timestamp() WHERE installation_id=$1', [target.installationId]);
+      await say(target, from, 'book it');
+
+      expect(calls('send')[0]).not.toHaveProperty('authenticated');
+      expect(calls('send')[0]).not.toHaveProperty('binding');
+    });
+
+    it('sends nothing for an expired grant that may not be renewed', async () => {
+      const { target, from } = await bound('authenticated-expired');
+      sent = [{ status: 500 }];
+      await say(target, from, 'book it');
+      core.requests.splice(0);
+      await db.rows('UPDATE chat_visitor_grants SET expires_at=issued_at + interval \'1 microsecond\' WHERE installation_id=$1', [target.installationId]);
+      await turn();
+
+      expect(calls('send')).toEqual([]);
+    });
+
+    it('judges a tap itself, and tells Core nothing of it, where only WhatsApp has written and linking is off', async () => {
+      vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
+      vi.stubEnv('CHAT_CHANNEL_LINKING', '');
+      const { target, from } = await start('tap-local');
+      presentation = { kind: 'confirm_create', labels: ['Confirm'] };
+      await say(target, from, 'book it');
+      const button = (await outbox()).at(-1)!.interactive.action.buttons[0].reply;
+      presentation = undefined;
+      const tap = { ...text(from, ''), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: button } };
+      core.requests.splice(0);
+      await deliver(target, tap);
+      await turn();
+
+      expect(calls('send')[0]).toMatchObject({ text: 'Confirm' });
+      expect(calls('send')[0]).not.toHaveProperty('tapped');
+
+      await flush();
+      core.requests.splice(0);
+      await say(target, from, 'something else');
+      await flush();
+      core.requests.splice(0);
+      await deliver(target, { ...tap, id: `wamid.${randomUUID()}` });
+      await turn();
+
+      expect(await flush()).toEqual([STALE_TAP_REPLY]);
+      expect(calls('send')).toEqual([]);
     });
 
     it('neither renews nor replaces a grant of an older installation revision', async () => {
@@ -749,7 +840,8 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
 
       expect(await turn()).toBe('settled');
       expect(await flush()).toEqual([fixture.followup!.response.body.messages[0]!.body]);
-      expect(Object.keys(calls('send')[0]!).toSorted()).toEqual(Object.keys(fixture.request).toSorted());
+      // The shared fixtures were written before a verified WhatsApp turn said it is authenticated.
+      expect(Object.keys(calls('send')[0]!).toSorted()).toEqual([...Object.keys(fixture.request), 'authenticated'].toSorted());
       expect(Object.keys(calls('history')[0]!).toSorted()).toEqual(Object.keys(fixture.followup!.request).toSorted());
       expect(calls('history')[0]).toMatchObject({ after: fixture.followup!.request.after });
       expect(await grantOf(target)).toMatchObject({ revoked: false });

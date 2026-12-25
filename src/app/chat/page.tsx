@@ -3,6 +3,7 @@
 import './widget.css';
 
 import { type ThreadMessageLike, useExternalStoreRuntime } from '@assistant-ui/react';
+import { SendHorizontal } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { ChatBody } from '@/components/ChatBody';
@@ -14,6 +15,7 @@ import { frameHead } from '@/services/chatFrame';
 
 import { Attachments, MAX_BYTES, MAX_FILES, type Picked, problem } from './Attachments';
 import { endSession } from './endSession';
+import { ChatHeader, ChatMenu, Composer, Starters } from './Presentation';
 import { ReviewEntry } from './ReviewEntry';
 import { type Clip, VoiceMessage } from './VoiceMessage';
 
@@ -152,11 +154,14 @@ async function request(site: Site, data: object, bearer?: string) {
   return response.json();
 }
 
+type Layout = 'embedded' | 'page';
+
 export default function ChatFrame() {
   const [site, setSite] = useState<Site>();
   const [name, setName] = useState('');
   const [linking, setLinking] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [layout, setLayout] = useState<Layout>('embedded');
   useEffect(() => {
     const query = new URLSearchParams(location.search);
     const origin = query.get('origin');
@@ -171,9 +176,16 @@ export default function ChatFrame() {
       if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(continued)) {
         request(target, { action: 'site' }).then((result) => {
           if (result.linking === true) {
-            localStorage.setItem(`dc-slot-${installation}`, continued);
+            // Applied once: a reload must not undo "Sign out" or "Start new chat".
+            const applied = `dc-continued-${installation}`;
+            if (localStorage.getItem(applied) !== continued) {
+              localStorage.setItem(`dc-slot-${installation}`, continued);
+              localStorage.setItem(applied, continued);
+            }
             setName(result.name);
             setLinking(true);
+            // It is the whole tab, so it is shown as its own page.
+            setLayout('page');
             setSite(target);
           }
         }).catch(() => setFailed(true));
@@ -188,6 +200,8 @@ export default function ChatFrame() {
       request(target, { action: 'site' }).then((result) => {
         setName(result.name);
         setLinking(result.linking === true);
+        // Presentation only: never part of a request.
+        setLayout(query.get('layout') === 'page' ? 'page' : 'embedded');
         setSite(target);
       }).catch(() => setFailed(true));
     }
@@ -198,12 +212,17 @@ export default function ChatFrame() {
   if (!site) {
     return failed ? <p role="status">Chat unavailable</p> : null;
   }
-  return <Widget site={site} name={name} linking={linking} />;
+  return <Widget site={site} name={name} linking={linking} layout={layout} />;
 }
 
-function Widget({ site, name, linking }: { site: Site; name: string; linking: boolean }) {
+function Widget({ site, name, linking, layout }: { site: Site; name: string; linking: boolean; layout: Layout }) {
   const key = `dc-slot-${site.installation}`;
   const [open, setOpen] = useState(false);
+  // Page layout only: true once the first connection has settled, whatever its outcome.
+  const [connected, setConnected] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
+  const agree = useRef<HTMLButtonElement>(null);
+  const loaded = useRef(false);
   const [slot, setSlot] = useState<string | null>(null);
   const [denied, setDenied] = useState(false);
   const [page, setPage] = useState<Page>();
@@ -220,7 +239,7 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
   // Unconfirmed typed text put back in the box. Its notice lasts while the text is there unedited.
   const [kept, setKept] = useState<string>();
   const running = useRef(false);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
   const opened = useRef(false);
@@ -823,10 +842,14 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
     if (running.current || !jwt.current) {
       return;
     }
+    // With linking, signing in to a chat this browser can't read asks for that chat at once.
+    const resume = linking && denied;
+    let signed = false;
     running.current = true;
     setBusy(true);
     try {
       await request(site, { action: 'customer-identify' }, jwt.current);
+      signed = true;
       setIdentified(true);
       setStatus('Signed in. You can use your account for a chat.');
     } catch (error) {
@@ -838,6 +861,9 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
     } finally {
       running.current = false;
       setBusy(false);
+    }
+    if (resume && signed) {
+      await account('start');
     }
   }
 
@@ -1143,6 +1169,7 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
     setReview(undefined);
     let dispatched = false;
     let confirmed = false;
+    let unstarted = false;
     let unresolved = pending;
     running.current = true;
     setBusy(true);
@@ -1161,6 +1188,7 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
           return;
         }
         if (action === 'issue' && (!active || denied)) {
+          unstarted = true;
           if (active) {
             try {
               await request(site, { action: 'check', slot: active });
@@ -1328,7 +1356,10 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
         setPage({ revision: page.revision, messages: [], read: 0, unread: false, takeover: false, enquiry: false });
       } else {
         setPage(undefined);
-        setDraft('');
+        // A draft written before consent survives a failed start, but not a refused one.
+        if (action !== 'issue' || error instanceof AccessDenied) {
+          setDraft('');
+        }
       }
       if (error instanceof ControlChanged) {
         setPending(undefined);
@@ -1341,7 +1372,9 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
         setClip(undefined);
         setDenied(true);
         setPending(undefined);
-        setStatus('Chat access unavailable. Check the site or start a new chat.');
+        setStatus(linking
+          ? 'Chat access unavailable. Sign in if you were signed in before, or start a new chat.'
+          : 'Chat access unavailable. Check the site or start a new chat.');
       } else {
         setStatus(confirmed
           ? 'Message saved. Refresh to see replies.'
@@ -1349,11 +1382,15 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
             ? waiting
             : dispatched
               ? 'Delivery or history unknown. Check messages before continuing.'
-              : 'History unavailable. Refresh to check for replies.');
+              // Nothing to refresh yet: the start button is still the way on.
+              : unstarted ? 'We couldn’t start the chat. Please try again.' : 'History unavailable. Refresh to check for replies.');
       }
     } finally {
       running.current = false;
       setBusy(false);
+      if (action === 'connect') {
+        setConnected(true);
+      }
     }
   }
 
@@ -1363,6 +1400,16 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
     }
     function close(event: KeyboardEvent) {
       if (event.key === 'Escape' && !document.querySelector('.dc-widget dialog[open]')) {
+        const menu = document.querySelector<HTMLDetailsElement>('.dc-widget details.menu[open]');
+        if (menu) {
+          menu.open = false;
+          menu.querySelector('summary')?.focus();
+          return;
+        }
+        // The page layout has nothing behind it to close to, so the draft stays.
+        if (layout === 'page') {
+          return;
+        }
         parent.postMessage('dc-close', site.origin);
         discardUnsent();
         setPage(undefined);
@@ -1376,7 +1423,17 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
     return () => window.removeEventListener('keydown', close);
     // `discardUnsent` reads only refs and state setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, site.origin]);
+  }, [open, site.origin, layout]);
+
+  // The page layout has no launcher: it opens itself once, by the launcher's own path.
+  useEffect(() => {
+    if (layout === 'page' && !loaded.current) {
+      loaded.current = true;
+      toggle(true);
+    }
+    // `toggle` is recreated on each render; the ref keeps this to one call.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout]);
 
   const runtime = useExternalStoreRuntime<Row>({
     messages: rows,
@@ -1428,7 +1485,7 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
     if (log.current) {
       log.current.scrollTop = log.current.scrollHeight;
     }
-  }, [open, synced, busy, pending, page, review]);
+  }, [open, synced, busy, pending, page, review, connected]);
 
   useEffect(() => {
     if (linking && open && slot && !denied) {
@@ -1440,8 +1497,14 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linking, open, slot, denied, customer, page?.revision]);
 
-  if (!open) {
-    return <button type="button" className="launcher" ref={launcher} onClick={() => toggle(true)}>Open chat</button>;
+  if (layout === 'page' ? !open || !connected : !open) {
+    return layout === 'page'
+      ? (
+          <main className="dc-widget" data-layout="page" data-view="connecting" aria-label="Customer chat">
+            <p role="status">Connecting…</p>
+          </main>
+        )
+      : <button type="button" className="launcher" ref={launcher} onClick={() => toggle(true)}>Open chat</button>;
   }
   // Offered only on the server's hint and only while the AI holds the chat.
   const voiceOffered = !!page?.voice && (!page.control || page.control === 'ai') && !denied;
@@ -1451,21 +1514,49 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
   const filesWaiting = withAi && files.length !== attached.length;
   const starting = slot && !denied && page?.revision === null && synced && !rows.length
     && !busy && !pending && !draft && !status;
+  // Before a session or sign-in exists, or after access is refused, consent comes first.
+  const gate = !customer && (!slot || denied);
+  const welcome = layout === 'page' && gate && !denied;
+  // The one rule behind both the Send button and the Enter key.
+  const canSend = !!page && !busy && !denied && !pending && !invalid && !uploading && !filesWaiting
+    && (!!draft.trim() || !!(filesOffered && attached.length));
+
+  function send() {
+    if (!canSend || !page || running.current) {
+      return;
+    }
+    // A held file is never left behind: the server says whether it may be sent.
+    if (withAi && attached.length) {
+      if (!slot || invalidPhone) {
+        return;
+      }
+      void run('send', { slot, contact_phone: contact || undefined, retry: crypto.randomUUID(), text: draft.trim() ? draft : '', revision: page.revision, attachments: attached });
+    } else if (draft.trim()) {
+      thread.append(draft);
+    }
+  }
+
+  const startDraft = (text: string) => {
+    setDraft(text);
+    input.current?.focus();
+  };
+  const consentNotice = <p>We save ordinary chat messages for up to seven days. Please leave out private account or payment details.</p>;
+  const earlierChat = !busy && !pending && <RecoveryView key={slot} site={site} labels={labels} />;
+
   return (
     <main
       className="dc-widget"
+      data-layout={layout}
+      data-view={welcome ? 'welcome' : 'chat'}
       aria-label="Customer chat"
     >
-      <header>
-        <span aria-hidden="true">{Array.from(name)[0]}</span>
-        <div>
-          <strong>{name}</strong>
-          <small>{page?.control === 'waiting' ? 'Waiting for a team member' : page?.control === 'joined' ? 'Chatting with the team' : 'Customer chat'}</small>
-        </div>
-        <button type="button" aria-label="Close chat" onClick={() => toggle(false)}>×</button>
-      </header>
-      {!customer && !identified && (
-        <div>
+      <ChatHeader
+        name={name}
+        state={page?.control === 'waiting' ? 'Waiting for a team member' : page?.control === 'joined' ? 'Chatting with the team' : 'Customer chat'}
+        onClose={layout === 'page' ? undefined : () => toggle(false)}
+      />
+      <div className="actions">
+        {!customer && !identified && (
           <button
             type="button"
             disabled={busy}
@@ -1476,15 +1567,11 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
           >
             Sign in
           </button>
-        </div>
-      )}
-      {!customer && denied && slot && identified && (
-        <div>
+        )}
+        {!customer && denied && slot && identified && (
           <button type="button" disabled={busy} onClick={() => account('start')}>Continue with your account</button>
-        </div>
-      )}
-      {unfinished && (
-        <div>
+        )}
+        {unfinished && (
           <button
             type="button"
             disabled={busy}
@@ -1495,11 +1582,9 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
           >
             Finish signing out
           </button>
-        </div>
-      )}
-      {linking && slot && whatsapp && (whatsapp.joined || whatsapp.offered) && (
-        <div>
-          {whatsapp.joined
+        )}
+        {linking && slot && whatsapp && (whatsapp.joined || whatsapp.offered) && (
+          whatsapp.joined
             ? (
                 <>
                   <span>WhatsApp is joined to this chat.</span>
@@ -1508,64 +1593,61 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
               )
             : whatsapp.url
               ? <a href={whatsapp.url} target="_blank" rel="noopener noreferrer">Open WhatsApp</a>
-              : <button type="button" disabled={busy} onClick={() => whatsappAction('link-whatsapp')}>Continue on WhatsApp</button>}
-        </div>
-      )}
-      {slot && customer && (
-        <div>
-          <button type="button" disabled={busy} onClick={() => account('refresh')}>Refresh messages</button>
-          <button type="button" disabled={busy} onClick={() => account('end')}>Sign out</button>
-          <button type="button" disabled={busy} onClick={() => account('unlink')}>Unlink my account</button>
-          {handover
-            ? <button type="button" disabled={busy} onClick={() => handOver(handover)}>Retry same action</button>
-            : page?.control && page.revision !== null && rows.length > 0 && (page.control === 'ai' ? page.takeover !== false : page.return !== false) && (
-              <button type="button" disabled={busy || !synced} onClick={() => handOver({ action: page.control === 'ai' ? 'takeover' : 'return', retry: crypto.randomUUID(), revision: page.revision!, seen: rows.at(-1)!.ordinal })}>
+              : <button type="button" disabled={busy} onClick={() => whatsappAction('link-whatsapp')}>Continue on WhatsApp</button>
+        )}
+        {slot && customer && (
+          <>
+            <button type="button" disabled={busy} onClick={() => account('refresh')}>Refresh messages</button>
+            {handover
+              ? <button type="button" disabled={busy} onClick={() => handOver(handover)}>Retry same action</button>
+              : page?.control && page.revision !== null && rows.length > 0 && (page.control === 'ai' ? page.takeover !== false : page.return !== false) && (
+                <button type="button" disabled={busy || !synced} onClick={() => handOver({ action: page.control === 'ai' ? 'takeover' : 'return', retry: crypto.randomUUID(), revision: page.revision!, seen: rows.at(-1)!.ordinal })}>
+                  {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
+                </button>
+              )}
+            {page?.unread && <button type="button" disabled={busy || !synced} onClick={() => run('read')}>Mark replies as read</button>}
+            {(pending || handover || status === signInAgain) && <button type="button" disabled={busy} onClick={popupSignIn}>Sign in again</button>}
+            <ChatMenu>
+              <button type="button" disabled={busy} onClick={() => account('end')}>Sign out</button>
+              <button type="button" disabled={busy} onClick={() => account('unlink')}>Unlink my account</button>
+            </ChatMenu>
+          </>
+        )}
+        {slot && !denied && !customer && (
+          <>
+            <button type="button" disabled={busy} onClick={() => run('refresh')}>Refresh messages</button>
+            {page && !pending && identified && (
+              <button type="button" disabled={busy} onClick={() => account('start')}>Use my account for this chat</button>
+            )}
+            {page?.control && rows.length > 0 && !pending && (page.control === 'ai' ? page.takeover !== false : page.return !== false) && (
+              <button type="button" disabled={busy || !synced || !!draft} onClick={() => run('send', { slot, text: '', retry: crypto.randomUUID(), revision: page.revision, seen: rows.at(-1)?.ordinal, control: page.control === 'ai' ? 'takeover' : 'return' })}>
                 {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
               </button>
             )}
-          {page?.unread && <button type="button" disabled={busy || !synced} onClick={() => run('read')}>Mark replies as read</button>}
-          {(pending || handover || status === signInAgain) && <button type="button" disabled={busy} onClick={popupSignIn}>Sign in again</button>}
-        </div>
-      )}
-      {slot && !denied && !customer && (
-        <div>
-          <button type="button" disabled={busy} onClick={() => run('refresh')}>Refresh messages</button>
-          {page && !pending && identified && (
-            <button type="button" disabled={busy} onClick={() => account('start')}>Use my account for this chat</button>
-          )}
-          {page?.control && rows.length > 0 && !pending && (page.control === 'ai' ? page.takeover !== false : page.return !== false) && (
-            <button type="button" disabled={busy || !synced || !!draft} onClick={() => run('send', { slot, text: '', retry: crypto.randomUUID(), revision: page.revision, seen: rows.at(-1)?.ordinal, control: page.control === 'ai' ? 'takeover' : 'return' })}>
-              {page.control === 'ai' ? 'Talk to a person' : 'Return to AI'}
-            </button>
-          )}
-          {page?.unread && <button type="button" disabled={busy || !synced} onClick={() => run('read')}>Mark replies as read</button>}
-          {page?.revision && page.revision > 0 && Number.isSafeInteger(page.revision) && synced && !busy && !pending && !review && (
-            <VisitorOptions key={JSON.stringify([site.origin, site.installation, slot, page.revision])} locator={{ ...site, slot, revision: page.revision }} />
-          )}
+            {page?.unread && <button type="button" disabled={busy || !synced} onClick={() => run('read')}>Mark replies as read</button>}
+            {page?.revision && page.revision > 0 && Number.isSafeInteger(page.revision) && synced && !busy && !pending && !review && (
+              <VisitorOptions key={JSON.stringify([site.origin, site.installation, slot, page.revision])} locator={{ ...site, slot, revision: page.revision }} />
+            )}
+          </>
+        )}
+      </div>
+      {welcome && (
+        <div className="welcome">
+          <h1>{`How can ${name} help you?`}</h1>
+          <p>Write your question below, or pick a starting point.</p>
         </div>
       )}
       {starting && (
-        <section className="starters" aria-label="Start a message">
-          <strong>How can we help?</strong>
-          <p>Choose a draft or write your own. Edit it before you press Send.</p>
-          {([
+        <Starters
+          heading="How can we help?"
+          hint="Choose a draft or write your own. Edit it before you press Send."
+          items={([
             ['Explore options', 'What services do you offer?'],
             ['Ask the team a question', 'Could the team tell me about '],
             ['Talk to a person', 'I’d like to talk to a person.'],
-          ] as const).filter(([label]) => (label !== 'Talk to a person' || page?.takeover !== false) && (label !== 'Ask the team a question' || page?.enquiry !== false)).map(([label, text]) => (
-            <button
-              key={label}
-              type="button"
-              className="control"
-              onClick={() => {
-                setDraft(text);
-                input.current?.focus();
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </section>
+          ] as const).filter(([label]) => (label !== 'Talk to a person' || page?.takeover !== false) && (label !== 'Ask the team a question' || page?.enquiry !== false))}
+          onPick={startDraft}
+        />
       )}
       <ol role="log" aria-label="Conversation" aria-live="polite" ref={log}>
         {synced && rows.map(row => (
@@ -1621,109 +1703,130 @@ function Widget({ site, name, linking }: { site: Site; name: string; linking: bo
             : 'You’re signed in. This conversation is saved to your account. Sign out to start a new chat.'}
         </p>
       )}
-      {!customer && (!slot || denied)
-        ? (
-            <section>
-              <p>We save ordinary chat messages for up to seven days. Please leave out private account or payment details.</p>
-              {!busy && !pending && <RecoveryView key={slot} site={site} labels={labels} />}
-              <button type="button" disabled={busy} onClick={() => run('issue')}>{denied ? 'Start new chat' : 'Agree and start chat'}</button>
-            </section>
-          )
-        : (
-            <>
-              {slot && !denied && (filesOffered || !!files.length) && (
-                <Attachments
-                  canAdd={filesOffered}
-                  files={files}
-                  disabled={busy || !!pending}
-                  onPick={pick}
-                  onRemove={dropFile}
-                  onRetry={(item) => {
-                    change(item.upload, { state: 'uploading' });
-                    upload(item);
-                  }}
-                />
-              )}
-              {page?.attachments === 'sign-in' && !customer && !identified && withAi && !denied && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    wanted.current = true;
-                    popupSignIn();
-                  }}
-                >
-                  Sign in to attach files
-                </button>
-              )}
-              {pending && <button type="button" disabled={busy} ref={retry} onClick={() => pending.voice ? checkVoice(pending.retry) : run('send', pending)}>{pending.voice ? 'Check for the reply' : pending.control ? 'Retry same action' : 'Retry same message'}</button>}
-              {page && (!page.control || page.control === 'ai') && (
-                <label>
-                  Contact number for this booking (optional)
-                  <input
-                    type="tel"
-                    autoComplete="off"
-                    value={phone}
-                    readOnly={busy || denied || !!pending}
-                    onChange={event => setPhone(event.target.value)}
-                    aria-invalid={invalidPhone}
-                    aria-describedby={invalidPhone ? 'phone-error' : undefined}
+      <div className="dock">
+        {gate && !welcome && (
+          <section className="consent">
+            {consentNotice}
+            {earlierChat}
+            <button type="button" disabled={busy} onClick={() => run('issue')}>{denied ? 'Start new chat' : 'Agree and start chat'}</button>
+          </section>
+        )}
+        {!gate && pending && <button type="button" className="retry" disabled={busy} ref={retry} onClick={() => pending.voice ? checkVoice(pending.retry) : run('send', pending)}>{pending.voice ? 'Check for the reply' : pending.control ? 'Retry same action' : 'Retry same message'}</button>}
+        {!gate && page && (!page.control || page.control === 'ai') && (
+          <details
+            className="contact"
+            open={contactOpen || !!phone}
+            onToggle={(event) => {
+              // A filled number stays in view.
+              if (phone && !event.currentTarget.open) {
+                event.currentTarget.open = true;
+              } else {
+                setContactOpen(event.currentTarget.open);
+              }
+            }}
+          >
+            <summary>Add a phone number</summary>
+            <label>
+              Contact number for this booking (optional)
+              <input
+                type="tel"
+                autoComplete="off"
+                value={phone}
+                readOnly={busy || denied || !!pending}
+                onChange={(event) => {
+                  setContactOpen(true);
+                  setPhone(event.target.value);
+                }}
+                aria-invalid={invalidPhone}
+                aria-describedby={invalidPhone ? 'phone-error' : undefined}
+              />
+            </label>
+          </details>
+        )}
+        {!gate && invalidPhone && page && (!page.control || page.control === 'ai') && (
+          <p id="phone-error" role="alert">Enter the number with its country code, for example +44 7700 900123, or leave it empty.</p>
+        )}
+        {(welcome || !gate) && (
+          <Composer
+            input={input}
+            value={draft}
+            readOnly={welcome ? busy : !page || busy || denied || !!pending}
+            describedBy={welcome ? undefined : 'voice'}
+            onChange={(value) => {
+              setReview(undefined);
+              setKept(undefined);
+              setDraft(value);
+            }}
+            // Enter never agrees for the customer: it only moves to the button.
+            onSubmit={welcome ? () => agree.current?.focus() : send}
+            files={!gate && slot && !denied && (filesOffered || !!files.length) && (
+              <Attachments
+                canAdd={filesOffered}
+                files={files}
+                disabled={busy || !!pending}
+                onPick={pick}
+                onRemove={dropFile}
+                onRetry={(item) => {
+                  change(item.upload, { state: 'uploading' });
+                  upload(item);
+                }}
+              />
+            )}
+            tools={(
+              <>
+                {!gate && page?.attachments === 'sign-in' && !customer && !identified && withAi && !denied && (
+                  <button
+                    type="button"
+                    className="quiet"
+                    disabled={busy}
+                    onClick={() => {
+                      wanted.current = true;
+                      popupSignIn();
+                    }}
+                  >
+                    Sign in to attach files
+                  </button>
+                )}
+                {slot && !denied && (clip || voiceOffered) && (
+                  <VoiceMessage
+                    offered={voiceOffered}
+                    clip={clip}
+                    busy={busy}
+                    blocked={!page || !!pending || invalidPhone || filesWaiting || (!!page.control && page.control !== 'ai')}
+                    onRecorded={recorded}
+                    onSend={sendVoice}
+                    onCheck={() => held.current && checkVoice(held.current.retry)}
+                    onDiscard={() => {
+                      setClip(undefined);
+                      setStatus('Recording discarded.');
+                    }}
                   />
-                </label>
-              )}
-              {invalidPhone && page && (!page.control || page.control === 'ai') && (
-                <p id="phone-error" role="alert">Enter the number with its country code, for example +44 7700 900123, or leave it empty.</p>
-              )}
-              <form onSubmit={(event) => {
-                event.preventDefault();
-                if (!page || busy || denied || pending || invalid || filesWaiting || running.current) {
-                  return;
-                }
-                // A held file is never left behind: the server says whether it may be sent.
-                if (withAi && attached.length) {
-                  if (!slot || invalidPhone) {
-                    return;
-                  }
-                  void run('send', { slot, contact_phone: contact || undefined, retry: crypto.randomUUID(), text: draft.trim() ? draft : '', revision: page.revision, attachments: attached });
-                } else if (draft.trim()) {
-                  thread.append(draft);
-                }
-              }}
-              >
-                <input
-                  ref={input}
-                  aria-label="Message"
-                  aria-describedby="voice"
-                  placeholder="Write a message…"
-                  maxLength={4096}
-                  value={draft}
-                  readOnly={!page || busy || denied || !!pending}
-                  onChange={(event) => {
-                    setReview(undefined);
-                    setKept(undefined);
-                    setDraft(event.target.value);
-                  }}
-                />
-                <button type="submit" disabled={!page || busy || denied || !!pending || invalid || uploading || filesWaiting || (!draft.trim() && !(filesOffered && attached.length))}>Send</button>
-              </form>
-            </>
-          )}
-      {slot && !denied && (clip || voiceOffered) && (
-        <VoiceMessage
-          offered={voiceOffered}
-          clip={clip}
-          busy={busy}
-          blocked={!page || !!pending || invalidPhone || filesWaiting || (!!page.control && page.control !== 'ai')}
-          onRecorded={recorded}
-          onSend={sendVoice}
-          onCheck={() => held.current && checkVoice(held.current.retry)}
-          onDiscard={() => {
-            setClip(undefined);
-            setStatus('Recording discarded.');
-          }}
-        />
-      )}
-      <footer id="voice">{voiceOffered ? 'Record a voice message, or type.' : 'Voice input is unavailable. You can still type.'}</footer>
+                )}
+              </>
+            )}
+            action={welcome
+              ? <button key="agree" ref={agree} type="button" disabled={busy} onClick={() => run('issue')}>Agree and start chat</button>
+              : <button key="send" type="submit" className="send" aria-label="Send" title="Send" disabled={!canSend}><SendHorizontal size={20} aria-hidden="true" /></button>}
+          />
+        )}
+        {welcome && (
+          <div className="consent">
+            {consentNotice}
+            {!draft && (
+              <Starters
+                items={[
+                  ['Explore options', 'What services do you offer?'],
+                  ['See what I can ask', 'What can you help me with?'],
+                ]}
+                onPick={startDraft}
+              />
+            )}
+            {earlierChat}
+          </div>
+        )}
+        {filesOffered && !gate && slot && <p className="hint">Files: PDF, PNG or JPEG, up to 5 MB each.</p>}
+        {!welcome && <footer id="voice">{voiceOffered ? 'Record a voice message, or type.' : 'Voice input is unavailable. You can still type.'}</footer>}
+      </div>
     </main>
   );
 }

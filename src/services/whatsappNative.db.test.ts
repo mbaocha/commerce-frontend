@@ -150,18 +150,6 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     expect(bodies(await flush())).toContain(STALE_TAP_REPLY);
   }
 
-  // An older button goes to Core with its own reply's ordinal; Core finds a later one and decides.
-  async function expectOlder(target: Target, from: User, id: string) {
-    const latest = ordinal;
-    core.requests.splice(0);
-
-    expect(await tap(target, from, id, 'Haircut')).toBe('settled');
-    expect(sends()).toHaveLength(1);
-    expect(sends()[0]!.tapped).toBeLessThan(latest);
-
-    await flush();
-  }
-
   async function expectAbandoned(target: Target, from: User, id: string) {
     core.requests.splice(0);
 
@@ -242,7 +230,7 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     await tap(target, from, ids[0]!, 'Haircut');
     await flush();
 
-    await expectOlder(target, from, ids[0]!);
+    await expectStale(target, from, ids[0]!);
   });
 
   it('a label that reads "new chat" is sent to Core, not obeyed', async () => {
@@ -413,7 +401,7 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     expect(sent.map(body => body.type)).toEqual(sent.map(() => 'text'));
     expect(bodies(sent)).toEqual(expected());
 
-    await expectOlder(target, from, ids[0]!);
+    await expectStale(target, from, ids[0]!);
   });
 
   it('without Core service images the reply is its own text, with every label in order', async () => {
@@ -435,7 +423,7 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     expect(await flush()).toEqual([]);
     expect((await replies()).at(-1)).toMatchObject({ state: 'expired', unaltered: false, cleared: true });
 
-    await expectOlder(target, from, ids[0]!);
+    await expectStale(target, from, ids[0]!);
   });
 
   it('a reply that failed to send leaves older buttons stale, and typing still works', async () => {
@@ -448,7 +436,7 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
 
     expect((await replies()).at(-1)).toMatchObject({ state: 'failed' });
 
-    await expectOlder(target, from, ids[0]!);
+    await expectStale(target, from, ids[0]!);
     core.requests.splice(0);
     await say(target, from, 'Haircut');
 

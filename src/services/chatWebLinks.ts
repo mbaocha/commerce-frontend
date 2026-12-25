@@ -200,7 +200,7 @@ export async function joinWeb(secret: string, identity: VerifiedCustomer) {
     return await useLink(client, link.id, { conversationId, actorId, expiresAt: new Date(claimed.expires) }) ? installation : null;
   });
   return site
-    ? { status: 'joined' as const, origin: site.origin, installation: link.webInstallationId, slot: randomUUID(), token, maxAge: GRANT_MS / 1000 }
+    ? { status: 'joined' as const, origin: site.origin, installation: link.webInstallationId, slot: randomUUID(), token }
     : failed;
 }
 

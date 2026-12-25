@@ -1,5 +1,7 @@
 'use client';
 
+import { Paperclip } from 'lucide-react';
+
 // ADR-012 5C.1: the files being added to the next message. Names and previews stay in this browser.
 
 export type Picked = {
@@ -41,8 +43,9 @@ export function Attachments({ canAdd, files, disabled, onPick, onRemove, onRetry
 }) {
   return (
     <section aria-label="Files">
-      <label>
-        Attach a file (PDF, PNG or JPEG, up to 5 MB)
+      <label className="attach" title="Attach a file (PDF, PNG or JPEG, up to 5 MB)">
+        <Paperclip size={20} aria-hidden="true" />
+        <span className="sr">Attach a file (PDF, PNG or JPEG, up to 5 MB)</span>
         <input
           type="file"
           accept="application/pdf,image/png,image/jpeg"

@@ -120,6 +120,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
             ...(!isLoadingCategory && !isHospitality ? ['booking-information'] : []),
             'availability',
             ...(hasHotelSettings ? ['guest-requirements'] : []),
+            'customer-messages',
             'billing-subscription',
             'payment-options',
             'stripe-connect',
@@ -153,7 +154,8 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
         </nav>
       </div>
       <div className={redesigned ? 'bi-settings-content' : 'min-w-0 flex-1 rounded-lg border border-border bg-card p-4 sm:p-6'}>
-        {isLoadingCategory
+        {activeTab === 'customer-messages' && <SpeechSettings key={JSON.stringify(['speech', userId, orgId])} />}
+        {activeTab !== 'customer-messages' && (isLoadingCategory
           ? (
               <div className="py-8 text-center">
                 <p className="text-muted-foreground">Loading...</p>
@@ -161,12 +163,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
             )
           : (
               <>
-                {activeTab === 'profile' && (
-                  <div className="space-y-6">
-                    <ProfileForm key={JSON.stringify([userId, orgId])} mode="settings" />
-                    <SpeechSettings key={JSON.stringify(["speech", userId, orgId])} />
-                  </div>
-                )}
+                {activeTab === 'profile' && <ProfileForm key={JSON.stringify([userId, orgId])} mode="settings" />}
                 {bookingInformation && visible && (
                   <BookingRequirementsEditor key={JSON.stringify([userId, orgId])} />
                 )}
@@ -187,7 +184,7 @@ export function SettingsPanel({ className, activeTab, onSelectTab, visible = tru
                 {activeTab === 'stripe-connect' && <PayoutsForm key={JSON.stringify([userId, orgId])} />}
                 {activeTab === 'faqs' && <KnowledgeDocuments key={JSON.stringify([userId, orgId])} />}
               </>
-            )}
+            ))}
       </div>
     </div>
   );
