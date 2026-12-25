@@ -5,6 +5,7 @@
 // Core reads the business's restricted fields from Commerce before each turn: this file serves the real route on
 // CORE_CONTRACT_INTERNAL_PORT, and the harness points Core's INTERNAL_API_BASE_URL at it (same INTERNAL_API_SECRET).
 // CORE_CONTRACT_GAPS names what that Core has not built yet (default: M1 `withhold`, M2 410).
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';

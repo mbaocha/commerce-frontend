@@ -13,7 +13,7 @@ import { POST } from '@/app/api/chat/route';
 import { connection } from '@/libs/DB';
 import middleware from '@/middleware';
 
-import { captureConsole, database, entry, fakeMeta, isolated, payload, post as webhook, secretDirectory, text, status, user, type User } from './whatsapp.fixtures';
+import { captureConsole, database, entry, fakeMeta, isolated, payload, post as webhook, secretDirectory, status, text, type User, user } from './whatsapp.fixtures';
 import { createMetaClient } from './whatsappMeta';
 import { claimDelivery, claimEvent, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
@@ -42,8 +42,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
   const sessions = new Map<string, string>();
   const served: string[] = [];
   const core: string[] = [];
-  let log: unknown[] = [];
+  const log: unknown[] = [];
   const sentIds: { id: string; callback?: string }[] = [];
+  const DIGEST = randomBytes(32).toString('base64url');
   let journey = '';
   const note = (value: Record<string, unknown>) => {
     log.push({ journey, ...value });
@@ -65,6 +66,25 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
       turns[`Book a consultation on ${day} at ${hour}:00`] = create({ entities: { service: 'Consultation' }, date: { start: day }, time: { start: `${hour}:00` } });
     }
     writeFileSync(process.env.P4_SCRIPT!, JSON.stringify(turns));
+  };
+
+  const flag = async (on: boolean) => {
+    const revision = randomUUID();
+    // Stored requirements are guarded: a writer must name the revision it replaces.
+    const client = await db.operator.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT set_config(\'dialogcart.publication_revision\', revision::text, true) FROM organization_entity_publications WHERE organization_id=1');
+      await client.query('UPDATE organization_entity_publications SET revision=$1, entity_configuration=$2 WHERE organization_id=1', [revision, {
+        schema_version: on ? 4 : 3,
+        revision,
+        entities: on ? { policy_number: { type: 'text', role: 'booking_subject', required: true, channel_restricted: true, display_label: 'Policy number' } } : {},
+        service_overrides: {},
+      }]);
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
   };
 
   beforeAll(async () => {
@@ -184,8 +204,6 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     meta.requests.splice(0);
   });
 
-  const DIGEST = randomBytes(32).toString('base64url');
-
   afterAll(async () => {
     bridge?.close();
     await meta?.close();
@@ -199,6 +217,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     await db.rows('UPDATE whatsapp_endpoints SET web_installation_id=$2, display_phone_number=$3 WHERE installation_id=$1', [target.installationId, installation, '+447700900123']);
     const from: User = user(name);
     let seen = true;
+    const offered: { id: string; title: string }[] = [];
     const flush = async () => {
       const client = createMetaClient({ baseUrl: meta.url, timeoutMs: 1000 });
       for (let claim = await claimDelivery(); claim; claim = await claimDelivery()) {
@@ -211,7 +230,6 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
       offered.push(...meta.requests.flatMap(request => request.body.interactive?.action?.buttons?.map((button: any) => button.reply) ?? []));
       return meta.requests.splice(0).map(request => (request.body.text?.body ?? request.body.interactive?.body?.text) as string).filter(body => body !== 'the notice');
     };
-    let offered: { id: string; title: string }[] = [];
     const say = async (body: string | { id: string; title: string }, receipt = true) => {
       seen = receipt;
       // Meta timestamps are whole seconds; a person never confirms within the second of delivery.
@@ -219,6 +237,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
         await new Promise(resolve => setTimeout(resolve, 1100));
       }
       const inbound = typeof body === 'string' ? text(from, body) : { ...text(from, 'x'), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: body } };
+
       expect(await webhook(payload(entry(target, { messages: [inbound] })))).toBe(200);
 
       const before = core.length;
@@ -294,24 +313,6 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
 
   // A real route to a verification or web-continuation link (W-28): the business publishes a
   // required text field marked channel_restricted, so WhatsApp may not ask for it.
-  const flag = async (on: boolean) => {
-    const revision = randomUUID();
-    // Stored requirements are guarded: a writer must name the revision it replaces.
-    const client = await db.operator.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query('SELECT set_config(\'dialogcart.publication_revision\', revision::text, true) FROM organization_entity_publications WHERE organization_id=1');
-      await client.query('UPDATE organization_entity_publications SET revision=$1, entity_configuration=$2 WHERE organization_id=1', [revision, {
-        schema_version: on ? 4 : 3,
-        revision,
-        entities: on ? { policy_number: { type: 'text', role: 'booking_subject', required: true, channel_restricted: true, display_label: 'Policy number' } } : {},
-        service_overrides: {},
-      }]);
-      await client.query('COMMIT');
-    } finally {
-      client.release();
-    }
-  };
   // Publishes the web-only field and lets Core's configuration snapshot expire.
   const restrict = async () => {
     await flag(true);
@@ -324,21 +325,6 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     writeFileSync(process.env.P4_SCRIPT!, JSON.stringify(turns));
     await new Promise(resolve => setTimeout(resolve, 61_000));
   };
-
-  async function webToWhatsapp(name: string) {
-    const wa = await phone(name);
-    const web = browser();
-    await web.call({ action: 'issue', consent: true });
-    await web.say(`Book a consultation on ${day} at 09:00`);
-    const offer = await web.call({ action: 'link-whatsapp' });
-    note({ step: 'link-whatsapp', status: offer.status, result: offer.body?.status });
-
-    expect(offer.body?.status).toBe('return');
-
-    const offered = await wa.say(waMessage(offer.body.url));
-    const joined = await wa.say('join');
-    return { wa, web, offered, joined };
-  }
 
   // The route that does issue a verification link: a signed-in web customer connects WhatsApp.
   async function verifyByWebJoin(wa: Awaited<ReturnType<typeof phone>>) {
@@ -454,6 +440,10 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
   };
   const conversationOf = async () => (await db.rows('SELECT conversation_id AS conversation, actor_id AS actor FROM chat_visitor_grants WHERE customer_binding_id IS NOT NULL ORDER BY issued_at DESC LIMIT 1'))[0]!;
   // What Core itself holds: 'pending' while the recap's approval could still be given.
+  const sessionOf = async (conversation: string) => {
+    const [row] = await coreDb('SELECT payload::text AS payload FROM core_state.sessions WHERE user_id=$1', [`web-${conversation}`]);
+    return JSON.parse(row.payload);
+  };
   const approvalState = async (conversation: string) => (await sessionOf(conversation)).confirmation_state ?? null;
   // The first message after verifying may be answered with "Where we were ... send your reply again",
   // which shows the recap once more. The customer's answer to that is the approval that counts.
@@ -583,6 +573,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     expect((await conversationOf()).conversation).toBe(unbound.conversation);
 
     await webRecap(web, '10');
+
     expect(await approvalState(unbound.conversation)).toBe('pending');
 
     const before = await count();
@@ -607,10 +598,6 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
 
   // Real chat cannot create these (capability flags off): a schema-valid approval is stored in place of
   // the recap's, as Core's own test_a_return_never_restores_a_cancel_or_move_approval does.
-  const sessionOf = async (conversation: string) => {
-    const [row] = await coreDb('SELECT payload::text AS payload FROM core_state.sessions WHERE user_id=$1', [`web-${conversation}`]);
-    return JSON.parse(row.payload);
-  };
   const otherApproval = async (conversation: string, kind: string) => {
     const session = await sessionOf(conversation);
     return (kind === 'cancellation' ? session.pending_cancellation : session.reschedule?.pending_confirmation) ?? null;
@@ -968,6 +955,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     await bookOnWhatsapp(wa, '11');
     const n = await added(before);
     note({ step: 'rebook', added: n });
+
     expect.soft(staleAdded, 'old approval booked after lapse').toBe(0);
     expect.soft(n, 'can book again after idle').toBe(1);
   });
@@ -995,6 +983,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     const unbound = await anonymous.grant();
 
     expect(unbound.binding).toBeNull();
+
     await age(unbound.conversation);
     const before = await actors(grant.conversation);
     const results = {
