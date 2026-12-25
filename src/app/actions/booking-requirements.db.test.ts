@@ -278,7 +278,7 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     if (!before.ok) {
       throw new Error(before.message);
     }
-    for (const version of [undefined, '2', 4, null, true]) {
+    for (const version of [undefined, '2', 5, null, true]) {
       const revision = randomUUID();
       const document = JSON.stringify({ ...draft, revision, schema_version: version });
       const result = await connection.query(
