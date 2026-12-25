@@ -203,8 +203,7 @@ describe.skipIf(!isolatedDatabase)('checkout return link in isolated PostgreSQL'
       .where(eq(whatsappEndpoints.installationId, actor.installationId));
     const installation = (patch: object) => db.update(chatInstallations).set(patch)
       .where(eq(chatInstallations.id, actor.installationId));
-    const [{ displayPhoneNumber }] = await db.select().from(whatsappEndpoints)
-      .where(eq(whatsappEndpoints.installationId, actor.installationId)) as [{ displayPhoneNumber: string }];
+    const displayPhoneNumber = actor.origin.replace('https://wa.me/', '+');
 
     expect(await follow(issuance)).toBe(actor.origin);
 
