@@ -9,7 +9,8 @@ import { captureConsole, database, entry, fakeMeta, isolated, payload, secretDir
 import { ingest } from './whatsappIngress';
 import { createMetaClient } from './whatsappMeta';
 import { ABANDONED_REPLY, UNSUPPORTED_REPLY, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
-import { ATTEMPTS, claimDelivery, claimEvent, reapLeases, sendDelivery } from './whatsappQueue';
+import type { EventClaim } from './whatsappQueue';
+import { ATTEMPTS, claimDelivery, claimEvent, reapLeases, releaseEvent, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
 
 // The decoder has its own tests, and its pinned `opusdec` is only in the worker image.
@@ -478,5 +479,85 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
 
     expect(await speak(second.target, second.from)).toBe('settled');
     expect(tokens).toEqual(['Bearer second-installation-token', 'Bearer second-installation-token']);
+  });
+
+  describe('the two voice slots', () => {
+    const notes = async (target: Target, count: number) => {
+      for (let index = 0; index < count; index++) {
+        await deliver(target, note(user(`slot-${index}-${randomUUID()}`)));
+      }
+    };
+    const claimedAudio = async () => (await db.rows('SELECT count(*)::int AS n FROM whatsapp_events WHERE state=\'claimed\' AND content_type=\'audio\''))[0]!.n;
+
+    it('leave another installation its text and delivery, however many notes wait', async () => {
+      const voice = [await db.endpoint(), await db.endpoint()];
+      for (const target of voice) {
+        await notes(target, 12);
+      }
+      await due();
+      const held = [await claimEvent(), await claimEvent()];
+
+      expect(held.map(claim => claim?.content.type)).toEqual(['audio', 'audio']);
+
+      const other = await db.endpoint();
+      await deliver(other, text(user(`other-${randomUUID()}`), 'hello'));
+      const claim = (await claimEvent())!;
+
+      expect(claim.installationId).toBe(other.installationId);
+      expect(await runTurn(claim)).toBe('settled');
+      expect((await claimDelivery())?.installationId).toBe(other.installationId);
+      expect(await claimEvent()).toBeNull();
+    });
+
+    it('are never exceeded by claims made at once', async () => {
+      for (let index = 0; index < 4; index++) {
+        await notes(await db.endpoint(), 2);
+      }
+      await due();
+      const claims = await Promise.all(Array.from({ length: 8 }, () => claimEvent()));
+
+      expect(claims.filter(Boolean)).toHaveLength(2);
+      expect(await claimedAudio()).toBe(2);
+    });
+
+    it.each([
+      ['a turn ends', async (held: EventClaim) => {
+        await releaseEvent(held, 60_000);
+      }],
+      ['a dead worker\'s lease expires', async (held: EventClaim) => {
+        await db.rows('UPDATE whatsapp_events SET lease_until=clock_timestamp() - interval \'1 second\' WHERE id=$1', [held.eventId]);
+      }],
+    ])('pass to a waiting note when %s', async (_cause, free) => {
+      const targets = [await db.endpoint(), await db.endpoint()];
+      for (const target of targets) {
+        await notes(target, 2);
+      }
+      await due();
+      const held = [(await claimEvent())!, (await claimEvent())!];
+
+      expect(await claimEvent()).toBeNull();
+
+      await free(held[0]!);
+      const next = (await claimEvent())!;
+
+      expect(next.content.type).toBe('audio');
+      expect(held.map(claim => claim.eventId)).not.toContain(next.eventId);
+      expect(await claimEvent()).toBeNull();
+      expect(await claimedAudio()).toBe(2);
+    });
+
+    it('do not narrow the four worker slots for text', async () => {
+      for (let index = 0; index < 3; index++) {
+        const target = await db.endpoint();
+        await deliver(target, text(user(`text-a-${randomUUID()}`), 'hello'), text(user(`text-b-${randomUUID()}`), 'hello'));
+      }
+      await due();
+      const claims = [];
+      for (let index = 0; index < 5; index++) {
+        claims.push(await claimEvent());
+      }
+
+      expect(claims.filter(Boolean)).toHaveLength(4);
+    });
   });
 });

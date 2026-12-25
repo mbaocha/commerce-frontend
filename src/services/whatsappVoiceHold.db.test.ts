@@ -110,8 +110,8 @@ describe.skipIf(!isolated || process.env.WHATSAPP_VOICE_MEASURE !== '1')('whatsA
   const since = (start: number) => Math.round(performance.now() - start);
   const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 
-  // Four voice turns, two on each of two endpoints, claimed before any runs.
-  async function four() {
+  // Four voice notes, two on each of two endpoints. The voice cap lets one from each be claimed.
+  async function two() {
     const targets = [await db.endpoint(), await db.endpoint()];
     const speakers = [0, 1, 2, 3].map(index => ({ target: targets[index % 2]!, from: user(`hold-${index}-${randomUUID()}`) }));
     for (const { target, from } of speakers) {
@@ -119,11 +119,12 @@ describe.skipIf(!isolated || process.env.WHATSAPP_VOICE_MEASURE !== '1')('whatsA
     }
     await due();
     const claims = [];
-    for (let index = 0; index < 4; index++) {
+    for (let index = 0; index < 2; index++) {
       claims.push((await claimEvent())!);
     }
 
     expect(claims.every(Boolean)).toBe(true);
+    expect(await claimEvent()).toBeNull();
 
     return { targets, speakers, claims };
   }
@@ -162,34 +163,8 @@ describe.skipIf(!isolated || process.env.WHATSAPP_VOICE_MEASURE !== '1')('whatsA
 
   const report = (name: string, values: unknown) => process.stdout.write(`HOLD ${name} ${JSON.stringify(values)}\n`);
 
-  it('leaves another installation alone while three voice turns are held', { timeout: 120_000 }, async () => {
-    const targets = [await db.endpoint(), await db.endpoint()];
-    for (const index of [0, 1, 2]) {
-      await deliver(targets[index % 2]!, note(user(`three-${index}-${randomUUID()}`)));
-    }
-    await due();
-    const claims = [(await claimEvent())!, (await claimEvent())!, (await claimEvent())!];
-    delay = 10_000;
-    const turns = await held(claims);
-    await sleep(500);
-    const other = await db.endpoint();
-    const mark = performance.now();
-    await deliver(other, text(user(`other-${randomUUID()}`), 'hello'));
-    const unrelated = (await claimEvent())!;
-
-    expect(unrelated.installationId).toBe(other.installationId);
-    expect(await runTurn(unrelated)).toBe('settled');
-
-    const unrelatedMs = since(mark);
-    const measured = await turns.finish();
-
-    expect(unrelatedMs).toBeLessThan(5000);
-
-    report('three-10s', { ...measured, unrelatedMs });
-  });
-
   it.each([1, 10, 20])('with a %s s transcriber, holds only its own thread', { timeout: 120_000 }, async (seconds) => {
-    const { speakers, claims } = await four();
+    const { speakers, claims } = await two();
     delay = seconds * 1000;
     const turns = await held(claims);
     await sleep(500);
@@ -201,33 +176,38 @@ describe.skipIf(!isolated || process.env.WHATSAPP_VOICE_MEASURE !== '1')('whatsA
     const secondStoredMs = since(mark);
     const secondQueuedAt = performance.now();
 
-    // Another installation: the worker's total limit is four, so it waits for a slot, not for a lock.
+    // Another installation: voice holds two of the four slots at most, so its text is claimed at once.
     const other = await db.endpoint();
     mark = performance.now();
     await deliver(other, text(user(`other-${randomUUID()}`), 'hello'));
     const unrelatedStoredMs = since(mark);
-    await due();
+    const unrelated = (await claimEvent())!;
 
-    expect(await claimEvent()).toBeNull();
+    expect(unrelated.installationId).toBe(other.installationId);
+    expect(await runTurn(unrelated)).toBe('settled');
+
+    const unrelatedSettledMs = since(mark);
+
+    expect(unrelatedSettledMs).toBeLessThan(5000);
 
     const measured = await turns.finish();
     await due();
-    const later = [(await claimEvent())!, (await claimEvent())!];
+    // The two notes that waited for a voice slot, and the second message.
+    const later = [(await claimEvent())!, (await claimEvent())!, (await claimEvent())!];
 
-    expect(later.map(claim => claim.installationId)).toContain(other.installationId);
-    expect(await Promise.all(later.map(runTurn))).toEqual(['settled', 'settled']);
+    expect(later.filter(claim => claim.content.type === 'audio')).toHaveLength(2);
+    expect(await Promise.all(later.map(runTurn))).toEqual(['settled', 'settled', 'settled']);
 
-    const unrelatedSettledMs = since(mark);
     const secondSettledMs = since(secondQueuedAt);
 
-    expect(measured.results).toEqual(['settled', 'settled', 'settled', 'settled']);
+    expect(measured.results).toEqual(['settled', 'settled']);
     expect(measured.holdMaxMs).toBeLessThan(seconds * 1000 + 8000);
 
     report(`${seconds}s`, { ...measured, secondStoredMs, secondSettledMs, unrelatedStoredMs, unrelatedSettledMs });
   });
 
   it('lets disabling stop new work at once and finish when the held turns end', { timeout: 120_000 }, async () => {
-    const { targets, speakers, claims } = await four();
+    const { targets, speakers, claims } = await two();
     delay = 10_000;
     const turns = await held(claims);
     await sleep(500);
@@ -254,7 +234,7 @@ describe.skipIf(!isolated || process.env.WHATSAPP_VOICE_MEASURE !== '1')('whatsA
   });
 
   it('defers an identity change, which revokes the grant, until the held turn ends', { timeout: 120_000 }, async () => {
-    const { speakers, claims } = await four();
+    const { speakers, claims } = await two();
     delay = 10_000;
     const turns = await held(claims);
     await sleep(500);
@@ -293,12 +273,12 @@ describe.skipIf(!isolated || process.env.WHATSAPP_VOICE_MEASURE !== '1')('whatsA
   });
 
   it('ends a Core call that never answers at its own timeout', { timeout: 200_000 }, async () => {
-    const { claims } = await four();
+    const { claims } = await two();
     never = true;
     const turns = await held(claims);
     const measured = await turns.finish();
 
-    expect(measured.results).toEqual(['released', 'released', 'released', 'released']);
+    expect(measured.results).toEqual(['released', 'released']);
     expect(measured.holdMaxMs).toBeLessThan(73_000);
 
     report('timeout', measured);

@@ -185,6 +185,9 @@ const readableEvent = (param: number) => `(e.content_key_id IS NULL OR e.content
 
 const readableDelivery = (param: number) => `(d.content_key_id = ANY($${param}) AND t.address_key_id = ANY($${param}))`;
 
+// A voice turn holds its slot for the download, the decode and Core, so voice may not take them all.
+const VOICE_IN_FLIGHT = 2;
+
 const claimableEvent = `
   e.kind='message' AND e.state='pending' AND e.available_at <= clock_timestamp()
   AND e.received_at > clock_timestamp() - interval '24 hours' AND e.sent_at > clock_timestamp() - interval '24 hours'
@@ -192,7 +195,9 @@ const claimableEvent = `
     AND earlier.installation_id=e.installation_id AND earlier.thread_id=e.thread_id
     AND (earlier.state='claimed' OR (earlier.state='pending' AND earlier.seq < e.seq)))
   AND NOT EXISTS (SELECT 1 FROM whatsapp_deliveries AS unfinished WHERE unfinished.organization_id=e.organization_id
-    AND unfinished.installation_id=e.installation_id AND unfinished.thread_id=e.thread_id AND unfinished.state='sending')`;
+    AND unfinished.installation_id=e.installation_id AND unfinished.thread_id=e.thread_id AND unfinished.state='sending')
+  AND (e.content_type IS DISTINCT FROM 'audio' OR (SELECT count(*) FROM whatsapp_events AS voice
+    WHERE voice.state='claimed' AND voice.lease_until > clock_timestamp() AND voice.content_type='audio') < ${VOICE_IN_FLIGHT})`;
 
 type Candidate = Scope & { threadId: string; id: string };
 
