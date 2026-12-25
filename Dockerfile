@@ -32,6 +32,8 @@ ENTRYPOINT ["node","scripts/commerce-migrate.mjs","migrate"]
 FROM ${CORE_IMAGE} AS commerce
 USER root
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
+# The WhatsApp worker decodes voice notes with opusdec (ADR-012 6F-1). Pinned: change on purpose only.
+RUN apt-get update && apt-get install -y --no-install-recommends opus-tools=0.2-1+b1 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY scripts/requirements-storage.txt .
 RUN pip install --no-cache-dir -r requirements-storage.txt && mkdir uploads && chown 10001:10001 uploads
