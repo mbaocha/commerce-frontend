@@ -843,6 +843,57 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       expect((await db.rows('SELECT purpose FROM chat_channel_links WHERE actor_id=$1', [(await grantOf(target)).actor]))).toEqual([{ purpose: 'whatsapp_verify' }]);
     });
 
+    // What Core needs to answer a booking with a sign-in it can hand off to the web.
+    const signInConfigured = async (target: Target) => {
+      vi.stubEnv('CLERK_JWT_KEY', 'configured');
+      await webInstallation(target);
+    };
+
+    it('offers Core the sign-in on an unverified chat and sends the verification link with its reply', async () => {
+      const { target, from } = await start('web-sign-in');
+      await signInConfigured(target);
+      receipt = { continue_on_web: true };
+      await say(target, from, 'book');
+      const [answer, more] = await flush();
+
+      expect(calls('send')[0]).toMatchObject({ sign_in_available: true });
+      expect(calls('send')[0]).not.toHaveProperty('authenticated');
+      expect(answer).toBe('the answer');
+      expect(more!.slice(CONTINUE_WEB_REPLY('').length)).toMatch(webUrl);
+      expect(await db.rows('SELECT purpose FROM chat_channel_links WHERE actor_id=$1', [(await grantOf(target)).actor])).toEqual([{ purpose: 'whatsapp_verify' }]);
+    });
+
+    it('offers the sign-in beside a verified chat\'s own authentication, with a flow 3 link', async () => {
+      const { target, from } = await bound('web-sign-in-bound');
+      await signInConfigured(target);
+      receipt = { continue_on_web: true };
+      await say(target, from, 'book');
+      const [, more] = await flush();
+
+      expect(calls('send')[0]).toMatchObject({ sign_in_available: true, authenticated: true });
+      expect(more!.slice(CONTINUE_WEB_REPLY('').length)).toMatch(webUrl);
+      expect(await db.rows('SELECT 1 FROM chat_channel_links WHERE actor_id=$1 AND purpose=\'join_web\'', [(await grantOf(target)).actor])).toHaveLength(1);
+    });
+
+    it.each([
+      ['linking is off', 'CHAT_CHANNEL_LINKING'],
+      ['customer sign-in is not configured', 'CLERK_JWT_KEY'],
+      ['the endpoint names no web installation', null],
+    ])('offers no sign-in while %s', async (_case, unset) => {
+      const { target, from } = await start(`web-no-sign-in-${unset}`);
+      await signInConfigured(target);
+      if (unset) {
+        vi.stubEnv(unset, '');
+      } else {
+        await db.rows('UPDATE whatsapp_endpoints SET web_installation_id=NULL WHERE installation_id=$1', [target.installationId]);
+      }
+      await say(target, from, 'book');
+
+      expect(calls('send')[0]).not.toHaveProperty('sign_in_available');
+      expect(await flush()).toEqual(['the answer']);
+      expect(await db.rows('SELECT 1 FROM chat_channel_links WHERE actor_id=$1', [(await grantOf(target)).actor])).toEqual([]);
+    });
+
     it.each([
       ['guidance_continue_on_web', 'the answer'],
       ['guidance_withheld', WITHHELD_REPLY],

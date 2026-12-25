@@ -182,6 +182,7 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
     expect(of('send-audio')[0]!.header).toMatchObject({ contract: 'voice-v1', channel: 'whatsapp', revision: null, purpose: 'ordinary-v1', restricted: { version: 1 } });
     expect(of('send-audio')[0]!.header.sent_at).toEqual(expect.any(Number));
     expect(of('send-audio')[0]!.header.text).toBeUndefined();
+    expect(of('send-audio')[0]!.header.sign_in_available).toBeUndefined();
     expect(of('resolve')).toHaveLength(0);
     expect(await events()).toMatchObject([{ state: 'done', outcome: 'replied', content: null, type: 'audio', dispatched: 1 }]);
 
@@ -190,6 +191,22 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
     for (const secret of [MEDIA_ID, 'private-media-path', WAV, RECORDING.toString()]) {
       expect(kept).not.toContain(secret);
     }
+  });
+
+  it('offers Core the sign-in with a recording and sends the verification link', async () => {
+    const { target, from } = await start('voice-sign-in');
+    const id = randomUUID();
+    await db.rows('INSERT INTO chat_installations(organization_id,id,origin,enabled,verified_at) VALUES($1,$2,$3,true,now()-interval \'1 hour\')', [target.organizationId, id, `https://w${id.slice(0, 8)}.example.test`]);
+    await db.rows('UPDATE whatsapp_endpoints SET web_installation_id=$2 WHERE installation_id=$1', [target.installationId, id]);
+    for (const [name, value] of Object.entries({ CHAT_CHANNEL_LINKING: '1', CHAT_COMMERCE_ORIGIN: 'https://shop.example.test', CLERK_JWT_KEY: 'configured', CUSTOMER_IDENTITY_KEY_ID: 'k1', CUSTOMER_IDENTITY_DIGEST_KEY: 'ab'.repeat(32) })) {
+      vi.stubEnv(name, value);
+    }
+    audioAnswers.push({ body: { ...receipt(), continue_on_web: true } });
+
+    expect(await speak(target, from)).toBe('settled');
+    expect(of('send-audio')[0]!.header).toMatchObject({ sign_in_available: true });
+    expect(of('send-audio')[0]!.header.authenticated).toBeUndefined();
+    expect((await flush())[1]).toContain('https://shop.example.test/chat/link#');
   });
 
   it('stores audio as unsupported while the flag is off, and calls nobody for audio stored before', async () => {

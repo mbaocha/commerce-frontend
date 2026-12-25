@@ -8,6 +8,7 @@ import { commerceOrigin } from './chatEmbed';
 import { authorizeLinkedActor, coreConfig, issueLink, type Link, linkingEnabled, openSession } from './chatLinks';
 import { sessionLiveness } from './chatSession';
 import { findBinding } from './customerBinding';
+import { customerModeConfigured } from './customerSession';
 
 // The WhatsApp side of channel links: the links a chat sends out, and what a return message needs.
 
@@ -39,16 +40,24 @@ export async function verificationLink(client: PoolClient, scope: Scope, grant: 
   return linkUrl(secret);
 }
 
-/** A flow 3 link, only to the endpoint's own web installation while it is enabled. */
-export async function webLink(client: PoolClient, scope: Scope, grant: Conversation, bindingId: string) {
-  if (!issuable()) {
-    return null;
-  }
+// The endpoint's own web installation, while it is enabled.
+async function webInstallationOf(client: PoolClient, scope: Scope) {
   const { rows: [web] } = await client.query<{ installationId: string; revision: string; endpointRevision: string }>(`
     SELECT i.id AS "installationId", i.revision, w.revision AS "endpointRevision"
     FROM whatsapp_endpoints e JOIN chat_installations i ON i.organization_id=e.organization_id AND i.id=e.web_installation_id
     JOIN chat_installations w ON w.organization_id=e.organization_id AND w.id=e.installation_id
     WHERE e.organization_id=$1 AND e.installation_id=$2 AND i.channel='web' AND i.enabled AND i.verified_at<=clock_timestamp()`, [scope.organizationId, scope.installationId]);
+  return web;
+}
+
+/** Whether Core may ask this turn's customer to sign in: the link that lets them can be issued and used. */
+export async function signInAvailable(client: PoolClient, scope: Scope) {
+  return issuable() && customerModeConfigured() && Boolean(await webInstallationOf(client, scope));
+}
+
+/** A flow 3 link, only to that web installation. */
+export async function webLink(client: PoolClient, scope: Scope, grant: Conversation, bindingId: string) {
+  const web = issuable() ? await webInstallationOf(client, scope) : undefined;
   if (!web) {
     return null;
   }

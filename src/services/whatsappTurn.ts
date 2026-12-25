@@ -21,7 +21,7 @@ import { speechSettings } from './speechSettings';
 import { decodeVoice } from './voiceDecode';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
 import { decodeLink, decodeTap } from './whatsappIngress';
-import { admitLinkedActor, boundLiveness, conversationMember, forEndpoint, LIVENESS_MS, verificationLink, webLink } from './whatsappLinks';
+import { admitLinkedActor, boundLiveness, conversationMember, forEndpoint, LIVENESS_MS, signInAvailable, verificationLink, webLink } from './whatsappLinks';
 import { createMetaClient } from './whatsappMeta';
 import { ABANDONED_REPLY, BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, JOIN_OFFER_REPLY, JOIN_VERIFY_REPLY, JOINED_REPLY, LINKED_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNCHECKED_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY, verificationChoices, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, type EventClaim, key, lockThread, releaseEvent, revokeThreadGrants, settleEvent, type Settlement, transaction, uncleared } from './whatsappQueue';
@@ -827,7 +827,8 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       await undoDispatch(client, claim);
       return later(0, true);
     }
-    const envelope = identity(grant, issued, expires);
+    // It offers Core the sign-in link deliver() sends; it grants nothing.
+    const envelope = { ...identity(grant, issued, expires), ...(await signInAvailable(client, claim) ? { sign_in_available: true } : {}) };
     const began = performance.now();
     const sent = voice && 'wav' in voice
       ? await callCore(core, 'send-audio', {
