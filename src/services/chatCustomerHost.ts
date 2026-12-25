@@ -244,6 +244,7 @@ async function returnLapsed(tenant: number, identity: VerifiedCustomer, visitor:
     ...actor,
     member: actor,
     expires: grant.expires,
+    returning: true,
   });
   if (!authorized.ok) {
     return authorized.reason === 'stale' || authorized.reason === 'unavailable' ? 'closed' as const : null;

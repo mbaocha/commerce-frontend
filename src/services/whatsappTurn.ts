@@ -496,7 +496,10 @@ async function redeem(claim: EventClaim, digest: string, join: boolean, notice: 
     return failed();
   }
   const proof = bindingId ? { linkId: link.id, sealed: link.sessionCiphertext! } : null;
-  const admitted = await admitLinkedActor(claim.organizationId, { conversationId, actorId: grant.actorId, bindingId, member }, proof, GRANT_SECONDS);
+  // Verifying again from a thread already in the customer's conversation is a return. Asked of the
+  // conversation, not the grant: a thread that joined as a guest is returning too.
+  const returning = same && bindingId !== null && await recordedBinding(connection, claim.organizationId, conversationId) === bindingId;
+  const admitted = await admitLinkedActor(claim.organizationId, { conversationId, actorId: grant.actorId, bindingId, member, returning }, proof, GRANT_SECONDS);
   if (!admitted.ok) {
     if (admitted.reason === 'retry' && claim.attempts + 1 < ATTEMPTS) {
       await releaseEvent(claim, BUSY_DELAY_MS, true);

@@ -90,6 +90,8 @@ export type Target = Conversation & {
   bindingId: string | null;
   // An actor already in the conversation, and how Core knows it.
   member: { actorId: string; channel: 'web' | 'whatsapp'; binding: string | null };
+  // This customer is coming back to a conversation that was already theirs.
+  returning?: boolean;
 };
 
 export type Admission =
@@ -126,6 +128,7 @@ export async function admitLinkedActor(organizationId: number, target: Target, p
     channel: 'whatsapp',
     binding: target.bindingId,
     expires,
+    returning: target.returning,
   });
   if (added.ok) {
     return { ok: true, actorId, expires, revision: added.revision, asked };

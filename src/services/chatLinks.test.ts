@@ -20,7 +20,7 @@ function core(history: Answer, authorize: Answer = 200) {
   return calls;
 }
 
-const ask = (binding: string | null, member: string | null = binding) => authorizeLinkedActor({ base: 'https://core:8000', secret: 'a' }, {
+const ask = (binding: string | null, member: string | null = binding, returning?: boolean) => authorizeLinkedActor({ base: 'https://core:8000', secret: 'a' }, {
   organizationId: 1,
   conversationId: 'conversation',
   actorId: 'actor',
@@ -28,6 +28,7 @@ const ask = (binding: string | null, member: string | null = binding) => authori
   channel: 'web',
   binding,
   expires: Date.now() + 60_000,
+  returning,
 });
 
 describe('authorizing a linked actor', () => {
@@ -71,5 +72,21 @@ describe('authorizing a linked actor', () => {
 
     await expect(ask('binding')).resolves.toEqual({ ok: true, revision: 7 });
     expect(calls[1]!.body.expected_revision).toBe(7);
+  });
+
+  it('asks a return with no revision although the read succeeds', async () => {
+    const calls = core(200);
+
+    await expect(ask('binding', 'binding', true)).resolves.toEqual({ ok: true, revision: 7 });
+    expect(calls[1]!.body.expected_revision).toBeNull();
+    expect(calls[1]!.body).not.toHaveProperty('returning');
+  });
+
+  // 400 is an older Core, 403 one holding no such reference: neither is asked again with the number.
+  it.each([[400, 'unavailable'], [403, 'refused']] as const)('never falls back to the revision when a return is answered %s', async (status, reason) => {
+    const calls = core(200, status);
+
+    await expect(ask('binding', 'binding', true)).resolves.toEqual({ ok: false, reason });
+    expect(calls.map(call => call.path)).toEqual(['history', 'authorize']);
   });
 });

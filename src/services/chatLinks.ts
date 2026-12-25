@@ -149,6 +149,8 @@ const refusal = (status: number): AuthorizeResult => ({
  * used to read the current ownership revision. A conversation Core has never seen needs no authorization:
  * its first send creates it with the reference. A member whose own access has lapsed cannot read, so a
  * bound actor is then asked for once with no revision: Core admits only a reference it already holds.
+ * A `returning` customer is asked for the same way even when the read succeeds: only that retires an
+ * approval left pending from before their access lapsed, so what they approved must be shown again.
  */
 export async function authorizeLinkedActor(core: Core, request: {
   organizationId: number;
@@ -158,6 +160,7 @@ export async function authorizeLinkedActor(core: Core, request: {
   channel: 'web' | 'whatsapp';
   binding: string | null;
   expires: number;
+  returning?: boolean;
 }): Promise<AuthorizeResult> {
   const issued = Date.now();
   const envelope = { organization: request.organizationId, conversation: request.conversationId, issued, deadline: Math.min(issued + 2000, request.expires) };
@@ -175,7 +178,8 @@ export async function authorizeLinkedActor(core: Core, request: {
     if (typeof current !== 'number') {
       return { ok: false, reason: 'unavailable' };
     }
-    revision = current;
+    // Never the number on a return: if Core refuses the null, nothing falls back to it.
+    revision = request.returning ? null : current;
   }
   const added = await post(core, 'authorize', { ...envelope, actor: request.actorId, expected_revision: revision, channel: request.channel, binding: request.binding, expires: request.expires });
   if (added.status !== 200) {
