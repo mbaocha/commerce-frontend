@@ -599,10 +599,10 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
     await flag(true);
     // Core keeps an organization's published fields for up to 60 seconds; earlier tests loaded the unpublished set.
     await new Promise(resolve => setTimeout(resolve, 61_000));
-    const said = `Book a consultation on ${day} at 15:00`;
+    const said = `Book a consultation on ${day} at 16:00`;
     // With a text field published, the stand-in NLU has to account for it on every message.
     extra['My name is Liz Stone'] = create({ entities: { customer_contact_name: 'Liz Stone' }, text_ownership: { customer_contact_name: 'REQUESTED_ANSWER' }, custom_evidence: [] });
-    extra[said] = create({ entities: { service: 'Consultation' }, date: { start: day }, time: { start: '15:00' }, custom_evidence: [] });
+    extra[said] = create({ entities: { service: 'Consultation' }, date: { start: day }, time: { start: '16:00' }, custom_evidence: [] });
     script();
     const untilLink = async () => {
       const replies: string[] = [];
