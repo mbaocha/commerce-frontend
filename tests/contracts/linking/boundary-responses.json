@@ -1,0 +1,688 @@
+{
+  "contract": "ADR-012 6E-b Core responses (proposal section 7)",
+  "notes": [
+    "Core tests produce these cases; Commerce tests replay them.",
+    "request is the JSON body, or for send-audio and resolve the JSON header of the voice frame.",
+    "Ids, times and ordinals are examples. Reply bodies marked PLACEHOLDER are not fixed wording.",
+    "History responses list the members Commerce reads; Core may return more."
+  ],
+  "cases": [
+    {
+      "name": "whatsapp_boundary_send",
+      "row": 1,
+      "endpoint": "send",
+      "path": "/api/conversations/send",
+      "given": "the request binding differs from the one recorded on this actor and the conversation has more than one customer actor",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000060000,
+        "expires": 1798003600000,
+        "purpose": "ordinary-v1",
+        "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+        "revision": 1,
+        "text": "Can you move it to Friday?",
+        "channel": "whatsapp",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "restricted": {
+          "version": 1,
+          "fields": [
+            "allergies"
+          ]
+        },
+        "sent_at": 1797999999000
+      },
+      "response": {
+        "status": 423,
+        "body": {
+          "detail": "Chat access unavailable"
+        }
+      },
+      "commerce": {
+        "dispatch": "undone",
+        "grant_revoked": false,
+        "thread_abandoned": false,
+        "then": "refused",
+        "reply": "BOUND_REPLY"
+      }
+    },
+    {
+      "name": "whatsapp_boundary_send_earlier_dispatch",
+      "row": 1,
+      "endpoint": "send",
+      "path": "/api/conversations/send",
+      "given": "the request binding differs from the one recorded on this actor and the conversation has more than one customer actor; Commerce holds an earlier uncleared dispatch",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000060000,
+        "expires": 1798003600000,
+        "purpose": "ordinary-v1",
+        "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+        "revision": 1,
+        "text": "Can you move it to Friday?",
+        "channel": "whatsapp",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "restricted": {
+          "version": 1,
+          "fields": [
+            "allergies"
+          ]
+        },
+        "sent_at": 1797999999000
+      },
+      "response": {
+        "status": 423,
+        "body": {
+          "detail": "Chat access unavailable"
+        }
+      },
+      "commerce": {
+        "dispatch": "undone",
+        "grant_revoked": false,
+        "thread_abandoned": false,
+        "then": "refused",
+        "reply": "BOUND_DISPATCHED_REPLY",
+        "earlier_uncleared_dispatch": true
+      }
+    },
+    {
+      "name": "whatsapp_boundary_send_audio",
+      "row": 1,
+      "endpoint": "send-audio",
+      "path": "/api/conversations/send-audio",
+      "given": "the request binding differs from the one recorded on this actor and the conversation has more than one customer actor",
+      "request": {
+        "contract": "voice-v1",
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000060000,
+        "expires": 1798003600000,
+        "purpose": "ordinary-v1",
+        "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+        "revision": 1,
+        "channel": "whatsapp",
+        "sent_at": 1797999999000,
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "restricted": {
+          "version": 1,
+          "fields": [
+            "allergies"
+          ]
+        }
+      },
+      "response": {
+        "status": 423,
+        "body": {
+          "detail": "Chat access unavailable"
+        }
+      },
+      "commerce": {
+        "dispatch": "undone",
+        "grant_revoked": false,
+        "thread_abandoned": false,
+        "then": "refused",
+        "reply": "BOUND_REPLY"
+      }
+    },
+    {
+      "name": "whatsapp_boundary_resolve",
+      "row": 2,
+      "endpoint": "resolve",
+      "path": "/api/conversations/send-audio",
+      "given": "the request binding differs from the one recorded on this actor and the conversation has more than one customer actor; a recording was already dispatched",
+      "request": {
+        "contract": "voice-v1",
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000060000,
+        "expires": 1798003600000,
+        "purpose": "ordinary-v1",
+        "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+        "revision": 1,
+        "channel": "whatsapp",
+        "sent_at": 1797999999000,
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "restricted": {
+          "version": 1,
+          "fields": [
+            "allergies"
+          ]
+        },
+        "resolve": true
+      },
+      "response": {
+        "status": 423,
+        "body": {
+          "detail": "Chat access unavailable"
+        }
+      },
+      "commerce": {
+        "dispatch": "kept",
+        "grant_revoked": false,
+        "thread_abandoned": false,
+        "then": "refused",
+        "reply": "BOUND_DISPATCHED_REPLY",
+        "earlier_uncleared_dispatch": true
+      }
+    },
+    {
+      "name": "whatsapp_boundary_history",
+      "row": 2,
+      "endpoint": "history",
+      "path": "/api/conversations/history",
+      "given": "the request binding differs from the one recorded on this actor and the conversation has more than one customer actor; the send before this read was accepted",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000002000,
+        "revision": 1,
+        "after": 1,
+        "read": null,
+        "channel": "whatsapp",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e"
+      },
+      "response": {
+        "status": 423,
+        "body": {
+          "detail": "Chat access unavailable"
+        }
+      },
+      "commerce": {
+        "dispatch": "kept",
+        "grant_revoked": false,
+        "thread_abandoned": false,
+        "then": "refused",
+        "reply": "BOUND_DISPATCHED_REPLY",
+        "earlier_uncleared_dispatch": true
+      }
+    },
+    {
+      "name": "authorize_boundary",
+      "row": 3,
+      "endpoint": "authorize",
+      "path": "/api/conversations/authorize",
+      "given": "the supplied binding differs from one recorded on another actor",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        "expected_revision": 1,
+        "channel": "web",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "expires": 1798003600000,
+        "issued": 1798000000000,
+        "deadline": 1798000060000
+      },
+      "response": {
+        "status": 423,
+        "body": {
+          "detail": "Chat access unavailable"
+        }
+      },
+      "commerce": {
+        "reply": "neutral_link_reply",
+        "thread_changed": false,
+        "grant_revoked": false,
+        "thread_abandoned": false
+      }
+    },
+    {
+      "name": "web_boundary_send",
+      "row": 4,
+      "endpoint": "send",
+      "path": "/api/conversations/send",
+      "given": "the request binding differs from the one recorded on this actor and the conversation has more than one customer actor",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000060000,
+        "expires": 1798003600000,
+        "purpose": "ordinary-v1",
+        "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+        "revision": 1,
+        "text": "Can you move it to Friday?",
+        "channel": "web",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "restricted": {
+          "version": 1,
+          "fields": [
+            "allergies"
+          ]
+        },
+        "authenticated": true,
+        "sign_in_available": true
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "detail": "Chat access unavailable"
+        }
+      },
+      "commerce": {
+        "reply": "deny",
+        "grant_revoked": false,
+        "thread_abandoned": false
+      }
+    },
+    {
+      "name": "no_channel_boundary_history",
+      "row": 4,
+      "endpoint": "history",
+      "path": "/api/conversations/history",
+      "given": "the request binding differs from the one recorded on this actor and the conversation has more than one customer actor; the recorded reference is not supplied",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000002000,
+        "revision": 1,
+        "after": 0,
+        "read": null
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "detail": "Chat access unavailable"
+        }
+      },
+      "commerce": {
+        "reply": "deny",
+        "grant_revoked": false,
+        "thread_abandoned": false
+      }
+    },
+    {
+      "name": "web_without_restricted",
+      "row": 5,
+      "endpoint": "send",
+      "path": "/api/conversations/send",
+      "given": "the conversation has more than one actor",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000060000,
+        "expires": 1798003600000,
+        "purpose": "ordinary-v1",
+        "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+        "revision": 1,
+        "text": "Can you move it to Friday?",
+        "channel": "web",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "authenticated": true,
+        "sign_in_available": true
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "detail": "Chat access unavailable"
+        }
+      },
+      "commerce": {
+        "reply": "deny",
+        "grant_revoked": false,
+        "thread_abandoned": false
+      }
+    },
+    {
+      "name": "authorize_stale_revision",
+      "row": 6,
+      "endpoint": "authorize",
+      "path": "/api/conversations/authorize",
+      "given": "the conversation ownership revision is not expected_revision",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        "expected_revision": 1,
+        "channel": "web",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "expires": 1798003600000,
+        "issued": 1798000000000,
+        "deadline": 1798000060000
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "detail": "stale"
+        }
+      },
+      "commerce": {
+        "reply": "link_redemption_fails_or_retries",
+        "thread_changed": false
+      }
+    },
+    {
+      "name": "authorize_unchecked_conversation",
+      "row": 7,
+      "endpoint": "authorize",
+      "path": "/api/conversations/authorize",
+      "given": "a WhatsApp actor joins a conversation with unchecked_web",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        "expected_revision": 1,
+        "channel": "whatsapp",
+        "binding": null,
+        "expires": 1798003600000,
+        "issued": 1798000000000,
+        "deadline": 1798000060000
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "detail": "unchecked"
+        }
+      },
+      "commerce": {
+        "reply": "start_new_chat",
+        "thread_changed": false
+      }
+    },
+    {
+      "name": "stale_tap",
+      "row": 8,
+      "endpoint": "send",
+      "path": "/api/conversations/send",
+      "given": "tapped is not the latest reply ordinal (latest is 6)",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000060000,
+        "expires": 1798003600000,
+        "purpose": "ordinary-v1",
+        "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+        "revision": 1,
+        "text": "Yes",
+        "channel": "whatsapp",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "restricted": {
+          "version": 1,
+          "fields": [
+            "allergies"
+          ]
+        },
+        "sent_at": 1797999999000,
+        "tapped": 4
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "revision": 1,
+          "input": 7,
+          "reply": 8,
+          "withhold": false
+        }
+      },
+      "followup": {
+        "endpoint": "history",
+        "path": "/api/conversations/history",
+        "request": {
+          "organization": 1,
+          "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+          "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+          "issued": 1798000000000,
+          "deadline": 1798000002000,
+          "revision": 1,
+          "after": 7,
+          "read": null,
+          "channel": "whatsapp",
+          "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "revision": 1,
+            "messages": [
+              {
+                "ordinal": 8,
+                "kind": "ai",
+                "body": "PLACEHOLDER stale button reply"
+              }
+            ]
+          }
+        }
+      },
+      "commerce": {
+        "reply": "deliver",
+        "grant_revoked": false,
+        "thread_abandoned": false
+      }
+    },
+    {
+      "name": "reshow_verified",
+      "row": 9,
+      "endpoint": "send",
+      "path": "/api/conversations/send",
+      "given": "a verified actor has not seen the latest reply (gap 4 re-show)",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000060000,
+        "expires": 1798003600000,
+        "purpose": "ordinary-v1",
+        "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+        "revision": 1,
+        "text": "Can you move it to Friday?",
+        "channel": "whatsapp",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "restricted": {
+          "version": 1,
+          "fields": [
+            "allergies"
+          ]
+        },
+        "sent_at": 1797999999000
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "revision": 1,
+          "input": 7,
+          "reply": 8,
+          "withhold": false
+        }
+      },
+      "followup": {
+        "endpoint": "history",
+        "path": "/api/conversations/history",
+        "request": {
+          "organization": 1,
+          "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+          "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+          "issued": 1798000000000,
+          "deadline": 1798000002000,
+          "revision": 1,
+          "after": 7,
+          "read": null,
+          "channel": "whatsapp",
+          "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "revision": 1,
+            "messages": [
+              {
+                "ordinal": 8,
+                "kind": "ai",
+                "body": "PLACEHOLDER re-shown reply"
+              }
+            ]
+          }
+        }
+      },
+      "commerce": {
+        "reply": "deliver",
+        "grant_revoked": false,
+        "thread_abandoned": false
+      }
+    },
+    {
+      "name": "guidance_continue_on_web",
+      "row": 9,
+      "endpoint": "send",
+      "path": "/api/conversations/send",
+      "given": "bound WhatsApp chat receives content-free guidance for a flagged field",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000060000,
+        "expires": 1798003600000,
+        "purpose": "ordinary-v1",
+        "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+        "revision": 1,
+        "text": "Can you move it to Friday?",
+        "channel": "whatsapp",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "restricted": {
+          "version": 1,
+          "fields": [
+            "allergies"
+          ]
+        },
+        "sent_at": 1797999999000
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "revision": 1,
+          "input": 7,
+          "reply": 8,
+          "withhold": false,
+          "continue_on_web": true
+        }
+      },
+      "followup": {
+        "endpoint": "history",
+        "path": "/api/conversations/history",
+        "request": {
+          "organization": 1,
+          "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+          "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+          "issued": 1798000000000,
+          "deadline": 1798000002000,
+          "revision": 1,
+          "after": 7,
+          "read": null,
+          "channel": "whatsapp",
+          "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "revision": 1,
+            "messages": [
+              {
+                "ordinal": 8,
+                "kind": "ai",
+                "body": "PLACEHOLDER content-free guidance"
+              }
+            ]
+          }
+        }
+      },
+      "commerce": {
+        "reply": "deliver",
+        "web_link": true,
+        "grant_revoked": false,
+        "thread_abandoned": false
+      }
+    },
+    {
+      "name": "guidance_withheld",
+      "row": 9,
+      "endpoint": "send",
+      "path": "/api/conversations/send",
+      "given": "the guidance receipt is withheld by the restricted-content rule",
+      "request": {
+        "organization": 1,
+        "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+        "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+        "issued": 1798000000000,
+        "deadline": 1798000060000,
+        "expires": 1798003600000,
+        "purpose": "ordinary-v1",
+        "retry": "3d9e5a71-8c24-4b6f-a1d0-59e2c7b84a33",
+        "revision": 1,
+        "text": "Can you move it to Friday?",
+        "channel": "whatsapp",
+        "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e",
+        "restricted": {
+          "version": 1,
+          "fields": [
+            "allergies"
+          ]
+        },
+        "sent_at": 1797999999000
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "revision": 1,
+          "input": 7,
+          "reply": 8,
+          "withhold": true,
+          "continue_on_web": true
+        }
+      },
+      "followup": {
+        "endpoint": "history",
+        "path": "/api/conversations/history",
+        "request": {
+          "organization": 1,
+          "conversation": "6f1c2b9a-0d3e-4c57-9a41-2b7f5e8d1c10",
+          "actor": "b8a4d7e2-51c6-4f0a-8d29-7c3e9a6b4f21",
+          "issued": 1798000000000,
+          "deadline": 1798000002000,
+          "revision": 1,
+          "after": 7,
+          "read": null,
+          "channel": "whatsapp",
+          "binding": "9a7c5e31-2b4d-4f6a-8c0e-1d3f5a7b9c2e"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "revision": 1,
+            "messages": [
+              {
+                "ordinal": 8,
+                "kind": "ai",
+                "body": "PLACEHOLDER content-free guidance"
+              }
+            ]
+          }
+        }
+      },
+      "commerce": {
+        "reply": "WITHHELD_REPLY",
+        "web_link": true,
+        "grant_revoked": false,
+        "thread_abandoned": false
+      }
+    }
+  ]
+}
