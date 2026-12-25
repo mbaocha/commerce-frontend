@@ -56,6 +56,32 @@ export async function sessionLiveness(sessionId: string, expected: string | ((su
   return matches ? 'live' : 'lapsed';
 }
 
+const SESSION_PAGE = 100;
+const SESSION_PAGES = 10;
+
+// Whether the customer who holds `sessionId` has an active session `matches` accepts. False also when
+// the provider cannot say, or does not say in time: a caller may act only on a session proven live.
+export async function hasActiveSession(sessionId: string, matches: (subject: string, session: string) => boolean): Promise<boolean> {
+  try {
+    return await bounded((async () => {
+      const client = await clerkClient();
+      const { userId } = await client.sessions.getSession(sessionId);
+      for (let page = 0; page < SESSION_PAGES; page++) {
+        const { data } = await client.sessions.getSessionList({ userId, status: 'active', limit: SESSION_PAGE, offset: page * SESSION_PAGE });
+        if (data.some(session => session.userId === userId && active(session, Date.now()) && matches(userId, session.id))) {
+          return true;
+        }
+        if (data.length < SESSION_PAGE) {
+          break;
+        }
+      }
+      return false;
+    })());
+  } catch {
+    return false;
+  }
+}
+
 // Sign-out ends the session of the verified token, never one named by the request body.
 // `confirmed` is false unless the provider acknowledged it or now reports it revoked. Never retried here.
 export async function revokeOwnSession(authorization: unknown): Promise<'confirmed' | 'unconfirmed' | 'unauthenticated'> {

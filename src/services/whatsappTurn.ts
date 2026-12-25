@@ -21,7 +21,7 @@ import { speechSettings } from './speechSettings';
 import { decodeVoice } from './voiceDecode';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
 import { decodeLink, decodeTap } from './whatsappIngress';
-import { admitLinkedActor, boundLiveness, conversationMember, forEndpoint, LIVENESS_MS, signInAvailable, verificationLink, webLink } from './whatsappLinks';
+import { admitLinkedActor, boundLiveness, conversationMember, forEndpoint, LIVENESS_MS, signInAvailable, verificationLink, webLink, webSignInStands } from './whatsappLinks';
 import { createMetaClient } from './whatsappMeta';
 import { ABANDONED_REPLY, BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, JOIN_OFFER_REPLY, JOIN_VERIFY_REPLY, JOINED_REPLY, LINKED_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNCHECKED_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY, verificationChoices, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, type EventClaim, key, lockThread, releaseEvent, revokeThreadGrants, settleEvent, type Settlement, transaction, uncleared } from './whatsappQueue';
@@ -498,7 +498,10 @@ async function redeem(claim: EventClaim, digest: string, join: boolean, notice: 
   const proof = bindingId ? { linkId: link.id, sealed: link.sessionCiphertext! } : null;
   // Verifying again from a thread already in the customer's conversation is a return. Asked of the
   // conversation, not the grant: a thread that joined as a guest is returning too.
-  const returning = same && bindingId !== null && await recordedBinding(connection, claim.organizationId, conversationId) === bindingId;
+  // Joining that conversation for the first time counts too, unless a web sign-in in it still stands:
+  // otherwise an approval asked for before that sign-in ended could be given here.
+  const returning = bindingId !== null && await recordedBinding(connection, claim.organizationId, conversationId) === bindingId
+    && (same || !await webSignInStands(claim.organizationId, conversationId, bindingId, link.sessionDigest!, proof!));
   const admitted = await admitLinkedActor(claim.organizationId, { conversationId, actorId: grant.actorId, bindingId, member, returning }, proof, GRANT_SECONDS);
   if (!admitted.ok) {
     if (admitted.reason === 'retry' && claim.attempts + 1 < ATTEMPTS) {

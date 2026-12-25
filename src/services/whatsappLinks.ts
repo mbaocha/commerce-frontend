@@ -6,8 +6,8 @@ import { connection } from '@/libs/DB';
 
 import { commerceOrigin } from './chatEmbed';
 import { authorizeLinkedActor, coreConfig, issueLink, type Link, linkingEnabled, openSession } from './chatLinks';
-import { sessionLiveness } from './chatSession';
-import { findBinding } from './customerBinding';
+import { hasActiveSession, sessionLiveness } from './chatSession';
+import { findBinding, sessionDigests } from './customerBinding';
 import { customerModeConfigured } from './customerSession';
 
 // The WhatsApp side of channel links: the links a chat sends out, and what a return message needs.
@@ -83,6 +83,34 @@ export async function boundLiveness(organizationId: number, linkId: string, seal
     return 'unavailable' as const;
   }
   return sessionLiveness(sessionId, async user => await findBinding(organizationId, 'clerk', user) === bindingId);
+}
+
+/**
+ * Whether a web sign-in in this conversation is proven to stand, asked with no lock held of a customer
+ * verifying by `proof`, whose session digest is `verifying`. A different session alone proves nothing
+ * either way (a desktop chat verified on a phone), so the provider is asked for the active ones.
+ */
+export async function webSignInStands(organizationId: number, conversationId: string, bindingId: string, verifying: string, proof: { linkId: string; sealed: string }) {
+  const { rows } = await connection.query<{ digest: string }>(`
+    SELECT provider_session_digest AS digest FROM chat_visitor_grants
+    WHERE organization_id=$1 AND conversation_id=$2 AND customer_binding_id=$3 AND thread_id IS NULL
+      AND revoked_at IS NULL AND provider_session_digest IS NOT NULL`, [organizationId, conversationId, bindingId]);
+  const held = new Set(rows.map(row => row.digest));
+  // The verifying session itself, which admission checks is live.
+  if (held.has(verifying)) {
+    return true;
+  }
+  if (!held.size) {
+    return false;
+  }
+  let sessionId: string;
+  try {
+    sessionId = await openSession(organizationId, proof.linkId, proof.sealed);
+  } catch {
+    return false;
+  }
+  return hasActiveSession(sessionId, (subject, session) =>
+    sessionDigests(organizationId, 'clerk', subject, session).some(digest => held.has(digest)));
 }
 
 export type Target = Conversation & {
