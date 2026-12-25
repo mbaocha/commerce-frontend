@@ -279,18 +279,26 @@ export async function releaseEvent(claim: EventClaim, delayMs: number, charge = 
   });
 }
 
-// Split only above the limit, at paragraph boundaries where one fits.
+// The best place to end a part of `text`: a blank line, else a newline, else a space, in the second
+// half of the limit; else the last of them anywhere, so no word that fits a part is cut.
+function breakAt(text: string, limit: number) {
+  const found = ['\n\n', '\n', ' '].map(separator => ({ at: text.lastIndexOf(separator, limit), skip: separator.length }));
+  return found.find(({ at }) => at >= limit / 2)
+    ?? found.filter(({ at }) => at >= 0).sort((a, b) => b.at - a.at)[0];
+}
+
+// Split only above the limit. Only a single token longer than the limit is cut.
 export function splitText(text: string, limit = 4096) {
   const parts: string[] = [];
   let rest = text;
   while (rest.length > limit) {
-    const boundary = rest.lastIndexOf('\n\n', limit);
-    let end = boundary > 0 ? boundary : limit;
-    if (boundary <= 0 && (rest.codePointAt(end - 1) ?? 0) > 0xFFFF) {
+    const boundary = breakAt(rest, limit);
+    let end = boundary?.at ?? limit;
+    if (!boundary && (rest.codePointAt(end - 1) ?? 0) > 0xFFFF) {
       end -= 1;
     }
     parts.push(rest.slice(0, end));
-    rest = rest.slice(boundary > 0 ? end + 2 : end);
+    rest = rest.slice(end + (boundary?.skip ?? 0));
   }
   parts.push(rest);
   return parts.filter(part => part.trim());

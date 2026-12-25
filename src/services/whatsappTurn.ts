@@ -15,7 +15,7 @@ import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 import { assistanceOff } from './chatAssistance';
 import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
-import { ABANDONED_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY } from './whatsappOutgoing';
+import { ABANDONED_REPLY, NEW_CHAT_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, type EventClaim, key, lockThread, releaseEvent, revokeThreadGrants, settleEvent, type Settlement, transaction, uncleared } from './whatsappQueue';
 import { signal } from './whatsappSecrets';
 
@@ -302,16 +302,19 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
     const settle = async (result: Exclude<Settlement, { failed: string }>) =>
       await settleEvent(client, claim, { ...result, notice }) ? settled : lost;
     // Ends the conversation: the next message starts a new one.
-    const abandon = async () => {
+    const abandon = async (reply = ABANDONED_REPLY) => {
       await revokeGrant(client, claim);
-      return settle({ parts: [ABANDONED_REPLY], outcome: 'abandoned' });
+      return settle({ parts: [reply], outcome: 'abandoned' });
     };
 
     const { rowCount: blocked } = await client.query(`
       SELECT 1 FROM whatsapp_events e WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.thread_id=$3 AND e.id<>$4
         AND ${uncleared('e')} LIMIT 1`, [...key(claim), claim.threadId, claim.eventId]);
-    if (blocked || (newChat && (await readDispatch(client, claim)).count === 0)) {
+    if (blocked) {
       return abandon();
+    }
+    if (newChat && (await readDispatch(client, claim)).count === 0) {
+      return abandon(NEW_CHAT_REPLY);
     }
     if (fixed) {
       return settle({ parts: [fixed], outcome: 'fixed' });

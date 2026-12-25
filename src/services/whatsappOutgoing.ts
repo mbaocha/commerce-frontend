@@ -6,11 +6,27 @@ export const WITHHELD_REPLY = 'I can\'t send those details here. A booking may a
 export const UNSUPPORTED_REPLY = 'I can only read typed messages here. Please send a short typed message.';
 export const UNREADABLE_REPLY = 'I could not read that message. Please send a shorter typed message.';
 export const ABANDONED_REPLY = 'An earlier message may not have finished, and a booking may already exist. Check with the business before booking again, then send a new message.';
+/** For `new chat` when no dispatch is unresolved. */
+export const NEW_CHAT_REPLY = 'Started a new chat. If you were in the middle of booking, check with the business before booking again.';
 export const UNPROCESSED_REPLY = 'That message could not be processed. Please send it again.';
 
 // Digits or letters separated by the spaces and dashes people type between groups.
 const separator = '[ \\-\\u00A0\\u2010-\\u2015\\u202F]';
 const digitRun = new RegExp(`\\d+(?:${separator}\\d+)*`, 'g');
+// SWIFT IBAN registry: country code and exact length. Checksum alone also matches
+// random link IDs.
+const ibanLengths = new Map(`
+  AD24 AE23 AL28 AT20 AZ28 BA20 BE16 BG22 BH22 BI27
+  BR29 BY28 CH21 CR22 CY28 CZ24 DE22 DJ27 DK18 DO28
+  EE20 EG29 ES24 FI18 FK18 FO18 FR27 GB22 GE22 GI23
+  GL18 GR27 GT28 HN28 HR21 HU28 IE22 IL23 IQ23 IS26
+  IT27 JO30 KW30 KZ20 LB28 LC32 LI21 LT20 LU20 LV21
+  LY25 MC27 MD24 ME22 MK19 MN20 MR27 MT31 MU30 NI28
+  NL18 NO15 OM23 PK24 PL28 PS29 PT25 QA29 RO24 RS22
+  RU33 SA24 SC31 SD18 SE24 SI19 SK24 SM27 SO23 ST25
+  SV28 TL23 TN24 TR26 UA29 VA22 VG24 XK20 YE30
+`.trim().split(/\s+/).map(entry => [entry.slice(0, 2), Number(entry.slice(2))]));
+
 const ibanStart = /(?<![A-Z0-9])[A-Z]{2}\d{2}/gi;
 const ibanSpace = /[ \u00A0\u202F]/;
 
@@ -60,22 +76,25 @@ function mod97(value: string) {
   return remainder === 1;
 }
 
-// The longest IBAN starting at `from`, written together or in space-separated groups.
+// The registered IBAN starting at `from`, written together or in space-separated groups.
 function ibanAt(text: string, from: number) {
+  const length = ibanLengths.get(text.slice(from, from + 2).toUpperCase());
+  if (!length) {
+    return undefined;
+  }
   let value = '';
-  let found: { value: string; end: number } | undefined;
-  for (let i = from; i < text.length && value.length < 34; i++) {
+  for (let i = from; i < text.length && value.length < length; i++) {
     const character = text[i]!;
     if (/[A-Z0-9]/i.test(character)) {
       value += character.toUpperCase();
-      if (value.length >= 15 && !/[A-Z0-9]/i.test(text[i + 1] ?? '') && mod97(value)) {
-        found = { value, end: i + 1 };
+      if (value.length === length && !/[A-Z0-9]/i.test(text[i + 1] ?? '') && mod97(value)) {
+        return { value, end: i + 1 };
       }
     } else if (!ibanSpace.test(character) || !/[A-Z0-9]/i.test(text[i + 1] ?? '')) {
       break;
     }
   }
-  return found;
+  return undefined;
 }
 
 function maskIbans(text: string) {
