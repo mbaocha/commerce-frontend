@@ -5618,7 +5618,7 @@ export default function BusinessDashboard2() {
       setActivePaymentsTab('overview');
     }
 
-    if (tabParam && ['profile', 'services', 'booking-information', 'availability', 'billing-subscription', 'payment-options', 'faqs'].includes(tabParam)) {
+    if (tabParam && ['profile', 'services', 'booking-information', 'availability', 'billing-subscription', 'payment-options', 'faqs', 'customer-messages'].includes(tabParam)) {
       setActiveSettingsTab(tabParam as SettingsTab);
     }
   }, [searchParams]);

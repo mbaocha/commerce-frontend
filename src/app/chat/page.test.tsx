@@ -375,6 +375,9 @@ describe('signed-in conversation (ADR-012 B2)', () => {
     await sendRefused(status);
 
     expect(screen.getByText(status === 429 ? 'Chat limit reached. Please wait a minute and try again.' : unconfirmed)).toBeVisible();
+
+    fireEvent.click(screen.getByLabelText('Chat options'));
+
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible();
 
     await press('Retry same message');
@@ -603,6 +606,9 @@ describe('resuming a signed-in chat after reload (ADR-012 B2)', () => {
     await press('Continue with your account');
 
     expect(await screen.findByText('History unavailable. Refresh to check for replies.')).toBeVisible();
+
+    fireEvent.click(screen.getByLabelText('Chat options'));
+
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible();
     expect(screen.getByLabelText('Message')).toHaveAttribute('readonly');
 
