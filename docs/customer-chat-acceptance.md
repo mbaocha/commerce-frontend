@@ -46,7 +46,7 @@ Open Settings, then Customer Messages (`/business-dashboard/v2?section=settings&
 - [ ] On a host page with a scrollbar, the chat sits beside the scrollbar with neither edge cut off.
 - [ ] After loading or reloading, note where focus is and that typing or Tab reaches the message field or the agree button without first clicking the page.
 - [ ] A returning visitor sees "Connecting…" and then their conversation, never a flash of the welcome.
-- [ ] With the network blocked after the chat opens, a full-page message shows with a working recovery control.
+- [ ] **Lost connection:** after agreeing, block the network and press "Refresh messages": "History unavailable. Refresh to check for replies." shows in the chat. With the network back, "Refresh messages" works.
 
 ### Both layouts
 
@@ -59,18 +59,18 @@ Open Settings, then Customer Messages (`/business-dashboard/v2?section=settings&
 - [ ] Record, play back, send and discard a voice message; the microphone indicator goes off afterwards.
 - [ ] Start recording on a new chat and confirm the recording survives the first message arriving.
 - [ ] Attach, remove and send files; a files-only message sends.
-- [ ] **Wrong files:** a Word file and a PDF over 5 MB are each refused with a clear reason, and typed text and accepted files stay. After three files, no more can be added.
+- [ ] **Wrong files:** a Word file and a PDF over 5 MB are each refused with a clear reason, and typed text and accepted files stay. The file picker may hide Word files; choose "All files" if it offers that, otherwise record that it could not be selected. After three files, no more can be added.
 - [ ] **Failed upload:** with the network blocked, a file offers "Retry upload" and "Remove", and Send waits until that is resolved.
 - [ ] **Contact number:** an incomplete number shows the country-code message and does not send; a correct or empty one does.
-- [ ] **Message too long:** "Shorten your message to send it." shows and Send is off.
+- [ ] **Message too long:** after agreeing, paste about 2,000 Chinese characters: "Shorten your message to send it." shows and Send is off. (Long English text is instead cut off at 4,096 characters and can still be sent.)
 - [ ] **Microphone refused:** a clear message shows and typing still works.
-- [ ] **Failed start:** block the network, then agree: "We couldn’t start the chat. Please try again." shows and the typed message stays.
+- [ ] **Failed start:** block the network, then agree: "We couldn’t start the chat. Please try again." shows. In the page layout, a message typed before agreeing stays; the embedded layout has no message field until you agree.
 - [ ] In the page layout, status and error lines sit in the same centred column as the composer.
 - [ ] **Separate businesses:** a chat on an installation for B shows B's name and none of the conversation held with A in the same browser.
 - [ ] Sign in, continue with your account and sign out. Ask for a person, take a staff reply and return to the assistant.
 - [ ] There is exactly one Refresh control whenever refreshing is possible.
-- [ ] **[controlled host]** "View an earlier chat" opens, works and closes, before and after agreeing.
-- [ ] **[controlled host]** The visitor options dialog opens from the header, closes, and returns focus Its text, fields and buttons have readable colours in both layouts, with no header colours leaking in.
+- [ ] **[controlled host]** "View an earlier chat" is offered before agreeing, and opens, works and closes. It is not offered during a chat, and returns only if access to that chat is refused.
+- [ ] **[controlled host]** The visitor options dialog opens from the header, closes, and returns focus. Its text, fields and buttons have readable colours in both layouts, with no header colours leaking in.
 
 ## Mobile (iOS Safari, Android Chrome)
 
