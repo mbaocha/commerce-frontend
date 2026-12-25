@@ -2,6 +2,21 @@ import { describe, expect, it } from 'vitest';
 
 import { maskAccountNumbers, outgoing, WITHHELD_REPLY } from './whatsappOutgoing';
 
+// SWIFT IBAN registry: country code and total length.
+const registry = `AD24 AE23 AL28 AT20 AZ28 BA20 BE16 BG22 BH22 BI27 BR29 BY28 CH21 CR22 CY28 CZ24 DE22 DJ27 DK18 DO28 EE20
+EG29 ES24 FI18 FK18 FO18 FR27 GB22 GE22 GI23 GL18 GR27 GT28 HN28 HR21 HU28 IE22 IL23 IQ23 IS26 IT27 JO30 KW30 KZ20 LB28
+LC32 LI21 LT20 LU20 LV21 LY25 MC27 MD24 ME22 MK19 MN20 MR27 MT31 MU30 NI28 NL18 NO15 OM23 PK24 PL28 PS29 PT25 QA29 RO24
+RS22 RU33 SA24 SC31 SD18 SE24 SI19 SK24 SM27 SO23 ST25 SV28 TL23 TN24 TR26 UA29 VA22 VG24 XK20 YE30`.split(/\s+/);
+
+// A checksum-valid value of the given country code and total length, with letters in its account part.
+function iban(country: string, length: number) {
+  const bban = 'WEST12345698765432109876543210987'.slice(0, length - 4);
+  const digits = [...`${bban}${country}00`].map(c => Number.parseInt(c, 36)).join('');
+  return `${country}${String(98n - BigInt(digits) % 97n).padStart(2, '0')}${bban}`;
+}
+
+const spaced = (value: string) => value.match(/.{1,4}/g)!.join(' ');
+
 describe('whatsApp outgoing check', () => {
   it('passes text through only when Core says exactly withhold false', () => {
     expect(outgoing('hello', { withhold: false })).toEqual({ text: 'hello', unaltered: true });
@@ -18,6 +33,29 @@ describe('whatsApp outgoing check', () => {
       expect(masked).toBe(`pay **** ${last} now`);
       expect(outgoing(`pay ${value} now`, { withhold: false })).toEqual({ text: masked, unaltered: false });
     }
+  });
+
+  it.each(registry)('masks an IBAN of %s, compact and spaced', (entry) => {
+    const value = iban(entry.slice(0, 2), Number(entry.slice(2)));
+    const masked = `pay **** ${value.slice(-2)} now`;
+
+    expect(maskAccountNumbers(`pay ${value} now`)).toBe(masked);
+    expect(maskAccountNumbers(`pay ${spaced(value)} now`)).toBe(masked);
+    expect(maskAccountNumbers(`pay ${value.toLowerCase()} now`)).toBe(`pay **** ${value.slice(-2).toUpperCase()} now`);
+  });
+
+  it('leaves checksum-valid values that are not an IBAN: unregistered country or wrong length', () => {
+    for (const value of [iban('CG', 16), iban('ZZ', 22), iban('GB', 21), iban('GB', 23), iban('NO', 16), iban('DE', 15)]) {
+      for (const written of [value, spaced(value)]) {
+        expect(maskAccountNumbers(`ref ${written} end`)).toBe(`ref ${written} end`);
+      }
+    }
+  });
+
+  it('leaves a payment link whose token only passes the checksum', () => {
+    const text = 'Pay here:\nhttps://buy.stripe.com/test_Cg36qqnraNrZ3Su8';
+
+    expect(outgoing(text, { withhold: false })).toEqual({ text, unaltered: true });
   });
 
   it('masks Commerce fixed text as well, and leaves ordinary numbers alone', () => {

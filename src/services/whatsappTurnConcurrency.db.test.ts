@@ -11,7 +11,7 @@ import { captureConsole, change, database, entry, fakeMeta, isolated, payload, s
 import { disableEndpoint } from './whatsappEndpoints';
 import { ingest } from './whatsappIngress';
 import { createMetaClient } from './whatsappMeta';
-import { ABANDONED_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY } from './whatsappOutgoing';
+import { ABANDONED_REPLY, NEW_CHAT_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, claimDelivery, claimEvent, cleanup, reapLeases, rekey, sendDelivery } from './whatsappQueue';
 import { fence, runTurn } from './whatsappTurn';
 
@@ -570,7 +570,7 @@ describe.skipIf(!isolated)('whatsApp text turn concurrency and recovery on Postg
     await deliver(target, message);
 
     expect(await events()).toHaveLength(1);
-    expect(await flush()).toContain(ABANDONED_REPLY);
+    expect(await flush()).toContain(NEW_CHAT_REPLY);
     expect(await grants()).toEqual([]);
     expect(sends()).toEqual([]);
   });
@@ -594,7 +594,7 @@ describe.skipIf(!isolated)('whatsApp text turn concurrency and recovery on Postg
     await deliver(target, text(from, 'new chat'), text(from, 'next'));
 
     expect(await turn()).toBe('settled');
-    expect(await flush()).toEqual([ABANDONED_REPLY]);
+    expect(await flush()).toEqual([NEW_CHAT_REPLY]);
     expect(await turn()).toBe('settled');
     expect(sends()[1].conversation).not.toBe(sends()[0].conversation);
     expect(sends()[1].revision).toBeNull();

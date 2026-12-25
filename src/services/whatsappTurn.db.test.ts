@@ -8,7 +8,7 @@ import type { MetaReply, MetaRequest, User } from './whatsapp.fixtures';
 import { captureConsole, database, entry, fakeMeta, isolated, payload, secretDirectory, text, user } from './whatsapp.fixtures';
 import { ingest } from './whatsappIngress';
 import { createMetaClient } from './whatsappMeta';
-import { ABANDONED_REPLY, UNPROCESSED_REPLY, UNSUPPORTED_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
+import { ABANDONED_REPLY, NEW_CHAT_REPLY, UNPROCESSED_REPLY, UNSUPPORTED_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, claimDelivery, claimEvent, cleanup, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
 
@@ -231,7 +231,7 @@ describe.skipIf(!isolated)('whatsApp text turns on PostgreSQL', () => {
     core.requests.splice(0);
 
     expect(await say(target, from, ' New Chat ')).toBe('settled');
-    expect(await flush()).toEqual([ABANDONED_REPLY]);
+    expect(await flush()).toEqual([NEW_CHAT_REPLY]);
     expect(sends()).toEqual([]);
     expect((await grants()).map(grant => grant.revoked)).toEqual([true]);
     expect((await db.rows('SELECT action FROM audit_logs WHERE action=\'chat_revoked\'')).length).toBeGreaterThan(0);
