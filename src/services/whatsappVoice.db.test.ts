@@ -501,8 +501,8 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
       const held = [await claimEvent(), await claimEvent()];
 
       expect(held.map(claim => claim?.content.type)).toEqual(['audio', 'audio']);
-      // More waiting threads than one claim looks at.
 
+      // More waiting threads than one claim looks at.
       const [{ n }] = await db.rows('SELECT count(DISTINCT (installation_id, thread_id))::int AS n FROM whatsapp_events WHERE state=\'pending\' AND content_type=\'audio\'') as [{ n: number }];
 
       expect(n).toBe(22);
