@@ -95,17 +95,16 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
   const extra: Record<string, unknown> = {};
   const script = () => {
     const turns: Record<string, unknown> = {
-      ...extra,
       'yes': { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
       'Yes': { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
-      'My policy number is AB12': create({ entities: { policy_number: 'AB12' }, text_ownership: { customer_contact_name: null, policy_number: 'REQUESTED_ANSWER' } }),
+      'My policy number is AB12': create({ custom_evidence: [{ field: 'policy_number', status: 'RESOLVED', values: ['AB12'], ownership: 'REQUESTED_ANSWER' }] }),
       'My name is Liz Stone': create({ entities: { customer_contact_name: 'Liz Stone' }, text_ownership: { customer_contact_name: 'REQUESTED_ANSWER' } }),
       [`Book a consultation on ${day}`]: create({ entities: { service: 'Consultation' }, date: { start: day } }),
     };
     for (const hour of ['09', '10', '11', '12', '13', '14', '15', '16']) {
       turns[`Book a consultation on ${day} at ${hour}:00`] = create({ entities: { service: 'Consultation' }, date: { start: day }, time: { start: `${hour}:00` } });
     }
-    writeFileSync(process.env.P4_SCRIPT!, JSON.stringify(turns));
+    writeFileSync(process.env.P4_SCRIPT!, JSON.stringify({ ...turns, ...extra }));
   };
   // The runner reads the script again on every turn.
   const askLink = (code: string) => {
@@ -269,6 +268,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
     }));
     await db.rows('INSERT INTO organization_speech_settings(organization_id,incoming) VALUES (1,true) ON CONFLICT (organization_id) DO UPDATE SET incoming=true');
     await flag(false);
+    Object.keys(extra).forEach(key => delete extra[key]);
+    script();
     meta.requests.splice(0);
   });
 
@@ -593,6 +594,64 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
   });
 
   // The runner reads the flag, so this runs on its own with P4_LINK=0.
+  it.runIf(linking)('6H: an unbound chat held by a flagged field verifies, continues on the web and books there', async () => {
+    const wa = await phone('h');
+    await flag(true);
+    const said = `Book a consultation on ${day} at 15:00`;
+    // With a text field published, the stand-in NLU has to account for it on every message.
+    extra['My name is Liz Stone'] = create({ entities: { customer_contact_name: 'Liz Stone' }, text_ownership: { customer_contact_name: 'REQUESTED_ANSWER' }, custom_evidence: [] });
+    extra[said] = create({ entities: { service: 'Consultation' }, date: { start: day }, time: { start: '15:00' }, custom_evidence: [] });
+    script();
+    const untilLink = async () => {
+      const replies: string[] = [];
+      // The contact name is asked, or a catch-up notice sent, before the message is read.
+      for (let turn = 0; turn < 3 && !replies.join().includes('Continue on the web'); turn++) {
+        replies.push(...await wa.say(said));
+      }
+      return replies;
+    };
+    const linkIn = (replies: string[]) => replies.join('\n').match(/Continue on the web to finish: \S+\/chat\/link#([\w-]+)/)?.[1];
+
+    const first = await untilLink();
+    const proof = linkIn(first);
+
+    expect(first.join()).toContain('I can’t collect that detail in this chat');
+    expect(proof, 'an unbound chat was given no verification link').toBeTruthy();
+    expect(first.join()).not.toMatch(/policy/i);
+
+    const who = account();
+    const verified = await request({ action: 'link-verify', secret: proof }, { authorization: `Bearer ${bearer(who)}` });
+    note({ step: 'link-verify', status: verified.status, result: verified.body?.status });
+
+    expect(verified.body?.status).toBe('return');
+
+    await wa.say(waMessage(verified.body.url));
+
+    expect((await wa.grant()).binding).toBeTruthy();
+
+    const second = await untilLink();
+    const onward = linkIn(second);
+
+    expect(onward, 'the verified chat was given no web link').toBeTruthy();
+    expect(second.join()).not.toMatch(/policy/i);
+
+    const joined = await request({ action: 'link-join', secret: onward }, { authorization: `Bearer ${bearer(who)}` });
+    note({ step: 'link-join', status: joined.status, result: joined.body?.status });
+
+    expect(joined.body?.status).toBe('joined');
+    expect(await bookings()).toHaveLength(0);
+
+    const web = browser(joined.body.slot, joined.set, who);
+    let answer = await web.say('My policy number is AB12');
+    for (let turn = 0; turn < 4 && !(await bookings()).length; turn++) {
+      const asked = answer.reply ?? '';
+      answer = await web.say(asked.includes('go ahead') ? 'yes' : asked.includes('What name') ? 'My name is Liz Stone' : 'My policy number is AB12');
+    }
+
+    expect(await bookings()).toHaveLength(1);
+    expect(JSON.stringify(created)).toContain('AB12');
+  });
+
   it.runIf(!linking)('6D-2: with the flag off a bound live chat gets no link and starts no recovery', async () => {
     const wa = await phone('d2-off');
     await verifyByWebJoin(wa);
