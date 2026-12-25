@@ -6,6 +6,8 @@ import { loadSpeechSettings, saveSpeechSettings } from '@/app/actions/speech';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 
+import WebsiteChat from './WebsiteChat';
+
 type Settings = NonNullable<Awaited<ReturnType<typeof loadSpeechSettings>>>;
 type Field = 'incoming' | 'attachments';
 
@@ -83,8 +85,9 @@ export default function SpeechSettings() {
     <section className="space-y-6">
       <div>
         <h3 className="text-lg font-semibold text-foreground">Customer Messages</h3>
-        <p className="mt-1 text-sm text-muted-foreground">Choose what customers can send you in chat.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Set up chat on your website and choose what customers can send you.</p>
       </div>
+      <WebsiteChat />
       {settings === 'loading' && <p className="py-8 text-center text-muted-foreground">Loading...</p>}
       {settings === 'failed' && (
         <div className="space-y-3 rounded-lg border border-border bg-card p-4">

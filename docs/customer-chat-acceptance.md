@@ -26,6 +26,23 @@ Open Settings, then Customer Messages (`/business-dashboard/v2?section=settings&
 - [ ] **Separate organisations:** give A and B different settings. Switching organisation shows only that organisation's settings, and changing B leaves A unchanged.
 - [ ] The switches work by keyboard, show a focus ring, and are announced with their name and state.
 
+Website chat, on the same tab. Use a website on the approved list that you can add a file and a script to.
+
+- [ ] With no website yet, "Website address" and "Continue" show. An address typed without `https://` is accepted; an `http://` address shows "Enter your website's address, like https://www.example.com".
+- [ ] An address that is not on the approved list shows "This website isn't set up for chat yet. Check the address, or contact DialogCart to add it."
+- [ ] An approved address shows Off and two steps. Both "Copy" buttons copy exactly what is shown and say "Copied"; long text wraps on a phone.
+- [ ] **Copy refused:** with clipboard access blocked, "Couldn't copy. Select the text and copy it." shows.
+- [ ] "Turn on chat" before the file and script are published shows "We couldn't find the code on your website. Check both steps, then try again." and stays Off.
+- [ ] With both published, "Turn on chat" shows "Checking your website…", then On, and the chat appears on the website. It is still On after a reload.
+- [ ] "Turn off chat" asks for confirmation. "Keep chat on" and Escape change nothing and return focus to the button. Confirming shows Off, and an open customer chat loses access.
+- [ ] With a second website, "Add another website" and "Set up" work, and websites that are on are listed first.
+- [ ] A website removed from the approved list says "This website isn't approved for chat. Contact DialogCart to add it." and can still be turned off.
+- [ ] **Permission:** the non-owner member sees "We couldn't load website chat. You may need administrator access." and no websites.
+- [ ] **Load failure:** with the network blocked the same message shows, and "Try again" works once the network is back.
+- [ ] **Separate organisations:** A's websites never show for B.
+- [ ] Customer chat, under Administration, no longer has an installation box.
+- [ ] Everything works by keyboard and by touch on a phone; results and errors are announced by a screen reader.
+
 ## Desktop (current Chrome, Firefox, Safari)
 
 ### Embedded
@@ -85,7 +102,7 @@ Open Settings, then Customer Messages (`/business-dashboard/v2?section=settings&
 
 ## Outstanding browser obligations
 
-These come from the approved proposal (CCUI-1 is obligation 1, and so on). Component tests cover the behaviour; the parts below need a browser and remain owed until you record a result.
+These come from the approved proposal (CCUI-1 is obligation 1, and so on); CCUI-10 was added with the website chat settings. Component tests cover the behaviour; the parts below need a browser and remain owed until you record a result.
 
 | ID | What the browser must confirm | Where above |
 |---|---|---|
@@ -97,5 +114,6 @@ These come from the approved proposal (CCUI-1 is obligation 1, and so on). Compo
 | CCUI-7 | Menu, single Refresh, and the visitor dialog with its colours | Both layouts |
 | CCUI-8 | Settings tab: link, saving, failures, permission, separate organisations | Business settings |
 | CCUI-9 | Keyboard order, screen reader, focus return, reduced motion, 44 px targets, zoom | Both layouts; Page; Mobile |
+| CCUI-10 | Website chat settings: adding, turning on and off, copying, failures, permission, separate organisations | Business settings |
 
 CCUI-5 (existing automated suites) has no browser part.

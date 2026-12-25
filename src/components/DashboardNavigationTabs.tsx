@@ -12,7 +12,7 @@ export function DashboardNavigationTabs({ dashboardPath = '/business-dashboard' 
   const searchParams = useSearchParams();
   const params = useParams();
   const locale = params.locale as string;
-  // Off or unknown advertises no conversations. The page stays linked: it also holds installation and identity settings.
+  // Off or unknown advertises no conversations. The page stays linked: it also holds staff access and identity settings.
   const [assistance, setAssistance] = useState(false);
   useEffect(() => {
     loadAssistance().then(enabled => setAssistance(!!enabled), () => {});

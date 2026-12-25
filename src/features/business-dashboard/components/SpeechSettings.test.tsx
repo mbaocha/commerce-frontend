@@ -6,6 +6,9 @@ import SpeechSettings from './SpeechSettings';
 const actions = vi.hoisted(() => ({ loadSpeechSettings: vi.fn(), saveSpeechSettings: vi.fn() }));
 vi.mock('@/app/actions/speech', () => actions);
 
+const website = vi.hoisted(() => ({ loadWebsiteChat: vi.fn(), configureChat: vi.fn() }));
+vi.mock('@/app/[locale]/(auth)/business-dashboard/conversations/actions', () => website);
+
 // A tenant that switched spoken replies on before they were withdrawn (ADR-012 P6-D6).
 const stored = {
   organizationId: 7,
@@ -31,6 +34,7 @@ function deferred() {
 }
 
 beforeEach(() => {
+  website.loadWebsiteChat.mockResolvedValue({ service: 'https://chat.example.com', sites: [] });
   actions.loadSpeechSettings.mockResolvedValue(stored);
   actions.saveSpeechSettings.mockImplementation(async value => value);
 });
@@ -45,7 +49,7 @@ it('shows exactly two described switches with the stored state', async () => {
   render(<SpeechSettings />);
 
   expect(screen.getByRole('heading', { name: 'Customer Messages' })).toBeInTheDocument();
-  expect(screen.getByText('Choose what customers can send you in chat.')).toBeInTheDocument();
+  expect(screen.getByText('Set up chat on your website and choose what customers can send you.')).toBeInTheDocument();
   expect(await screen.findByRole('switch', { name: 'Allow incoming voice messages' })).not.toBeChecked();
   expect(files()).toBeChecked();
   expect(screen.getAllByRole('switch')).toHaveLength(2);

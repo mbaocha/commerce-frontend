@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { auth } from '@clerk/nextjs/server';
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
@@ -1022,6 +1023,51 @@ export type Installation = {
   verified: boolean;
 };
 
+// The locked tenant this Clerk user administers locally, or null. Runs in the caller's transaction.
+async function administratorOrganization(client: PoolClient, orgId: string, userId: string): Promise<number | null> {
+  const org = await client.query<{ id: number }>('SELECT id FROM organizations WHERE clerk_org_id=$1 FOR SHARE', [orgId]);
+  const id = org.rows[0]?.id;
+  if (!id || org.rowCount !== 1) {
+    return null;
+  }
+  // Migration 0005 locks membership without granting UPDATE to the app role.
+  const member = await client.query('SELECT public.lock_service_image_member($1,$2) AS locked', [id, userId]);
+  if (!member.rows[0]?.locked || !(await client.query(`
+      SELECT 1 FROM organization_members WHERE organization_id=$1 AND clerk_user_id=$2
+        AND role IN ('owner','admin')`, [id, userId])).rowCount) {
+    return null;
+  }
+  return id;
+}
+
+// Server-only. Every website of the administrator's own tenant; reads only.
+export async function listInstallations(): Promise<Installation[] | null> {
+  const { userId, orgId, orgRole } = await auth();
+  if (!userId || !orgId || orgRole !== 'org:admin') {
+    return null;
+  }
+  const client = await connection.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL lock_timeout = \'1s\'');
+    const id = await administratorOrganization(client, orgId, userId);
+    if (!id) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const result = await client.query<Installation>(`
+      SELECT id AS installation, origin, revision, enabled, verified_at IS NOT NULL AS verified
+      FROM chat_installations WHERE organization_id=$1 AND origin IS NOT NULL ORDER BY enabled DESC, origin`, [id]);
+    await client.query('COMMIT');
+    return result.rows;
+  } catch {
+    await client.query('ROLLBACK');
+    throw new Error('Installation unavailable');
+  } finally {
+    client.release();
+  }
+}
+
 // Server-only. Browser verification and activation are separate operations.
 export async function manageInstallation(input: z.infer<typeof installationCommand>): Promise<Installation | null> {
   const command = installationCommand.safeParse(input);
@@ -1052,16 +1098,8 @@ async function administer(request: z.infer<typeof installationCommand>, proof?: 
       await client.query('ROLLBACK');
       return null;
     };
-    const org = await client.query<{ id: number }>('SELECT id FROM organizations WHERE clerk_org_id=$1 FOR SHARE', [orgId]);
-    const id = org.rows[0]?.id;
-    if (!id || org.rowCount !== 1) {
-      return await deny();
-    }
-    // Migration 0005 locks membership without granting UPDATE to the app role.
-    const member = await client.query('SELECT public.lock_service_image_member($1,$2) AS locked', [id, userId]);
-    if (!member.rows[0]?.locked || !(await client.query(`
-      SELECT 1 FROM organization_members WHERE organization_id=$1 AND clerk_user_id=$2
-        AND role IN ('owner','admin')`, [id, userId])).rowCount) {
+    const id = await administratorOrganization(client, orgId, userId);
+    if (!id) {
       return await deny();
     }
     const scope = [id, request.origin];

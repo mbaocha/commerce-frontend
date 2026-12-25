@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   hasHotelSettings: vi.fn(),
   loadSpeechSettings: vi.fn(),
 }));
+vi.mock('@/app/[locale]/(auth)/business-dashboard/conversations/actions', () => ({ loadWebsiteChat: async () => ({ service: null, sites: [] }), configureChat: vi.fn() }));
 vi.mock('@clerk/nextjs', () => ({ useAuth: () => ({ userId: 'user', orgId: 'org' }) }));
 vi.mock('@/app/actions/organization', () => ({ loadOrganization: mocks.loadOrganization }));
 vi.mock('@/app/actions/availability-settings', () => ({ hasHotelSettings: mocks.hasHotelSettings }));
