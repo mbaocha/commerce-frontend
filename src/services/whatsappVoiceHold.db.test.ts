@@ -228,7 +228,8 @@ describe.skipIf(!isolated || process.env.WHATSAPP_VOICE_MEASURE !== '1')('whatsA
     const after = await claimEvent();
 
     expect(result).toEqual({ revision: expect.any(String), installationDisabled: true });
-    expect(after).toBeNull();
+    // Only the other endpoint's note, which waited for a voice slot, may be claimed now.
+    expect(after?.installationId).toBe(targets[1]!.installationId);
 
     report('disable-10s', { ...measured, stopFlagMs, disabledMs, submitted });
   });
