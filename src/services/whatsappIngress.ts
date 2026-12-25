@@ -38,7 +38,11 @@ export type Status = Scope & {
   code: number | null;
 };
 
-export type InboundContent = { type: 'text'; text: string } | { type: 'unsupported' };
+export type InboundContent = { type: 'text'; text: string } | { type: 'audio'; id: string; sha256: string; mime: string } | { type: 'unsupported' };
+
+const VOICE_MIME = /^audio\/ogg; *codecs=opus$/i;
+// A SHA-256 in hex or base64: which of the two Meta sends is unverified.
+const VOICE_DIGEST = /^(?:[a-f0-9]{64}|[\w+/-]{43}=?)$/i;
 
 const typed = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= LIMITS.text && !value.includes('\0');
@@ -53,7 +57,18 @@ export function decodeTap(stored: string) {
 }
 
 // The one place that decides what is stored from a message.
-export function inboundContent(message: any, native = process.env.WHATSAPP_NATIVE_INTERACTIONS === '1'): InboundContent {
+export function inboundContent(
+  message: any,
+  native = process.env.WHATSAPP_NATIVE_INTERACTIONS === '1',
+  voice = process.env.WHATSAPP_VOICE === '1',
+): InboundContent {
+  if (voice && message?.type === 'audio') {
+    const { id, sha256, mime_type: mime } = message.audio ?? {};
+    if (typeof id === 'string' && /^\w{1,128}$/.test(id) && typeof sha256 === 'string' && VOICE_DIGEST.test(sha256)
+      && typeof mime === 'string' && VOICE_MIME.test(mime)) {
+      return { type: 'audio', id, sha256, mime };
+    }
+  }
   const body = message?.text?.body;
   if (message?.type === 'text' && typed(body)) {
     return { type: 'text', text: body };
@@ -322,9 +337,10 @@ async function insertMessage(client: PoolClient, keys: DataKeys, item: Message, 
     count(counts, outcome);
   }
   const id = randomUUID();
-  const content = !outcome && item.content.type === 'text'
-    ? encrypt(keys.content[0], contentAad('events', item, id), item.content.text)
-    : null;
+  const stored = item.content.type === 'text'
+    ? item.content.text
+    : item.content.type === 'audio' ? JSON.stringify({ id: item.content.id, sha256: item.content.sha256, mime: item.content.mime }) : null;
+  const content = !outcome && stored !== null ? encrypt(keys.content[0], contentAad('events', item, id), stored) : null;
   await client.query(`
     INSERT INTO whatsapp_events(organization_id,installation_id,id,thread_id,message_digest,digest_key_id,
       kind,content_type,content,content_key_id,sent_at,state,outcome,settled_at)

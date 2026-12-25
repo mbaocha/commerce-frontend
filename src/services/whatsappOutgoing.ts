@@ -5,6 +5,11 @@ import { z } from 'zod';
 export const WITHHELD_REPLY = 'I can\'t send those details here. A booking may already be in progress, so please check its status with the business, by contacting them directly, before trying again. Send "new chat" to start over.';
 /** Only typed messages are handled. Ingress also files over-long and unstorable text as unsupported. */
 export const UNSUPPORTED_REPLY = 'I can only read typed messages here. Please send a short typed message.';
+export const VOICE_UNAVAILABLE_REPLY = 'I can\'t process voice messages here right now. Please type your message.';
+export const VOICE_TOO_LONG_REPLY = 'That voice message is too long. Please send one under a minute, or type your message.';
+export const VOICE_UNCLEAR_REPLY = 'I couldn\'t make out that voice message. Please record it again in English, or type your message.';
+export const VOICE_UNOPENED_REPLY = 'I couldn\'t open that voice message. Please send it again or type your message.';
+export const VOICE_SPENT_REPLY = 'I couldn\'t finish processing that voice message. Please type your message instead.';
 export const UNREADABLE_REPLY = 'I could not read that message. Please send a shorter typed message.';
 export const ABANDONED_REPLY = 'An earlier message may not have finished, and a booking may already exist. Check with the business before booking again, then send a new message.';
 /** For `new chat` when no dispatch is unresolved. */

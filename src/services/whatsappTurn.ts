@@ -13,10 +13,14 @@ import { connection } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { assistanceOff } from './chatAssistance';
+import { frame } from './chatFrame';
 import { auditInsert, auditTime, grantTarget } from './customerBinding';
+import { speechSettings } from './speechSettings';
+import { decodeVoice } from './voiceDecode';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
 import { decodeTap } from './whatsappIngress';
-import { ABANDONED_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY } from './whatsappOutgoing';
+import { createMetaClient } from './whatsappMeta';
+import { ABANDONED_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, type EventClaim, key, lockThread, releaseEvent, revokeThreadGrants, settleEvent, type Settlement, transaction, uncleared } from './whatsappQueue';
 import { signal } from './whatsappSecrets';
 
@@ -27,6 +31,9 @@ export const GRANT_SECONDS = 59 * 60;
 export const FENCE_LEASE_SECONDS = 120;
 const SEND_TIMEOUT_MS = 65_000;
 const HISTORY_TIMEOUT_MS = 3000;
+const RESOLVE_TIMEOUT_MS = 5000;
+// Core limits a voice header to 4096 bytes; the rest of it needs about 700.
+const VOICE_POLICY_BYTES = 3072;
 const GATE_DELAY_MS = 30_000;
 const BUSY_DELAY_MS = 5000;
 const TEXT_BYTES = 4096;
@@ -67,19 +74,26 @@ const sendReply = z.union([
   z.object({ failed: z.string() }),
   z.object({ revision: position.positive(), input: position.positive(), reply: position.positive().nullable(), withhold: z.unknown() }),
 ]);
+const resolveReply = z.union([z.object({ resolved: z.literal('none') }), ...sendReply.options]);
 const historyReply = z.object({
   messages: z.array(z.object({ ordinal: position, kind: z.string(), body: z.string(), presentation: z.unknown().optional() })),
 });
 
-async function callCore(core: { base: string; secret: string }, path: 'send' | 'history', body: unknown): Promise<{ status: number; json?: unknown }> {
+type Path = 'send' | 'history' | 'send-audio' | 'resolve';
+
+// `resolve` is a send-audio call whose header asks for it and which carries no audio.
+async function callCore(core: { base: string; secret: string }, path: Path, body: object, audio: Uint8Array = new Uint8Array(0)): Promise<{ status: number; json?: unknown }> {
+  const voice = path === 'send-audio' || path === 'resolve';
+  let framed: ReturnType<typeof frame> | undefined;
   try {
-    const response = await fetch(`${core.base}/api/conversations/${path}`, {
+    framed = voice ? frame(body, audio) : undefined;
+    const response = await fetch(`${core.base}/api/conversations/${path === 'resolve' ? 'send-audio' : path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: core.secret },
-      body: JSON.stringify(body),
+      headers: { 'Content-Type': voice ? 'application/octet-stream' : 'application/json', [INTERNAL_SERVICE_KEY_HEADER]: core.secret },
+      body: framed ?? JSON.stringify(body),
       redirect: 'error',
       cache: 'no-store',
-      signal: AbortSignal.timeout(path === 'send' ? SEND_TIMEOUT_MS : HISTORY_TIMEOUT_MS),
+      signal: AbortSignal.timeout(path === 'history' ? HISTORY_TIMEOUT_MS : path === 'resolve' ? RESOLVE_TIMEOUT_MS : SEND_TIMEOUT_MS),
     });
     if (response.status >= 500) {
       signal('whatsapp_core_error', { status: response.status }, 'error');
@@ -88,7 +102,34 @@ async function callCore(core: { base: string; secret: string }, path: 'send' | '
   } catch {
     // No answer: the call may or may not have arrived.
     return { status: 0 };
+  } finally {
+    framed?.fill(0);
   }
+}
+
+// ---- Voice (6F-1) ----
+
+// Either the recording as WAV, the reply that says why there is none, or `retry` to fetch it again.
+type Voice = { wav: Buffer } | { refusal: string } | { retry: true };
+
+const voiceRefusals = { unavailable: VOICE_UNAVAILABLE_REPLY, too_long: VOICE_TOO_LONG_REPLY, unclear: VOICE_UNCLEAR_REPLY } as const;
+// Core refusals which prove that the turn was not accepted and leave the conversation usable.
+const voiceFailures: Record<string, string> = { unavailable: VOICE_UNAVAILABLE_REPLY, retry: VOICE_UNCLEAR_REPLY, spent: VOICE_SPENT_REPLY };
+
+// Runs before any lock is taken: at most two Meta calls and one decode, ten seconds each.
+async function loadVoice(claim: EventClaim & { content: { type: 'audio' } }, credentialRef: string, policy: unknown): Promise<Voice> {
+  if (process.env.WHATSAPP_VOICE !== '1') {
+    return { refusal: UNSUPPORTED_REPLY };
+  }
+  if (Buffer.byteLength(JSON.stringify(policy)) > VOICE_POLICY_BYTES || !(await speechSettings(claim.organizationId)).incoming) {
+    return { refusal: VOICE_UNAVAILABLE_REPLY };
+  }
+  const media = await createMetaClient().media({ credentialRef, id: claim.content.id, sha256: claim.content.sha256 });
+  if (!media.ok) {
+    return media.reason === 'transient' ? { retry: true } : { refusal: VOICE_UNOPENED_REPLY };
+  }
+  const decoded = await decodeVoice(media.bytes);
+  return decoded.ok ? { wav: decoded.wav } : { refusal: voiceRefusals[decoded.reason] };
 }
 
 // ---- The thread grant and the dispatch record ----
@@ -219,6 +260,14 @@ async function undoDispatch(client: PoolClient, claim: EventClaim) {
   return row?.count ?? 0;
 }
 
+// Core has proved that nothing of this event was accepted: the whole record goes.
+async function clearDispatch(client: PoolClient, claim: EventClaim) {
+  await client.query(`
+    UPDATE whatsapp_events SET dispatch_conversation_id=NULL, dispatch_actor_id=NULL, dispatch_revision=NULL,
+      dispatch_retry_id=NULL, dispatch_count=0, dispatch_restarted=false
+    WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'`, [...key(claim), claim.eventId, claim.leaseToken]);
+}
+
 // The latest reply of this conversation, if the customer's phone showed all of it unaltered.
 async function displayed(client: PoolClient, claim: EventClaim, conversationId: string) {
   const { rows: [latest] } = await client.query<{ ordinal: string; whole: boolean; at: Date | null }>(`
@@ -316,14 +365,19 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
   const tap = stored === null ? null : decodeTap(stored);
   const text = tap ? tap.title : stored;
   const newChat = !tap && text !== null && /^new chat$/i.test(text.trim());
-  const fixed = text === null
-    ? UNSUPPORTED_REPLY
-    : !text.trim() || text.includes('\0') || Buffer.byteLength(text) > TEXT_BYTES ? UNREADABLE_REPLY : null;
+  const audio = claim.content.type === 'audio' ? { ...claim, content: claim.content } : null;
+  const fixed = audio
+    ? null
+    : text === null
+      ? UNSUPPORTED_REPLY
+      : !text.trim() || text.includes('\0') || Buffer.byteLength(text) > TEXT_BYTES ? UNREADABLE_REPLY : null;
   if (!newChat && !fixed) {
     await ensureGrant(claim);
   }
 
-  return inTurn(claim, async (client) => {
+  const voice = audio ? await loadVoice(audio, endpoint!.credentialRef, policy) : null;
+
+  const turn = async () => inTurn(claim, async (client) => {
     const settle = async (result: Exclude<Settlement, { failed: string }>) =>
       await settleEvent(client, claim, { ...result, notice }) ? settled : lost;
     // Ends the conversation: the next message starts a new one.
@@ -349,6 +403,122 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       return settle({ parts: [fixed], outcome: 'fixed' });
     }
 
+    const last = claim.attempts + 1 >= ATTEMPTS;
+    // The call may have reached Core and finished or not: the same identity and content are sent again.
+    const unresolved = async (wait = 0) => last ? abandon() : later(wait, false, true);
+    // A voice refusal keeps the grant: the customer may type instead.
+    const refuse = async (reply: string) => {
+      await clearDispatch(client, claim);
+      return settle({ parts: [reply], outcome: 'fixed' });
+    };
+    const identity = (grant: Grant, issued: number, expires: number) => ({
+      organization: claim.organizationId,
+      conversation: grant.conversationId,
+      actor: grant.actorId,
+      issued,
+      deadline: Math.min(issued + 60_000, expires),
+      expires,
+      purpose: 'ordinary-v1',
+    });
+    const message = (record: Dispatch) => ({
+      retry: record.retry,
+      revision: record.revision === null ? null : Number(record.revision),
+      channel: 'whatsapp',
+      sent_at: Math.min(claim.sentAt.getTime(), record.receivedAt.getTime()),
+      restricted: policy,
+    });
+
+    // Core's receipt of an accepted turn: read its reply and settle with it.
+    const deliver = async (grant: Grant, receipt: { revision: number; reply: number | null; withhold?: unknown }) => {
+      if (receipt.reply === null) {
+        return unresolved();
+      }
+      await client.query(`UPDATE chat_visitor_grants SET core_revision=$4 WHERE ${threadGrant}`, [...key(claim), claim.threadId, receipt.revision]);
+
+      const reading = await fence(client, claim, 'history');
+      if (!reading.ok) {
+        if (reading.reason === 'grant') {
+          return abandon();
+        }
+        return reading.reason === 'gate' ? later(GATE_DELAY_MS) : lost;
+      }
+      if (reading.issued >= reading.expires) {
+        return abandon();
+      }
+      const history = await callCore(core, 'history', {
+        organization: claim.organizationId,
+        conversation: grant.conversationId,
+        actor: grant.actorId,
+        issued: reading.issued,
+        deadline: Math.min(reading.issued + 2000, reading.expires),
+        revision: receipt.revision,
+        after: receipt.reply - 1,
+        read: null,
+        // Core returns a reply's presentation only to a history read that names a channel.
+        ...(native ? { channel: 'whatsapp' } : {}),
+      });
+      const page = historyReply.safeParse(history.json);
+      // Only the reply itself is delivered: never staff text or another turn's.
+      const answer = page.success
+        ? page.data.messages.find(item => item.ordinal === receipt.reply && (item.kind === 'ai' || item.kind === 'system'))
+        : undefined;
+      if (!answer) {
+        return unresolved();
+      }
+      return settle({
+        parts: [answer.body],
+        // A system notice reports no outcome, so it clears nothing.
+        outcome: answer.kind === 'system' ? 'notice' : 'replied',
+        reply: {
+          ordinal: receipt.reply,
+          withhold: receipt.withhold,
+          presentation: native && answer.kind === 'ai' ? answer.presentation : undefined,
+        },
+      });
+    };
+
+    if (voice) {
+      // A dispatched recording is asked about before anything else may settle it.
+      if ((await readDispatch(client, claim)).count > 0) {
+        const asking = await fence(client, claim, 'history');
+        if (!asking.ok) {
+          if (asking.reason === 'grant') {
+            return abandon();
+          }
+          return asking.reason === 'gate' ? later(GATE_DELAY_MS) : lost;
+        }
+        const asked = await callCore(core, 'resolve', {
+          contract: 'voice-v1',
+          resolve: true,
+          ...identity(asking.grant, asking.issued, asking.expires),
+          ...message(asking.record),
+        });
+        if (asked.status === 409) {
+          return later(BUSY_DELAY_MS, true);
+        }
+        // Gone after a dispatch: never a new grant.
+        if (asked.status === 410) {
+          return abandon();
+        }
+        const found = resolveReply.safeParse(asked.json);
+        if (!found.success) {
+          return unresolved();
+        }
+        if ('failed' in found.data) {
+          return Object.hasOwn(voiceFailures, found.data.failed) ? refuse(voiceFailures[found.data.failed]!) : abandon();
+        }
+        if (!('resolved' in found.data)) {
+          return deliver(asking.grant, found.data);
+        }
+      }
+      if ('refusal' in voice) {
+        return refuse(voice.refusal);
+      }
+      if ('retry' in voice) {
+        return last ? refuse(VOICE_UNOPENED_REPLY) : later(0, false, true);
+      }
+    }
+
     const fenced = await fence(client, claim, 'send');
     if (!fenced.ok) {
       if (fenced.reason === 'grant') {
@@ -362,28 +532,23 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       await undoDispatch(client, claim);
       return later(0, true);
     }
-    const envelope = {
-      organization: claim.organizationId,
-      conversation: grant.conversationId,
-      actor: grant.actorId,
-      issued,
-      deadline: Math.min(issued + 60_000, expires),
-      expires,
-      purpose: 'ordinary-v1',
-    };
-    const sent = await callCore(core, 'send', {
-      ...envelope,
-      retry: record.retry,
-      revision: record.revision === null ? null : Number(record.revision),
-      text,
-      channel: 'whatsapp',
-      sent_at: Math.min(claim.sentAt.getTime(), record.receivedAt.getTime()),
-      restricted: policy,
-      displayed: await displayed(client, claim, grant.conversationId),
-    });
-    const last = claim.attempts + 1 >= ATTEMPTS;
-    // The call may have reached Core and finished or not: the same identity and text are sent again.
-    const unresolved = async () => last ? abandon() : later(0, false, true);
+    const envelope = identity(grant, issued, expires);
+    const began = performance.now();
+    const sent = voice && 'wav' in voice
+      ? await callCore(core, 'send-audio', {
+        contract: 'voice-v1',
+        ...envelope,
+        ...message(record),
+        displayed: await displayed(client, claim, grant.conversationId),
+      }, voice.wav)
+      : await callCore(core, 'send', {
+        ...envelope,
+        ...message(record),
+        text,
+        displayed: await displayed(client, claim, grant.conversationId),
+      });
+    // Audio is never submitted again while the previous call may still be accepted.
+    const inFlight = () => voice ? Math.max(0, Math.ceil(envelope.deadline - envelope.issued - (performance.now() - began))) : 0;
 
     if (sent.status === 400) {
       const earlier = await undoDispatch(client, claim);
@@ -408,60 +573,23 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       return later(0, true);
     }
     if (sent.json === undefined) {
-      return [0, 403, 408, 429].includes(sent.status) || sent.status >= 500 || sent.status < 300 ? unresolved() : abandon();
+      return [0, 403, 408, 429].includes(sent.status) || sent.status >= 500 || sent.status < 300 ? unresolved(inFlight()) : abandon();
     }
     const parsed = sendReply.safeParse(sent.json);
     if (!parsed.success) {
-      return unresolved();
+      return unresolved(inFlight());
     }
     if ('failed' in parsed.data) {
-      return abandon();
+      return voice && Object.hasOwn(voiceFailures, parsed.data.failed) ? refuse(voiceFailures[parsed.data.failed]!) : abandon();
     }
-    const receipt = parsed.data;
-    if (receipt.reply === null) {
-      return unresolved();
-    }
-    await client.query(`UPDATE chat_visitor_grants SET core_revision=$4 WHERE ${threadGrant}`, [...key(claim), claim.threadId, receipt.revision]);
-
-    const reading = await fence(client, claim, 'history');
-    if (!reading.ok) {
-      if (reading.reason === 'grant') {
-        return abandon();
-      }
-      return reading.reason === 'gate' ? later(GATE_DELAY_MS) : lost;
-    }
-    if (reading.issued >= reading.expires) {
-      return abandon();
-    }
-    const history = await callCore(core, 'history', {
-      organization: claim.organizationId,
-      conversation: grant.conversationId,
-      actor: grant.actorId,
-      issued: reading.issued,
-      deadline: Math.min(reading.issued + 2000, reading.expires),
-      revision: receipt.revision,
-      after: receipt.reply - 1,
-      read: null,
-      // Core returns a reply's presentation only to a history read that names a channel.
-      ...(native ? { channel: 'whatsapp' } : {}),
-    });
-    const page = historyReply.safeParse(history.json);
-    // Only the reply itself is delivered: never staff text or another turn's.
-    const message = page.success
-      ? page.data.messages.find(item => item.ordinal === receipt.reply && (item.kind === 'ai' || item.kind === 'system'))
-      : undefined;
-    if (!message) {
-      return unresolved();
-    }
-    return settle({
-      parts: [message.body],
-      // A system notice reports no outcome, so it clears nothing.
-      outcome: message.kind === 'system' ? 'notice' : 'replied',
-      reply: {
-        ordinal: receipt.reply,
-        withhold: receipt.withhold,
-        presentation: native && message.kind === 'ai' ? message.presentation : undefined,
-      },
-    });
+    return deliver(grant, parsed.data);
   });
+
+  try {
+    return await turn();
+  } finally {
+    if (voice && 'wav' in voice) {
+      voice.wav.fill(0);
+    }
+  }
 }

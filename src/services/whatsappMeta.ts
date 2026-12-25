@@ -1,9 +1,11 @@
 // ADR-012 Phase 6 (6C-1): the only code that calls Meta. Errors are reduced to numeric codes:
 // a response body or a fetch error may carry the token, the address or the text.
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 
+import { MAX_VOICE_FILE } from './voiceDecode';
 import type { WhatsappVerifier } from './whatsappEndpoints';
-import { accessToken } from './whatsappSecrets';
+import { accessToken, signal } from './whatsappSecrets';
 
 export const GRAPH_VERSION = 'v27.0';
 const RESPONSE_LIMIT = 256 * 1024;
@@ -88,7 +90,14 @@ export function classify(status: number, body: any): SendOutcome {
   return { kind: retryable.has(code) ? 'retry' : 'failed', code };
 }
 
+// `unopenable` cannot succeed later; `transient` is worth another attempt, which resolves the URL afresh.
+export type MediaOutcome = { ok: true; bytes: Buffer } | { ok: false; reason: 'unopenable' | 'transient' };
+
+const transientStatus = (status: number) => status === 408 || status === 429 || status >= 500;
+
 export function createMetaClient(options: {
+  // Exact host names that a media URL may name. Unset or empty refuses every host.
+  mediaHosts?: string;
   baseUrl?: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
@@ -128,6 +137,88 @@ export function createMetaClient(options: {
     }
   }
 
+  const mediaHosts = new Set((options.mediaHosts ?? process.env.WHATSAPP_MEDIA_HOSTS ?? '').split(',').map(host => host.trim().toLowerCase()).filter(Boolean));
+
+  function allowedMedia(value: unknown) {
+    try {
+      const url = new URL(String(value));
+      return url.protocol === 'https:' && !url.port && !url.username && !url.password && mediaHosts.has(url.hostname) ? url.href : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Reads at most MAX_VOICE_FILE. The chunks are zeroed; the caller owns, and zeroes, the result.
+  async function capped(response: Response): Promise<Buffer | null> {
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    const reader = response.body?.getReader();
+    if (!reader) {
+      return null;
+    }
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          return Buffer.concat(chunks);
+        }
+        chunks.push(value);
+        length += value.length;
+        if (length > MAX_VOICE_FILE) {
+          void reader.cancel().catch(() => {});
+          return null;
+        }
+      }
+    } finally {
+      for (const chunk of chunks) {
+        chunk.fill(0);
+      }
+    }
+  }
+
+  // The media id, URL and token are never logged; a failure is a status number.
+  async function media(input: { credentialRef: string; id: string; sha256: string }): Promise<MediaOutcome> {
+    const failed = (reason: 'unopenable' | 'transient', status = 0): MediaOutcome => {
+      signal('whatsapp_media_failed', { status });
+      return { ok: false, reason };
+    };
+    try {
+      const token = await accessToken(input.credentialRef);
+      const lookup = await call(encodeURIComponent(input.id), token);
+      if (lookup.status !== 200) {
+        return failed(lookup.status === 400 || lookup.status === 404 ? 'unopenable' : 'transient', lookup.status);
+      }
+      const found = await bounded(lookup);
+      const url = allowedMedia(found?.url);
+      const size = Number(found?.file_size);
+      if (!url || !/^audio\/ogg(?:;|$)/i.test(String(found?.mime_type)) || !Number.isInteger(size) || size <= 0 || size > MAX_VOICE_FILE) {
+        return failed('unopenable', lookup.status);
+      }
+      const response = await request(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+      });
+      if (response.status !== 200) {
+        const redirected = response.status >= 300 && response.status < 400;
+        return failed(redirected || (!transientStatus(response.status) && ![401, 403, 404, 410].includes(response.status)) ? 'unopenable' : 'transient', response.status);
+      }
+      const bytes = await capped(response);
+      if (!bytes) {
+        return failed('unopenable', response.status);
+      }
+      const digest = createHash('sha256').update(bytes).digest();
+      const expected = Buffer.from(input.sha256, /^[a-f0-9]{64}$/i.test(input.sha256) ? 'hex' : 'base64');
+      if (bytes.length !== size || !digest.equals(expected)) {
+        bytes.fill(0);
+        return failed('unopenable', response.status);
+      }
+      return { ok: true, bytes };
+    } catch {
+      return failed('transient');
+    }
+  }
+
   // Proves that the credential can see the number; not the app secret or the webhook subscription.
   const verify: WhatsappVerifier['verify'] = async (input) => {
     const refused = { ok: false, displayName: '', displayPhoneNumber: '' };
@@ -160,7 +251,7 @@ export function createMetaClient(options: {
     }
   };
 
-  return { send, verify };
+  return { send, verify, media };
 }
 
 export type MetaClient = ReturnType<typeof createMetaClient>;

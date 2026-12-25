@@ -11,7 +11,7 @@ import { connection } from '@/libs/DB';
 import { assistanceConfigured, assistanceOff } from './chatAssistance';
 import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
-import type { Status } from './whatsappIngress';
+import type { InboundContent, Status } from './whatsappIngress';
 import type { MetaClient, SendOutcome } from './whatsappMeta';
 import { type Controls, nativeControls, outgoing } from './whatsappOutgoing';
 import type { DataKeys, Scope } from './whatsappSecrets';
@@ -131,7 +131,7 @@ export type EventClaim = Scope & {
   eventId: string;
   leaseToken: string;
   requestId: string;
-  content: { type: 'text'; text: string } | { type: 'unsupported' };
+  content: InboundContent;
   sentAt: Date;
   // Attempts already charged when the claim was made.
   attempts: number;
@@ -224,6 +224,8 @@ export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<
       try {
         if (event.contentType === 'text') {
           content = { type: 'text', text: decrypt(keys.content, event.keyId, contentAad('events', candidate, candidate.id), event.content) };
+        } else if (event.contentType === 'audio') {
+          content = { ...JSON.parse(decrypt(keys.content, event.keyId, contentAad('events', candidate, candidate.id), event.content)), type: 'audio' };
         }
       } catch {
         // Committed, so that an unreadable row cannot hold its place ahead of the readable ones.
@@ -273,9 +275,15 @@ export async function releaseEvent(claim: EventClaim, delayMs: number, charge = 
     const set = charge
       ? chargeAttempt('attempts')
       : 'state=\'pending\', lease_token=NULL, lease_until=NULL, available_at=clock_timestamp() + make_interval(secs => $5)';
-    await client.query(`
+    const { rowCount } = await client.query(`
       UPDATE whatsapp_events SET ${set}
       WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'`, [...key(claim), claim.eventId, claim.leaseToken, ...(charge ? [] : [delayMs / 1000])]);
+    // A charged release may also have to wait: the later of the backoff and `delayMs`.
+    if (charge && delayMs > 0 && rowCount) {
+      await client.query(`
+        UPDATE whatsapp_events SET available_at=GREATEST(available_at, clock_timestamp() + make_interval(secs => $4))
+        WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND state='pending'`, [...key(claim), claim.eventId, delayMs / 1000]);
+    }
   });
 }
 
