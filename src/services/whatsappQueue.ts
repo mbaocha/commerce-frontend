@@ -442,7 +442,18 @@ export async function claimDelivery(limits: WorkerLimits = WORKER_LIMITS): Promi
       if (!delivery) {
         return null;
       }
-      const reason = delivery.predecessor ? 'predecessor' : delivery.open ? null : 'window_closed';
+      // A part carrying a Core reply is not sent once its conversation is closed to the grant of the
+      // dispatched conversation and actor. A thread grant carries no binding, so any record closes it.
+      // Fixed notices have no reply ordinal. Its own statement, after the thread lock; locks neither.
+      const { rowCount: bound } = await client.query(`
+        SELECT 1 FROM whatsapp_deliveries d
+        JOIN whatsapp_events e ON e.organization_id=d.organization_id AND e.installation_id=d.installation_id AND e.id=d.event_id
+        JOIN chat_conversation_bindings b ON b.organization_id=e.organization_id AND b.conversation_id=e.dispatch_conversation_id
+        LEFT JOIN chat_visitor_grants g ON g.organization_id=e.organization_id AND g.conversation_id=e.dispatch_conversation_id
+          AND g.actor_id=e.dispatch_actor_id
+        WHERE d.organization_id=$1 AND d.installation_id=$2 AND d.id=$3 AND d.reply_ordinal IS NOT NULL
+          AND (b.binding_id IS NULL OR b.binding_id IS DISTINCT FROM g.customer_binding_id)`, [...key(candidate), candidate.id]);
+      const reason = delivery.predecessor ? 'predecessor' : !delivery.open ? 'window_closed' : bound ? 'bound' : null;
       if (reason) {
         await client.query(`UPDATE whatsapp_deliveries SET state='expired', lease_token=NULL, lease_until=NULL, ${finalize}
           WHERE organization_id=$1 AND installation_id=$2 AND id=$3`, [...key(candidate), candidate.id]);

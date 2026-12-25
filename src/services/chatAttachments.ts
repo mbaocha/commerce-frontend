@@ -10,6 +10,7 @@ import { finishDeletion } from './attachmentDeletion';
 import { attachmentPolicy, attachmentsEnabled, attachmentUploadsOpen } from './attachmentGate';
 import { deriveImage, type FileType, inspectAttachment, type Inspected, type RejectCode, renderPages } from './attachmentInspect';
 import { ChatLimit, reserve, tokenDigest } from './chatAdmission';
+import { conversationOpenSql } from './chatConversationBinding';
 
 // ADR-012 5C.1/5C.2: upload, removal, and Core's manifest, bind, content and state. None of these takes the installation or
 // grant lock, or references those rows: a send holds both while Core calls back.
@@ -37,7 +38,7 @@ export async function visitorGrant(visitor: Site & { token: string }): Promise<G
   const digest = tokenDigest(visitor.token);
   const found = await connection.query<{ organization_id: number; conversation_id: string; actor_id: string; expires: number }>(`
     SELECT g.organization_id, g.conversation_id, g.actor_id, floor(extract(epoch FROM g.expires_at)*1000)::float8 AS expires
-    ${liveGrant} AND i.id=$1 AND i.origin=$2 AND g.token_digest=$3 AND g.customer_binding_id IS NULL`, [visitor.installation, visitor.origin, digest]);
+    ${liveGrant} AND i.id=$1 AND i.origin=$2 AND g.token_digest=$3 AND g.customer_binding_id IS NULL AND ${conversationOpenSql}`, [visitor.installation, visitor.origin, digest]);
   const row = found.rows[0];
   return row
     ? { organizationId: row.organization_id, conversationId: row.conversation_id, actorId: row.actor_id, digest, expires: row.expires, signedIn: false }
@@ -142,7 +143,7 @@ async function insert(grant: Grant, current: () => Promise<Grant | null>, upload
     await client.query('SET LOCAL lock_timeout = \'4s\'');
     // Serializes counting and inserting per conversation; never held over parsing or storage.
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`chat-attachments:${grant.organizationId}:${grant.conversationId}`]);
-    const live = await client.query(`SELECT 1 ${liveGrant} AND g.token_digest=$1`, [grant.digest]);
+    const live = await client.query(`SELECT 1 ${liveGrant} AND g.token_digest=$1 AND ${conversationOpenSql}`, [grant.digest]);
     const existing = live.rowCount ? await findUpload(client, grant, upload) : undefined;
     let outcome: Row | Outcome;
     if (!live.rowCount) {
@@ -175,8 +176,16 @@ async function insert(grant: Grant, current: () => Promise<Grant | null>, upload
   }
 }
 
+// The conversation can be closed to the uploader between the insert and a put.
+async function uploadOpen(grant: Grant) {
+  return !!(await connection.query(`SELECT 1 FROM chat_visitor_grants g WHERE g.token_digest=$1 AND ${conversationOpenSql}`, [grant.digest])).rowCount;
+}
+
 async function put(grant: Grant, row: Row, file: Inspected): Promise<Outcome> {
   const key = [grant.organizationId, row.id];
+  if (!await uploadOpen(grant)) {
+    return { status: 403 };
+  }
   // Each attempt records its start first; none can start after a delete intent.
   const started = await connection.query(`UPDATE chat_attachments SET puts_started=puts_started+1, last_put_at=clock_timestamp()
     WHERE organization_id=$1 AND id=$2 AND state='received' AND delete_requested_at IS NULL AND expires_at>clock_timestamp()`, key);
@@ -186,6 +195,9 @@ async function put(grant: Grant, row: Row, file: Inspected): Promise<Outcome> {
   }
   await attachmentObject('put', row.object_key, file.data, [mime[file.type]]);
   if (row.text_key) {
+    if (!await uploadOpen(grant)) {
+      return { status: 403 };
+    }
     // One string per page, in page order; an empty page is "".
     await attachmentObject('put', row.text_key, Buffer.from(JSON.stringify(file.text)), ['application/json']);
   }
@@ -239,7 +251,7 @@ export async function removeAttachment(grant: Grant, id: string): Promise<'remov
     UPDATE chat_attachments SET delete_reason=coalesce(delete_reason,'removed'),
       delete_requested_at=coalesce(delete_requested_at,clock_timestamp()), state_version=state_version+1
     WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4
-      AND EXISTS (SELECT 1 ${liveGrant} AND g.token_digest=$5)
+      AND EXISTS (SELECT 1 ${liveGrant} AND g.token_digest=$5 AND ${conversationOpenSql})
     RETURNING hold_key IS NOT NULL OR coalesce(retain_until>clock_timestamp(),false) AS retained`, [grant.organizationId, grant.conversationId, grant.actorId, id, grant.digest]);
   if (!changed.rowCount) {
     return null;

@@ -138,7 +138,7 @@ async function verifyRuntimePermissions(client) {
     WITH expected(name, privileges) AS (VALUES
       ('audit_logs', 'a'), ('availability_settings', 'arw'), ('billing_subscriptions', 'arw'),
       ('bookings', 'arw'), ('cancellations', 'arwd'), ('catalog_items', 'arwd'),
-      ('chat_attachments', 'arw'), ('chat_attachment_storage', 'r'), ('chat_installations', 'arw'), ('chat_categories', 'arw'), ('chat_operator_access', 'arw'), ('chat_usage', 'arw'), ('chat_visitor_grants', 'arw'),
+      ('chat_attachments', 'arw'), ('chat_conversation_bindings', 'arw'), ('chat_attachment_storage', 'r'), ('chat_installations', 'arw'), ('chat_categories', 'arw'), ('chat_operator_access', 'arw'), ('chat_usage', 'arw'), ('chat_visitor_grants', 'arw'),
       ('customers', 'arw'), ('customer_accounts', 'ard'), ('customer_identity_bindings', 'arwd'), ('dashboard_refund_records', 'r'), ('holidays', 'ard'),
       ('idempotency_records', 'arwd'), ('knowledge_chunks', 'ard'), ('knowledge_documents', 'arwd'),
       ('organization_entity_publications', 'r'), ('organization_members', 'ar'),
@@ -223,6 +223,29 @@ async function createLedger(client) {
     );`);
 }
 
+// Repeatable: run `migrate` again once every instance writes the record, and after any rollback and redeploy.
+// It takes no grant locks. A closed row is never reopened and one binding never replaces another.
+async function backfillConversationBindings(client, db) {
+  const { rows: [{ conflicts }] } = await client.query(`
+    WITH source AS (
+      SELECT organization_id, conversation_id, count(DISTINCT customer_binding_id) AS bindings,
+          bool_or(customer_binding_id IS NULL) AS released, min(customer_binding_id::text)::uuid AS binding_id
+        FROM public.chat_visitor_grants WHERE customer_upgraded_at IS NOT NULL
+        GROUP BY organization_id, conversation_id
+    ), written AS (
+      INSERT INTO public.chat_conversation_bindings AS stored (organization_id, conversation_id, binding_id)
+        SELECT organization_id, conversation_id, CASE WHEN released OR bindings > 1 THEN NULL ELSE binding_id END
+          FROM source ORDER BY organization_id, conversation_id
+        ON CONFLICT (organization_id, conversation_id) DO UPDATE SET binding_id=NULL
+          WHERE stored.binding_id IS NOT NULL AND excluded.binding_id IS DISTINCT FROM stored.binding_id
+        RETURNING 1
+    )
+    SELECT count(*)::integer AS conflicts FROM source WHERE bindings > 1`);
+  if (conflicts > 0) {
+    console.log(`${db}: ${conflicts} conversation(s) with conflicting bindings are closed`);
+  }
+}
+
 async function record(client, entry) {
   await client.query(`INSERT INTO ${ledger} (hash, created_at) VALUES ($1, $2)`, [entry.hash, entry.when]);
 }
@@ -235,10 +258,10 @@ const operationalRelease = 'f5eec68a84a445e90f26bd763176291a73cfb782688ad70e704f
 
 // 0002 changes privileges only. Reapply those grants when adopting an untracked schema.
 function matchesRelease(fingerprint, applied) {
-  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, beforeOptionImages, beforeKnowledgeMedia, beforeSpeechSettings, beforeSpeechOutput, beforeChatAdmission, beforeChatOperators, beforeChatCategories, beforeChatAlerts, beforeChatBinding, beforeActivation, beforeCustomerIdentity, beforeCustomerUpgrade, beforeAssistanceCapabilities, beforeCustomerAssociation, beforeChatAttachments, beforeAttachmentStates, beforeAttachmentAssociation, beforeWhatsappEndpoints, beforeWhatsappTransport, beforeWhatsappThreadGrants, beforeWhatsappVoice, beforeChannelRestriction, release } = JSON.parse(read('schema-fingerprints.json'));
+  const { beforeTypedPublications, beforeKnowledgeScope, beforeServiceImages, beforeOptionImages, beforeKnowledgeMedia, beforeSpeechSettings, beforeSpeechOutput, beforeChatAdmission, beforeChatOperators, beforeChatCategories, beforeChatAlerts, beforeChatBinding, beforeActivation, beforeCustomerIdentity, beforeCustomerUpgrade, beforeAssistanceCapabilities, beforeCustomerAssociation, beforeChatAttachments, beforeAttachmentStates, beforeAttachmentAssociation, beforeWhatsappEndpoints, beforeWhatsappTransport, beforeWhatsappThreadGrants, beforeWhatsappVoice, beforeChannelRestriction, beforeConversationBindings, release } = JSON.parse(read('schema-fingerprints.json'));
   return (applied === 2 || applied === 3)
     ? fingerprint === beforeTypedPublications
-    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 ? fingerprint === beforeOptionImages : applied === 7 ? fingerprint === beforeKnowledgeMedia : applied === 8 ? fingerprint === beforeSpeechSettings : applied === 9 ? fingerprint === beforeSpeechOutput : applied === 10 ? fingerprint === beforeChatAdmission : applied === 11 ? fingerprint === beforeChatOperators : applied === 12 ? fingerprint === beforeChatCategories : applied === 13 ? fingerprint === beforeChatAlerts : applied === 14 ? fingerprint === beforeChatBinding : applied === 15 ? fingerprint === beforeActivation : applied === 16 ? fingerprint === beforeCustomerIdentity : applied === 17 ? fingerprint === beforeCustomerUpgrade : applied === 18 ? fingerprint === beforeAssistanceCapabilities : applied === 19 ? fingerprint === beforeCustomerAssociation : applied === 20 ? fingerprint === beforeChatAttachments : applied === 21 ? fingerprint === beforeAttachmentStates : applied === 22 ? fingerprint === beforeAttachmentAssociation : applied === 23 ? fingerprint === beforeWhatsappEndpoints : applied === 24 ? fingerprint === beforeWhatsappTransport : applied === 25 ? fingerprint === beforeWhatsappThreadGrants : applied === 26 ? fingerprint === beforeWhatsappVoice : applied === 27 ? fingerprint === beforeChannelRestriction : applied === 28 && fingerprint === release;
+    : applied === 4 ? fingerprint === beforeKnowledgeScope : applied === 5 ? fingerprint === beforeServiceImages : applied === 6 ? fingerprint === beforeOptionImages : applied === 7 ? fingerprint === beforeKnowledgeMedia : applied === 8 ? fingerprint === beforeSpeechSettings : applied === 9 ? fingerprint === beforeSpeechOutput : applied === 10 ? fingerprint === beforeChatAdmission : applied === 11 ? fingerprint === beforeChatOperators : applied === 12 ? fingerprint === beforeChatCategories : applied === 13 ? fingerprint === beforeChatAlerts : applied === 14 ? fingerprint === beforeChatBinding : applied === 15 ? fingerprint === beforeActivation : applied === 16 ? fingerprint === beforeCustomerIdentity : applied === 17 ? fingerprint === beforeCustomerUpgrade : applied === 18 ? fingerprint === beforeAssistanceCapabilities : applied === 19 ? fingerprint === beforeCustomerAssociation : applied === 20 ? fingerprint === beforeChatAttachments : applied === 21 ? fingerprint === beforeAttachmentStates : applied === 22 ? fingerprint === beforeAttachmentAssociation : applied === 23 ? fingerprint === beforeWhatsappEndpoints : applied === 24 ? fingerprint === beforeWhatsappTransport : applied === 25 ? fingerprint === beforeWhatsappThreadGrants : applied === 26 ? fingerprint === beforeWhatsappVoice : applied === 27 ? fingerprint === beforeChannelRestriction : applied === 28 ? fingerprint === beforeConversationBindings : applied === 29 && fingerprint === release;
 }
 
 async function adoptOperational(client, settings, migrations, rows) {
@@ -337,6 +360,8 @@ async function main() {
           throw new Error('Nonempty Commerce schema requires explicit adoption');
         }
       } else if (fingerprint === fingerprints.release) {
+        applied = 29;
+      } else if (fingerprint === fingerprints.beforeConversationBindings) {
         applied = 28;
       } else if (fingerprint === fingerprints.beforeChannelRestriction) {
         applied = 27;
@@ -431,6 +456,7 @@ async function main() {
       UPDATE public.chat_visitor_grants SET alert_observed_at=clock_timestamp()
         WHERE alert_activated_at IS NOT NULL AND alert_observed_at IS NULL`);
     await client.query('COMMIT');
+    await backfillConversationBindings(client, target.db);
     console.log(`${target.db}: Commerce release ledger matches ${migrations.length} migration(s)`);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

@@ -197,6 +197,13 @@
       "when": 1798200000000,
       "tag": "0027_channel_restricted_publications",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798204477744,
+      "tag": "0028_chat_conversation_bindings",
+      "breakpoints": true
     }
   ]
 }

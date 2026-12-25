@@ -14,6 +14,10 @@ export const UNREADABLE_REPLY = 'I could not read that message. Please send a sh
 export const ABANDONED_REPLY = 'An earlier message may not have finished, and a booking may already exist. Check with the business before booking again, then send a new message.';
 /** For `new chat` when no dispatch is unresolved. */
 export const NEW_CHAT_REPLY = 'Started a new chat. If you were in the middle of booking, check with the business before booking again.';
+/** The conversation is closed to this thread's grant and nothing dispatched is unresolved. */
+export const BOUND_REPLY = 'This chat can\'t continue here. Send "new chat" to start again.';
+/** The same refusal while a dispatch is unresolved. */
+export const BOUND_DISPATCHED_REPLY = 'I can\'t show the result of an earlier request here. It may already have gone through, so please check with the business before booking again.';
 export const UNPROCESSED_REPLY = 'That message could not be processed. Please send it again.';
 export const STALE_TAP_REPLY = 'Please use our latest message, or type your choice.';
 

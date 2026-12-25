@@ -13,6 +13,7 @@ import { connection } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { assistanceOff } from './chatAssistance';
+import { conversationAllows } from './chatConversationBinding';
 import { frame } from './chatFrame';
 import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { speechSettings } from './speechSettings';
@@ -20,7 +21,7 @@ import { decodeVoice } from './voiceDecode';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
 import { decodeTap } from './whatsappIngress';
 import { createMetaClient } from './whatsappMeta';
-import { ABANDONED_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
+import { ABANDONED_REPLY, BOUND_DISPATCHED_REPLY, BOUND_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, type EventClaim, key, lockThread, releaseEvent, revokeThreadGrants, settleEvent, type Settlement, transaction, uncleared } from './whatsappQueue';
 import { signal } from './whatsappSecrets';
 
@@ -164,6 +165,11 @@ async function readDispatch(client: PoolClient, claim: EventClaim) {
   return record!;
 }
 
+// A thread's grant carries no customer binding, so any conversation record closes the conversation to
+// it. Read in its own statement, after the grant.
+const isBound = async (client: PoolClient, claim: EventClaim, grant: Grant | undefined) =>
+  !!grant && !await conversationAllows(client, claim.organizationId, grant.conversationId, null);
+
 // Held to the end of the transaction, ahead of the grant and the thread.
 async function lockInstallation(client: PoolClient, claim: EventClaim) {
   await client.query('SELECT set_config(\'lock_timeout\', \'5000ms\', true)');
@@ -194,6 +200,10 @@ async function ensureGrant(claim: EventClaim) {
       await revokeGrant(client, claim);
       grant = undefined;
     }
+    // A closed grant is kept, unrenewed: revoking it would detach the thread. Only "new chat" does.
+    if (await isBound(client, claim, grant)) {
+      return;
+    }
     if (grant) {
       await client.query(`UPDATE chat_visitor_grants SET expires_at=clock_timestamp() + make_interval(secs => $4)
         WHERE ${threadGrant}`, [...key(claim), claim.threadId, GRANT_SECONDS]);
@@ -211,7 +221,7 @@ async function ensureGrant(claim: EventClaim) {
 // ---- The fence ----
 
 type Fence =
-  | { ok: false; reason: 'grant' | 'gate' | 'lost' }
+  | { ok: false; reason: 'bound' | 'grant' | 'gate' | 'lost' }
   | { ok: true; grant: Grant; record: Dispatch; issued: number; expires: number };
 
 // Run before every Core call. The last statement is autocommitted on a second connection: it proves
@@ -224,6 +234,9 @@ export async function fence(client: PoolClient, claim: EventClaim, call: 'send' 
   const grant = await readGrant(client, claim);
   const before = await readDispatch(client, claim);
   const endpoint = await getWhatsappEndpoint(claim);
+  if (await isBound(client, claim, grant)) {
+    return { ok: false, reason: 'bound' };
+  }
   if (!grant || !grant.current || grant.revision !== installation?.revision
     || (endpoint && endpoint.installationRevision !== grant.revision)
     || (before.count > 0 && (before.conversationId !== grant.conversationId || before.actorId !== grant.actorId))) {
@@ -380,12 +393,30 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
   const turn = async () => inTurn(claim, async (client) => {
     const settle = async (result: Exclude<Settlement, { failed: string }>) =>
       await settleEvent(client, claim, { ...result, notice }) ? settled : lost;
-    // Ends the conversation: the next message starts a new one.
+    const bound = async () => isBound(client, claim, await readGrant(client, claim));
+    // The grant stays. A dispatch of this or an earlier event may have booked something, so its notice
+    // says so, and settling 'abandoned' clears it.
+    const refused = async () => {
+      const { rowCount: unsettled } = await client.query(`
+        SELECT 1 FROM whatsapp_events e WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.thread_id=$3
+          AND ${uncleared('e')} LIMIT 1`, [...key(claim), claim.threadId]);
+      return unsettled
+        ? settle({ parts: [BOUND_DISPATCHED_REPLY], outcome: 'abandoned' })
+        : settle({ parts: [BOUND_REPLY], outcome: 'fixed' });
+    };
+    // Ends the conversation: the next message starts a new one. A closed conversation is refused
+    // instead, except for "new chat", which is the way out of it.
     const abandon = async (reply = ABANDONED_REPLY) => {
+      if (!newChat && await bound()) {
+        return refused();
+      }
       await revokeGrant(client, claim);
       return settle({ parts: [reply], outcome: 'abandoned' });
     };
 
+    if (!newChat && await bound()) {
+      return refused();
+    }
     const { rowCount: blocked } = await client.query(`
       SELECT 1 FROM whatsapp_events e WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.thread_id=$3 AND e.id<>$4
         AND ${uncleared('e')} LIMIT 1`, [...key(claim), claim.threadId, claim.eventId]);
@@ -437,6 +468,9 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
 
       const reading = await fence(client, claim, 'history');
       if (!reading.ok) {
+        if (reading.reason === 'bound') {
+          return refused();
+        }
         if (reading.reason === 'grant') {
           return abandon();
         }
@@ -482,6 +516,9 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       if ((await readDispatch(client, claim)).count > 0) {
         const asking = await fence(client, claim, 'history');
         if (!asking.ok) {
+          if (asking.reason === 'bound') {
+            return refused();
+          }
           if (asking.reason === 'grant') {
             return abandon();
           }
@@ -521,6 +558,9 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
 
     const fenced = await fence(client, claim, 'send');
     if (!fenced.ok) {
+      if (fenced.reason === 'bound') {
+        return refused();
+      }
       if (fenced.reason === 'grant') {
         // Never dispatched: the next claim gets a new grant. Dispatched: the conversation ends.
         return (await readDispatch(client, claim)).count > 0 ? abandon() : later(1000);
@@ -565,6 +605,11 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       // Gone on the first dispatch: nothing ran there, so once it starts over on a new grant.
       if (record.count !== 1 || record.restarted) {
         return abandon();
+      }
+      // Nothing ran there, but a closed grant is not replaced.
+      if (await bound()) {
+        await undoDispatch(client, claim);
+        return refused();
       }
       await revokeGrant(client, claim);
       await undoDispatch(client, claim);

@@ -9,6 +9,7 @@ import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
 import { attachmentsHint, describeAttachments, markSent, type SendRefusal, sendRefusal } from './attachmentGate';
 import { assistanceState } from './chatAssistance';
+import { conversationAllows, conversationOpenSql, recordConversationBinding } from './chatConversationBinding';
 import { boundedText, installed } from './chatEmbed';
 import { frame } from './chatFrame';
 import { capabilityHints, lockedChatCategories } from './chatOperators';
@@ -221,7 +222,7 @@ export async function findAssociation(visitor: Visitor, organizationId: number, 
       ON i.organization_id=g.organization_id AND i.id=g.installation_id AND i.revision=g.installation_revision
     WHERE g.organization_id=$1 AND i.id=$2 AND i.origin=$3 AND i.enabled AND i.verified_at<=clock_timestamp()
       AND g.token_digest=$4 AND g.customer_binding_id=$5 AND g.provider_session_digest = ANY($6::text[])
-      AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()`, [organizationId, visitor.installation, visitor.origin, verifiedDigest(visitor.token, { organizationId, bindingId }), bindingId, providerSessions]);
+      AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND ${conversationOpenSql}`, [organizationId, visitor.installation, visitor.origin, verifiedDigest(visitor.token, { organizationId, bindingId }), bindingId, providerSessions]);
   const row = found.rows[0];
   return row && Number.isSafeInteger(row.expires)
     ? { scope: { organizationId, revision: row.revision, actorId: row.actor_id, conversationId: row.conversation_id }, expires: row.expires }
@@ -721,8 +722,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
     }
     // An upgraded grant is usable only by the binding and provider session stored on it.
     const owner = proof && !rotation ? [proof.evidence.bindingId, proof.evidence.providerSessions] : [];
-    const grant = await client.query<{ conversation_id: string; actor_id: string }>(`
-      SELECT conversation_id, actor_id FROM chat_visitor_grants
+    const grant = await client.query<{ conversation_id: string; actor_id: string; customer_binding_id: string | null }>(`
+      SELECT conversation_id, actor_id, customer_binding_id FROM chat_visitor_grants
       WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3 AND token_digest=$4
         ${owner.length ? 'AND customer_binding_id=$5 AND provider_session_digest = ANY($6::text[])' : ''}
       FOR UPDATE`, [...scope, ...owner]);
@@ -741,6 +742,11 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         ${auditInsert},'chat_revoked',NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`
       : `SELECT 1 FROM chat_visitor_grants ${valid}`, scope);
     if (!current.rowCount) {
+      return await deny();
+    }
+    const open = () => conversationAllows(client, organizationId, actor.conversation_id, actor.customer_binding_id);
+    // Withdrawal only reduces authority, and verified sign-in compares the record when it writes it.
+    if (command !== 'revoke' && !(proof && rotation) && !await open()) {
       return await deny();
     }
     if (proof) {
@@ -768,7 +774,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
         WITH changed AS (UPDATE chat_visitor_grants SET token_digest=$5${proof ? ',customer_upgraded_at=clock_timestamp(),customer_binding_id=$6,provider_session_digest=$7' : ''} ${valid}
           RETURNING organization_id,installation_id,installation_revision,conversation_id,actor_id)
         ${auditInsert},${proof ? '\'chat_upgraded\'' : '\'chat_rotated\''},NULL,jsonb_build_object('principal','visitor',${grantTarget}),${auditTime}`, [...scope, replacement, ...association]);
-      if (changed.rowCount !== 1) {
+      if (changed.rowCount !== 1
+        || (proof && !await recordConversationBinding(client, organizationId, actor.conversation_id, proof.evidence.bindingId))) {
         return await deny();
       }
       const sampled = proof ? performance.now() : 0;
@@ -938,6 +945,10 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           if (proof && !timelyAuthority(proof, deadline)) {
             throw new Error('Control uncertain');
           }
+          // The conversation can be closed to this actor while Core works; Core has still applied the control.
+          if (!await open()) {
+            throw new Error('Control uncertain');
+          }
           await client.query('COMMIT');
           if (timelyAuthority(proof, deadline)) {
             return { organizationId, revision, conversationId: actor.conversation_id, actorId: actor.actor_id, control: outcome };
@@ -980,7 +991,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       if (request.revision !== null && 'revision' in result && result.revision !== request.revision) {
         return await deny();
       }
-      if (!timely.rowCount || !timelyAuthority(proof, deadline)) {
+      if (!timely.rowCount || !timelyAuthority(proof, deadline) || !await open()) {
         return await refuse();
       }
       await client.query('COMMIT');
@@ -1225,7 +1236,7 @@ async function changeBinding(site: Site, input: unknown, verify?: () => unknown,
     }
     const recovering = cmd.action === 'recover';
     const grant = await client.query(`
-      SELECT actor_id,conversation_id,token_digest,binding_revision,email_alerts,allow_recovery,
+      SELECT actor_id,conversation_id,customer_binding_id,token_digest,binding_revision,email_alerts,allow_recovery,
         floor(extract(epoch FROM expires_at)*1000)::float8 AS expires,
         floor(extract(epoch FROM binding_verified_at)*1000)::float8 AS consumed,
         floor(extract(epoch FROM binding_until)*1000)::float8 AS deadline
@@ -1234,7 +1245,7 @@ async function changeBinding(site: Site, input: unknown, verify?: () => unknown,
           ? 'mailbox_id=$4 AND binding_digest=token_digest AND allow_recovery AND binding_verified_at<=clock_timestamp()'
           : 'token_digest=$4'} FOR UPDATE`, [organizationId, installation, revision, recovering ? cmd.mailbox : tokenDigest(cmd.token)]);
     const row = grant.rows[0];
-    if (!row || grant.rowCount !== 1) {
+    if (!row || grant.rowCount !== 1 || !await conversationAllows(client, organizationId, row.conversation_id, row.customer_binding_id)) {
       return null;
     }
     if (recovering ? row.deadline <= Date.now() : !(await client.query('SELECT 1 FROM chat_visitor_grants WHERE token_digest=$1 AND issued_at<=clock_timestamp() AND expires_at>clock_timestamp()', [row.token_digest])).rowCount) {
@@ -1339,7 +1350,8 @@ async function changeBinding(site: Site, input: unknown, verify?: () => unknown,
           AND revoked_at IS NULL AND issued_at<=clock_timestamp() AND binding_verified_at<=clock_timestamp()
           AND binding_verified_at=to_timestamp($11::float8/1000) AND binding_until=to_timestamp($9::float8/1000) AND binding_until>clock_timestamp()
           ${device ? 'AND expires_at=to_timestamp($12::float8/1000) AND expires_at>clock_timestamp() AND (SELECT count(*) FROM chat_visitor_grants WHERE mailbox_id=$7)=1' : ''}
-          AND extract(epoch FROM clock_timestamp())*1000<$10 FOR UPDATE`, [...expected, installation, revision, generation, proof.mailbox, proof.digest, proof.until, deadline, proof.verified, ...(device ? [cutoff] : [])])).rowCount === 1;
+          AND extract(epoch FROM clock_timestamp())*1000<$10 FOR UPDATE`, [...expected, installation, revision, generation, proof.mailbox, proof.digest, proof.until, deadline, proof.verified, ...(device ? [cutoff] : [])])).rowCount === 1
+          && await conversationAllows(client, organizationId, row.conversation_id, row.customer_binding_id);
       if (!await lockedSuccessor() || !current()) {
         return null;
       }
@@ -1424,7 +1436,8 @@ export async function readVisitorOptions(visitor: Visitor, verify: () => unknown
       }
       const key = [organizationId, installation, revision, conversationId, actorId, tokenDigest(token)];
       const subject = 'organization_id=$1 AND installation_id=$2 AND installation_revision=$3 AND conversation_id=$4 AND actor_id=$5 AND token_digest=$6';
-      if ((await client.query(`SELECT 1 FROM chat_visitor_grants WHERE ${subject} FOR SHARE`, key)).rowCount !== 1) {
+      const held = await client.query<{ customer_binding_id: string | null }>(`SELECT customer_binding_id FROM chat_visitor_grants WHERE ${subject} FOR SHARE`, key);
+      if (held.rowCount !== 1 || !await conversationAllows(client, organizationId, conversationId, held.rows[0]!.customer_binding_id)) {
         return null;
       }
       const proof = settingsAccess.parse(verify());

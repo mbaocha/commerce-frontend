@@ -224,3 +224,17 @@ deploy the matching Commerce release: older code cannot upgrade a grant under
 these constraints. Adoption treats the previous release as 19 entries
 (`beforeCustomerAssociation`) and this one as 20. To roll back, revert the code
 and keep the columns and ledger.
+
+### 0028 conversation bindings
+
+`chat_conversation_bindings` records which customer binding a conversation
+belongs to; a null binding means the conversation is closed. A grant acts on a
+conversation only when there is no record or the record names the grant's
+binding. After the migration commits, `migrate` backfills the records from
+existing grants and closes released or conflicting conversations. It runs on
+every `migrate` and is safe to repeat. Instances that predate this entry do not
+write or honour records, so run `migrate` again once every instance does, and
+again after redeploying forward from a rollback. A tree without this entry
+refuses the newer ledger. Adoption treats the previous release as 28 entries
+(`beforeConversationBindings`) and this one as 29. To roll back, revert the code
+and keep the table and ledger.

@@ -954,6 +954,15 @@ export const chatVisitorGrants = pgTable('chat_visitor_grants', {
   }),
 }));
 
+// One row per upgraded conversation. A null binding means closed: no actor may continue it.
+export const chatConversationBindings = pgTable('chat_conversation_bindings', {
+  organizationId: integer('organization_id').notNull(),
+  conversationId: uuid('conversation_id').notNull(),
+  bindingId: uuid('binding_id'),
+}, table => ({
+  primary: primaryKey({ name: 'chat_conversation_bindings_primary', columns: [table.organizationId, table.conversationId] }),
+}));
+
 export const chatUsage = pgTable('chat_usage', {
   organizationId: integer('organization_id').notNull(),
   installationId: uuid('installation_id').notNull(),

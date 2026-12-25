@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { connection } from '@/libs/DB';
 
 import { assistanceState } from './chatAssistance';
+import { conversationAllows } from './chatConversationBinding';
 import { dispatchInbox, fetchInbox, type InboxInput, inboxInput, localInbox, staffActor } from './chatInbox';
 
 const key = z.string().trim().min(1).max(255);
@@ -584,7 +585,7 @@ export async function projectRecipients(input: unknown, verify: (actor: string) 
     const site = sites.rows[0];
     required(sites.rowCount === 1 && site.organization_id === organization);
     const revision: string = site.revision;
-    const grants = await client.query(`SELECT actor_id,mailbox_id,binding_revision,alert_observed_at,
+    const grants = await client.query(`SELECT actor_id,customer_binding_id,mailbox_id,binding_revision,alert_observed_at,
       ceil(extract(epoch FROM greatest(alert_activated_at,alert_observed_at,binding_verified_at))*1000)::float8 AS since,
       floor(extract(epoch FROM least(expires_at,CASE WHEN $5 THEN binding_until END))*1000)::float8 AS deadline
       FROM chat_visitor_grants WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3
@@ -593,6 +594,7 @@ export async function projectRecipients(input: unknown, verify: (actor: string) 
         AND alert_activated_at<=clock_timestamp() AND (alert_observed_at IS NULL OR alert_observed_at>=alert_activated_at))) FOR NO KEY UPDATE`, [organization, installation, revision, conversation, customer]);
     required(grants.rowCount === 1);
     const guest = grants.rows[0];
+    required(await conversationAllows(client, organization, conversation, guest.customer_binding_id));
     const offer = async (candidate: Omit<NoticeProjection, 'binding' | 'expires'>, user: string | null, member: string | null, org: string | null) => {
       const check = () => mailAuthority.safeParse(verify(candidate.actor));
       const first = check();

@@ -8,6 +8,7 @@ import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
 
+import { closeConversations } from './chatConversationBinding';
 import { withOperator } from './chatOperators';
 
 // ADR-011 D05-A.1: provider-independent, tenant-scoped customer identity created by a verified
@@ -54,7 +55,10 @@ export function sessionDigests(org: number, issuer: string, subject: string, ses
 // Ends every grant of one binding and forgets the association. The caller holds the binding FOR UPDATE.
 async function releaseGrants(client: Query, org: number, bindingId: string, actor: string | null, principal: 'erasure' | 'retention') {
   const owned = 'organization_id=$1 AND customer_binding_id=$2';
-  await client.query(`SELECT 1 FROM chat_visitor_grants WHERE ${owned} ORDER BY organization_id, conversation_id, actor_id FOR UPDATE`, [org, bindingId]);
+  const { rows: held } = await client.query<{ conversation_id: string }>(`SELECT conversation_id FROM chat_visitor_grants WHERE ${owned} ORDER BY organization_id, conversation_id, actor_id FOR UPDATE`, [org, bindingId]);
+  // A record can name this binding after its grant rows stopped carrying it.
+  const { rows: recorded } = await client.query<{ conversation_id: string }>('SELECT conversation_id FROM chat_conversation_bindings WHERE organization_id=$1 AND binding_id=$2', [org, bindingId]);
+  await closeConversations(client, org, Array.from(new Set([...held, ...recorded].map(row => row.conversation_id))));
   await client.query(`
     WITH changed AS (UPDATE chat_visitor_grants SET revoked_at=clock_timestamp()
     WHERE ${owned} AND revoked_at IS NULL
