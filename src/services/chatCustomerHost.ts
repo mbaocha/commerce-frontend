@@ -5,6 +5,7 @@ import { connection } from '@/libs/DB';
 
 import { associateCustomer, type AudioInput, authorizeVisitor, ChatLimit, findAssociation, verifiedDigest, type visitorControl, withdrawAssociation } from './chatAdmission';
 import { assistanceState } from './chatAssistance';
+import { conversationOpenSql } from './chatConversationBinding';
 import { authorizeLinkedActor, coreConfig, linkingEnabled } from './chatLinks';
 import { sessionLiveness } from './chatSession';
 import { businessAccount, customerAccount, establishBinding, findBinding, lockAccount, sessionDigests, unlinkCustomer } from './customerBinding';
@@ -202,6 +203,8 @@ async function associated(tenant: number, identity: VerifiedCustomer, visitor: V
 // ADR-012 6E §6/§7: a bound chat whose sign-in ended returns under a new session of the same account,
 // with the same browser credential. The return writes a later grant expiry, so Core is asked to authorize
 // the same actor until then, with no Commerce lock held; nothing changes unless Core agrees.
+// A grant that already expired returns for as long as the browser keeps its cookie (§11.2). It is then
+// issued again from this sign-in alone: no verification or alert state of the old one is kept.
 // false: not such a return. null: refused. 'closed': ask again.
 async function returnLapsed(tenant: number, identity: VerifiedCustomer, visitor: Visitor) {
   const bindingId = await findBinding(tenant, ISSUER, identity.subject);
@@ -210,11 +213,14 @@ async function returnLapsed(tenant: number, identity: VerifiedCustomer, visitor:
     return false;
   }
   const match = [tenant, visitor.installation, verifiedDigest(visitor.token, { organizationId: tenant, bindingId }), bindingId];
-  const where = `organization_id=$1 AND installation_id=$2 AND token_digest=$3 AND customer_binding_id=$4
-    AND thread_id IS NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()`;
-  const grant = (await connection.query<{ conversation_id: string; actor_id: string; expires: number }>(`
-    SELECT conversation_id,actor_id,floor(extract(epoch FROM clock_timestamp())*1000)::float8 + ${GRANT_MS} AS expires
-    FROM chat_visitor_grants WHERE ${where}`, match)).rows[0];
+  const where = `g.organization_id=$1 AND g.installation_id=$2 AND g.token_digest=$3 AND g.customer_binding_id=$4
+    AND g.thread_id IS NULL AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp() - interval '30 days'
+    AND g.installation_revision=(SELECT revision FROM chat_installations i WHERE i.organization_id=$1 AND i.id=$2)
+    AND ${conversationOpenSql}`;
+  const grant = (await connection.query<{ conversation_id: string; actor_id: string; expires: number; expired: boolean }>(`
+    SELECT conversation_id,actor_id,floor(extract(epoch FROM clock_timestamp())*1000)::float8 + ${GRANT_MS} AS expires,
+      expires_at <= clock_timestamp() AS expired
+    FROM chat_visitor_grants g WHERE ${where}`, match)).rows[0];
   // Asked before any lock, and never inferred from the token alone.
   if (!grant || await sessionLiveness(identity.session, identity.subject) !== 'live' || !await noMemberships(identity.subject)) {
     return false;
@@ -233,7 +239,12 @@ async function returnLapsed(tenant: number, identity: VerifiedCustomer, visitor:
   if (identity.until <= performance.now()) {
     return null;
   }
-  await connection.query(`UPDATE chat_visitor_grants SET provider_session_digest=$5, expires_at=to_timestamp($6::float8/1000)
+  const reissued = grant.expired
+    ? `, issued_at=clock_timestamp(), customer_upgraded_at=clock_timestamp(), binding_revision=gen_random_uuid(),
+      mailbox_id=NULL, binding_digest=NULL, binding_verified_at=NULL, binding_until=NULL, email_alerts=false,
+      allow_recovery=false, alert_activated_at=NULL, alert_observed_at=NULL`
+    : '';
+  await connection.query(`UPDATE chat_visitor_grants g SET provider_session_digest=$5, expires_at=to_timestamp($6::float8/1000)${reissued}
     WHERE ${where}`, [...match, sessionDigests(tenant, ISSUER, identity.subject, identity.session)[0], grant.expires]);
   return await associated(tenant, identity, visitor) ? { token: visitor.token, expires: grant.expires } : null;
 }

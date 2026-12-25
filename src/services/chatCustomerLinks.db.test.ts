@@ -15,7 +15,7 @@ import { attachmentContent } from './chatAttachments';
 import { frame } from './chatFrame';
 import { issueLink, linkDigest, type LinkPurpose } from './chatLinks';
 import { projectRecipients } from './chatOperators';
-import { findBinding } from './customerBinding';
+import { eraseCustomerIdentity, findBinding, unlinkCustomer } from './customerBinding';
 
 // ADR-012 6E-b, web side: channel links against isolated Commerce. Core and every Clerk call are stubs.
 const { userList, updateUser, getSession, revokeSession } = vi.hoisted(() => ({
@@ -246,30 +246,95 @@ async function joined() {
   return { who, issued, chat, bearer: () => jwt(who), cookie: response.headers.get('set-cookie')! };
 }
 
-it.skipIf(!isolated)('keeps a chat with a customer recognisable for 30 days, restoring nothing', async () => {
-  const { issued, chat, bearer, cookie } = await joined();
+// Ages a joined chat's grant: issued then, and expired an hour later.
+async function age(conversation: string, by: string) {
+  await observer.query(`UPDATE chat_visitor_grants SET issued_at=issued_at-$2::interval, expires_at=expires_at-$2::interval,
+    customer_upgraded_at=customer_upgraded_at-$2::interval WHERE conversation_id=$1 AND customer_binding_id IS NOT NULL`, [conversation, by]);
+}
+
+it.skipIf(!isolated)('returns an expired chat for 30 days only under a new live sign-in, restoring nothing', async () => {
+  const { who, issued, chat, bearer, cookie } = await joined();
 
   expect(cookie).toContain('Max-Age=2592000');
 
-  await observer.query(`UPDATE chat_visitor_grants SET issued_at=issued_at-interval '2 hours',expires_at=expires_at-interval '2 hours',
-    customer_upgraded_at=customer_upgraded_at-interval '2 hours' WHERE conversation_id=$1 AND customer_binding_id IS NOT NULL`, [issued.conversation]);
-  const before = await grants(issued.conversation);
+  await observer.query(`UPDATE chat_visitor_grants SET mailbox_id=gen_random_uuid(), binding_digest=token_digest, binding_verified_at=clock_timestamp(),
+    binding_until=clock_timestamp()+interval '1 day', email_alerts=true, allow_recovery=true, alert_activated_at=clock_timestamp()
+    WHERE conversation_id=$1`, [issued.conversation]);
+  await age(issued.conversation, '29 days');
+  const [before] = await grants(issued.conversation);
 
-  // The cookie alone, then with a live sign-in: the expired grant answers neither.
+  // The cookie alone, or an expired grant before the return, answers nothing.
   for (const [command, signedIn] of [
     [{ action: 'check' }, undefined],
     [{ action: 'history', revision: null, after: 0, read: null }, undefined],
-    [{ action: 'customer-history', revision: null, after: 0, read: null }, undefined],
+    [{ action: 'customer-start' }, undefined],
     [{ action: 'customer-history', revision: null, after: 0, read: null }, bearer()],
     [{ action: 'customer-send', retry: randomUUID(), revision: 1, text: 'Book me in.' }, bearer()],
-    [{ action: 'customer-start' }, bearer()],
   ] as const) {
     const response = await post(command, { ...chat, bearer: signedIn });
 
     expect([command.action, response.status, response.headers.get('set-cookie')]).toEqual([command.action, 403, null]);
   }
 
-  expect(await grants(issued.conversation)).toEqual(before);
+  expect(await grants(issued.conversation)).toEqual([before]);
+
+  const again = { subject: who.subject, session: `sess_${randomUUID()}` };
+  sessions.delete(who.session);
+  sessions.set(again.session, { userId: again.subject });
+  sent.length = 0;
+  const response = await post({ action: 'customer-start' }, { ...chat, bearer: jwt(again) });
+
+  expect([response.status, await response.json()]).toEqual([200, { customer: true }]);
+  expect(cookieToken(response)).toBe(chat.token);
+  expect(response.headers.get('set-cookie')).toContain('Max-Age=2592000');
+
+  const [after] = await grants(issued.conversation);
+
+  expect(sent.find(item => item.path === 'authorize')!.body).toMatchObject({ actor: before.actor_id, channel: 'web', binding: who.binding, expires: after.expires_at.getTime() });
+  expect(after.provider_session_digest).not.toBe(before.provider_session_digest);
+  expect(after.binding_revision).not.toBe(before.binding_revision);
+  expect(after.issued_at.getTime()).toBeGreaterThan(before.expires_at.getTime());
+  expect(after.customer_upgraded_at.getTime()).toBeGreaterThan(before.expires_at.getTime());
+  expect(after).toMatchObject({ revoked_at: null, binding_digest: null, binding_verified_at: null, binding_until: null, email_alerts: false, allow_recovery: false, alert_activated_at: null });
+});
+
+it.skipIf(!isolated)('refuses an expired chat in every other case, changing nothing', async () => {
+  type Joined = Awaited<ReturnType<typeof joined>>;
+  const sql = (text: string) => async (item: Joined) => {
+    await observer.query(text, [item.issued.conversation]);
+  };
+  const cases: Record<string, { then?: (item: Joined) => Promise<unknown>; as?: (item: Joined) => Promise<string>; token?: string; age?: string }> = {
+    'past retention': { age: '31 days' },
+    'revoked grant': { then: sql('UPDATE chat_visitor_grants SET revoked_at=clock_timestamp() WHERE conversation_id=$1') },
+    'customer ended': { then: item => post({ action: 'customer-end' }, item.chat) },
+    'unlinked': { then: item => unlinkCustomer(1, 'clerk', item.who.subject) },
+    'erased': { then: item => eraseCustomerIdentity(1, item.who.binding, 'operator') },
+    'other subject': { as: async () => jwt(await bound()) },
+    'other browser credential': { token: 'a'.repeat(64) },
+    'other binding record': { then: async item => observer.query('UPDATE chat_conversation_bindings SET binding_id=$2 WHERE conversation_id=$1', [item.issued.conversation, (await bound()).binding]) },
+    'closed conversation': { then: sql('UPDATE chat_conversation_bindings SET binding_id=NULL WHERE conversation_id=$1') },
+    'session no longer live': { then: async item => sessions.delete(item.who.session) },
+  };
+  for (const [label, scenario] of Object.entries(cases)) {
+    const item = await joined();
+    await age(item.issued.conversation, scenario.age ?? '2 hours');
+    await scenario.then?.(item);
+    const before = await grants(item.issued.conversation);
+    sent.length = 0;
+    const bearer = scenario.as ? await scenario.as(item) : item.bearer();
+    const response = await post({ action: 'customer-start' }, { ...item.chat, token: scenario.token ?? item.chat.token, bearer });
+
+    expect([label, response.status, response.headers.get('set-cookie')]).toEqual([label, 403, null]);
+    expect([label, sent.filter(call => call.path === 'authorize')]).toEqual([label, []]);
+    expect([label, await grants(item.issued.conversation)]).toEqual([label, before]);
+  }
+  // An anonymous chat that expired is not brought back by signing in.
+  const slot = randomUUID();
+  const token = cookieToken(await post({ action: 'issue', consent: true }, { slot }))!;
+  await observer.query(`UPDATE chat_visitor_grants SET issued_at=issued_at-interval '2 hours', expires_at=expires_at-interval '2 hours'
+    WHERE customer_binding_id IS NULL AND thread_id IS NULL`);
+
+  expect((await post({ action: 'customer-start' }, { slot, token, bearer: jwt(await bound()) })).status).toBe(403);
 });
 
 it.skipIf(!isolated)('joins once, sends web and restricted fields, and shows a Core boundary as 403', async () => {

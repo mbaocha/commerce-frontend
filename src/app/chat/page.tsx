@@ -1540,7 +1540,12 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
     setDraft(text);
     input.current?.focus();
   };
-  const consentNotice = <p>We save ordinary chat messages for up to seven days. Please leave out private account or payment details.</p>;
+  const consentNotice = (
+    <p>
+      We save ordinary chat messages for up to seven days. Please leave out private account or payment details.
+      {linking && ' If you sign in, this browser remembers that chat for up to 30 days so you can sign in again and return to it; saved messages still expire after seven days.'}
+    </p>
+  );
   const earlierChat = !busy && !pending && <RecoveryView key={slot} site={site} labels={labels} />;
 
   return (
