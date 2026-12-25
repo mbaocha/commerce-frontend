@@ -17,7 +17,9 @@ import { LIVENESS_MS } from './whatsappLinks';
 // recently verified, live sign-in of the account the conversation belongs to.
 
 const ISSUER = 'clerk';
-const GRANT_MS = 60 * 60_000;
+// Core refuses a grant that expires more than an hour after its own clock reads; as on WhatsApp, the
+// margin covers a database clock that runs ahead of Core's.
+const GRANT_MS = 59 * 60_000;
 
 type Visitor = { installation: string; origin: string; token: string };
 // 'unavailable' is the provider not answering: the link is kept and the customer tries again.

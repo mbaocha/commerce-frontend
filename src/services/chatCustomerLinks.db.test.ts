@@ -313,6 +313,9 @@ it.skipIf(!isolated)('returns an expired chat for 30 days only under a new live 
   expect(after.provider_session_digest).not.toBe(before.provider_session_digest);
   expect(after.binding_revision).not.toBe(before.binding_revision);
   expect(after.issued_at.getTime()).toBeGreaterThan(before.expires_at.getTime());
+  // Short of Core's one-hour maximum, so a database clock ahead of Core's is still accepted.
+  expect(after.expires_at.getTime() - after.issued_at.getTime()).toBeLessThanOrEqual(59 * 60_000);
+  expect(after.expires_at.getTime() - after.issued_at.getTime()).toBeGreaterThan(58 * 60_000);
   expect(after.customer_upgraded_at.getTime()).toBeGreaterThan(before.expires_at.getTime());
   expect(after).toMatchObject({ revoked_at: null, binding_digest: null, binding_verified_at: null, binding_until: null, email_alerts: false, allow_recovery: false, alert_activated_at: null });
   expect(await issues()).toBe(audited + 1);
@@ -437,6 +440,12 @@ it.skipIf(!isolated)('signs out only the session of the token and keeps the Comm
 
 it.skipIf(!isolated)('returns a lapsed bound chat only when Core authorizes the later expiry', async () => {
   const { who, issued, chat } = await joined();
+  // The join itself also asks for less than Core's one-hour maximum.
+  const [made] = await grants(issued.conversation);
+
+  expect(made.expires_at.getTime() - made.issued_at.getTime()).toBeLessThanOrEqual(59 * 60_000);
+  expect(made.expires_at.getTime() - made.issued_at.getTime()).toBeGreaterThan(58 * 60_000);
+
   await observer.query('UPDATE chat_visitor_grants SET expires_at=clock_timestamp()+interval \'5 minutes\' WHERE conversation_id=$1', [issued.conversation]);
   const [before] = await grants(issued.conversation);
   const again = { subject: who.subject, session: `sess_${randomUUID()}` };

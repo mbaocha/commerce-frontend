@@ -19,6 +19,9 @@ import { type CustomerIdentity, customerModeConfigured as configured, verifyCust
 const ISSUER = 'clerk';
 const WINDOW_MS = 10 * 60_000;
 const GRANT_MS = 60 * 60_000;
+// Core refuses a grant that expires more than an hour after its own clock reads; as on WhatsApp, the
+// margin covers a database clock that runs ahead of Core's.
+const RETURN_MS = 59 * 60_000;
 
 // Deny-only: the earliest monotonic deadline seen for one verified token. It can only shorten that
 // token's life in this process, never admit anything; authority is the stored grant.
@@ -219,7 +222,7 @@ async function returnLapsed(tenant: number, identity: VerifiedCustomer, visitor:
     AND g.installation_revision=(SELECT revision FROM chat_installations i WHERE i.organization_id=$1 AND i.id=$2)
     AND ${conversationOpenSql}`;
   const grant = (await connection.query<{ conversation_id: string; actor_id: string; expires: number; expired: boolean }>(`
-    SELECT conversation_id,actor_id,floor(extract(epoch FROM clock_timestamp())*1000)::float8 + ${GRANT_MS} AS expires,
+    SELECT conversation_id,actor_id,floor(extract(epoch FROM clock_timestamp())*1000)::float8 + ${RETURN_MS} AS expires,
       expires_at <= clock_timestamp() AS expired
     FROM chat_visitor_grants g WHERE ${where}`, match)).rows[0];
   // Asked before any lock, and never inferred from the token alone.

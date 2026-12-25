@@ -77,7 +77,7 @@ function Continuation() {
         location.assign(result.url);
       } else if (result?.status === 'joined' && result.origin && result.installation && result.slot) {
         sessionStorage.removeItem(STORE);
-        location.assign(`/chat?${new URLSearchParams({ origin: result.origin, installation: result.installation, slot: result.slot })}`);
+        location.assign(`/chat?${new URLSearchParams({ origin: result.origin, installation: result.installation, slot: result.slot, layout: 'page' })}`);
       } else if (result?.status === 'sign-in-again' || result?.status === 'reverify') {
         setAgain(true);
       } else if (result?.status === 'unavailable') {

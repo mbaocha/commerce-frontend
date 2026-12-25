@@ -78,3 +78,13 @@ it('asks to try again, keeping the link, when the sign-in check is unavailable',
   expect(await screen.findByText(/Please try again/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument();
 });
+
+it('opens a joined chat in the full-page layout', async () => {
+  const assign = vi.fn();
+  vi.stubGlobal('location', { hash: `#${secret}`, pathname: '/chat/link', assign });
+  redeem.mockResolvedValue({ status: 'joined', origin: 'https://shop.example', installation: 'inst', slot: 'main' });
+  render(<ChannelLink />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+
+  await waitFor(() => expect(assign).toHaveBeenCalledWith('/chat?origin=https%3A%2F%2Fshop.example&installation=inst&slot=main&layout=page'));
+});
