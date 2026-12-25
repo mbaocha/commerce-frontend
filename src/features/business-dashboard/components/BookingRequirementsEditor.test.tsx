@@ -494,3 +494,60 @@ it('publishes a document requirement with its file types and retention period, a
   expect(draft.entities[key]).toMatchObject({ type: 'document', formats: ['pdf'], retention_class: 'short', display_label: 'Referral letter' });
   expect(draft.entities[key]).not.toHaveProperty('role');
 });
+
+// ADR-012 Phase 6 6H: the channel restriction flag and its publication version 4.
+const channelFlag = /ask for this in WhatsApp chat/;
+const flagged = (other: object) => ({
+  ...configuration,
+  schema_version: 4,
+  entities: {
+    ...configuration.entities,
+    patient_type: { ...configuration.entities.patient_type, ...other },
+    shared_service_field: { type: 'text', applicable: false, channel_restricted: true },
+  },
+});
+
+it('publishes a flagged business field as version 4, never in a service override', async () => {
+  render(<BookingRequirementsEditor />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Shared service field' }));
+  const drawer = within(screen.getByRole('dialog'));
+
+  expect(drawer.getByRole('checkbox', { name: channelFlag })).not.toBeChecked();
+
+  fireEvent.click(drawer.getByRole('checkbox', { name: channelFlag }));
+  fireEvent.click(drawer.getByRole('button', { name: 'Save' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    schema_version: 4,
+    entities: expect.objectContaining({ shared_service_field: expect.objectContaining({ channel_restricted: true }) }),
+    service_overrides: configuration.service_overrides,
+  }), 'original');
+});
+
+it.each([
+  ['T16', 'unticking', 3, { acknowledge: true }],
+  ['T16', 'removing', 3, { acknowledge: true }],
+  ['T17', 'unticking', 2, {}],
+  ['T17', 'removing', 2, {}],
+])('%s: %s the last flagged field publishes version %i from a version 4 baseline', async (_, action, version, other) => {
+  read.mockResolvedValue({ ok: true, data: { ...snapshot, entity_configuration: flagged(other) } });
+  render(<BookingRequirementsEditor />);
+  if (action === 'removing') {
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Shared service field' }));
+  } else {
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Shared service field' }));
+    const drawer = within(screen.getByRole('dialog'));
+
+    expect(drawer.getByRole('checkbox', { name: channelFlag })).toBeChecked();
+
+    fireEvent.click(drawer.getByRole('checkbox', { name: channelFlag }));
+    fireEvent.click(drawer.getByRole('button', { name: 'Save' }));
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ schema_version: version }), 'original', [], 4);
+  expect(JSON.stringify(save.mock.calls[0]?.[0])).not.toContain('channel_restricted');
+});

@@ -190,6 +190,13 @@
       "when": 1798194845854,
       "tag": "0026_whatsapp_voice",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798161151821,
+      "tag": "0026_channel_restricted_publications",
+      "breakpoints": true
     }
   ]
 }

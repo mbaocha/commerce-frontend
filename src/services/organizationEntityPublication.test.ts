@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { authoringSchema, publicationDocument, validatePublication } from './organizationEntityPublication';
+import { db } from '@/libs/DB';
+
+import { authoringSchema, expectedSchemaVersion, publicationDocument, validatePublication } from './organizationEntityPublication';
 
 vi.mock('@/libs/DB', () => ({ db: {}, connection: {} }));
 const { enabled, policy } = vi.hoisted(() => ({ enabled: vi.fn(), policy: vi.fn() }));
@@ -60,5 +62,37 @@ describe('document requirements', () => {
     policy.mockReturnValue({ classes: { short: { seconds: 60, label: '1 minute' } }, categories: ['referral'] });
 
     await expect(validatePublication(1, null, document(change), 3)).rejects.toThrow(message);
+  });
+});
+
+// ADR-012 Phase 6 6H: publication version 4 carries the channel restriction flag.
+describe('channel restriction flag', () => {
+  const entities = { detail: { type: 'text', channel_restricted: true } };
+
+  it('accepts schema version 4 and keeps the flag', () => {
+    expect(publicationDocument.parse({ ...base, schema_version: 4, entities })).toEqual({ ...base, schema_version: 4, entities });
+    expect(expectedSchemaVersion.parse(4)).toBe(4);
+  });
+
+  it('keeps the flag in the authoring view', () => {
+    const view = authoringSchema.parse({
+      definitions: [{ name: 'detail', type: 'text', origin: 'business', channel_restricted: true }],
+      limits: { custom_fields: 10, enum_values: 10, enum_value_bytes: 80, description_bytes: 300 },
+    });
+
+    expect(view.definitions[0]?.channel_restricted).toBe(true);
+  });
+
+  it.each([undefined, 2, 3] as const)('refuses a writer expecting version %s over a published version 4', async (expected) => {
+    Object.assign(db, { transaction: vi.fn().mockResolvedValue({ state: { entity_configuration: { schema_version: 4 } }, catalogue: {} }) });
+
+    await expect(validatePublication(1, 'current', publicationDocument.parse(base), expected)).rejects.toThrow('compatible publisher');
+  });
+
+  it('lets a version 4 writer past the compatibility check', async () => {
+    Object.assign(db, { transaction: vi.fn().mockResolvedValue({ state: { entity_configuration: { schema_version: 4 } }, catalogue: {} }) });
+
+    // No serving validator is configured here, so reaching it is the evidence that the check passed.
+    await expect(validatePublication(1, 'current', publicationDocument.parse(base), 4)).rejects.toThrow('validator is currently unavailable');
   });
 });

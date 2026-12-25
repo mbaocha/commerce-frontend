@@ -22,6 +22,7 @@ type Change = {
   retention_class?: string;
   category?: string;
   acknowledge?: boolean;
+  channel_restricted?: boolean;
   activate_on_selection?: boolean;
   role?: 'booking_subject';
   display_label?: string;
@@ -34,7 +35,7 @@ type Change = {
   required_when?: Rule | null;
 };
 type Document = {
-  schema_version: 1 | 2 | 3;
+  schema_version: 1 | 2 | 3 | 4;
   entities: Record<string, Change>;
   service_overrides: Record<string, Record<string, Change>>;
 };
@@ -130,13 +131,21 @@ function typed(type: Change['type']) {
   return !!type && !['text', 'enum', 'catalog', 'document'].includes(type);
 }
 
-// The publication version a draft needs: 3 for document fields and acknowledgement, which must also be
-// dropped again when none remain, so that an earlier Core can read the tenant (rollback).
+// Core rejects a channel restriction on these.
+const CATALOGUE_FIELDS = ['bookable_item', 'staff'];
+
+// The publication version a draft needs: 4 for a channel restriction, 3 for document fields and
+// acknowledgement. Each must also be dropped again when none remain, so that an earlier Core can read
+// the tenant (rollback).
 function versionFor(document: Document, needsTwo: boolean): Document['schema_version'] {
-  if (Object.values(document.entities).some(field => field.type === 'document' || field.acknowledge)) {
+  const fields = Object.values(document.entities);
+  if (fields.some(field => field.channel_restricted !== undefined)) {
+    return 4;
+  }
+  if (fields.some(field => field.type === 'document' || field.acknowledge)) {
     return 3;
   }
-  if (document.schema_version === 3) {
+  if (document.schema_version === 3 || document.schema_version === 4) {
     return 2;
   }
   return needsTwo ? 2 : document.schema_version;
@@ -318,7 +327,7 @@ export default function BookingRequirementsEditor() {
       const configuration = result.data.entity_configuration as Partial<Document> | null;
       // ADR-012 D03: a retired service_assistance key is not carried, so the next save removes it.
       const current: Document = {
-        schema_version: configuration?.schema_version === 2 || configuration?.schema_version === 3 ? configuration.schema_version : 1,
+        schema_version: configuration?.schema_version === 2 || configuration?.schema_version === 3 || configuration?.schema_version === 4 ? configuration.schema_version : 1,
         entities: configuration?.entities ?? {},
         service_overrides: configuration?.service_overrides ?? {},
       };
@@ -542,6 +551,10 @@ export default function BookingRequirementsEditor() {
     delete update.acknowledge;
     if (type !== 'document' && editing.change.acknowledge) {
       update.acknowledge = true;
+    }
+    delete update.channel_restricted;
+    if (editing.change.channel_restricted && !CATALOGUE_FIELDS.includes(editing.key)) {
+      update.channel_restricted = true;
     }
     if (type === 'document') {
       // A file is not a detail about who the booking is for.
@@ -1151,6 +1164,15 @@ export default function BookingRequirementsEditor() {
                         </>
                       )}
                     </fieldset>
+                  )}
+                  {!CATALOGUE_FIELDS.includes(editing.key) && (
+                    <label className="flex items-start gap-2 text-sm">
+                      <input type="checkbox" className="mt-1" checked={drawerField.channel_restricted === true} onChange={event => changeEditing({ channel_restricted: event.target.checked })} />
+                      <span>
+                        Don’t ask for this in WhatsApp chat
+                        <small className="block text-xs text-muted-foreground">For sensitive details. Website chat still asks for it.</small>
+                      </span>
+                    </label>
                   )}
                   {drawerField.type !== 'document' && (
                     <label className="flex items-start gap-2 text-sm">
