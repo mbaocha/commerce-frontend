@@ -13,7 +13,7 @@ import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
 import type { Status } from './whatsappIngress';
 import type { MetaClient, SendOutcome } from './whatsappMeta';
-import { outgoing } from './whatsappOutgoing';
+import { type Controls, nativeControls, outgoing } from './whatsappOutgoing';
 import type { DataKeys, Scope } from './whatsappSecrets';
 import { addressAad, contentAad, dataKeys, decrypt, digest, digests, encrypt, signal } from './whatsappSecrets';
 
@@ -279,6 +279,10 @@ export async function releaseEvent(claim: EventClaim, delayMs: number, charge = 
   });
 }
 
+// An interactive delivery's content starts with this; a plain part has every NUL stripped.
+const INTERACTIVE = '\0i:';
+type Interactive = Controls & { body: string; ids: string[] };
+
 // The best place to end a part of `text`: a blank line, else a newline, else a space, in the second
 // half of the limit; else the last of them anywhere, so no word that fits a part is cut.
 function breakAt(text: string, limit: number) {
@@ -309,7 +313,7 @@ export type Settlement = { failed: string } | {
   // Only 'replied' and 'abandoned' clear a dispatch.
   outcome?: 'replied' | 'fixed' | 'notice' | 'abandoned';
   // For a Core reply: its ordinal in the conversation, and whether Core lets it be sent.
-  reply?: { ordinal: number; withhold: unknown };
+  reply?: { ordinal: number; withhold: unknown; presentation?: unknown };
   // The privacy notice, sent ahead of the first reply and again only when its version changes.
   notice?: { version: string; text: string };
 };
@@ -332,7 +336,7 @@ export async function settleEvent(tx: PoolClient, claim: EventClaim, result: Set
   if (failed) {
     return true;
   }
-  const deliveries: { text: string; ordinal: number | null; unaltered: boolean }[] = [];
+  const deliveries: { text: string; ordinal: number | null; unaltered: boolean; controls?: Controls | null }[] = [];
   if (result.notice) {
     const { rowCount: due } = await tx.query(`
       UPDATE whatsapp_threads SET notice_version=$4
@@ -347,15 +351,32 @@ export async function settleEvent(tx: PoolClient, claim: EventClaim, result: Set
   const reply = result.reply;
   for (const part of result.parts) {
     const checked = outgoing(part, reply && { withhold: reply.withhold });
-    for (const text of splitText(checked.text)) {
-      deliveries.push({ text, ordinal: reply?.ordinal ?? null, unaltered: checked.unaltered });
+    const clean = checked.text.replaceAll('\0', '');
+    const unaltered = checked.unaltered && clean === checked.text;
+    const texts = splitText(clean);
+    // Controls only on a Core reply that the customer receives whole, as Core wrote it.
+    const controls = reply?.withhold === false && unaltered && texts.length === 1 && texts[0] === clean
+      ? nativeControls(clean, reply.presentation)
+      : null;
+    for (const text of texts) {
+      deliveries.push({ text, ordinal: reply?.ordinal ?? null, unaltered, controls });
     }
   }
+  // A blank reply has nothing to send, yet older controls must stop being current.
+  const unsent = reply && !deliveries.some(delivery => delivery.ordinal === reply.ordinal);
   for (const [part, delivery] of deliveries.entries()) {
     const id = randomUUID();
+    const content = delivery.controls
+      ? INTERACTIVE + JSON.stringify({ ...delivery.controls, body: delivery.text, ids: delivery.controls.labels.map((_, index) => `c1.${id}.${index}`) } satisfies Interactive)
+      : delivery.text;
     await tx.query(`
       INSERT INTO whatsapp_deliveries(organization_id,installation_id,id,event_id,thread_id,part,content,content_key_id,reply_ordinal,unaltered)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [...key(claim), id, claim.eventId, claim.threadId, part, encrypt(keys.content[0], contentAad('deliveries', claim, id), delivery.text), keys.content[0].id, delivery.ordinal, delivery.unaltered]);
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [...key(claim), id, claim.eventId, claim.threadId, part, encrypt(keys.content[0], contentAad('deliveries', claim, id), content), keys.content[0].id, delivery.ordinal, delivery.unaltered]);
+  }
+  if (unsent) {
+    await tx.query(`
+      INSERT INTO whatsapp_deliveries(organization_id,installation_id,id,event_id,thread_id,part,state,final_at,reply_ordinal,unaltered)
+      VALUES($1,$2,$3,$4,$5,$6,'expired',clock_timestamp(),$7,false)`, [...key(claim), randomUUID(), claim.eventId, claim.threadId, deliveries.length, reply.ordinal]);
   }
   return true;
 }
@@ -502,11 +523,11 @@ export async function sendDelivery(claim: DeliveryClaim, meta: MetaClient) {
   if (!endpoint || !assistanceOff(claim.organizationId)) {
     return putBack();
   }
-  let message: { address: { userId: string; waId?: string }; text: string };
+  let message: Pick<Parameters<MetaClient['send']>[0], 'address' | 'text' | 'controls'>;
   try {
     const keys = await dataKeys();
     const { rows: [row] } = await connection.query(`
-      SELECT d.content, d.content_key_id AS "contentKey", t.address, t.address_key_id AS "addressKey", t.user_digest AS "userDigest"
+      SELECT d.content, d.content_key_id AS "contentKey", d.attempts, t.address, t.address_key_id AS "addressKey", t.user_digest AS "userDigest"
       FROM whatsapp_deliveries d JOIN whatsapp_threads t
         ON t.organization_id=d.organization_id AND t.installation_id=d.installation_id AND t.id=d.thread_id
       WHERE d.organization_id=$1 AND d.installation_id=$2 AND d.id=$3 AND d.lease_token=$4 AND d.state='sending'
@@ -514,10 +535,15 @@ export async function sendDelivery(claim: DeliveryClaim, meta: MetaClient) {
     if (!row) {
       return putBack();
     }
-    message = {
-      address: JSON.parse(decrypt(keys.content, row.addressKey, addressAad(claim, row.userDigest), row.address)),
-      text: decrypt(keys.content, row.contentKey, contentAad('deliveries', claim, claim.deliveryId), row.content),
-    };
+    const address = JSON.parse(decrypt(keys.content, row.addressKey, addressAad(claim, row.userDigest), row.address));
+    const content = decrypt(keys.content, row.contentKey, contentAad('deliveries', claim, claim.deliveryId), row.content);
+    if (content.startsWith(INTERACTIVE)) {
+      const { body, ...controls } = JSON.parse(content.slice(INTERACTIVE.length)) as Interactive;
+      // Controls are tried once; any later attempt is the body as text.
+      message = { address, text: body, controls: row.attempts === 0 ? controls : undefined };
+    } else {
+      message = { address, text: content };
+    }
   } catch {
     signal('whatsapp_send_unreadable', {}, 'error');
     return recordOutcome(claim, { kind: 'retry', code: null });

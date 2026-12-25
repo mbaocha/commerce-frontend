@@ -15,7 +15,8 @@ import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 import { assistanceOff } from './chatAssistance';
 import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
-import { ABANDONED_REPLY, NEW_CHAT_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY } from './whatsappOutgoing';
+import { decodeTap } from './whatsappIngress';
+import { ABANDONED_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, type EventClaim, key, lockThread, releaseEvent, revokeThreadGrants, settleEvent, type Settlement, transaction, uncleared } from './whatsappQueue';
 import { signal } from './whatsappSecrets';
 
@@ -66,7 +67,9 @@ const sendReply = z.union([
   z.object({ failed: z.string() }),
   z.object({ revision: position.positive(), input: position.positive(), reply: position.positive().nullable(), withhold: z.unknown() }),
 ]);
-const historyReply = z.object({ messages: z.array(z.object({ ordinal: position, kind: z.string(), body: z.string() })) });
+const historyReply = z.object({
+  messages: z.array(z.object({ ordinal: position, kind: z.string(), body: z.string(), presentation: z.unknown().optional() })),
+});
 
 async function callCore(core: { base: string; secret: string }, path: 'send' | 'history', body: unknown): Promise<{ status: number; json?: unknown }> {
   try {
@@ -230,6 +233,24 @@ async function displayed(client: PoolClient, claim: EventClaim, conversationId: 
   return latest?.whole && latest.at ? { ordinal: Number(latest.ordinal), at: latest.at.getTime() } : undefined;
 }
 
+// A tap stands for typing its label only while its delivery is this conversation's latest reply and
+// the customer was sent that reply unaltered. Sound while only WhatsApp turns write the
+// conversation: a web reply leaves no delivery, so 6E must replace this before linking them.
+async function currentTap(client: PoolClient, claim: EventClaim, deliveryId: string) {
+  const grant = await readGrant(client, claim);
+  if (!grant) {
+    return false;
+  }
+  const { rows: [latest] } = await client.query<{ id: string; unaltered: boolean }>(`
+    SELECT d.id, d.unaltered
+    FROM whatsapp_deliveries d JOIN whatsapp_events e
+      ON e.organization_id=d.organization_id AND e.installation_id=d.installation_id AND e.id=d.event_id
+    WHERE d.organization_id=$1 AND d.installation_id=$2 AND d.thread_id=$3 AND d.reply_ordinal IS NOT NULL
+      AND e.dispatch_conversation_id=$4
+    ORDER BY d.reply_ordinal DESC LIMIT 1`, [...key(claim), claim.threadId, grant.conversationId]);
+  return latest?.id === deliveryId && latest.unaltered;
+}
+
 // ---- The turn ----
 
 export type TurnResult = 'settled' | 'released' | 'lost';
@@ -279,6 +300,7 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
   const policy = fromEnv('WHATSAPP_RESTRICTED_POLICY', policySchema);
   const notice = fromEnv('WHATSAPP_NOTICE', noticeSchema);
   const core = coreConfig();
+  const native = process.env.WHATSAPP_NATIVE_INTERACTIONS === '1';
   // Consent by tap ('explicit') is not built, so it is refused.
   const gate = !endpoint || !assistanceOff(claim.organizationId)
     ? 'endpoint'
@@ -289,8 +311,11 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
     return 'released';
   }
 
-  const text = claim.content.type === 'text' ? claim.content.text : null;
-  const newChat = text !== null && /^new chat$/i.test(text.trim());
+  // A stored tap is resolved whatever the flag says: its label is the message's text.
+  const stored = claim.content.type === 'text' ? claim.content.text : null;
+  const tap = stored === null ? null : decodeTap(stored);
+  const text = tap ? tap.title : stored;
+  const newChat = !tap && text !== null && /^new chat$/i.test(text.trim());
   const fixed = text === null
     ? UNSUPPORTED_REPLY
     : !text.trim() || text.includes('\0') || Buffer.byteLength(text) > TEXT_BYTES ? UNREADABLE_REPLY : null;
@@ -315,6 +340,10 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
     }
     if (newChat && (await readDispatch(client, claim)).count === 0) {
       return abandon(NEW_CHAT_REPLY);
+    }
+    // Once dispatched, the same text is sent again without another check.
+    if (tap && (await readDispatch(client, claim)).count === 0 && !await currentTap(client, claim, tap.deliveryId)) {
+      return settle({ parts: [STALE_TAP_REPLY], outcome: 'fixed' });
     }
     if (fixed) {
       return settle({ parts: [fixed], outcome: 'fixed' });
@@ -413,6 +442,8 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       revision: receipt.revision,
       after: receipt.reply - 1,
       read: null,
+      // Core returns a reply's presentation only to a history read that names a channel.
+      ...(native ? { channel: 'whatsapp' } : {}),
     });
     const page = historyReply.safeParse(history.json);
     // Only the reply itself is delivered: never staff text or another turn's.
@@ -426,7 +457,11 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       parts: [message.body],
       // A system notice reports no outcome, so it clears nothing.
       outcome: message.kind === 'system' ? 'notice' : 'replied',
-      reply: { ordinal: receipt.reply, withhold: receipt.withhold },
+      reply: {
+        ordinal: receipt.reply,
+        withhold: receipt.withhold,
+        presentation: native && message.kind === 'ai' ? message.presentation : undefined,
+      },
     });
   });
 }

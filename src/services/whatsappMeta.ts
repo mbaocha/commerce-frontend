@@ -26,6 +26,8 @@ export type SendInput = {
   phoneNumberId: string;
   address: { userId: string; waId?: string };
   text: string;
+  // Sent with `text` as the body of reply buttons or of a one-section list.
+  controls?: { form: 'buttons' | 'list'; labels: string[]; ids: string[] };
   deliveryId: string;
   ready?: () => Promise<boolean>;
 };
@@ -50,6 +52,25 @@ function provenUnsent(error: unknown): boolean {
     return cause.errors.every(item => notTransmitted.has(item.code ?? ''));
   }
   return notTransmitted.has(cause?.code ?? '');
+}
+
+// Meta limits the list's opening button to 20 characters.
+const LIST_BUTTON = 'Choose';
+
+function content({ text, controls }: Pick<SendInput, 'text' | 'controls'>) {
+  if (!controls) {
+    return { type: 'text', text: { body: text } };
+  }
+  const rows = controls.labels.map((title, index) => ({ id: controls.ids[index]!, title }));
+  return {
+    type: 'interactive',
+    interactive: {
+      body: { text },
+      ...(controls.form === 'buttons'
+        ? { type: 'button', action: { buttons: rows.map(reply => ({ type: 'reply', reply })) } }
+        : { type: 'list', action: { button: LIST_BUTTON, sections: [{ rows }] } }),
+    },
+  };
 }
 
 export function classify(status: number, body: any): SendOutcome {
@@ -96,11 +117,12 @@ export function createMetaClient(options: {
       const response = await call(`${encodeURIComponent(input.phoneNumberId)}/messages`, token, {
         messaging_product: 'whatsapp',
         ...(input.address.waId ? { to: input.address.waId } : { recipient: input.address.userId }),
-        type: 'text',
-        text: { body: input.text },
+        ...content(input),
         biz_opaque_callback_data: input.deliveryId,
       });
-      return classify(response.status, await bounded(response));
+      const outcome = classify(response.status, await bounded(response));
+      // Refused controls are proven unsent: the next attempt sends the same body as text.
+      return input.controls && outcome.kind === 'failed' ? { kind: 'retry', code: outcome.code } : outcome;
     } catch (error) {
       return { kind: provenUnsent(error) ? 'retry' : 'unknown', code: null };
     }

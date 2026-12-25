@@ -40,11 +40,29 @@ export type Status = Scope & {
 
 export type InboundContent = { type: 'text'; text: string } | { type: 'unsupported' };
 
+const typed = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= LIMITS.text && !value.includes('\0');
+
+// A tapped button or list row is stored as text that starts with NUL, which nobody can type.
+const tapId = /^c1\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.\d$/u;
+const tapMarker = /^\0tap:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\0([^\0]+)$/u;
+
+export function decodeTap(stored: string) {
+  const match = tapMarker.exec(stored);
+  return match ? { deliveryId: match[1]!, title: match[2]! } : null;
+}
+
 // The one place that decides what is stored from a message.
-export function inboundContent(message: any): InboundContent {
+export function inboundContent(message: any, native = process.env.WHATSAPP_NATIVE_INTERACTIONS === '1'): InboundContent {
   const body = message?.text?.body;
-  return message?.type === 'text' && typeof body === 'string' && body.length > 0 && body.length <= LIMITS.text && !body.includes('\0')
-    ? { type: 'text', text: body }
+  if (message?.type === 'text' && typed(body)) {
+    return { type: 'text', text: body };
+  }
+  const kind = native && message?.type === 'interactive' ? message.interactive?.type : undefined;
+  const reply = kind === 'button_reply' || kind === 'list_reply' ? message.interactive[kind] : undefined;
+  const id = typeof reply?.id === 'string' ? tapId.exec(reply.id) : null;
+  return id && typed(reply.title)
+    ? { type: 'text', text: `\0tap:${id[1]}\0${reply.title}` }
     : { type: 'unsupported' };
 }
 

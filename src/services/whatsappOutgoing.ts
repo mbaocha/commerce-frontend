@@ -1,4 +1,5 @@
 // The last check on text before it is stored for delivery (proposal §3.4). Pure: no database, no log.
+import { z } from 'zod';
 
 /** Sent instead of a reply Core withholds, or one whose `withhold` is absent or unreadable. */
 export const WITHHELD_REPLY = 'I can\'t send those details here. A booking may already be in progress, so please check its status with the business, by contacting them directly, before trying again. Send "new chat" to start over.';
@@ -9,6 +10,7 @@ export const ABANDONED_REPLY = 'An earlier message may not have finished, and a 
 /** For `new chat` when no dispatch is unresolved. */
 export const NEW_CHAT_REPLY = 'Started a new chat. If you were in the middle of booking, check with the business before booking again.';
 export const UNPROCESSED_REPLY = 'That message could not be processed. Please send it again.';
+export const STALE_TAP_REPLY = 'Please use our latest message, or type your choice.';
 
 // Digits or letters separated by the spaces and dashes people type between groups.
 const separator = '[ \\-\\u00A0\\u2010-\\u2015\\u202F]';
@@ -124,4 +126,31 @@ export const maskAccountNumbers = (text: string) => maskIbans(text).replace(digi
 export function outgoing(text: string, core?: { withhold: unknown }) {
   const out = maskAccountNumbers(core && core.withhold !== false ? WITHHELD_REPLY : text);
   return { text: out, unaltered: out === text };
+}
+
+// ---- Native controls (6D-1) ----
+
+export type Controls = { form: 'buttons' | 'list'; labels: string[] };
+
+const optionsPresentation = z.object({ kind: z.literal('options'), options: z.array(z.string()).min(1).max(8) });
+
+/**
+ * The controls a published reply may carry, or null for plain text. Lengths are code units, so an
+ * error falls toward text. A label is never cut: one that does not fit changes the form.
+ */
+export function nativeControls(body: string, presentation: unknown): Controls | null {
+  const parsed = optionsPresentation.safeParse(presentation);
+  if (!parsed.success) {
+    return null;
+  }
+  const labels = parsed.data.options;
+  if (new Set(labels).size !== labels.length
+    || !labels.every(label => label.trim() && !label.includes('\0') && outgoing(label).unaltered)) {
+    return null;
+  }
+  const fits = (length: number, bodyLength: number) => body.length <= bodyLength && labels.every(label => label.length <= length);
+  if (labels.length <= 3 && fits(20, 1024)) {
+    return { form: 'buttons', labels };
+  }
+  return fits(24, 4096) ? { form: 'list', labels } : null;
 }
