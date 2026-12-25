@@ -131,6 +131,8 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
     expect(await say(chat, 'do you have a slot')).toBe('settled');
 
     const first = await flush();
+    // Only a delivered reply is reported back as displayed.
+    await db.rows('UPDATE whatsapp_deliveries SET state=\'delivered\', delivered_at=clock_timestamp() WHERE reply_ordinal IS NOT NULL');
     await say(chat, 'and tomorrow');
 
     expect(sends().map(item => item.status)).toEqual([200, 200]);
