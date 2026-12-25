@@ -9,9 +9,11 @@ import type { PoolClient } from 'pg';
 import { connection } from '@/libs/DB';
 
 import { assistanceConfigured, assistanceOff } from './chatAssistance';
+import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
 import type { Status } from './whatsappIngress';
 import type { MetaClient, SendOutcome } from './whatsappMeta';
+import { outgoing } from './whatsappOutgoing';
 import type { DataKeys, Scope } from './whatsappSecrets';
 import { addressAad, contentAad, dataKeys, decrypt, digest, digests, encrypt, signal } from './whatsappSecrets';
 
@@ -25,7 +27,7 @@ export type WorkerLimits = typeof WORKER_LIMITS;
 // Exponential, from five seconds up to five minutes.
 const backoff = (attempts: number) => Math.min(5000 * 2 ** attempts, 300_000);
 
-async function transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
+export async function transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await connection.connect();
   let broken = false;
   try {
@@ -43,10 +45,10 @@ async function transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<
   }
 }
 
-const key = (row: Scope) => [row.organizationId, row.installationId];
+export const key = (row: Scope) => [row.organizationId, row.installationId];
 
 // True when the thread is still live. Held until the transaction ends.
-async function lockThread(client: PoolClient, scope: Scope, threadId: string, skip = false) {
+export async function lockThread(client: PoolClient, scope: Scope, threadId: string, skip = false) {
   const { rows: [row] } = await client.query<{ retired: boolean }>(`
     SELECT retired_at IS NOT NULL AS retired FROM whatsapp_threads
     WHERE organization_id=$1 AND installation_id=$2 AND id=$3 FOR NO KEY UPDATE ${skip ? 'SKIP LOCKED' : ''}`, [...key(scope), threadId]);
@@ -131,7 +133,17 @@ export type EventClaim = Scope & {
   requestId: string;
   content: { type: 'text'; text: string } | { type: 'unsupported' };
   sentAt: Date;
+  // Attempts already charged when the claim was made.
+  attempts: number;
 };
+
+// A dispatch that may have reached Core and that nothing has since cleared. It blocks its thread.
+const clearing = (row: string) => `${row}.state='done' AND ${row}.outcome IN ('replied','abandoned')`;
+export const uncleared = (row: string) => `
+  ${row}.dispatch_count > 0 AND NOT COALESCE(${clearing(row)}, false)
+  AND NOT EXISTS (SELECT 1 FROM whatsapp_events AS cleared WHERE cleared.organization_id=${row}.organization_id
+    AND cleared.installation_id=${row}.installation_id AND cleared.thread_id=${row}.thread_id
+    AND cleared.seq > ${row}.seq AND ${clearing('cleared')})`;
 
 // UUIDv5 over the endpoint and the message digest: the same for every claim of one message.
 function requestId(scope: Scope, messageDigest: string) {
@@ -178,7 +190,9 @@ const claimableEvent = `
   AND e.received_at > clock_timestamp() - interval '24 hours' AND e.sent_at > clock_timestamp() - interval '24 hours'
   AND NOT EXISTS (SELECT 1 FROM whatsapp_events AS earlier WHERE earlier.organization_id=e.organization_id
     AND earlier.installation_id=e.installation_id AND earlier.thread_id=e.thread_id
-    AND (earlier.state='claimed' OR (earlier.state='pending' AND earlier.seq < e.seq)))`;
+    AND (earlier.state='claimed' OR (earlier.state='pending' AND earlier.seq < e.seq)))
+  AND NOT EXISTS (SELECT 1 FROM whatsapp_deliveries AS unfinished WHERE unfinished.organization_id=e.organization_id
+    AND unfinished.installation_id=e.installation_id AND unfinished.thread_id=e.thread_id AND unfinished.state='sending')`;
 
 type Candidate = Scope & { threadId: string; id: string };
 
@@ -202,7 +216,7 @@ export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<
         UPDATE whatsapp_events AS e SET state='claimed', lease_token=$4, lease_until=clock_timestamp() + make_interval(secs => $5)
         WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.id=$3 AND ${claimableEvent} AND ${capacity('e', 6)}
           AND ${readableEvent(8)}
-        RETURNING message_digest AS "messageDigest", content_type AS "contentType", content, content_key_id AS "keyId", sent_at AS "sentAt"`, [...key(candidate), candidate.id, leaseToken, LEASE_SECONDS, limits.total, limits.perEndpoint, configured]);
+        RETURNING message_digest AS "messageDigest", content_type AS "contentType", content, content_key_id AS "keyId", sent_at AS "sentAt", attempts`, [...key(candidate), candidate.id, leaseToken, LEASE_SECONDS, limits.total, limits.perEndpoint, configured]);
       if (!event) {
         return null;
       }
@@ -227,6 +241,7 @@ export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<
         requestId: requestId(candidate, event.messageDigest),
         content,
         sentAt: event.sentAt as Date,
+        attempts: event.attempts as number,
       };
     });
     if (claim) {
@@ -240,25 +255,27 @@ export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<
   return null;
 }
 
-export async function renewEvent(claim: EventClaim) {
+export async function renewEvent(claim: EventClaim, seconds = LEASE_SECONDS) {
   const { rowCount } = await connection.query(`
     UPDATE whatsapp_events SET lease_until=clock_timestamp() + make_interval(secs => $5)
     WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'
-      AND lease_until > clock_timestamp()`, [...key(claim), claim.eventId, claim.leaseToken, LEASE_SECONDS]);
+      AND lease_until > clock_timestamp()`, [...key(claim), claim.eventId, claim.leaseToken, seconds]);
   return Boolean(rowCount);
 }
 
-// Waiting is not an attempt.
-export async function releaseEvent(claim: EventClaim, delayMs: number) {
+// Waiting is not an attempt; an unresolved or refused call is charged, and backs off instead.
+export async function releaseEvent(claim: EventClaim, delayMs: number, charge = false) {
   await transaction(async (client) => {
     if (!await lockThread(client, claim, claim.threadId)) {
       await client.query(`${expireEventSql} AND id=$4 AND lease_token=$5`, [...key(claim), 'thread_retired', claim.eventId, claim.leaseToken]);
       return;
     }
+    const set = charge
+      ? chargeAttempt('attempts')
+      : 'state=\'pending\', lease_token=NULL, lease_until=NULL, available_at=clock_timestamp() + make_interval(secs => $5)';
     await client.query(`
-      UPDATE whatsapp_events SET state='pending', lease_token=NULL, lease_until=NULL,
-        available_at=clock_timestamp() + make_interval(secs => $5)
-      WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'`, [...key(claim), claim.eventId, claim.leaseToken, delayMs / 1000]);
+      UPDATE whatsapp_events SET ${set}
+      WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'`, [...key(claim), claim.eventId, claim.leaseToken, ...(charge ? [] : [delayMs / 1000])]);
   });
 }
 
@@ -279,8 +296,18 @@ export function splitText(text: string, limit = 4096) {
   return parts.filter(part => part.trim());
 }
 
+export type Settlement = { failed: string } | {
+  parts: string[];
+  // Only 'replied' and 'abandoned' clear a dispatch.
+  outcome?: 'replied' | 'fixed' | 'notice' | 'abandoned';
+  // For a Core reply: its ordinal in the conversation, and whether Core lets it be sent.
+  reply?: { ordinal: number; withhold: unknown };
+  // The privacy notice, sent ahead of the first reply and again only when its version changes.
+  notice?: { version: string; text: string };
+};
+
 // In the caller's transaction. False means the caller MUST roll it back.
-export async function settleEvent(tx: PoolClient, claim: EventClaim, result: { parts: string[] } | { failed: string }) {
+export async function settleEvent(tx: PoolClient, claim: EventClaim, result: Settlement) {
   const keys = await dataKeys();
   if (!await lockThread(tx, claim, claim.threadId)) {
     return false;
@@ -289,16 +316,38 @@ export async function settleEvent(tx: PoolClient, claim: EventClaim, result: { p
   const { rowCount } = await tx.query(`
     UPDATE whatsapp_events SET state=$5, outcome=$6, content=NULL, content_key_id=NULL,
       lease_token=NULL, lease_until=NULL, settled_at=clock_timestamp()
-    WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'`, [...key(claim), claim.eventId, claim.leaseToken, failed ? 'failed' : 'done', failed ? result.failed : 'replied']);
+    WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'
+      AND lease_until > clock_timestamp()`, [...key(claim), claim.eventId, claim.leaseToken, failed ? 'failed' : 'done', failed ? result.failed : result.outcome ?? 'replied']);
   if (!rowCount) {
     return false;
   }
-  const parts = failed ? [] : result.parts.flatMap(part => splitText(part));
-  for (const [part, text] of parts.entries()) {
+  if (failed) {
+    return true;
+  }
+  const deliveries: { text: string; ordinal: number | null; unaltered: boolean }[] = [];
+  if (result.notice) {
+    const { rowCount: due } = await tx.query(`
+      UPDATE whatsapp_threads SET notice_version=$4
+      WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND notice_version IS DISTINCT FROM $4`, [...key(claim), claim.threadId, result.notice.version]);
+    if (due) {
+      // No reply ordinal: it is not part of what Core said.
+      for (const text of splitText(outgoing(result.notice.text).text)) {
+        deliveries.push({ text, ordinal: null, unaltered: false });
+      }
+    }
+  }
+  const reply = result.reply;
+  for (const part of result.parts) {
+    const checked = outgoing(part, reply && { withhold: reply.withhold });
+    for (const text of splitText(checked.text)) {
+      deliveries.push({ text, ordinal: reply?.ordinal ?? null, unaltered: checked.unaltered });
+    }
+  }
+  for (const [part, delivery] of deliveries.entries()) {
     const id = randomUUID();
     await tx.query(`
-      INSERT INTO whatsapp_deliveries(organization_id,installation_id,id,event_id,thread_id,part,content,content_key_id)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [...key(claim), id, claim.eventId, claim.threadId, part, encrypt(keys.content[0], contentAad('deliveries', claim, id), text), keys.content[0].id]);
+      INSERT INTO whatsapp_deliveries(organization_id,installation_id,id,event_id,thread_id,part,content,content_key_id,reply_ordinal,unaltered)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [...key(claim), id, claim.eventId, claim.threadId, part, encrypt(keys.content[0], contentAad('deliveries', claim, id), delivery.text), keys.content[0].id, delivery.ordinal, delivery.unaltered]);
   }
   return true;
 }
@@ -314,7 +363,10 @@ const claimableDelivery = `
       AND before.installation_id=other.installation_id AND before.id=other.event_id
     WHERE other.organization_id=d.organization_id AND other.installation_id=d.installation_id
       AND other.thread_id=d.thread_id AND other.state IN ('pending','sending')
-      AND (before.seq, other.part) < (e.seq, d.part))`;
+      AND (before.seq, other.part) < (e.seq, d.part))
+  AND NOT EXISTS (SELECT 1 FROM whatsapp_events AS turn WHERE turn.organization_id=d.organization_id
+    AND turn.installation_id=d.installation_id AND turn.thread_id=d.thread_id
+    AND turn.state='claimed' AND turn.lease_until > clock_timestamp())`;
 
 const deliveryFrom = `whatsapp_deliveries d JOIN whatsapp_events e
   ON e.organization_id=d.organization_id AND e.installation_id=d.installation_id AND e.id=d.event_id
@@ -529,12 +581,16 @@ const expireDeliveries = (where: string) => drainBatches(async () => (await conn
   UPDATE whatsapp_deliveries SET state='expired', lease_token=NULL, lease_until=NULL, ${finalize}
   WHERE ${deliveryBatch(where)}`)).rowCount ?? 0);
 
-// Events and their deliveries go by age, in any state, deliveries first.
+// Events and their deliveries go by age, in any state, deliveries first, oldest first. A dispatch
+// that still blocks a live thread is the evidence that it does, so it stays.
 async function deleteOld() {
   return drainBatches(() => transaction(async (client) => {
     const { rows } = await client.query<{ organizationId: number; installationId: string; id: string }>(`
-      SELECT organization_id AS "organizationId", installation_id AS "installationId", id FROM whatsapp_events
-      WHERE received_at <= clock_timestamp() - interval '30 days' LIMIT ${BATCH} FOR UPDATE SKIP LOCKED`);
+      SELECT e.organization_id AS "organizationId", e.installation_id AS "installationId", e.id FROM whatsapp_events e
+      WHERE e.received_at <= clock_timestamp() - interval '30 days'
+        AND NOT (${uncleared('e')} AND EXISTS (SELECT 1 FROM whatsapp_threads t WHERE t.organization_id=e.organization_id
+          AND t.installation_id=e.installation_id AND t.id=e.thread_id AND t.retired_at IS NULL))
+      ORDER BY e.seq LIMIT ${BATCH} FOR UPDATE OF e SKIP LOCKED`);
     if (rows.length) {
       const values = [rows.map(row => row.organizationId), rows.map(row => row.installationId), rows.map(row => row.id)];
       const doomed = 'SELECT * FROM unnest($1::int[], $2::uuid[], $3::uuid[])';
@@ -545,6 +601,52 @@ async function deleteOld() {
   }));
 }
 
+// Revokes the thread grants a condition selects, each with its audit row. `g` is the grant.
+export async function revokeThreadGrants(client: Pick<PoolClient, 'query'>, from: string, where: string, values: unknown[] = []) {
+  const { rowCount } = await client.query(`
+    WITH changed AS (UPDATE chat_visitor_grants AS g SET revoked_at=clock_timestamp() ${from}
+      WHERE g.thread_id IS NOT NULL AND g.revoked_at IS NULL AND ${where}
+      RETURNING g.organization_id,g.installation_id,g.installation_revision,g.conversation_id,g.actor_id)
+    ${auditInsert},'chat_revoked',NULL,jsonb_build_object('principal','system',${grantTarget}),${auditTime}`, values);
+  return rowCount ?? 0;
+}
+
+// Days without an admitted message before a thread is retired and its address cleared. Events are
+// kept for 30 days, so a longer period could not be measured. Owner decision before deployment.
+export function threadIdleDays() {
+  const value = process.env.WHATSAPP_THREAD_IDLE_DAYS ?? '30';
+  const days = Number(value);
+  return /^\d{1,2}$/u.test(value) && days >= 1 && days <= 30 ? days : null;
+}
+
+const idleThread = `
+  t.retired_at IS NULL AND t.created_at <= clock_timestamp() - make_interval(days => $1)
+  AND NOT EXISTS (SELECT 1 FROM whatsapp_events e WHERE e.organization_id=t.organization_id AND e.installation_id=t.installation_id
+    AND e.thread_id=t.id AND (e.state IN ('pending','claimed')
+      OR (e.kind='message' AND e.received_at > clock_timestamp() - make_interval(days => $1))))
+  AND NOT EXISTS (SELECT 1 FROM whatsapp_deliveries d WHERE d.organization_id=t.organization_id AND d.installation_id=t.installation_id
+    AND d.thread_id=t.id AND d.state IN ('pending','sending'))`;
+
+async function retireIdleThreads() {
+  const days = threadIdleDays();
+  if (days === null) {
+    signal('whatsapp_thread_idle_invalid', {}, 'error');
+    return 0;
+  }
+  return drainBatches(() => transaction(async (client) => {
+    const { rows } = await client.query<{ id: string }>(`
+      SELECT t.id FROM whatsapp_threads t WHERE ${idleThread} LIMIT ${BATCH} FOR UPDATE OF t SKIP LOCKED`, [days]);
+    if (!rows.length) {
+      return 0;
+    }
+    // Checked again now that no message can be added to these threads.
+    const { rowCount } = await client.query(`
+      UPDATE whatsapp_threads t SET retired_at=clock_timestamp(), address=NULL, address_key_id=NULL
+      WHERE t.id = ANY($2::uuid[]) AND ${idleThread}`, [days, rows.map(row => row.id)]);
+    return rowCount ?? 0;
+  }));
+}
+
 // One age-based pass. Needs only the database.
 export async function cleanup() {
   await reapLeases();
@@ -552,8 +654,16 @@ export async function cleanup() {
     retention: await expireEvents(`state IN ('pending','claimed') AND received_at <= clock_timestamp() - interval '23 hours'`, 'retention'),
     window_closed: await expireEvents(`state='pending' AND kind='message' AND sent_at <= clock_timestamp() - interval '24 hours'`, 'window_closed'),
     deliveries: await expireDeliveries(`state='pending' AND created_at <= clock_timestamp() - interval '23 hours'`),
+    idleThreads: await retireIdleThreads(),
+    grantsRevoked: await revokeThreadGrants(connection, 'FROM whatsapp_threads AS t', `t.organization_id=g.organization_id
+      AND t.installation_id=g.installation_id AND t.id=g.thread_id AND t.retired_at IS NOT NULL`),
     deleted: await deleteOld(),
   };
+  const { rows: [unresolved] } = await connection.query<{ count: number }>(`
+    SELECT count(*)::int AS count FROM whatsapp_events e WHERE e.state NOT IN ('pending','claimed') AND ${uncleared('e')}`);
+  if (unresolved?.count) {
+    signal('whatsapp_dispatch_unresolved', { count: unresolved.count }, 'error');
+  }
   const { rows: [oldest] } = await connection.query<{ pending: number; content: number }>(`
     SELECT
       COALESCE(EXTRACT(EPOCH FROM clock_timestamp() - LEAST(
@@ -672,15 +782,17 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
   signal.addEventListener('abort', done);
 });
 
-// 6C-1 has no inbound handler, so no message event is claimed: maintenance expires them.
+// Message events are claimed only with a handler and the flag; otherwise maintenance expires them.
 export async function runWorker(options: {
   signal: AbortSignal;
   meta: MetaClient;
+  // Passed in by the entry script, so that this module does not depend on the turn.
+  turn?: (claim: EventClaim) => Promise<unknown>;
   maintenanceMs?: number;
   idleMs?: number;
   limits?: WorkerLimits;
 }) {
-  const { signal: stop, meta, maintenanceMs = 5 * 60_000, idleMs = 1000, limits = WORKER_LIMITS } = options;
+  const { signal: stop, meta, turn, maintenanceMs = 5 * 60_000, idleMs = 1000, limits = WORKER_LIMITS } = options;
   const failed = (event: string) => (error: unknown) => {
     const code = (error as { code?: unknown }).code;
     signal(event, typeof code === 'string' ? { code } : {}, 'error');
@@ -706,12 +818,16 @@ export async function runWorker(options: {
           return idleMs;
         }
         await reapLeases();
-        const claim = await claimDelivery(limits);
-        if (!claim) {
-          return idleMs;
+        const delivery = await claimDelivery(limits);
+        if (delivery) {
+          await sendDelivery(delivery, meta);
         }
-        await sendDelivery(claim, meta);
-        return 0;
+        // The one read of the flag. Unset or anything but "1": no message is claimed.
+        const event = turn && process.env.WHATSAPP_TEXT_TURNS === '1' ? await claimEvent(limits) : null;
+        if (event) {
+          await turn!(event);
+        }
+        return delivery || event ? 0 : idleMs;
       }, 'whatsapp_transport_failed'));
     }
   } else {

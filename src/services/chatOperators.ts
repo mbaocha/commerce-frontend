@@ -588,7 +588,7 @@ export async function projectRecipients(input: unknown, verify: (actor: string) 
       ceil(extract(epoch FROM greatest(alert_activated_at,alert_observed_at,binding_verified_at))*1000)::float8 AS since,
       floor(extract(epoch FROM least(expires_at,CASE WHEN $5 THEN binding_until END))*1000)::float8 AS deadline
       FROM chat_visitor_grants WHERE organization_id=$1 AND installation_id=$2 AND installation_revision=$3
-      AND conversation_id=$4 AND revoked_at IS NULL AND issued_at<=clock_timestamp() AND expires_at>clock_timestamp()
+      AND conversation_id=$4 AND thread_id IS NULL AND revoked_at IS NULL AND issued_at<=clock_timestamp() AND expires_at>clock_timestamp()
       AND (NOT $5 OR (email_alerts AND binding_digest=token_digest AND binding_until>clock_timestamp()
         AND alert_activated_at<=clock_timestamp() AND (alert_observed_at IS NULL OR alert_observed_at>=alert_activated_at))) FOR NO KEY UPDATE`, [organization, installation, revision, conversation, customer]);
     required(grants.rowCount === 1);
@@ -622,7 +622,7 @@ export async function projectRecipients(input: unknown, verify: (actor: string) 
       // the recovered generation in the same transaction that observes it.
       if (guest.alert_observed_at === null) {
         const observed = await client.query(`UPDATE chat_visitor_grants SET alert_observed_at=clock_timestamp()
-          WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND binding_revision=$4
+          WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND binding_revision=$4 AND thread_id IS NULL
             AND alert_observed_at IS NULL AND binding_until>clock_timestamp() AND expires_at>clock_timestamp()
           RETURNING alert_observed_at>=alert_activated_at AS ready`, [organization, conversation, guest.actor_id, guest.binding_revision]);
         required(observed.rowCount === 1 && observed.rows[0].ready === true);

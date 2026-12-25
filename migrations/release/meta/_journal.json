@@ -176,6 +176,13 @@
       "when": 1798144751821,
       "tag": "0024_whatsapp_transport",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798156403005,
+      "tag": "0025_whatsapp_thread_grants",
+      "breakpoints": true
     }
   ]
 }

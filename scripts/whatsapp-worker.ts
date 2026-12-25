@@ -1,4 +1,4 @@
-// ADR-012 Phase 6 (6C-1): WhatsApp transport worker and its one-shot maintenance modes.
+// ADR-012 Phase 6 (6C-1, 6C-2): WhatsApp transport worker and its one-shot maintenance modes.
 import { parseArgs } from 'node:util';
 
 import { loadEnvConfig } from '@next/env';
@@ -35,7 +35,8 @@ async function main() {
       process.once('SIGINT', () => stop.abort());
       process.once('SIGTERM', () => stop.abort());
       const { createMetaClient } = await import('../src/services/whatsappMeta');
-      await queue.runWorker({ signal: stop.signal, meta: createMetaClient() });
+      const { runTurn } = await import('../src/services/whatsappTurn');
+      await queue.runWorker({ signal: stop.signal, meta: createMetaClient(), turn: runTurn });
     }
   } finally {
     await connection.end();

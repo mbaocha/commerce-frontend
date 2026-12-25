@@ -1,4 +1,5 @@
-// ADR-012 Phase 6 (6C-1): a signed webhook request becomes durable rows in one transaction.
+// ADR-012 Phase 6 (6C-1, 6C-2): a signed webhook request becomes durable rows in one transaction.
+import type { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 
 import type { PoolClient } from 'pg';
@@ -9,7 +10,7 @@ import { resolveWhatsappEndpoint } from './whatsappEndpoints';
 import { errorCode } from './whatsappMeta';
 import { applyStatus, expireThread, findDelivery } from './whatsappQueue';
 import type { DataKeys, Scope } from './whatsappSecrets';
-import { addressAad, contentAad, dataKeys, digest, digests, encrypt, signal } from './whatsappSecrets';
+import { addressAad, contentAad, dataKeys, decrypt, digest, digests, encrypt, signal } from './whatsappSecrets';
 
 export const LIMITS = { text: 4096, perThread: 20, perThreadMinutes: 10, endpointBacklog: 1000 };
 
@@ -54,7 +55,7 @@ function time(value: unknown) {
   return /^\d{1,12}$/u.test(String(value)) && !Number.isNaN(date.getTime()) ? date : undefined;
 }
 
-export type Counts = Partial<Record<'discarded' | 'invalid' | 'no_user_id' | 'duplicate' | 'unmatched' | 'window_closed' | 'rate_limited' | 'backlog', number>>;
+export type Counts = Partial<Record<'discarded' | 'invalid' | 'no_user_id' | 'duplicate' | 'unmatched' | 'window_closed' | 'rate_limited' | 'backlog' | 'system_unrecognized', number>>;
 
 const count = (counts: Counts, name: keyof Counts) => {
   counts[name] = (counts[name] ?? 0) + 1;
@@ -74,6 +75,12 @@ function parseMessage(scope: Scope, message: any, contacts: any[], counts: Count
   const change = message.type === 'system' && ['user_changed_number', 'user_changed_user_id'].includes(message.system?.type)
     ? message.system
     : null;
+  // A system message Meta sends in a shape this code does not know: counted, never answered, and it
+  // opens no reply window.
+  if (message.type === 'system' && !change) {
+    count(counts, 'system_unrecognized');
+    return null;
+  }
   if (!userId) {
     count(counts, 'no_user_id');
     return null;
@@ -137,14 +144,24 @@ async function parse(appRef: string, payload: any, counts: Counts) {
   return { items, statuses };
 }
 
-type Thread = { id: string; userDigest: string; digestKeyId: string };
+type Thread = {
+  id: string;
+  userDigest: string;
+  digestKeyId: string;
+  address: Buffer;
+  addressKeyId: string;
+  // When the message or change that set the address was sent.
+  addressSentAt: Date;
+};
 
 // --rekey takes no advisory lock, so a row can move between digests while this waits for it:
 // a miss is looked up again before it is believed.
-async function liveThread(client: PoolClient, scope: Scope, users: string[], lock: 'FOR KEY SHARE' | 'FOR UPDATE') {
+async function liveThread(client: PoolClient, scope: Scope, users: string[], lock: 'FOR KEY SHARE' | 'FOR UPDATE' | '') {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const { rows: [row] } = await client.query<Thread>(`
-      SELECT id, user_digest AS "userDigest", digest_key_id AS "digestKeyId" FROM whatsapp_threads
+      SELECT id, user_digest AS "userDigest", digest_key_id AS "digestKeyId", address, address_key_id AS "addressKeyId",
+        COALESCE(address_sent_at, created_at) AS "addressSentAt"
+      FROM whatsapp_threads
       WHERE organization_id=$1 AND installation_id=$2 AND user_digest=ANY($3) AND retired_at IS NULL
       ${lock}`, [scope.organizationId, scope.installationId, users]);
     if (row) {
@@ -154,27 +171,103 @@ async function liveThread(client: PoolClient, scope: Scope, users: string[], loc
   return null;
 }
 
-async function insertThread(client: PoolClient, scope: Scope, keys: DataKeys, user: { digest: string; keyId: string }, address: { userId: string; waId?: string }) {
+type Address = { userId: string; waId?: string };
+
+// The same user id on another number: a stored and an inbound number that differ, on a message sent
+// after the stored one was set. An absent number is never a change.
+function numberChanged(keys: DataKeys, item: Message, thread: Thread) {
+  if (!item.waId || item.sentAt <= thread.addressSentAt) {
+    return false;
+  }
+  let stored: Address;
+  try {
+    stored = JSON.parse(decrypt(keys.content, thread.addressKeyId, addressAad(item, thread.userDigest), thread.address));
+  } catch (error) {
+    // Without the stored number the change cannot be ruled out, so the request is not taken.
+    signal('whatsapp_address_unreadable', {}, 'error');
+    throw error;
+  }
+  return Boolean(stored.waId) && stored.waId !== item.waId;
+}
+
+async function insertThread(client: PoolClient, scope: Scope, keys: DataKeys, user: { digest: string; keyId: string }, address: Address, sentAt: Date) {
   const id = randomUUID();
   const { rowCount } = await client.query(`
-    INSERT INTO whatsapp_threads(organization_id,installation_id,id,user_digest,digest_key_id,address,address_key_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, [scope.organizationId, scope.installationId, id, user.digest, user.keyId, encrypt(keys.content[0], addressAad(scope, user.digest), JSON.stringify(address)), keys.content[0].id]);
+    INSERT INTO whatsapp_threads(organization_id,installation_id,id,user_digest,digest_key_id,address,address_key_id,address_sent_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,LEAST($8::timestamptz, clock_timestamp())) ON CONFLICT DO NOTHING`, [scope.organizationId, scope.installationId, id, user.digest, user.keyId, encrypt(keys.content[0], addressAad(scope, user.digest), JSON.stringify(address)), keys.content[0].id, sentAt]);
   return rowCount ? id : null;
 }
 
-async function threadFor(client: PoolClient, scope: Scope, keys: DataKeys, address: { userId: string; waId?: string }) {
+async function threadFor(client: PoolClient, scope: Scope, keys: DataKeys, address: Address, sentAt: Date) {
   const users = digests(keys, scope, 'user', address.userId);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const found = await liveThread(client, scope, users, 'FOR KEY SHARE');
     if (found) {
-      return found.id;
+      return found;
     }
-    const created = await insertThread(client, scope, keys, { digest: users[0]!, keyId: keys.digest[0].id }, address);
+    const created = await insertThread(client, scope, keys, { digest: users[0]!, keyId: keys.digest[0].id }, address, sentAt);
     if (created) {
-      return created;
+      return { id: created };
     }
   }
   throw new Error('WhatsApp thread could not be resolved');
+}
+
+// Retires a thread for a new address and gives the user a successor. Nothing unsent is carried over.
+async function replaceThread(client: PoolClient, scope: Scope, keys: DataKeys, previous: Thread, user: { from: string; to: string }, address: Address, sentAt: Date) {
+  await client.query(`
+    UPDATE whatsapp_threads SET retired_at=clock_timestamp(), address=NULL, address_key_id=NULL
+    WHERE organization_id=$1 AND installation_id=$2 AND id=$3`, [scope.organizationId, scope.installationId, previous.id]);
+  let successor: string;
+  if (user.to === user.from) {
+    const created = await insertThread(client, scope, keys, { digest: previous.userDigest, keyId: previous.digestKeyId }, address, sentAt);
+    if (!created) {
+      throw new Error('WhatsApp successor thread could not be created');
+    }
+    successor = created;
+  } else {
+    successor = (await threadFor(client, scope, keys, address, sentAt)).id;
+  }
+  await expireThread(client, scope, previous.id);
+  return successor;
+}
+
+// The thread a new message belongs on: a message from a new number starts a successor.
+async function messageThread(client: PoolClient, keys: DataKeys, item: Message, change: Change) {
+  const address = { userId: item.userId, waId: item.waId };
+  const found = await threadFor(client, item, keys, address, item.sentAt);
+  if (!('address' in found) || !numberChanged(keys, item, found)) {
+    return found.id;
+  }
+  change.detected = true;
+  const previous = await liveThread(client, item, digests(keys, item, 'user', item.userId), 'FOR UPDATE');
+  return previous
+    ? replaceThread(client, item, keys, previous, { from: item.userId, to: item.userId }, address, item.sentAt)
+    : found.id;
+}
+
+// Whether a number change was found on a message, which the request's failure has to report.
+type Change = { detected: boolean };
+
+// Locks, in one order and ahead of every weaker lock, the threads this request will retire.
+async function lockRetiring(client: PoolClient, keys: DataKeys, items: (Message | IdentityChange)[], change: Change) {
+  const retiring: string[] = [];
+  for (const item of items) {
+    const thread = await liveThread(client, item, digests(keys, item, 'user', item.userId), '');
+    if (!thread || await seen(client, item, keys, item.messageId)) {
+      continue;
+    }
+    if (item.kind === 'message') {
+      if (!numberChanged(keys, item, thread)) {
+        continue;
+      }
+      change.detected = true;
+    }
+    retiring.push(thread.id);
+  }
+  if (retiring.length) {
+    await client.query('SELECT 1 FROM whatsapp_threads WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE', [retiring]);
+  }
 }
 
 async function seen(client: PoolClient, scope: Scope, keys: DataKeys, messageId: string) {
@@ -183,12 +276,12 @@ async function seen(client: PoolClient, scope: Scope, keys: DataKeys, messageId:
   return Boolean(rowCount);
 }
 
-async function insertMessage(client: PoolClient, keys: DataKeys, item: Message, counts: Counts) {
+async function insertMessage(client: PoolClient, keys: DataKeys, item: Message, counts: Counts, change: Change) {
   if (await seen(client, item, keys, item.messageId)) {
     count(counts, 'duplicate');
     return;
   }
-  const threadId = await threadFor(client, item, keys, { userId: item.userId, waId: item.waId });
+  const threadId = await messageThread(client, keys, item, change);
   const scope = [item.organizationId, item.installationId];
   // The backlog count is approximate under concurrent ingress.
   const { rows: [limits] } = await client.query(`
@@ -232,25 +325,14 @@ async function applyIdentityChange(client: PoolClient, keys: DataKeys, item: Ide
     return;
   }
   const scope = [item.organizationId, item.installationId];
-  await client.query(`
-    UPDATE whatsapp_threads SET retired_at=clock_timestamp(), address=NULL, address_key_id=NULL
-    WHERE organization_id=$1 AND installation_id=$2 AND id=$3`, [...scope, previous.id]);
-  const address = { userId: item.newUserId, waId: item.newWaId };
-  if (item.newUserId === item.userId) {
-    if (!await insertThread(client, item, keys, { digest: previous.userDigest, keyId: previous.digestKeyId }, address)) {
-      throw new Error('WhatsApp successor thread could not be created');
-    }
-  } else {
-    await threadFor(client, item, keys, address);
-  }
-  await expireThread(client, item, previous.id);
+  await replaceThread(client, item, keys, previous, { from: item.userId, to: item.newUserId }, { userId: item.newUserId, waId: item.newWaId }, item.sentAt);
   await client.query(`
     INSERT INTO whatsapp_events(organization_id,installation_id,id,thread_id,message_digest,digest_key_id,
       kind,content_type,sent_at,state,settled_at)
     VALUES($1,$2,$3,$4,$5,$6,'identity_change','unsupported',LEAST($7::timestamptz, clock_timestamp()),'done',clock_timestamp())`, [...scope, randomUUID(), previous.id, digest(keys.digest[0], item, 'message', item.messageId), keys.digest[0].id, item.sentAt]);
 }
 
-async function write(keys: DataKeys, items: (Message | IdentityChange)[], statuses: Status[], counts: Counts, lockTimeoutMs: number) {
+async function write(keys: DataKeys, items: (Message | IdentityChange)[], statuses: Status[], counts: Counts, lockTimeoutMs: number, change: Change) {
   const client = await connection.connect();
   let broken = false;
   try {
@@ -262,9 +344,10 @@ async function write(keys: DataKeys, items: (Message | IdentityChange)[], status
     for (const user of [...new Set(users)].sort()) {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`whatsapp:${user}`]);
     }
+    await lockRetiring(client, keys, items, change);
     for (const item of items) {
       if (item.kind === 'message') {
-        await insertMessage(client, keys, item, counts);
+        await insertMessage(client, keys, item, counts, change);
       } else {
         await applyIdentityChange(client, keys, item, counts);
       }
@@ -301,8 +384,9 @@ export async function ingest(appRef: string, payload: unknown, options: { lockTi
     const keys = await dataKeys();
     for (let attempt = 1; ; attempt += 1) {
       const attempted: Counts = {};
+      const change: Change = { detected: false };
       try {
-        await write(keys, items, statuses, attempted, options.lockTimeoutMs ?? 2000);
+        await write(keys, items, statuses, attempted, options.lockTimeoutMs ?? 2000, change);
         Object.assign(counts, Object.fromEntries(Object.entries(attempted).map(([name, value]) => [name, value + (counts[name as keyof Counts] ?? 0)])));
         break;
       } catch (error) {
@@ -310,7 +394,7 @@ export async function ingest(appRef: string, payload: unknown, options: { lockTi
         if (code === '40P01' && attempt < 3) {
           continue;
         }
-        if ((code === '40P01' || code === '55P03') && items.some(item => item.kind === 'identity_change')) {
+        if ((code === '40P01' || code === '55P03') && (change.detected || items.some(item => item.kind === 'identity_change'))) {
           signal('whatsapp_identity_change_deferred');
         }
         throw error;
@@ -319,7 +403,7 @@ export async function ingest(appRef: string, payload: unknown, options: { lockTi
   }
   if (Object.keys(counts).length) {
     // A sender without a user id cannot be answered at all, so it alerts.
-    signal('whatsapp_ingress', counts, counts.no_user_id ? 'error' : 'warn');
+    signal('whatsapp_ingress', counts, counts.no_user_id || counts.system_unrecognized ? 'error' : 'warn');
   }
   return counts;
 }

@@ -782,6 +782,9 @@ export const whatsappThreads = pgTable('whatsapp_threads', {
   addressKeyId: text('address_key_id'),
   retiredAt: timestamp('retired_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  // When the message or change that set the address was sent, and the privacy notice already shown (6C-2).
+  addressSentAt: timestamp('address_sent_at', { withTimezone: true }),
+  noticeVersion: text('notice_version'),
 }, table => ({
   identity: primaryKey({ columns: [table.organizationId, table.installationId, table.id] }),
   endpoint: foreignKey({
@@ -815,6 +818,13 @@ export const whatsappEvents = pgTable('whatsapp_events', {
   leaseUntil: timestamp('lease_until', { withTimezone: true }),
   outcome: text('outcome'),
   settledAt: timestamp('settled_at', { withTimezone: true }),
+  // The dispatch record (6C-2): what was sent to Core, kept until the event is purged.
+  dispatchConversationId: uuid('dispatch_conversation_id'),
+  dispatchActorId: uuid('dispatch_actor_id'),
+  dispatchRevision: bigint('dispatch_revision', { mode: 'number' }),
+  dispatchRetryId: uuid('dispatch_retry_id'),
+  dispatchCount: integer('dispatch_count').notNull().default(0),
+  dispatchRestarted: boolean('dispatch_restarted').notNull().default(false),
 }, table => ({
   identity: primaryKey({ columns: [table.organizationId, table.installationId, table.id] }),
   endpoint: foreignKey({
@@ -838,6 +848,7 @@ export const whatsappEvents = pgTable('whatsapp_events', {
   contentKey: check('whatsapp_event_content_key', sql`(${table.content} IS NULL) = (${table.contentKeyId} IS NULL)`),
   held: check('whatsapp_event_content_held', sql`${table.content} IS NULL OR ${table.state} IN ('pending', 'claimed')`),
   lease: check('whatsapp_event_lease', sql`(${table.state} = 'claimed') = (${table.leaseToken} IS NOT NULL AND ${table.leaseUntil} IS NOT NULL)`),
+  dispatch: check('whatsapp_event_dispatch', sql`(${table.dispatchCount} = 0 AND ${table.dispatchConversationId} IS NULL AND ${table.dispatchActorId} IS NULL AND ${table.dispatchRetryId} IS NULL AND ${table.dispatchRevision} IS NULL) OR (${table.dispatchCount} > 0 AND ${table.dispatchConversationId} IS NOT NULL AND ${table.dispatchActorId} IS NOT NULL AND ${table.dispatchRetryId} IS NOT NULL)`),
 }));
 
 export const whatsappDeliveries = pgTable('whatsapp_deliveries', {
@@ -862,6 +873,9 @@ export const whatsappDeliveries = pgTable('whatsapp_deliveries', {
   deliveredAt: timestamp('delivered_at', { withTimezone: true }),
   readAt: timestamp('read_at', { withTimezone: true }),
   finalAt: timestamp('final_at', { withTimezone: true }),
+  // The Core reply a part carries, and whether it is that reply's text unchanged (6C-2).
+  replyOrdinal: bigint('reply_ordinal', { mode: 'number' }),
+  unaltered: boolean('unaltered').notNull().default(false),
 }, table => ({
   identity: primaryKey({ columns: [table.organizationId, table.installationId, table.id] }),
   endpoint: foreignKey({
@@ -905,7 +919,7 @@ export const chatVisitorGrants = pgTable('chat_visitor_grants', {
   installationRevision: uuid('installation_revision').notNull(),
   conversationId: uuid('conversation_id').notNull(),
   actorId: uuid('actor_id').notNull(),
-  tokenDigest: text('token_digest').notNull(),
+  tokenDigest: text('token_digest'),
   issuedAt: timestamp('issued_at', { withTimezone: true }).defaultNow().notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
@@ -914,6 +928,9 @@ export const chatVisitorGrants = pgTable('chat_visitor_grants', {
   // ADR-012 2A: the binding and provider session that own an upgraded grant. No FK; cleared by erasure and retention.
   customerBindingId: uuid('customer_binding_id'),
   providerSessionDigest: text('provider_session_digest'),
+  // A WhatsApp thread holds the grant instead of a token (6C-2); its last resolved Core revision.
+  threadId: uuid('thread_id'),
+  coreRevision: bigint('core_revision', { mode: 'number' }),
 }, table => ({
   associationPair: check('chat_grant_association_pair', sql`(${table.customerBindingId} IS NULL) = (${table.providerSessionDigest} IS NULL)`),
   sessionDigestFormat: check('chat_grant_session_digest_format', sql`${table.providerSessionDigest} ~ '^[0-9a-f]{64}$'`),
@@ -922,6 +939,14 @@ export const chatVisitorGrants = pgTable('chat_visitor_grants', {
   identity: primaryKey({ columns: [table.organizationId, table.conversationId, table.actorId] }),
   token: uniqueIndex('chat_visitor_token').on(table.tokenDigest),
   mailbox: uniqueIndex('chat_visitor_mailbox').on(table.mailboxId),
+  liveThread: uniqueIndex('chat_visitor_live_thread').on(table.organizationId, table.installationId, table.threadId).where(sql`${table.threadId} IS NOT NULL AND ${table.revokedAt} IS NULL`),
+  oneHolder: check('chat_grant_one_holder', sql`(${table.tokenDigest} IS NULL) <> (${table.threadId} IS NULL)`),
+  threadPlain: check('chat_grant_thread_plain', sql`${table.threadId} IS NULL OR (${table.customerUpgradedAt} IS NULL AND ${table.customerBindingId} IS NULL AND ${table.bindingDigest} IS NULL AND ${table.mailboxId} IS NULL AND ${table.alertActivatedAt} IS NULL AND NOT ${table.emailAlerts} AND NOT ${table.allowRecovery})`),
+  thread: foreignKey({
+    name: 'chat_visitor_thread',
+    columns: [table.organizationId, table.installationId, table.threadId],
+    foreignColumns: [whatsappThreads.organizationId, whatsappThreads.installationId, whatsappThreads.id],
+  }),
   installation: foreignKey({
     name: 'chat_visitor_installation',
     columns: [table.organizationId, table.installationId],

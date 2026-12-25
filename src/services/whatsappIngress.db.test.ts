@@ -425,4 +425,59 @@ describe.skipIf(!isolated)('whatsApp ingress on PostgreSQL', () => {
     expect((await live(target, b.userId))!.id).toBe(existing!.id);
     expect((await threads(target)).filter(row => !row.retired_at)).toHaveLength(1);
   });
+
+  it('6C-2 starts a successor when a later message of the same user carries another number', async () => {
+    const target = await db.endpoint();
+    const a = user('renumbered');
+    const moved = { userId: a.userId, waId: '447700900999' };
+    await deliver(target, text(a, 'first', 'wamid.n1', 2));
+    const before = (await live(target, a.userId))!;
+
+    // Absent, or older than the stored address: never a change.
+    await deliver(target, text({ userId: a.userId }, 'no number', 'wamid.n2'), text(moved, 'late', 'wamid.n3', 3));
+
+    expect((await live(target, a.userId))!.id).toBe(before.id);
+
+    await deliver(target, text(moved, 'from the new number', 'wamid.n4'));
+    const after = (await live(target, a.userId))!;
+
+    expect(after.id).not.toBe(before.id);
+    expect(after.address).toEqual(moved);
+    expect((await threads(target)).filter(row => !row.retired_at)).toHaveLength(1);
+
+    // A redelivery, and a late message from the old number, change nothing.
+    await deliver(target, text(moved, 'from the new number', 'wamid.n4'), text(a, 'late old number', 'wamid.n5', 1));
+
+    expect((await live(target, a.userId))!.id).toBe(after.id);
+    expect((await events(target)).filter(event => event.thread === after.id)).toHaveLength(2);
+  });
+
+  it('6C-2 refuses the request when the stored address cannot be read, and takes it on redelivery', async () => {
+    const target = await db.endpoint();
+    const a = user('unreadable');
+    await deliver(target, text(a, 'first', 'wamid.u1', 2));
+    const { address } = (await live(target, a.userId))! as unknown as { address: unknown };
+    const [row] = await db.rows('SELECT address FROM whatsapp_threads WHERE installation_id=$1', [target.installationId]);
+    await db.rows('UPDATE whatsapp_threads SET address=$2 WHERE installation_id=$1', [target.installationId, Buffer.alloc(40)]);
+    const next = text({ userId: a.userId, waId: '447700900998' }, 'second', 'wamid.u2');
+
+    await expect(deliver(target, next)).rejects.toThrow();
+    expect(lines.join('\n')).toContain('whatsapp_address_unreadable');
+    expect(await events(target)).toHaveLength(1);
+
+    await db.rows('UPDATE whatsapp_threads SET address=$2 WHERE installation_id=$1', [target.installationId, row!.address]);
+    await deliver(target, next);
+
+    expect(await events(target)).toHaveLength(2);
+    expect((await live(target, a.userId))!.address).not.toEqual(address);
+  });
+
+  it('6C-2 counts an unrecognised system message and stores nothing', async () => {
+    const target = await db.endpoint();
+    await deliver(target, { ...text(user('system'), 'x'), type: 'system', text: undefined, system: { type: 'something_new' } });
+
+    expect(await events(target)).toEqual([]);
+    expect(await threads(target)).toEqual([]);
+    expect(lines.join('\n')).toContain('system_unrecognized');
+  });
 });
