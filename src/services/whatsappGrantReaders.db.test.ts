@@ -146,8 +146,7 @@ describe.skipIf(!isolated)('thread grants and the web grant readers on PostgreSQ
       expect(await read()).toBeNull();
 
       await db.rows(`INSERT INTO chat_attachments (organization_id,id,conversation_id,actor_id,type,bytes,sha256,pages,object_key,upload,input_sha256,expires_at,state)
-        VALUES ($1,$2,$3,$4,'pdf',1,repeat('a',64),1,$5,gen_random_uuid(),repeat('b',64),now()+interval '1 day','stored')`,
-      [organization, file, thread.conversation, thread.actor, `attachments/${organization}/${file}`]);
+        VALUES ($1,$2,$3,$4,'pdf',1,repeat('a',64),1,$5,gen_random_uuid(),repeat('b',64),now()+interval '1 day','stored')`, [organization, file, thread.conversation, thread.actor, `attachments/${organization}/${file}`]);
 
       expect(await read()).toMatchObject([{ id: file }]);
       expect(await read({ actor: randomUUID() })).toBeNull();
