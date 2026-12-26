@@ -18,8 +18,8 @@ import { runTurn } from './whatsappTurn';
 
 // ADR-012 6F-2 paired: one WhatsApp file turn (as the runtime role) against a real Core with scripted NLU.
 // Core calls the internal file routes back over HTTP. Meta and object storage are stood in for.
-// This Core marks the conversation `restricted_seen` for any WhatsApp file (6F-2 proposal §1, held for the
-// owner), so the reply is withheld. This proves the path, not a document answer.
+// The paired Core configures `referral` as a non-sensitive category. The file is read with no restricted
+// value, so Core delivers the reply. This proves the path, not a document answer.
 vi.mock('@clerk/nextjs/server', () => ({ auth: vi.fn(), clerkClient: vi.fn() }));
 vi.mock('@/utils/storage', async original => ({
   ...await original<typeof import('@/utils/storage')>(),
@@ -59,8 +59,8 @@ it.skipIf(!paired)('sends a WhatsApp file and its caption to Core and delivers t
     vi.stubEnv(`ATTACHMENT_S3_${name}`, value);
   }
   const caption = 'Here is my form';
-  const stage1 = { intent: 'UNKNOWN', response_act: null, secondary_intent: null, has_material_condition: false };
-  writeFileSync(process.env.P4_SCRIPT!, JSON.stringify({ [caption]: { stage1, stage2: {} } }));
+  const stage1 = { intent: 'GENERAL_INQUIRY', response_act: null, secondary_intent: null, has_material_condition: false };
+  writeFileSync(process.env.P4_SCRIPT!, JSON.stringify({ [caption]: { stage1, category: 'referral' } }));
 
   type Handler = (request: Request, context: { params: Promise<{ organizationId: string }> }) => Promise<Response>;
   const reads: Record<string, Handler> = {
@@ -117,7 +117,9 @@ it.skipIf(!paired)('sends a WhatsApp file and its caption to Core and delivers t
 
     process.stdout.write(`PAIRED ${JSON.stringify({ replies, row, event, served })}\n`);
 
-    expect(replies).toEqual([WITHHELD_REPLY]);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).not.toBe(WITHHELD_REPLY);
+    expect(replies[0]!.trim()).not.toBe('');
     expect(event).toMatchObject({ state: 'done', outcome: 'replied', content: null });
     expect(rest).toEqual([]);
     expect(row).toMatchObject({ channel: 'whatsapp' });

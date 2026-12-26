@@ -679,7 +679,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     await sendReceipt(web, who);
     const conversation = await web.conversation();
 
-    expect(await state(conversation)).toEqual({ restricted_seen: false, unchecked_web: true });
+    // With WhatsApp files on, a web read without the platform list is not cleared and also holds the chat.
+    expect(await state(conversation)).toEqual({ restricted_seen: process.env.P4_DOCUMENTS === '1', unchecked_web: true });
 
     vi.stubEnv('CHAT_CHANNEL_LINKING', '1');
     await bookOnWeb(web, haircutAt('11'));
