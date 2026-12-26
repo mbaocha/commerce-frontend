@@ -488,57 +488,114 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
     }
   };
 
-  // ---- J1(i): consultation, assistance capability off and on ----
-  for (const capability of [false, true]) {
-    it(`J1(i): consultation books alike on both channels with the assistance capability ${capability ? 'on' : 'off'}`, async () => {
+  // ---- J1(i): consultation, assistance capability off, on and drain ----
+  const expectAssisted = (channels: string[], on: boolean) => {
+    expect([...new Set(assisted.map(sent => sent.channel))].sort(), 'channels whose inputs reached Core').toEqual(channels);
+
+    for (const sent of assisted) {
+      expect(sent.categories, `${sent.channel}: assistance categories sent to Core`).toEqual(on ? [] : undefined);
+      expect(sent.capabilities, `${sent.channel}: assistance capability sent to Core`)
+        .toEqual(on ? { enquiry_enabled: true, takeover_enabled: true } : undefined);
+    }
+  };
+
+  it('J1(i): consultation books alike on both channels with the assistance capability off', async () => {
+    assisted.splice(0);
+    const web = await signedInWeb();
+    const webRecap = await bookOnWeb(web, consultationAt('09'));
+    const webYes = await web.say('yes');
+    const onWeb = await outcomes();
+    await web.say('yes');
+
+    expect(await outcomes(), 'web: a second yes changed the bookings').toEqual(onWeb);
+
+    await release();
+
+    const wa = await phone('j1i-off');
+    const recap = await recapOnWhatsapp(wa, consultationAt('09'));
+    const confirmed = await confirmOnWhatsapp(wa);
+    const onWhatsapp = await outcomes();
+    const again = await wa.say('yes');
+    note({ step: 'J1(i) off outcomes', web: onWeb, whatsapp: onWhatsapp, typedYesOnWhatsapp: confirmed.typed, assisted });
+
+    expectAssisted(['web', 'whatsapp'], false);
+
+    expect(onWeb).toHaveLength(1);
+    expect(onWhatsapp).toEqual(onWeb);
+    expect(await outcomes(), 'WhatsApp: a further yes changed the bookings').toEqual(onWhatsapp);
+
+    noRedirect([...webRecap.seen, webYes, ...recap.seen, ...confirmed.seen, ...again]);
+  });
+
+  // KNOWN FAILURE, kept failing so that it is reported as not passed. With assistance on, a new web
+  // conversation of a listed tenant is in referral mode and no create can be confirmed (ADR-012
+  // implementation plan line 37). It predates Phase 6 and blocks enabling assistance; see TODO.md.
+  it('J1(i) KNOWN FAILURE (web referral mode, blocks assistance on): consultation books on web with the assistance capability on', async () => {
+    await db.rows('DELETE FROM chat_categories WHERE organization_id=1');
+    await db.rows('INSERT INTO chat_categories(organization_id,categories,enquiry_enabled,takeover_enabled) VALUES (1,\'[]\',true,true)');
+    onTestFinished(async () => {
       await db.rows('DELETE FROM chat_categories WHERE organization_id=1');
-      if (capability) {
-        await db.rows('INSERT INTO chat_categories(organization_id,categories,enquiry_enabled,takeover_enabled) VALUES (1,\'[]\',true,true)');
-        // Both services must list the organisation; Core reads its list when it starts.
-        vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
-        await restartCore('/start-assistance');
-        onTestFinished(() => restartCore('/start'));
-        // With assistance on, the classification must also say whether there were excess goals.
-        const turns = JSON.parse(readFileSync(process.env.P4_SCRIPT!, 'utf8'));
-        for (const turn of Object.values<any>(turns)) {
-          turn.stage1 = { ...turn.stage1, has_excess_goals: false };
-        }
-        writeFileSync(process.env.P4_SCRIPT!, JSON.stringify(turns));
-        onTestFinished(() => script());
-      }
-      assisted.splice(0);
+    });
+    // Both services must list the organisation; Core reads its list when it starts.
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+    await restartCore('/start-assistance');
+    onTestFinished(() => restartCore('/start'));
+    // With assistance on, the classification must also say whether there were excess goals.
+    const turns = JSON.parse(readFileSync(process.env.P4_SCRIPT!, 'utf8'));
+    for (const turn of Object.values<any>(turns)) {
+      turn.stage1 = { ...turn.stage1, has_excess_goals: false };
+    }
+    writeFileSync(process.env.P4_SCRIPT!, JSON.stringify(turns));
+    onTestFinished(() => script());
+    assisted.splice(0);
 
-      const web = await signedInWeb();
-      const webRecap = await bookOnWeb(web, consultationAt('09'));
-      const webYes = await web.say('yes');
-      const onWeb = await outcomes();
-      await web.say('yes');
+    const web = await signedInWeb();
+    const webRecap = await bookOnWeb(web, consultationAt('09'));
+    const webYes = await web.say('yes');
+    const onWeb = await outcomes();
+    note({ step: 'J1(i) on web outcomes', web: onWeb, assisted });
 
-      expect(await outcomes(), 'web: a second yes changed the bookings').toEqual(onWeb);
+    expectAssisted(['web'], true);
 
-      await release();
+    expect(onWeb, 'known failure: referral mode books nothing on web with assistance on').toHaveLength(1);
 
-      const wa = await phone(`j1i-${capability}`);
-      const recap = await recapOnWhatsapp(wa, consultationAt('09'));
-      const confirmed = await confirmOnWhatsapp(wa);
-      const onWhatsapp = await outcomes();
-      const again = await wa.say('yes');
-      note({ step: 'J1(i) outcomes', capability, web: onWeb, whatsapp: onWhatsapp, typedYesOnWhatsapp: confirmed.typed, assisted });
+    await web.say('yes');
 
-      expect([...new Set(assisted.map(sent => sent.channel))].sort(), 'inputs reached Core on both channels').toEqual(['web', 'whatsapp']);
+    expect(await outcomes(), 'web: a second yes changed the bookings').toEqual(onWeb);
 
-      for (const sent of assisted) {
-        expect(sent.categories, `${sent.channel}: assistance categories sent to Core`).toEqual(capability ? [] : undefined);
-        expect(sent.capabilities, `${sent.channel}: assistance capability sent to Core`)
-          .toEqual(capability ? { enquiry_enabled: true, takeover_enabled: true } : undefined);
-      }
+    noRedirect([...webRecap.seen, webYes]);
+  });
 
-      expect(onWeb).toHaveLength(1);
-      expect(onWhatsapp).toEqual(onWeb);
-      expect(await outcomes(), 'WhatsApp: a further yes changed the bookings').toEqual(onWhatsapp);
+  // W-19: WhatsApp fails closed; the admitted event waits, then expires with a recorded reason.
+  for (const state of ['on', 'drain'] as const) {
+    it(`J1(i) W-19: with assistance ${state}, WhatsApp calls nothing and books nothing, and the event waits and then expires`, async () => {
+      const wa = await phone(`j1i-${state}`);
+      vi.stubEnv(state === 'on' ? 'DIALOGCART_ASSISTANCE_TENANTS' : 'DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '1');
+      const before = core.length;
+      await wa.post(text(wa.from, consultationAt('09')));
+      const stop = new AbortController();
+      const running = runWorker({ signal: stop.signal, meta: createMetaClient({ baseUrl: meta.url, timeoutMs: 1000 }), turn: runTurn, idleMs: 200 });
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      stop.abort();
+      await running;
+      const stored = () => db.rows(`SELECT state, attempts, outcome, content IS NOT NULL AS kept, dispatch_count AS dispatched,
+        available_at > received_at + interval '1 second' AS deferred FROM whatsapp_events WHERE installation_id=$1`, [wa.target.installationId]);
+      const waiting = await stored();
+      note({ step: 'J1(i) W-19 waiting', state, events: waiting });
 
-      noRedirect([...webRecap.seen, webYes, ...recap.seen, ...confirmed.seen, ...again]);
-      await db.rows('DELETE FROM chat_categories WHERE organization_id=1');
+      // Deferred shows that the worker did take the event up and put it back.
+      expect(waiting).toEqual([{ state: 'pending', attempts: 0, outcome: null, kept: true, dispatched: 0, deferred: true }]);
+
+      // Test-only: age the event past the retention limit.
+      await db.rows('UPDATE whatsapp_events SET received_at=clock_timestamp() - interval \'24 hours\' WHERE installation_id=$1', [wa.target.installationId]);
+      await cleanup();
+      const expired = await stored();
+      note({ step: 'J1(i) W-19 expired', state, events: expired });
+
+      expect(expired).toEqual([expect.objectContaining({ state: 'expired', outcome: 'retention', kept: false, dispatched: 0 })]);
+      expect(core.length, 'Core was called').toBe(before);
+      expect(meta.requests).toEqual([]);
+      expect(await count()).toBe(0);
     });
   }
 
