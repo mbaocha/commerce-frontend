@@ -1008,7 +1008,7 @@ describe.skipIf(!isolated)('customer files', { timeout: 30_000 }, () => {
   it('takes, lists and binds a file for a principal built without a request, cookie or origin', async () => {
     const who = await participant();
     const found = (await connection.query('SELECT token_digest, floor(extract(epoch FROM expires_at)*1000)::float8 AS expires FROM chat_visitor_grants WHERE organization_id=1 AND conversation_id=$1 AND actor_id=$2', [who.conversation, who.actor])).rows[0];
-    const principal: Grant = { organizationId: 1, conversationId: who.conversation, actorId: who.actor, digest: found.token_digest, expires: found.expires, signedIn: false };
+    const principal: Grant = { organizationId: 1, conversationId: who.conversation, actorId: who.actor, holder: { kind: 'token', digest: found.token_digest }, expires: found.expires, signedIn: false };
     vi.stubEnv('CHAT_COMMERCE_ORIGIN', '');
     vi.stubEnv('CHAT_INSTALL_ORIGINS', '');
 

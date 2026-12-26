@@ -335,7 +335,7 @@ export async function customerGrant(identity: VerifiedCustomer, visitor: Visitor
     organizationId: found.tenant,
     conversationId: current.scope.conversationId,
     actorId: current.scope.actorId,
-    digest: verifiedDigest(visitor.token, { organizationId: found.tenant, bindingId: current.bindingId }),
+    holder: { kind: 'token' as const, digest: verifiedDigest(visitor.token, { organizationId: found.tenant, bindingId: current.bindingId }) },
     expires: current.expires,
     signedIn: true,
   };

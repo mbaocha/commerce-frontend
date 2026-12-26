@@ -9,6 +9,7 @@ import { POST } from '@/app/api/chat/route';
 import { connection } from '@/libs/DB';
 
 import contract from '../../tests/contracts/linking/boundary-responses.json';
+import { threadUploadGrant } from './chatAttachments';
 import { recordConversationBinding } from './chatConversationBinding';
 import { startCustomer } from './chatCustomerHost';
 import { issueLink, LINK_FAILED, linkDigest, type LinkPurpose, sealSession } from './chatLinks';
@@ -232,6 +233,19 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
     await db.rows('INSERT INTO chat_installations(organization_id,id,origin,enabled,verified_at) VALUES($1,$2,$3,true,now()-interval \'1 hour\')', [target.organizationId, id, `https://w${id.slice(0, 8)}.example.test`]);
     await db.rows('UPDATE whatsapp_endpoints SET web_installation_id=$2 WHERE installation_id=$1', [target.installationId, id]);
   }
+
+  it('signs in a thread upload only for a bound grant whose sign-in is live, on an open conversation', async () => {
+    const { target } = await bound('link-upload');
+    const [thread] = await db.rows('SELECT thread_id AS "threadId", conversation_id AS conversation FROM chat_visitor_grants WHERE installation_id=$1 AND revoked_at IS NULL', [target.installationId]);
+    const principal = (live: boolean) => threadUploadGrant({ organizationId: target.organizationId, installationId: target.installationId, threadId: thread!.threadId as string }, live);
+
+    expect(await principal(true)).toMatchObject({ conversationId: thread!.conversation, signedIn: true });
+    expect(await principal(false)).toMatchObject({ signedIn: false });
+
+    await db.rows('UPDATE chat_conversation_bindings SET binding_id=$2 WHERE conversation_id=$1', [thread!.conversation, randomUUID()]);
+
+    expect(await principal(true)).toBeNull();
+  });
 
   it('resolves the endpoint under the application role', async () => {
     const target = await db.endpoint();
