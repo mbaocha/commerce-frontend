@@ -357,6 +357,31 @@ describe.skipIf(!isolated)('whatsApp text turns on PostgreSQL', () => {
     }
   });
 
+  it('removes web-message rows last recorded over 30 days ago, in batches, and keeps one being renewed', async () => {
+    await db.rows('DELETE FROM chat_web_messages');
+    const add = (count: number, age: string) => db.rows(`INSERT INTO chat_web_messages
+      (organization_id,conversation_id,actor_id,attempt_id,recorded_at)
+      SELECT 1,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),clock_timestamp() - interval '${age}'
+      FROM generate_series(1,$1) RETURNING actor_id`, [count]);
+    await add(1201, '31 days');
+    await add(1, '29 days');
+    const [renewed] = await add(1, '31 days');
+    const writer = await db.operator.connect();
+    try {
+      await writer.query('BEGIN');
+      await writer.query('UPDATE chat_web_messages SET recorded_at=clock_timestamp() WHERE actor_id=$1', [renewed!.actor_id]);
+
+      expect(await cleanup()).toMatchObject({ webMessages: 1201 });
+
+      await writer.query('COMMIT');
+    } finally {
+      writer.release();
+    }
+
+    expect(await cleanup()).toMatchObject({ webMessages: 0 });
+    expect(await db.rows('SELECT count(*)::int AS rows FROM chat_web_messages')).toEqual([{ rows: 2 }]);
+  });
+
   it('retiring an idle thread revokes its grant and audits it', async () => {
     const { target, from } = await start('idle');
     await say(target, from, 'hello');

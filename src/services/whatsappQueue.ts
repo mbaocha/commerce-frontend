@@ -782,6 +782,14 @@ async function retireIdleThreads() {
   }));
 }
 
+// Web-message rows go after the longest web access. The outer condition is checked again on the locked
+// row, so one renewed meanwhile stays.
+const deleteWebMessages = () => drainBatches(async () => (await connection.query(`
+  DELETE FROM chat_web_messages WHERE recorded_at <= clock_timestamp() - interval '30 days'
+    AND (organization_id, conversation_id, actor_id) IN (
+      SELECT organization_id, conversation_id, actor_id FROM chat_web_messages
+      WHERE recorded_at <= clock_timestamp() - interval '30 days' LIMIT ${BATCH} FOR UPDATE SKIP LOCKED)`)).rowCount ?? 0);
+
 // One age-based pass. Needs only the database.
 export async function cleanup() {
   await reapLeases();
@@ -793,6 +801,7 @@ export async function cleanup() {
     grantsRevoked: await revokeThreadGrants(connection, 'FROM whatsapp_threads AS t', `t.organization_id=g.organization_id
       AND t.installation_id=g.installation_id AND t.id=g.thread_id AND t.retired_at IS NOT NULL`),
     deleted: await deleteOld(),
+    webMessages: await deleteWebMessages(),
     // An unused link is kept a day past expiry; a used one goes with its binding or conversation.
     links: (await connection.query(`DELETE FROM chat_channel_links WHERE used_at IS NULL AND expires_at <= clock_timestamp() - interval '1 day'`)).rowCount ?? 0,
   };

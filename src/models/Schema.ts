@@ -825,6 +825,8 @@ export const whatsappEvents = pgTable('whatsapp_events', {
   dispatchRetryId: uuid('dispatch_retry_id'),
   dispatchCount: integer('dispatch_count').notNull().default(0),
   dispatchRestarted: boolean('dispatch_restarted').notNull().default(false),
+  // What the other participants had sent when this message first went to Core; NULL is not recorded.
+  dispatchOthers: text('dispatch_others'),
 }, table => ({
   identity: primaryKey({ columns: [table.organizationId, table.installationId, table.id] }),
   endpoint: foreignKey({
@@ -1011,6 +1013,20 @@ export const chatUsage = pgTable('chat_usage', {
     columns: [table.organizationId, table.installationId],
     foreignColumns: [chatInstallations.organizationId, chatInstallations.id],
   }),
+}));
+
+// A web message reached Commerce, one row per actor. It grants nothing and holds no text. No FK to the
+// grant: its check would wait on the row a send holds locked.
+export const chatWebMessages = pgTable('chat_web_messages', {
+  organizationId: integer('organization_id').notNull(),
+  conversationId: uuid('conversation_id').notNull(),
+  actorId: uuid('actor_id').notNull(),
+  attemptId: uuid('attempt_id').notNull(),
+  token: uuid('token').notNull().defaultRandom(),
+  recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, table => ({
+  identity: primaryKey({ name: 'chat_web_message_pk', columns: [table.organizationId, table.conversationId, table.actorId] }),
+  age: index('chat_web_message_age').on(table.recordedAt),
 }));
 
 export const speechSettingsSchema = pgTable('organization_speech_settings', {
