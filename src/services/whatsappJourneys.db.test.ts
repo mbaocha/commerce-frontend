@@ -498,6 +498,13 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
         vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
         await restartCore('/start-assistance');
         onTestFinished(() => restartCore('/start'));
+        // With assistance on, the classification must also say whether there were excess goals.
+        const turns = JSON.parse(readFileSync(process.env.P4_SCRIPT!, 'utf8'));
+        for (const turn of Object.values<any>(turns)) {
+          turn.stage1 = { ...turn.stage1, has_excess_goals: false };
+        }
+        writeFileSync(process.env.P4_SCRIPT!, JSON.stringify(turns));
+        onTestFinished(() => script());
       }
       assisted.splice(0);
 
