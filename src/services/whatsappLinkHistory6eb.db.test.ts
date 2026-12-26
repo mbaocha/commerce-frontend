@@ -276,8 +276,13 @@ const booking = (hour: string) => `Book a consultation on ${day} at ${hour}:00`;
 async function confirmOnWhatsapp(wa: Phone, asked: string[] = []) {
   const before = await bookings();
   let replies = asked;
+  let said = '';
   for (let turn = 0; turn < 5 && await bookings() === before; turn++) {
-    replies = await wa.say(/What name|send the name/.test(replies.join()) ? 'My name is Liz Stone' : 'yes');
+    // Core never repeats a reply on WhatsApp; it asks for the same answer again.
+    said = /What name|send the name/.test(replies.join())
+      ? 'My name is Liz Stone'
+      : said && /send your reply again/.test(replies.join()) ? said : 'yes';
+    replies = await wa.say(said);
   }
 
   expect(await bookings() - before, `no booking from WhatsApp: ${replies.join(' | ')}`).toBe(1);
@@ -541,7 +546,8 @@ describe.skipIf(!isolated || !realCore)('linking before Core holds the conversat
     if (row === 'L6') {
       await askOnWeb(web, '17');
     }
-    await confirmOnWhatsapp(wa);
+    // L4 leaves Core asking for the name, which only the web chat showed.
+    await confirmOnWhatsapp(wa, row === 'L4' ? ['What name'] : []);
   });
 
   // Last: it leaves Core's cached configuration with the web-only field.

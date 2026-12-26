@@ -438,7 +438,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
   };
   const waRecap = async (wa: Phone, hour: string) => {
     let recap = await wa.say(`Book a consultation on ${day} at ${hour}:00`);
-    if (recap.join().includes('newer reply')) {
+    // A newer reply WhatsApp has not seen is never repeated there (6F-2): the message is not used.
+    if (recap.join().includes('newer reply') || recap.join().includes('can’t repeat the last message')) {
       recap = await wa.say(`Book a consultation on ${day} at ${hour}:00`);
     }
     if (recap.join().includes('What name')) {
@@ -828,17 +829,19 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     await nothingUntilShownAgain(await lateJoin('late-other', true, true, true));
   });
 
-  it('w07-routes: through the routes alone no web display is recorded and the first yes shows the recap again', async () => {
+  it('w07-routes: through the routes alone no web display is recorded: the first yes cannot be repeated to, the second shows the recap again', async () => {
     const { wa, before, from, first } = await lateJoin('w07-routes', false, false);
 
     expect(await added(before)).toBe(0);
-    expect(first.join()).toContain('Would you like me to go ahead?');
+    expect(first.join()).toContain('I can’t repeat the last message in this chat.');
     expect(nullCalls(from)).toHaveLength(0);
 
-    // The recap is shown on the phone first; the approval of that one books.
-    await wa.say('yes');
+    // The current terms are then shown on the phone; the approval of those books.
+    const shown = (await wa.say('yes')).join();
 
     expect(await added(before)).toBe(0);
+    expect(shown).toContain('Would you like me to go ahead?');
+    expect(shown).toContain('9:00–9:30 AM');
 
     await wa.say('yes');
 

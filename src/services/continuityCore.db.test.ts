@@ -70,6 +70,7 @@ const POLICY = JSON.stringify({ version: 1, fields: ['card_number'] });
 const HOURS = ['09', '10', '11', '12', '13', '14', '15'];
 // Each set of terms gets its own day and hour; 16:00 is kept for a change that is never booked.
 const dates = Array.from({ length: 20 }, (_, index) => new Date(Date.now() + (7 + index) * 86_400_000).toISOString().slice(0, 10));
+const NOT_REPEATED = 'I can’t repeat the last message in this chat. Please send your reply again, or continue in your web chat.';
 
 describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity journeys against Core', { timeout: 200000 }, () => {
   let db: ReturnType<typeof database>;
@@ -436,7 +437,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
     await new Promise(resolve => setTimeout(resolve, 61_000));
     const at = { date: dates.at(-1)!, hour: '15' };
     let replies = await wa.say(`Book a consultation on ${at.date} at ${at.hour}:00`);
-    if (replies[0]?.startsWith('Where we were:')) {
+    if (replies[0]?.startsWith('Where we were:') || replies[0] === NOT_REPEATED) {
       replies = await wa.say(`Book a consultation on ${at.date} at ${at.hour}:00`);
     }
     if (!secretIn(replies)) {
@@ -681,20 +682,19 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
     return block!;
   };
 
-  // A channel that has not seen the newest reply gets it repeated and its message is not used (6E-b).
-  async function repeated(say: () => Promise<Answer | string>, label: string, recap: string) {
+  // WhatsApp has not seen the newest reply: it is told so, not shown a repeat (6F-2), and its message is not used.
+  async function unrepeated(say: () => Promise<Answer | string>, label: string) {
     const reply = await held1(say, label);
 
-    expect(reply, `${label}: not the repeat`).toMatch(/^Where we were:\n\n[\s\S]*Please send your reply again\.$/);
-    expect(termsBlock(reply), `${label}: other terms repeated`).toBe(termsBlock(recap));
+    expect(reply, `${label}: not the cannot-repeat message`).toBe(NOT_REPEATED);
 
     return reply;
   }
 
-  // Accepted pre-existing difference from plan rows 280, 286 and 288 (same counts on the base pair): the repeat,
-  // then the restatement of the same terms, then exactly one write.
-  async function repeatedThenBooks(say: () => Promise<Answer | string>, label: string, recap: string) {
-    await repeated(say, `${label}, first yes`, recap);
+  // Plan rows 280, 286 and 288 on WhatsApp: the cannot-repeat message, then the current terms, then exactly one
+  // write of those terms.
+  async function unrepeatedThenBooks(say: () => Promise<Answer | string>, label: string, recap: string) {
+    await unrepeated(say, `${label}, first yes`);
     const second = await held1(say, `${label}, second yes`);
 
     expect(second, `${label}: not restated`).toMatch(/^Nothing has been booked yet\. Please check these details first\./);
@@ -714,9 +714,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
     const words = `Book a consultation on ${at.date} at ${at.hour}:00`;
     const before = writes();
     let reply = text(await say(words));
-    // Not used: the other channel's newer reply was shown instead. On WhatsApp this also happens after the web
-    // message sent before joining, whose offer is still pending.
-    if (reply.includes('newer reply') || reply.startsWith('Where we were:')) {
+    // Not used: the other channel has a newer reply. The web is shown it; WhatsApp is only told it cannot be
+    // repeated, which also happens to the first message after joining.
+    if (reply.includes('newer reply') || reply.startsWith('Where we were:') || reply === NOT_REPEATED) {
       if (reply.startsWith('Where we were:')) {
         expect(reply).toMatch(/Please send your reply again\.$/);
       }
@@ -839,17 +839,17 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
     await booked(shown);
 
     const other = await terms(sayOn(page));
-    await repeated(waYes(wa), 'switch to WhatsApp', other.recap);
+    await unrepeated(waYes(wa), 'switch to WhatsApp');
     await page.lose('yes');
     await confirm(yes(page), 'back on the web after a loss', 1);
     await booked(other);
 
     const third = await terms(sayOn(page));
-    await repeatedThenBooks(waYes(wa), 'web terms, WhatsApp to the write', third.recap);
+    await unrepeatedThenBooks(waYes(wa), 'web terms, WhatsApp to the write', third.recap);
     await booked(third);
   });
 
-  it('change of channel: create to web restated once; to WhatsApp repeated, restated, one write (row 280, named difference)', async () => {
+  it('change of channel: create to web restated once; to WhatsApp not repeated, restated, one write (row 280, named difference)', async () => {
     const wa = await phone('channel');
     const { web } = await verifyByWebJoinDevice(wa);
     const onWa = await terms(async words => (await wa.say(words)).join(' | '));
@@ -860,7 +860,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
 
     await booked(onWa);
     const onWeb = await terms(sayOn(page));
-    await repeatedThenBooks(waYes(wa), 'web terms, WhatsApp yes', onWeb.recap);
+    await unrepeatedThenBooks(waYes(wa), 'web terms, WhatsApp yes', onWeb.recap);
 
     await booked(onWeb);
   });
@@ -934,7 +934,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
     const second = await say();
 
     expect(writes() - before).toBe(0);
-    expect(second).toBe('I can’t repeat the last message in this chat. Please send your reply again, or continue in your web chat.');
+    expect(second).toBe(NOT_REPEATED);
 
     const third = await say();
 
@@ -967,7 +967,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
     await second.lose('yes');
     const before = writes();
     await restated(() => first.retry(one), 'the first retried');
-    await repeated(waYes(wa), 'WhatsApp', shown.recap);
+    await unrepeated(waYes(wa), 'WhatsApp');
     await confirm(yes(first), 'the same browser', 1);
 
     expect(writes() - before).toBe(1);
@@ -1057,14 +1057,14 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
     await booked(shown);
   });
 
-  it('web input that reached Commerce, not Core: WhatsApp yes is repeated, restated, then one write (row 282)', async () => {
+  it('web input that reached Commerce, not Core: WhatsApp yes is not repeated, restated, then one write (row 282)', async () => {
     const wa = await phone('web-lost-wa');
     const { web } = await verifyByWebJoinDevice(wa);
     const page = tab(web);
     const shown = await terms(sayOn(page));
     const other = slotAt();
     await page.lose(`Book a consultation on ${other.date} at ${other.hour}:00`);
-    await repeatedThenBooks(waYes(wa), 'web loss, WhatsApp yes', shown.recap);
+    await unrepeatedThenBooks(waYes(wa), 'web loss, WhatsApp yes', shown.recap);
     await booked(shown);
   });
 
@@ -1189,7 +1189,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
     await terms(async words => (await wa.say(words)).join(' | '), onWeb);
     const last = await terms(sayOn(page));
     // The base pair, which has no others' value, answers WhatsApp the same way (paired-probe-counts-base2.log).
-    await repeatedThenBooks(waYes(wa), 'WhatsApp yes after an answered web message', last.recap);
+    await unrepeatedThenBooks(waYes(wa), 'WhatsApp yes after an answered web message', last.recap);
     await booked(last);
   });
 
@@ -1216,7 +1216,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
     await booked(latest);
   });
 
-  it('B2: loss, New chat on WhatsApp, web yes in the first conversation: restated once, then one write; rejoined, WhatsApp repeated, restated, one write (row 286, named difference)', async () => {
+  it('B2: loss, New chat on WhatsApp, web yes in the first conversation: restated once, then one write; rejoined, WhatsApp not repeated, restated, one write (row 286, named difference)', async () => {
     for (const replied of [false, true]) {
       const wa = await phone(`b2-${replied}`);
       const { web } = await verifyByWebJoinDevice(wa);
@@ -1231,7 +1231,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
       await booked(shown);
       const again = await terms(sayOn(page));
       await rejoin(wa, web);
-      await repeatedThenBooks(waYes(wa), `B2 rejoined, replied=${replied}`, again.recap);
+      await unrepeatedThenBooks(waYes(wa), `B2 rejoined, replied=${replied}`, again.recap);
       await booked(again);
     }
   });
@@ -1316,7 +1316,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('limitation 7: continuity j
       const before = writes();
       await restated(() => first.retry(one), 'the first retried');
       await restated(yes(tab(second)), 'second browser');
-      await repeatedThenBooks(waYes(wa), 'two losses, WhatsApp', shown.recap);
+      await unrepeatedThenBooks(waYes(wa), 'two losses, WhatsApp', shown.recap);
 
       expect(writes() - before).toBe(1);
 

@@ -57,6 +57,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b final paired verifica
       'Yes': { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
       'My policy number is AB12': create({ entities: { policy_number: 'AB12' }, text_ownership: { customer_contact_name: null, policy_number: 'REQUESTED_ANSWER' } }),
       'My name is Liz Stone': create({ entities: { customer_contact_name: 'Liz Stone' }, text_ownership: { customer_contact_name: 'REQUESTED_ANSWER' } }),
+      'Nothing to see here': { stage1: decision('UNKNOWN'), stage2: booking({}) },
       [`Book a consultation on ${day}`]: create({ entities: { service: 'Consultation' }, date: { start: day } }),
     };
     for (const hour of ['08', '09', '10', '11', '12', '13', '14', '15', '16', '17']) {
@@ -333,6 +334,12 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b final paired verifica
     const identified = await request({ action: 'customer-identify', installation, origin: siteOrigin }, { cookie: issued.set!, authorization: `Bearer ${bearer(who)}` });
     const web = browser(slot, [issued.set, identified.set].filter(Boolean).join('; '), who);
     const started = await web.call({ action: 'customer-start' });
+    // A link is only offered for a chat Core holds, so the web speaks first.
+    const turn = await web.say('Nothing to see here');
+
+    expect(turn.status).toBe(200);
+    expect(turn.reply).not.toBeNull();
+
     const offer = await web.call({ action: 'link-whatsapp' });
     note({ step: 'customer web', identify: identified.status, start: started.status, offer: offer.body?.status });
 
@@ -354,6 +361,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b final paired verifica
 
     expect(replies.join()).toContain('continuing your web chat here');
     expect((await wa.grant()).binding).toBeTruthy();
+    // The first message after moving a chat cannot be answered with a repeat: it is not used.
+    expect((await wa.say('Nothing to see here')).join()).toContain('Please send your reply again');
 
     return { who, web };
   }
@@ -781,6 +790,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b final paired verifica
 
   it('f1b: WhatsApp-first customer follows each instruction literally, no early yes', async () => {
     const wa = await phone('f1b-first');
+    // f1-restricted published a restricted name; Core keeps a configuration for 60 s.
+    await new Promise(resolve => setTimeout(resolve, 61_000));
     const before = await count();
     await wa.say(`Book a consultation on ${day} at 08:00`);
     const asked = await wa.say('My name is Liz Stone');
@@ -801,7 +812,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b final paired verifica
     note({ step: 'yes', reply, added: await added(before) });
 
     expect(await added(before)).toBe(1);
-  });
+  }, 120_000);
 
   it('w28: an answer given on WhatsApp and later flagged web-only is removed on resume', async () => {
     const wa = await phone('w28');

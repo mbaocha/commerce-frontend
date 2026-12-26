@@ -55,7 +55,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
   const sessions = new Map<string, string>();
   const core: string[] = [];
   const log: unknown[] = [];
-  const sentIds: { id: string; callback?: string; url: string }[] = [];
+  const sentIds: { id: string; callback?: string; url: string; receipt?: 'failed' }[] = [];
+  // How Meta treats a message naming the service, so the recap, while set.
+  let undeliverable: 'failed status' | 'refused' | 'closed window' | 'rate limited' | undefined;
   let journey = '';
   const note = (value: Record<string, unknown>) => {
     log.push({ journey, ...value });
@@ -100,7 +102,14 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
     meta = await fakeMeta();
     meta.state.reply = (request) => {
       const id = `wamid.out.${randomUUID()}`;
-      sentIds.push({ id, callback: request.body.biz_opaque_callback_data, url: request.url });
+      const hit = undeliverable && String(request.body.text?.body).includes('Consultation') ? undeliverable : undefined;
+      if (hit === 'refused' || hit === 'closed window') {
+        return { status: 400, body: { error: { code: hit === 'refused' ? 100 : 131047 } } };
+      }
+      if (hit === 'rate limited') {
+        return { status: 429, body: { error: { code: 130429 } } };
+      }
+      sentIds.push({ id, callback: request.body.biz_opaque_callback_data, url: request.url, ...(hit ? { receipt: 'failed' as const } : {}) });
       return { body: { messages: [{ id }] } };
     };
     db = database();
@@ -185,6 +194,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
     await db.rows('DELETE FROM chat_usage');
     meta.requests.splice(0);
     sentIds.splice(0);
+    undeliverable = undefined;
   });
 
   afterAll(async () => {
@@ -213,7 +223,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
       const ids = sentIds.filter(item => mine(item.url));
       sentIds.splice(0, sentIds.length, ...sentIds.filter(item => !mine(item.url)));
       if (ids.length && receipts !== 'none') {
-        expect(await webhook(payload(entry(target, { statuses: ids.map(item => status(item.id, receipts, item.callback)) })))).toBe(200);
+        expect(await webhook(payload(entry(target, { statuses: ids.map(item => status(item.id, item.receipt ?? receipts, item.callback)) })))).toBe(200);
       }
 
       const requests = meta.requests.filter(request => mine(request.url));
@@ -243,7 +253,21 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
 
       return replies;
     };
-    return { say };
+    // Sends what is queued and runs what is waiting, with no new message from the customer.
+    const drain = async (): Promise<string[]> => {
+      await db.rows('UPDATE whatsapp_deliveries SET available_at=clock_timestamp() - interval \'1 second\' WHERE state=\'pending\'');
+      const replies = await flush();
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await db.rows('UPDATE whatsapp_events SET available_at=clock_timestamp() - interval \'1 second\' WHERE state=\'pending\'');
+        const claim = await claimEvent();
+        if (claim) {
+          await runTurn(claim);
+        }
+        replies.push(...await flush());
+      }
+      return replies;
+    };
+    return { say, drain };
   }
   type Phone = Awaited<ReturnType<typeof phone>>;
 
@@ -421,6 +445,37 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
     expect(web.joined).toBe('joined');
     expect(web.beforeYes).toBe(0);
     expect(await count()).toBeLessThanOrEqual(1);
+  });
+
+  // Limitation 7, check 3: a recap Core published that WhatsApp never showed the customer.
+  it.each([
+    ['failed status', 'failed'],
+    ['refused', 'failed'],
+    ['closed window', 'expired'],
+    ['rate limited', 'pending'],
+  ] as const)('LAUNCH-F (%s): a later "yes" to an undelivered recap writes nothing', async (how, state) => {
+    const wa = await phone(`undelivered-${how.replaceAll(' ', '-')}`);
+    const who = account();
+    undeliverable = how;
+    const recap = await recapOnWhatsapp(wa, consultationAt('14'), who);
+
+    expect(recap.join()).toContain('Consultation');
+
+    const recapStates = async () => (await db.rows('SELECT state FROM whatsapp_deliveries WHERE reply_ordinal IS NOT NULL ORDER BY reply_ordinal DESC LIMIT 1')).map(row => row.state);
+
+    expect(await recapStates()).toEqual([state]);
+
+    await wa.say('yes');
+
+    expect(await count()).toBe(0);
+
+    // A queued recap goes out later, and the "yes" typed before it was shown still books nothing.
+    // After a terminal failure, a second "yes" books nothing either.
+    undeliverable = undefined;
+    const later = how === 'rate limited' ? await wa.drain() : await wa.say('yes');
+    note({ step: 'after delivery resumes', later: later.map(masked), booked: await outcomes() });
+
+    expect(await count()).toBe(0);
   });
 
   it.each([
