@@ -1,5 +1,6 @@
 // ADR-012 6C-2: one refusal per reader of chat_visitor_grants. A thread grant has no token,
-// no origin and no binding, so no web reader may return it.
+// no origin and no binding, so no web reader may return it. 6F-2: the attachment readers
+// accept it, and hold it to an open conversation.
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -126,8 +127,8 @@ describe.skipIf(!isolated)('thread grants and the web grant readers on PostgreSQ
     expect(clerk).not.toHaveBeenCalled();
   });
 
-  // liveGrant does not filter thread_id: this reader accepts a live thread grant. Nothing reaches it today,
-  // because a thread has no upload path, so no file is ever stored against its conversation.
+  // liveGrant does not filter thread_id: this reader accepts a live thread grant. 6F-2 stores files
+  // against a thread's conversation; its own tests are in whatsappAttachments.db.test.ts.
   it('the attachment reader accepts a live thread grant and returns its conversation\'s files only', async () => {
     vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
     vi.stubEnv('DIALOGCART_CUSTOMER_ATTACHMENTS', '1');

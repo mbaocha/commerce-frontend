@@ -4,12 +4,15 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { NextRequest } from 'next/server';
 import type { PoolClient } from 'pg';
+import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { POST } from '@/app/api/chat/route';
 import { connection } from '@/libs/DB';
 
 import contract from '../../tests/contracts/linking/boundary-responses.json';
+import { memory } from '../../tests/support/attachmentStore';
+import { threadUploadGrant } from './chatAttachments';
 import { recordConversationBinding } from './chatConversationBinding';
 import { startCustomer } from './chatCustomerHost';
 import { issueLink, LINK_FAILED, linkDigest, type LinkPurpose, sealSession } from './chatLinks';
@@ -20,8 +23,9 @@ import type { MetaReply, MetaRequest, User } from './whatsapp.fixtures';
 import { captureConsole, database, entry, fakeMeta, isolated, payload, secretDirectory, text, user } from './whatsapp.fixtures';
 import { resolveWhatsappEndpoint } from './whatsappEndpoints';
 import { ingest } from './whatsappIngress';
+import { LIVENESS_MS } from './whatsappLinks';
 import { createMetaClient } from './whatsappMeta';
-import { BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, JOIN_OFFER_REPLY, JOINED_REPLY, LINKED_REPLY, PART_NOT_SENT_REPLY, STALE_TAP_REPLY, UNCHECKED_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
+import { BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, FILE_OFF_REPLY, JOIN_OFFER_REPLY, JOINED_REPLY, LINKED_REPLY, PART_NOT_SENT_REPLY, STALE_TAP_REPLY, UNCHECKED_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
 import { claimDelivery, claimEvent, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
 
@@ -29,6 +33,10 @@ const clerk = vi.hoisted(() => ({ getSession: vi.fn(), memberships: vi.fn(async 
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({ sessions: clerk, users: { getOrganizationMembershipList: clerk.memberships } }) }));
 // The decoder has its own tests, and its pinned `opusdec` is only in the worker image.
 vi.mock('./voiceDecode', async original => ({ ...await original<typeof import('./voiceDecode')>(), decodeVoice: vi.fn() }));
+vi.mock('@/utils/storage', async importOriginal => ({
+  ...await importOriginal<typeof import('@/utils/storage')>(),
+  attachmentObject: (await import('../../tests/support/attachmentStore')).memory.object,
+}));
 
 const cases = new Map(contract.cases.map(item => [item.name, item]));
 const answered = (name: string) => cases.get(name)!.response;
@@ -126,6 +134,7 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
 
   // A failed test must not leave a lock for the next one.
   afterEach(async () => {
+    vi.unstubAllGlobals();
     for (const client of holders.splice(0)) {
       await client.end();
     }
@@ -231,11 +240,66 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
     return { ...made, proof };
   }
 
+  // ADR-012 6F-2: turns documents on for one thread. Anonymous uploads are off, so only a sign-in admits a file.
+  async function documents(target: Target, anonymous = false) {
+    const image = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).png().toBuffer();
+    const media: string[] = [];
+    const served = { download: async () => new Response(image) };
+    const network = globalThis.fetch;
+    memory.reset();
+    await db.rows('DELETE FROM chat_attachments');
+    await db.rows('DELETE FROM chat_usage');
+    vi.stubGlobal('fetch', async (input: any, init?: RequestInit) => {
+      if (String(input).startsWith('https://graph.facebook.com/')) {
+        media.push('lookup');
+        return new Response(JSON.stringify({ url: 'https://media.example.test/private-media-path', mime_type: 'image/png', file_size: image.length }));
+      }
+      if (String(input).startsWith('https://media.')) {
+        media.push('download');
+        return served.download();
+      }
+      return network(input, init);
+    });
+    for (const [name, value] of Object.entries({
+      WHATSAPP_DOCUMENTS: '1',
+      WHATSAPP_MEDIA_HOSTS: 'media.example.test',
+      DIALOGCART_CUSTOMER_ATTACHMENTS: '1',
+      DIALOGCART_ATTACHMENT_POLICY: JSON.stringify({ unsent_seconds: 600, retention_seconds: 604800, anonymous: { enabled: anonymous, files: 5, bytes: 15000000 }, classes: { short: { seconds: 2592000, label: '30 days' } } }),
+      ...Object.fromEntries(Object.entries({ ENDPOINT: 'http://127.0.0.1:1', REGION: 'r', BUCKET: 'files', ENVIRONMENT: 'test', ACCESS_KEY_ID: 'ra', SECRET_ACCESS_KEY: 'rb', CLEANUP_ACCESS_KEY_ID: 'ca', CLEANUP_SECRET_ACCESS_KEY: 'cb' }).map(([name, value]) => [`ATTACHMENT_S3_${name}`, value])),
+    })) {
+      vi.stubEnv(name, value);
+    }
+    await db.rows(`INSERT INTO chat_attachment_storage (bucket, environment) VALUES ('files','test') ON CONFLICT (singleton) DO NOTHING`);
+    await db.rows(`INSERT INTO organization_speech_settings (organization_id,attachments,incoming,revision) VALUES ($1,true,true,gen_random_uuid())
+      ON CONFLICT (organization_id) DO UPDATE SET attachments=true`, [target.organizationId]);
+
+    const send = async (from: User, caption?: string) => {
+      await deliver(target, { ...text(from, ''), type: 'document', text: undefined, document: { id: '900100200300', sha256: createHash('sha256').update(image).digest('base64'), mime_type: 'image/png', caption } });
+      return turn();
+    };
+    const stored = () => db.rows('SELECT id, conversation_id AS conversation, channel FROM chat_attachments');
+    const charges = async () => Number((await db.rows(`SELECT COALESCE(sum(consumed),0) AS total FROM chat_usage WHERE capability='upload'`))[0]!.total);
+    return { send, stored, charges, media, served, image };
+  }
+
   async function webInstallation(target: Target) {
     const id = randomUUID();
     await db.rows('INSERT INTO chat_installations(organization_id,id,origin,enabled,verified_at) VALUES($1,$2,$3,true,now()-interval \'1 hour\')', [target.organizationId, id, `https://w${id.slice(0, 8)}.example.test`]);
     await db.rows('UPDATE whatsapp_endpoints SET web_installation_id=$2 WHERE installation_id=$1', [target.installationId, id]);
   }
+
+  it('signs in a thread upload only for a bound grant whose sign-in is live, on an open conversation', async () => {
+    const { target } = await bound('link-upload');
+    const [thread] = await db.rows('SELECT thread_id AS "threadId", conversation_id AS conversation FROM chat_visitor_grants WHERE installation_id=$1 AND revoked_at IS NULL', [target.installationId]);
+    const principal = (live: boolean) => threadUploadGrant({ organizationId: target.organizationId, installationId: target.installationId, threadId: thread!.threadId as string }, live);
+
+    expect(await principal(true)).toMatchObject({ conversationId: thread!.conversation, signedIn: true });
+    expect(await principal(false)).toMatchObject({ signedIn: false });
+
+    await db.rows('UPDATE chat_conversation_bindings SET binding_id=$2 WHERE conversation_id=$1', [thread!.conversation, randomUUID()]);
+
+    expect(await principal(true)).toBeNull();
+  });
 
   it('resolves the endpoint under the application role', async () => {
     const target = await db.endpoint();
@@ -343,6 +407,94 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
     });
   });
 
+  describe('files on a signed-in thread', () => {
+    const expectNothingFetched = async (files: Awaited<ReturnType<typeof documents>>) => {
+      expect(await files.stored()).toEqual([]);
+      expect(await files.charges()).toBe(0);
+      expect(calls('send')).toEqual([]);
+    };
+
+    it('stores the file in the bound conversation and charges it once, where a signed-out thread is refused', async () => {
+      const { target, from } = await bound('file-signed');
+      const files = await documents(target);
+      const held = await grantOf(target);
+
+      expect(await files.send(from, 'my invoice')).toBe('settled');
+      expect(await flush()).toEqual(['the answer']);
+
+      const [row, ...rest] = await files.stored();
+
+      expect(rest).toEqual([]);
+      expect(row).toMatchObject({ conversation: held.conversation, channel: 'whatsapp' });
+      expect(calls('send')).toMatchObject([{ conversation: held.conversation, text: 'my invoice', attachments: [row!.id] }]);
+      expect(await files.charges()).toBe(1);
+
+      const anonymous = await start('file-unsigned');
+      const refused = await documents(anonymous.target);
+
+      expect(await refused.send(anonymous.from)).toBe('settled');
+      expect(await flush()).toEqual([FILE_OFF_REPLY]);
+
+      await expectNothingFetched(refused);
+    });
+
+    it('asks a lapsed customer to verify and fetches nothing', async () => {
+      const { target, from, proof } = await bound('file-lapsed');
+      const files = await documents(target, true);
+      sessions.delete(proof.session);
+
+      expect(await files.send(from)).toBe('settled');
+      expect((await flush()).join()).toContain('https://shop.example.test');
+      expect(await lastEvent()).toMatchObject({ outcome: 'fixed', dispatched: 0 });
+      expect(files.media).toEqual([]);
+
+      await expectNothingFetched(files);
+    });
+
+    it('stores and sends nothing when the sign-in lapses during the download', async () => {
+      const { target, from, proof } = await bound('file-lapsing');
+      const files = await documents(target);
+      // The download outlasts the answer the turn was admitted on, so it is asked again.
+      const now = performance.now.bind(performance);
+      let skew = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + skew);
+      files.served.download = async () => {
+        sessions.delete(proof.session);
+        skew = LIVENESS_MS + 1000;
+        return new Response(files.image);
+      };
+
+      try {
+        expect(await files.send(from)).toBe('settled');
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect((await flush()).join()).toContain('https://shop.example.test');
+      expect(files.media).toEqual(['lookup', 'download']);
+      expect(await files.stored()).toEqual([]);
+      expect(calls('send')).toEqual([]);
+    });
+
+    it('defers a file while the sign-in cannot be checked', async () => {
+      const { target, from } = await bound('file-unavailable');
+      const files = await documents(target);
+      outage = true;
+
+      expect(await files.send(from)).toBe('released');
+      expect(await flush()).toEqual([]);
+      expect(files.media).toEqual([]);
+
+      await expectNothingFetched(files);
+      outage = false;
+
+      expect(await turn()).toBe('settled');
+      expect(await flush()).toEqual(['the answer']);
+      expect(await files.stored()).toHaveLength(1);
+      expect(await files.charges()).toBe(1);
+    });
+  });
+
   describe('joining a conversation', () => {
     // What the web side leaves of a flow 2 link for `source`, sent from the thread of `second`.
     async function joinMessage(second: Awaited<ReturnType<typeof start>>, source: { conversation: string; actor: string }, bindingId: string | null) {
@@ -386,6 +538,23 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
 
       expect(await flush()).toEqual([JOINED_REPLY]);
       expect(await grantOf(target)).toMatchObject({ conversation: issued!.conversation, binding: null, revoked: false });
+    });
+
+    it('takes a file captioned "join" as a file, not as the join', async () => {
+      const first = await start('caption-from');
+      const second = await start('caption-to');
+      const source = await grantOf(first.target);
+      const own = await grantOf(second.target);
+      await say(second.target, second.from, await joinMessage(second, source, null));
+
+      expect(await flush()).toEqual([JOIN_OFFER_REPLY]);
+
+      const files = await documents(second.target, true);
+
+      expect(await files.send(second.from, 'join')).toBe('settled');
+      expect(await flush()).toEqual(['the answer']);
+      expect(await grantsOf(second.target)).toEqual([own]);
+      expect(calls('send')).toMatchObject([{ conversation: own.conversation, text: 'join' }]);
     });
 
     it('joins only on an explicit "join"', async () => {

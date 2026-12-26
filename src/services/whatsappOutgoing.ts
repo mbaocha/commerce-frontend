@@ -10,11 +10,21 @@ export const VOICE_TOO_LONG_REPLY = 'That voice message is too long. Please send
 export const VOICE_UNCLEAR_REPLY = 'I couldn\'t make out that voice message. Please record it again in English, or type your message.';
 export const VOICE_UNOPENED_REPLY = 'I couldn\'t open that voice message. Please send it again or type your message.';
 export const VOICE_SPENT_REPLY = 'I couldn\'t finish processing that voice message. Please type your message instead.';
+// ADR-012 6F-2, sent only for files or while WHATSAPP_DOCUMENTS is on.
+export const UNSUPPORTED_WITH_FILES_REPLY = 'I can\'t read that kind of message. Please type it, or send a PDF, PNG or JPEG file.';
+export const FILE_UNSUPPORTED_REPLY = 'I can only accept PDF, PNG or JPEG files here. Please send one of those, or type your message.';
+export const FILE_TOO_LARGE_REPLY = 'That file is too large for me to read. Please send a smaller file, under 5 MB and 10 pages.';
+export const FILE_UNREADABLE_REPLY = 'I couldn\'t open that file. Please send an unprotected PDF, PNG or JPEG, or type the details.';
+export const FILE_EXPIRED_REPLY = 'That file is no longer available. Please send it again.';
+export const FILE_QUOTA_REPLY = 'I can\'t accept any more files in this chat. Please type the details instead.';
+export const FILE_OFF_REPLY = 'I can\'t accept files in this chat. Please type your message.';
+export const FILE_BUSY_REPLY = 'I couldn\'t receive that file just now. Please send it again shortly, or type your message.';
 export const UNREADABLE_REPLY = 'I could not read that message. Please send a shorter typed message.';
 export const ABANDONED_REPLY = 'An earlier message may not have finished, and a booking may already exist. Check with the business before booking again, then send a new message.';
 /** For `new chat` when no dispatch is unresolved. */
 export const NEW_CHAT_REPLY = 'Started a new chat. If you were in the middle of booking, check with the business before booking again.';
 /** The conversation is closed to this thread's grant and nothing dispatched is unresolved. */
+export const NEW_CHAT_FILE_REPLY = `${NEW_CHAT_REPLY} Please send your file again.`;
 export const BOUND_REPLY = 'This chat can\'t continue here. Send "new chat" to start again.';
 /** The same refusal while a dispatch is unresolved. */
 export const BOUND_DISPATCHED_REPLY = 'I can\'t show the result of an earlier request here. It may already have gone through, so please check with the business before booking again.';

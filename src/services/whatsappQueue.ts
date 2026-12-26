@@ -11,7 +11,7 @@ import { connection } from '@/libs/DB';
 import { assistanceConfigured, assistanceOff } from './chatAssistance';
 import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
-import type { InboundContent, Status } from './whatsappIngress';
+import type { FileContent, InboundContent, Status } from './whatsappIngress';
 import { boundLiveness, verificationLink } from './whatsappLinks';
 import type { MetaClient, SendOutcome } from './whatsappMeta';
 import { type Controls, nativeControls, outgoing, PART_NOT_SENT_REPLY, verificationChoices } from './whatsappOutgoing';
@@ -186,8 +186,9 @@ const readableEvent = (param: number) => `(e.content_key_id IS NULL OR e.content
 
 const readableDelivery = (param: number) => `(d.content_key_id = ANY($${param}) AND t.address_key_id = ANY($${param}))`;
 
-// A voice turn holds its slot for the download, the decode and Core, so voice may not take them all.
-const VOICE_IN_FLIGHT = 2;
+// A voice or file turn holds its slot for the download, the decode or inspection and Core, so together they may not
+// take them all.
+const MEDIA_IN_FLIGHT = 2;
 
 const claimableEvent = `
   e.kind='message' AND e.state='pending' AND e.available_at <= clock_timestamp()
@@ -197,8 +198,8 @@ const claimableEvent = `
     AND (earlier.state='claimed' OR (earlier.state='pending' AND earlier.seq < e.seq)))
   AND NOT EXISTS (SELECT 1 FROM whatsapp_deliveries AS unfinished WHERE unfinished.organization_id=e.organization_id
     AND unfinished.installation_id=e.installation_id AND unfinished.thread_id=e.thread_id AND unfinished.state='sending')
-  AND (e.content_type IS DISTINCT FROM 'audio' OR (SELECT count(*) FROM whatsapp_events AS voice
-    WHERE voice.state='claimed' AND voice.lease_until > clock_timestamp() AND voice.content_type='audio') < ${VOICE_IN_FLIGHT})`;
+  AND (e.content_type NOT IN ('audio','file') OR (SELECT count(*) FROM whatsapp_events AS media
+    WHERE media.state='claimed' AND media.lease_until > clock_timestamp() AND media.content_type IN ('audio','file')) < ${MEDIA_IN_FLIGHT})`;
 
 type Candidate = Scope & { threadId: string; id: string };
 
@@ -230,8 +231,8 @@ export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<
       try {
         if (event.contentType === 'text') {
           content = { type: 'text', text: decrypt(keys.content, event.keyId, contentAad('events', candidate, candidate.id), event.content) };
-        } else if (event.contentType === 'audio') {
-          content = { ...JSON.parse(decrypt(keys.content, event.keyId, contentAad('events', candidate, candidate.id), event.content)), type: 'audio' };
+        } else if (event.contentType === 'audio' || event.contentType === 'file') {
+          content = { ...JSON.parse(decrypt(keys.content, event.keyId, contentAad('events', candidate, candidate.id), event.content)), type: event.contentType };
         }
       } catch {
         // Committed, so that an unreadable row cannot hold its place ahead of the readable ones.
@@ -268,6 +269,17 @@ export async function renewEvent(claim: EventClaim, seconds = LEASE_SECONDS) {
     UPDATE whatsapp_events SET lease_until=clock_timestamp() + make_interval(secs => $5)
     WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'
       AND lease_until > clock_timestamp()`, [...key(claim), claim.eventId, claim.leaseToken, seconds]);
+  return Boolean(rowCount);
+}
+
+// ADR-012 6F-2: a file event records what its turn has already done, so a later claim does not repeat it.
+export async function keepContent(querier: Pick<PoolClient, 'query'>, claim: EventClaim, content: FileContent) {
+  const keys = await dataKeys();
+  const { type: _, ...kept } = content;
+  const { rowCount } = await querier.query(`
+    UPDATE whatsapp_events SET content=$5, content_key_id=$6
+    WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'
+      AND lease_until > clock_timestamp()`, [...key(claim), claim.eventId, claim.leaseToken, encrypt(keys.content[0], contentAad('events', claim, claim.eventId), JSON.stringify(kept)), keys.content[0].id]);
   return Boolean(rowCount);
 }
 

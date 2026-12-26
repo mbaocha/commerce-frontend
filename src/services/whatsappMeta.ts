@@ -90,8 +90,9 @@ export function classify(status: number, body: any): SendOutcome {
   return { kind: retryable.has(code) ? 'retry' : 'failed', code };
 }
 
-// `unopenable` cannot succeed later; `transient` is worth another attempt, which resolves the URL afresh.
-export type MediaOutcome = { ok: true; bytes: Buffer } | { ok: false; reason: 'unopenable' | 'transient' };
+// `unopenable`, `too_large` and `expired` (Meta no longer knows the id) cannot succeed later; `transient` is worth
+// another attempt, which resolves the URL afresh.
+export type MediaOutcome = { ok: true; bytes: Buffer } | { ok: false; reason: 'unopenable' | 'transient' | 'too_large' | 'expired' };
 
 const transientStatus = (status: number) => status === 408 || status === 429 || status >= 500;
 
@@ -148,13 +149,13 @@ export function createMetaClient(options: {
     }
   }
 
-  // Reads at most MAX_VOICE_FILE. The chunks are zeroed; the caller owns, and zeroes, the result.
-  async function capped(response: Response): Promise<Buffer | null> {
+  // Reads at most `limit`, and returns null beyond it. The chunks are zeroed; the caller owns, and zeroes, the result.
+  async function capped(response: Response, limit: number): Promise<Buffer | null> {
     const chunks: Uint8Array[] = [];
     let length = 0;
     const reader = response.body?.getReader();
     if (!reader) {
-      return null;
+      return Buffer.alloc(0);
     }
     try {
       for (;;) {
@@ -164,7 +165,7 @@ export function createMetaClient(options: {
         }
         chunks.push(value);
         length += value.length;
-        if (length > MAX_VOICE_FILE) {
+        if (length > limit) {
           void reader.cancel().catch(() => {});
           return null;
         }
@@ -177,8 +178,10 @@ export function createMetaClient(options: {
   }
 
   // The media id, URL and token are never logged; a failure is a status number.
-  async function media(input: { credentialRef: string; id: string; sha256: string }): Promise<MediaOutcome> {
-    const failed = (reason: 'unopenable' | 'transient', status = 0): MediaOutcome => {
+  // Without `accept` this fetches a voice recording: Ogg, at most MAX_VOICE_FILE.
+  async function media(input: { credentialRef: string; id: string; sha256: string; accept?: { mimes: readonly string[]; maxBytes: number } }): Promise<MediaOutcome> {
+    const { mimes, maxBytes } = input.accept ?? { mimes: ['audio/ogg'], maxBytes: MAX_VOICE_FILE };
+    const failed = (reason: Exclude<MediaOutcome, { ok: true }>['reason'], status = 0): MediaOutcome => {
       signal('whatsapp_media_failed', { status });
       return { ok: false, reason };
     };
@@ -186,13 +189,16 @@ export function createMetaClient(options: {
       const token = await accessToken(input.credentialRef);
       const lookup = await call(encodeURIComponent(input.id), token);
       if (lookup.status !== 200) {
-        return failed(lookup.status === 400 || lookup.status === 404 ? 'unopenable' : 'transient', lookup.status);
+        return failed(lookup.status === 400 || lookup.status === 404 ? 'expired' : 'transient', lookup.status);
       }
       const found = await bounded(lookup);
       const url = allowedMedia(found?.url);
       const size = Number(found?.file_size);
-      if (!url || !/^audio\/ogg(?:;|$)/i.test(String(found?.mime_type)) || !Number.isInteger(size) || size <= 0 || size > MAX_VOICE_FILE) {
+      if (!url || !mimes.includes(String(found?.mime_type).split(';')[0]!.toLowerCase()) || !Number.isInteger(size) || size <= 0) {
         return failed('unopenable', lookup.status);
+      }
+      if (size > maxBytes) {
+        return failed('too_large', lookup.status);
       }
       const response = await request(url, {
         headers: { Authorization: `Bearer ${token}` },
@@ -203,9 +209,9 @@ export function createMetaClient(options: {
         const redirected = response.status >= 300 && response.status < 400;
         return failed(redirected || (!transientStatus(response.status) && ![401, 403, 404, 410].includes(response.status)) ? 'unopenable' : 'transient', response.status);
       }
-      const bytes = await capped(response);
+      const bytes = await capped(response, maxBytes);
       if (!bytes) {
-        return failed('unopenable', response.status);
+        return failed('too_large', response.status);
       }
       const digest = createHash('sha256').update(bytes).digest();
       const expected = Buffer.from(input.sha256, /^[a-f0-9]{64}$/i.test(input.sha256) ? 'hex' : 'base64');

@@ -842,7 +842,7 @@ export const whatsappEvents = pgTable('whatsapp_events', {
   order: index('whatsapp_event_order').on(table.organizationId, table.installationId, table.threadId, table.seq),
   age: index('whatsapp_event_age').on(table.receivedAt),
   kinds: check('whatsapp_event_kind', sql`${table.kind} IN ('message', 'identity_change')`),
-  contentTypes: check('whatsapp_event_content_type', sql`${table.contentType} IN ('text', 'audio', 'unsupported')`),
+  contentTypes: check('whatsapp_event_content_type', sql`${table.contentType} IN ('text', 'audio', 'file', 'unsupported')`),
   states: check('whatsapp_event_state', sql`${table.state} IN ('pending', 'claimed', 'done', 'failed', 'expired')`),
   change: check('whatsapp_event_identity_change', sql`${table.kind} <> 'identity_change' OR ${table.state} = 'done'`),
   contentKey: check('whatsapp_event_content_key', sql`(${table.content} IS NULL) = (${table.contentKeyId} IS NULL)`),

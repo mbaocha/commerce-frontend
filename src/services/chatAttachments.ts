@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
@@ -15,11 +16,15 @@ import { conversationOpenSql } from './chatConversationBinding';
 // ADR-012 5C.1/5C.2: upload, removal, and Core's manifest, bind, content and state. None of these takes the installation or
 // grant lock, or references those rows: a send holds both while Core calls back.
 
-export type Grant = {
+// A web grant is held by its token; a WhatsApp grant by its thread, which has none.
+export type TokenHolder = { kind: 'token'; digest: string };
+export type ThreadHolder = { kind: 'thread'; threadId: string };
+
+export type Grant<Holder = TokenHolder | ThreadHolder> = {
   organizationId: number;
   conversationId: string;
   actorId: string;
-  digest: string;
+  holder: Holder;
   expires: number;
   signedIn: boolean;
 };
@@ -31,7 +36,30 @@ const liveGrant = `
     ON i.organization_id=g.organization_id AND i.id=g.installation_id AND i.revision=g.installation_revision
   WHERE i.enabled AND i.verified_at<=clock_timestamp() AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()`;
 
-export async function visitorGrant(visitor: Site & { token: string }): Promise<Grant | null> {
+// ADR-012 6F-2: the one rule for Core's manifest, content and state. A live grant of either kind for exactly
+// that organization, conversation and actor, on an open conversation. With documents off a web grant is
+// read as before; a thread grant is always held to the open conversation.
+const readerGrant = () => `SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3
+  AND ${process.env.WHATSAPP_DOCUMENTS === '1' ? conversationOpenSql : `(g.thread_id IS NULL OR ${conversationOpenSql})`}`;
+
+// A thread grant may upload only while it is live, for its own conversation and actor, on an open one.
+const threadUpload = `SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3
+  AND g.thread_id=$4 AND ${conversationOpenSql}`;
+const threadKey = (grant: Grant, holder: ThreadHolder) => [grant.organizationId, grant.conversationId, grant.actorId, holder.threadId];
+
+// `live` is this turn's answer about the bound sign-in; only it makes a thread upload a signed-in one.
+export async function threadUploadGrant(thread: { organizationId: number; installationId: string; threadId: string }, live: boolean): Promise<Grant<ThreadHolder> | null> {
+  const found = await connection.query<{ conversation_id: string; actor_id: string; expires: number; bound: boolean }>(`
+    SELECT g.conversation_id, g.actor_id, floor(extract(epoch FROM g.expires_at)*1000)::float8 AS expires,
+      g.customer_binding_id IS NOT NULL AS bound
+    ${liveGrant} AND g.organization_id=$1 AND g.installation_id=$2 AND g.thread_id=$3 AND ${conversationOpenSql}`, [thread.organizationId, thread.installationId, thread.threadId]);
+  const row = found.rows[0];
+  return row
+    ? { organizationId: thread.organizationId, conversationId: row.conversation_id, actorId: row.actor_id, holder: { kind: 'thread', threadId: thread.threadId }, expires: row.expires, signedIn: row.bound && live }
+    : null;
+}
+
+export async function visitorGrant(visitor: Site & { token: string }): Promise<Grant<TokenHolder> | null> {
   if (!/^[0-9a-f]{64}$/.test(visitor.token)) {
     return null;
   }
@@ -41,12 +69,14 @@ export async function visitorGrant(visitor: Site & { token: string }): Promise<G
     ${liveGrant} AND i.id=$1 AND i.origin=$2 AND g.token_digest=$3 AND g.customer_binding_id IS NULL AND ${conversationOpenSql}`, [visitor.installation, visitor.origin, digest]);
   const row = found.rows[0];
   return row
-    ? { organizationId: row.organization_id, conversationId: row.conversation_id, actorId: row.actor_id, digest, expires: row.expires, signedIn: false }
+    ? { organizationId: row.organization_id, conversationId: row.conversation_id, actorId: row.actor_id, holder: { kind: 'token', digest }, expires: row.expires, signedIn: false }
     : null;
 }
 
 // Gate and rate debit, before any byte of the file is read.
-export async function admitUpload(grant: Grant, installation: string): Promise<{ status: 503 } | null> {
+// `charge` records the debit with whatever retries the upload, in the debit's own transaction, so that a
+// retry is not charged again. The gate is asked every time.
+export async function admitUpload(grant: Grant, installation: string, charge?: { done: boolean; record: (client: PoolClient) => Promise<void> }): Promise<{ status: 503 } | null> {
   if (!await attachmentUploadsOpen(connection, grant.organizationId)
     || (!grant.signedIn && !attachmentPolicy()?.anonymous.enabled)) {
     return { status: 503 };
@@ -55,8 +85,11 @@ export async function admitUpload(grant: Grant, installation: string): Promise<{
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL lock_timeout = \'1s\'');
-    if (!await reserve(client, grant.organizationId, installation, 'upload')) {
-      throw new ChatLimit();
+    if (!charge?.done) {
+      if (!await reserve(client, grant.organizationId, installation, 'upload')) {
+        throw new ChatLimit();
+      }
+      await charge?.record(client);
     }
     await client.query('COMMIT');
     return null;
@@ -119,6 +152,12 @@ async function findUpload(querier: Pick<typeof connection, 'query'>, grant: Gran
   return found.rows[0];
 }
 
+// The row an upload identity has, for a caller that must know before it fetches the bytes again.
+export async function lookupUpload(grant: Grant, upload: string) {
+  const row = await findUpload(connection, grant, upload);
+  return row ? { id: row.id, state: row.state, gone: row.gone, input: row.input_sha256 } : undefined;
+}
+
 // What an upload identity that already has a row answers; null when its objects still need to be put.
 function answered(row: Row, input: string): Outcome | null {
   if (row.gone) {
@@ -143,7 +182,10 @@ async function insert(grant: Grant, current: () => Promise<Grant | null>, upload
     await client.query('SET LOCAL lock_timeout = \'4s\'');
     // Serializes counting and inserting per conversation; never held over parsing or storage.
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`chat-attachments:${grant.organizationId}:${grant.conversationId}`]);
-    const live = await client.query(`SELECT 1 ${liveGrant} AND g.token_digest=$1 AND ${conversationOpenSql}`, [grant.digest]);
+    const { holder } = grant;
+    const live = holder.kind === 'token'
+      ? await client.query(`SELECT 1 ${liveGrant} AND g.token_digest=$1 AND ${conversationOpenSql}`, [holder.digest])
+      : await client.query(threadUpload, threadKey(grant, holder));
     const existing = live.rowCount ? await findUpload(client, grant, upload) : undefined;
     let outcome: Row | Outcome;
     if (!live.rowCount) {
@@ -160,10 +202,10 @@ async function insert(grant: Grant, current: () => Promise<Grant | null>, upload
         const key = () => `attachments/${grant.organizationId}/${randomUUID()}`;
         const text = file.type === 'pdf' ? key() : null;
         outcome = (await client.query<Row>(`INSERT INTO chat_attachments
-          (organization_id, id, conversation_id, actor_id, upload, input_sha256, type, bytes, sha256, pages, object_key, text_key, extracted_chars, showable, expires_at)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$16,
+          (organization_id, id, conversation_id, actor_id, upload, input_sha256, type, bytes, sha256, pages, object_key, text_key, extracted_chars, showable, channel, expires_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$16,$17,
             least(clock_timestamp()+make_interval(secs => $14::int), to_timestamp($15::float8/1000)))
-          RETURNING ${columns}`, [grant.organizationId, id, grant.conversationId, grant.actorId, upload, input, file.type, file.data.length, sha256(file.data), file.pages, key(), text, file.chars, policy.unsent_seconds, grant.expires, file.showable])).rows[0]!;
+          RETURNING ${columns}`, [grant.organizationId, id, grant.conversationId, grant.actorId, upload, input, file.type, file.data.length, sha256(file.data), file.pages, key(), text, file.chars, policy.unsent_seconds, grant.expires, file.showable, holder.kind === 'thread' ? 'whatsapp' : 'web'])).rows[0]!;
       }
     }
     await client.query('COMMIT');
@@ -178,7 +220,11 @@ async function insert(grant: Grant, current: () => Promise<Grant | null>, upload
 
 // The conversation can be closed to the uploader between the insert and a put.
 async function uploadOpen(grant: Grant) {
-  return !!(await connection.query(`SELECT 1 FROM chat_visitor_grants g WHERE g.token_digest=$1 AND ${conversationOpenSql}`, [grant.digest])).rowCount;
+  const { holder } = grant;
+  const open = holder.kind === 'token'
+    ? await connection.query(`SELECT 1 FROM chat_visitor_grants g WHERE g.token_digest=$1 AND ${conversationOpenSql}`, [holder.digest])
+    : await connection.query(threadUpload, threadKey(grant, holder));
+  return !!open.rowCount;
 }
 
 async function put(grant: Grant, row: Row, file: Inspected): Promise<Outcome> {
@@ -246,13 +292,13 @@ export async function storeUpload(grant: Grant, current: () => Promise<Grant | n
 
 // Commits the intent conditional on a still-valid grant, so it can stop an in-flight send. Removal is
 // never gated by activation. 'retained': the file leaves the chat at once but stays with a booking.
-export async function removeAttachment(grant: Grant, id: string): Promise<'removed' | 'retained' | null> {
+export async function removeAttachment(grant: Grant<TokenHolder>, id: string): Promise<'removed' | 'retained' | null> {
   const changed = await connection.query<{ retained: boolean }>(`
     UPDATE chat_attachments SET delete_reason=coalesce(delete_reason,'removed'),
       delete_requested_at=coalesce(delete_requested_at,clock_timestamp()), state_version=state_version+1
     WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4
       AND EXISTS (SELECT 1 ${liveGrant} AND g.token_digest=$5 AND ${conversationOpenSql})
-    RETURNING hold_key IS NOT NULL OR coalesce(retain_until>clock_timestamp(),false) AS retained`, [grant.organizationId, grant.conversationId, grant.actorId, id, grant.digest]);
+    RETURNING hold_key IS NOT NULL OR coalesce(retain_until>clock_timestamp(),false) AS retained`, [grant.organizationId, grant.conversationId, grant.actorId, id, grant.holder.digest]);
   if (!changed.rowCount) {
     return null;
   }
@@ -285,7 +331,7 @@ export async function attachmentManifest({ organization, conversation, actor, at
   if (!await attachmentsEnabled(connection, organization)) {
     return null;
   }
-  const grant = await connection.query(`SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3`, [organization, conversation, actor]);
+  const grant = await connection.query(readerGrant(), [organization, conversation, actor]);
   if (!grant.rowCount) {
     return null;
   }
@@ -345,7 +391,7 @@ export async function attachmentContent({ organization, conversation, actor, att
     SELECT type, sha256, object_key, text_key FROM chat_attachments
     WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND content_revision=$5 AND state=ANY($6::text[])
       AND delete_requested_at IS NULL AND expires_at>clock_timestamp()
-      AND EXISTS (SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3)`, [organization, conversation, actor, attachment, revision, readable[purpose]])).rows[0];
+      AND EXISTS (${readerGrant()})`, [organization, conversation, actor, attachment, revision, readable[purpose]])).rows[0];
   const row = await current();
   const scanned = representation === 'image' && row?.type === 'pdf';
   if (!row || (representation === 'text' && !row.text_key) || scanned !== (pages !== undefined)) {
@@ -404,7 +450,7 @@ export async function attachmentState(input: z.infer<typeof stateRequest>) {
   }
   const live = `organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND content_revision=$5
     AND delete_requested_at IS NULL AND expires_at>clock_timestamp()
-    AND EXISTS (SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3)`;
+    AND EXISTS (${readerGrant()})`;
   const from = state === 'processing' ? 'state IN (\'stored\', \'failed\', \'unknown\')' : 'state=\'processing\' AND state_retry=$7';
   const moved = await connection.query<{ state_version: number }>(`
     UPDATE chat_attachments SET state=$6, state_version=state_version+1, state_retry=$7, state_at=clock_timestamp()

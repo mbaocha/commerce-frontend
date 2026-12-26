@@ -12,7 +12,9 @@ import { z } from 'zod';
 import { connection } from '@/libs/DB';
 import { INTERNAL_SERVICE_KEY_HEADER } from '@/libs/internalAuth';
 
+import { markSent, sendRefusal } from './attachmentGate';
 import { assistanceOff } from './chatAssistance';
+import { lookupUpload, threadUploadGrant } from './chatAttachments';
 import { conversationAllows, recordConversationBinding, recordedBinding, revokeUnrecorded } from './chatConversationBinding';
 import { frame } from './chatFrame';
 import { coreConfig, findLink, LINK_FAILED, linkingEnabled, useLink } from './chatLinks';
@@ -20,10 +22,11 @@ import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { speechSettings } from './speechSettings';
 import { decodeVoice } from './voiceDecode';
 import { getWhatsappEndpoint } from './whatsappEndpoints';
+import { type FileClaim, type FileLoad, holdLease, loadFile } from './whatsappFile';
 import { decodeLink, decodeTap } from './whatsappIngress';
 import { admitLinkedActor, boundLiveness, conversationMember, forEndpoint, LIVENESS_MS, signInAvailable, verificationLink, webLink, webSignInStands } from './whatsappLinks';
 import { createMetaClient } from './whatsappMeta';
-import { ABANDONED_REPLY, BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, JOIN_OFFER_REPLY, JOIN_VERIFY_REPLY, JOINED_REPLY, LINKED_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNCHECKED_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY, verificationChoices, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
+import { ABANDONED_REPLY, BOUND_DISPATCHED_REPLY, BOUND_REPLY, CONTINUE_WEB_REPLY, FILE_BUSY_REPLY, FILE_EXPIRED_REPLY, FILE_OFF_REPLY, FILE_TOO_LARGE_REPLY, JOIN_OFFER_REPLY, JOIN_VERIFY_REPLY, JOINED_REPLY, LINKED_REPLY, NEW_CHAT_FILE_REPLY, NEW_CHAT_REPLY, STALE_TAP_REPLY, UNCHECKED_REPLY, UNPROCESSED_REPLY, UNREADABLE_REPLY, UNSUPPORTED_REPLY, UNSUPPORTED_WITH_FILES_REPLY, verificationChoices, VOICE_SPENT_REPLY, VOICE_TOO_LONG_REPLY, VOICE_UNAVAILABLE_REPLY, VOICE_UNCLEAR_REPLY, VOICE_UNOPENED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, type EventClaim, key, lockThread, releaseEvent, revokeThreadGrants, settleEvent, type Settlement, transaction, uncleared } from './whatsappQueue';
 import { signal } from './whatsappSecrets';
 
@@ -149,7 +152,7 @@ async function readGrant(client: Pick<PoolClient, 'query'>, claim: EventClaim, l
   return grant;
 }
 
-async function readDispatch(client: PoolClient, claim: EventClaim) {
+async function readDispatch(client: Pick<PoolClient, 'query'>, claim: EventClaim) {
   const { rows: [record] } = await client.query<Dispatch>(`
     SELECT dispatch_count AS count, dispatch_restarted AS restarted, dispatch_conversation_id AS "conversationId",
       dispatch_actor_id AS "actorId", dispatch_revision AS revision, dispatch_retry_id AS retry, received_at AS "receivedAt"
@@ -570,16 +573,18 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
   // A stored tap is resolved whatever the flag says: its label is the message's text.
   const stored = claim.content.type === 'text' ? claim.content.text : null;
   const tap = stored === null ? null : decodeTap(stored);
-  const text = tap ? tap.title : stored;
+  // A file's caption is its text: never a tap or a join.
+  const file: FileClaim | null = claim.content.type === 'file' ? { ...claim, content: claim.content } : null;
+  const text = file ? file.content.caption ?? '' : tap ? tap.title : stored;
   const newChat = !tap && text !== null && /^new chat$/i.test(text.trim());
   const audio = claim.content.type === 'audio' ? { ...claim, content: claim.content } : null;
   const fixed = audio
     ? null
     : text === null
-      ? UNSUPPORTED_REPLY
-      : !text.trim() || text.includes('\0') || Buffer.byteLength(text) > TEXT_BYTES ? UNREADABLE_REPLY : null;
+      ? process.env.WHATSAPP_DOCUMENTS === '1' ? UNSUPPORTED_WITH_FILES_REPLY : UNSUPPORTED_REPLY
+      : (!file && !text.trim()) || text.includes('\0') || Buffer.byteLength(text) > TEXT_BYTES ? UNREADABLE_REPLY : null;
   const digest = !tap && stored !== null ? decodeLink(stored) : null;
-  const join = text !== null && linkingEnabled() && /^join$/i.test(text.trim()) ? await offeredJoin(claim) : null;
+  const join = !file && text !== null && linkingEnabled() && /^join$/i.test(text.trim()) ? await offeredJoin(claim) : null;
   if (digest || join) {
     await ensureGrant(claim);
     return redeem(claim, (digest ?? join)!, !digest, notice);
@@ -601,310 +606,402 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
     await ensureGrant(claim);
   }
 
-  const voice = audio ? await loadVoice(audio, endpoint!.credentialRef, policy) : null;
-  // A slow download can outlast the answer: it is asked again before anything is sent on it.
-  if (liveness === 'live' && performance.now() - asked > LIVENESS_MS) {
-    liveness = await ask();
-    if (liveness === 'unavailable') {
-      if (voice && 'wav' in voice) {
-        voice.wav.fill(0);
+  // A file turn keeps its claim alive from here to the send fence.
+  const lease = file ? holdLease(claim) : null;
+  let load: FileLoad | null = null;
+  try {
+    // Nothing is fetched or stored for "new chat", a fixed reply or a lapsed sign-in. A dispatched file
+    // is sent again as it was, without asking Meta or the gate.
+    if (file && !newChat && !fixed && liveness !== 'lapsed') {
+      load = (await readDispatch(connection, claim)).count > 0
+        ? { dispatched: file.content.attachment }
+        : await loadFile(file, {
+          credentialRef: endpoint!.credentialRef,
+          renew: lease!.renew,
+          live: async () => {
+            if (liveness === 'live' && performance.now() - asked > LIVENESS_MS) {
+              liveness = await ask();
+            }
+            return liveness ?? 'anonymous';
+          },
+        });
+      if ('lost' in load) {
+        return 'lost';
       }
-      await releaseEvent(claim, BUSY_DELAY_MS);
-      return 'released';
+      if ('unavailable' in load) {
+        await releaseEvent(claim, BUSY_DELAY_MS);
+        return 'released';
+      }
     }
-  }
 
-  const turn = async () => inTurn(claim, async (client) => {
-    const settle = async (result: Exclude<Settlement, { failed: string }>) =>
-      await settleEvent(client, claim, { ...result, notice }) ? settled : lost;
-    const bound = async () => isBound(client, claim, await readGrant(client, claim));
-    // Verification choices. Dispatch records stay, to be reported when the chat is verified again.
-    const suspended = async (grant: Grant, bindingId = grant.bindingId) => settle({ parts: [], after: [verificationChoices(await verificationLink(client, claim, grant, bindingId))], outcome: 'fixed' });
-    // The grant stays. A dispatch of this or an earlier event may have booked something, so its notice
-    // says so, and settling 'abandoned' clears it.
-    const refused = async () => {
-      const { rowCount: unsettled } = await client.query(`
-        SELECT 1 FROM whatsapp_events e WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.thread_id=$3
-          AND ${uncleared('e')} LIMIT 1`, [...key(claim), claim.threadId]);
-      if (unsettled) {
-        return settle({ parts: [BOUND_DISPATCHED_REPLY], outcome: 'abandoned' });
+    const voice = audio ? await loadVoice(audio, endpoint!.credentialRef, policy) : null;
+    // A slow download can outlast the answer: it is asked again before anything is sent on it.
+    if (liveness === 'live' && performance.now() - asked > LIVENESS_MS) {
+      liveness = await ask();
+      if (liveness === 'unavailable') {
+        if (voice && 'wav' in voice) {
+          voice.wav.fill(0);
+        }
+        await releaseEvent(claim, BUSY_DELAY_MS);
+        return 'released';
       }
-      // A thread that joined before its conversation had a customer can still be verified as that one.
-      const grant = linkingEnabled() ? await readGrant(client, claim) : undefined;
-      const owner = grant && !grant.bindingId ? await recordedBinding(client, claim.organizationId, grant.conversationId) : null;
-      return owner ? suspended(grant!, owner) : settle({ parts: [BOUND_REPLY], outcome: 'fixed' });
-    };
-    // Ends the conversation: the next message starts a new one. A closed conversation is refused
-    // instead, except for "new chat", which is the way out of it.
-    const abandon = async (reply = ABANDONED_REPLY) => {
+    }
+
+    const turn = async () => inTurn(claim, async (client) => {
+      const settle = async (result: Exclude<Settlement, { failed: string }>) =>
+        await settleEvent(client, claim, { ...result, notice }) ? settled : lost;
+      const bound = async () => isBound(client, claim, await readGrant(client, claim));
+      // Verification choices. Dispatch records stay, to be reported when the chat is verified again.
+      const suspended = async (grant: Grant, bindingId = grant.bindingId) => settle({ parts: [], after: [verificationChoices(await verificationLink(client, claim, grant, bindingId))], outcome: 'fixed' });
+      // The grant stays. A dispatch of this or an earlier event may have booked something, so its notice
+      // says so, and settling 'abandoned' clears it.
+      const refused = async () => {
+        const { rowCount: unsettled } = await client.query(`
+          SELECT 1 FROM whatsapp_events e WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.thread_id=$3
+            AND ${uncleared('e')} LIMIT 1`, [...key(claim), claim.threadId]);
+        if (unsettled) {
+          return settle({ parts: [BOUND_DISPATCHED_REPLY], outcome: 'abandoned' });
+        }
+        // A thread that joined before its conversation had a customer can still be verified as that one.
+        const grant = linkingEnabled() ? await readGrant(client, claim) : undefined;
+        const owner = grant && !grant.bindingId ? await recordedBinding(client, claim.organizationId, grant.conversationId) : null;
+        return owner ? suspended(grant!, owner) : settle({ parts: [BOUND_REPLY], outcome: 'fixed' });
+      };
+      // Ends the conversation: the next message starts a new one. A closed conversation is refused
+      // instead, except for "new chat", which is the way out of it.
+      const abandon = async (reply = ABANDONED_REPLY) => {
+        if (!newChat && await bound()) {
+          return refused();
+        }
+        // "new chat" is the customer's own way out; the turn itself never leaves a recorded conversation.
+        await (newChat ? revokeGrant(client, claim) : detach(client, claim));
+        return settle({ parts: [reply], outcome: 'abandoned' });
+      };
       if (!newChat && await bound()) {
         return refused();
       }
-      // "new chat" is the customer's own way out; the turn itself never leaves a recorded conversation.
-      await (newChat ? revokeGrant(client, claim) : detach(client, claim));
-      return settle({ parts: [reply], outcome: 'abandoned' });
-    };
-    if (!newChat && await bound()) {
-      return refused();
-    }
-    const current = !newChat && !fixed ? await readGrant(client, claim) : undefined;
-    if (current?.bindingId) {
-      // Verified again, or first bound, since the check above.
-      if (current.linkId !== held?.linkId) {
-        return later(0);
-      }
-      if (liveness === 'lapsed' || current.revision !== await lockInstallation(client, claim)) {
-        return suspended(current);
-      }
-    }
-    const { rowCount: blocked } = await client.query(`
-      SELECT 1 FROM whatsapp_events e WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.thread_id=$3 AND e.id<>$4
-        AND ${uncleared('e')} LIMIT 1`, [...key(claim), claim.threadId, claim.eventId]);
-    if (blocked) {
-      return abandon();
-    }
-    if (newChat && (await readDispatch(client, claim)).count === 0) {
-      return abandon(NEW_CHAT_REPLY);
-    }
-    // Once dispatched, the same text is sent again without another check.
-    const shared = !!tap && (linkingEnabled() || await writtenOnWeb(client, claim));
-    const tapped = tap && shared ? await tappedOrdinal(client, claim, tap.deliveryId) : undefined;
-    if (tap && (await readDispatch(client, claim)).count === 0
-      && (shared ? tapped === undefined : !await currentTap(client, claim, tap.deliveryId))) {
-      return settle({ parts: [STALE_TAP_REPLY], outcome: 'fixed' });
-    }
-    if (fixed) {
-      return settle({ parts: [fixed], outcome: 'fixed' });
-    }
-
-    const last = claim.attempts + 1 >= ATTEMPTS;
-    // The call may have reached Core and finished or not: the same identity and content are sent again.
-    const unresolved = async (wait = 0) => last ? abandon() : later(wait, false, true);
-    // A voice refusal keeps the grant: the customer may type instead.
-    const refuse = async (reply: string) => {
-      await clearDispatch(client, claim);
-      return settle({ parts: [reply], outcome: 'fixed' });
-    };
-    const identity = (grant: Grant, issued: number, expires: number) => ({
-      organization: claim.organizationId,
-      conversation: grant.conversationId,
-      actor: grant.actorId,
-      issued,
-      deadline: Math.min(issued + 60_000, expires),
-      expires,
-      purpose: 'ordinary-v1',
-      // Only the sign-in asked about for this turn: never one that lapsed, or a chat with no customer.
-      ...(grant.bindingId
-        ? { binding: grant.bindingId, ...(liveness === 'live' && grant.linkId === held?.linkId && performance.now() - asked <= LIVENESS_MS ? { authenticated: true } : {}) }
-        : {}),
-    });
-    const message = (record: Dispatch) => ({
-      retry: record.retry,
-      revision: record.revision === null ? null : Number(record.revision),
-      channel: 'whatsapp',
-      sent_at: Math.min(claim.sentAt.getTime(), record.receivedAt.getTime()),
-      restricted: policy,
-      ...(tapped === undefined ? {} : { tapped }),
-    });
-
-    // Core's receipt of an accepted turn: read its reply and settle with it.
-    const deliver = async (grant: Grant, receipt: { revision: number; reply: number | null; withhold?: unknown; continue_on_web?: unknown }) => {
-      if (receipt.reply === null) {
-        return unresolved();
-      }
-      await client.query(`UPDATE chat_visitor_grants SET core_revision=$4 WHERE ${threadGrant}`, [...key(claim), claim.threadId, receipt.revision]);
-
-      const reading = await fence(client, claim, 'history');
-      if (!reading.ok) {
-        if (reading.reason === 'bound') {
-          return refused();
+      const current = !newChat && !fixed ? await readGrant(client, claim) : undefined;
+      if (current?.bindingId) {
+        // Verified again, or first bound, since the check above.
+        if (current.linkId !== held?.linkId) {
+          return later(0);
         }
-        if (reading.reason === 'grant') {
-          return abandon();
+        if (liveness === 'lapsed' || current.revision !== await lockInstallation(client, claim)) {
+          return suspended(current);
         }
-        return reading.reason === 'gate' ? later(GATE_DELAY_MS) : lost;
       }
-      if (reading.issued >= reading.expires) {
+      const { rowCount: blocked } = await client.query(`
+        SELECT 1 FROM whatsapp_events e WHERE e.organization_id=$1 AND e.installation_id=$2 AND e.thread_id=$3 AND e.id<>$4
+          AND ${uncleared('e')} LIMIT 1`, [...key(claim), claim.threadId, claim.eventId]);
+      if (blocked) {
         return abandon();
       }
-      const history = await callCore(core, 'history', {
+      if (newChat && (await readDispatch(client, claim)).count === 0) {
+        return abandon(file ? NEW_CHAT_FILE_REPLY : NEW_CHAT_REPLY);
+      }
+      // Once dispatched, the same text is sent again without another check.
+      const shared = !!tap && (linkingEnabled() || await writtenOnWeb(client, claim));
+      const tapped = tap && shared ? await tappedOrdinal(client, claim, tap.deliveryId) : undefined;
+      if (tap && (await readDispatch(client, claim)).count === 0
+        && (shared ? tapped === undefined : !await currentTap(client, claim, tap.deliveryId))) {
+        return settle({ parts: [STALE_TAP_REPLY], outcome: 'fixed' });
+      }
+      if (fixed) {
+        return settle({ parts: [fixed], outcome: 'fixed' });
+      }
+
+      const last = claim.attempts + 1 >= ATTEMPTS;
+      // The call may have reached Core and finished or not: the same identity and content are sent again.
+      const unresolved = async (wait = 0) => last ? abandon() : later(wait, false, true);
+      // A voice refusal keeps the grant: the customer may type instead.
+      const refuse = async (reply: string) => {
+        await clearDispatch(client, claim);
+        return settle({ parts: [reply], outcome: 'fixed' });
+      };
+      const identity = (grant: Grant, issued: number, expires: number) => ({
         organization: claim.organizationId,
         conversation: grant.conversationId,
         actor: grant.actorId,
-        issued: reading.issued,
-        deadline: Math.min(reading.issued + 2000, reading.expires),
-        revision: receipt.revision,
-        after: receipt.reply - 1,
-        read: null,
+        issued,
+        deadline: Math.min(issued + 60_000, expires),
+        expires,
+        purpose: 'ordinary-v1',
+        // Only the sign-in asked about for this turn: never one that lapsed, or a chat with no customer.
+        ...(grant.bindingId
+          ? { binding: grant.bindingId, ...(liveness === 'live' && grant.linkId === held?.linkId && performance.now() - asked <= LIVENESS_MS ? { authenticated: true } : {}) }
+          : {}),
+      });
+      const message = (record: Dispatch) => ({
+        retry: record.retry,
+        revision: record.revision === null ? null : Number(record.revision),
         channel: 'whatsapp',
-        ...(grant.bindingId ? { binding: grant.bindingId } : {}),
+        sent_at: Math.min(claim.sentAt.getTime(), record.receivedAt.getTime()),
+        restricted: policy,
+        ...(tapped === undefined ? {} : { tapped }),
       });
-      if (history.status === 423) {
-        return refused();
-      }
-      const page = historyReply.safeParse(history.json);
-      // Only the reply itself is delivered: never staff text or another turn's.
-      const answer = page.success
-        ? page.data.messages.find(item => item.ordinal === receipt.reply && (item.kind === 'ai' || item.kind === 'system'))
-        : undefined;
-      if (!answer) {
-        return unresolved();
-      }
-      // The rest is finished on the web; a chat with no customer is verified first.
-      const url = receipt.continue_on_web !== true
-        ? null
-        : grant.bindingId
-          ? await webLink(client, claim, grant, grant.bindingId)
-          : await verificationLink(client, claim, grant, null);
-      return settle({
-        parts: [answer.body],
-        after: url ? [CONTINUE_WEB_REPLY(url)] : undefined,
-        // A system notice reports no outcome, so it clears nothing.
-        outcome: answer.kind === 'system' ? 'notice' : 'replied',
-        reply: {
-          ordinal: receipt.reply,
-          withhold: receipt.withhold,
-          presentation: native && answer.kind === 'ai' ? answer.presentation : undefined,
-        },
-      });
-    };
 
-    if (voice) {
-      // A dispatched recording is asked about before anything else may settle it.
-      if ((await readDispatch(client, claim)).count > 0) {
-        const asking = await fence(client, claim, 'history');
-        if (!asking.ok) {
-          if (asking.reason === 'bound') {
-            return refused();
-          }
-          if (asking.reason === 'grant') {
-            return abandon();
-          }
-          return asking.reason === 'gate' ? later(GATE_DELAY_MS) : lost;
-        }
-        const asked = await callCore(core, 'resolve', {
-          contract: 'voice-v1',
-          resolve: true,
-          ...identity(asking.grant, asking.issued, asking.expires),
-          ...message(asking.record),
-        });
-        if (asked.status === 409) {
-          return later(BUSY_DELAY_MS, true);
-        }
-        if (asked.status === 423) {
-          return refused();
-        }
-        // Gone after a dispatch: never a new grant.
-        if (asked.status === 410) {
-          return abandon();
-        }
-        const found = resolveReply.safeParse(asked.json);
-        if (!found.success) {
+      // Core's receipt of an accepted turn: read its reply and settle with it.
+      const deliver = async (grant: Grant, receipt: { revision: number; reply: number | null; withhold?: unknown; continue_on_web?: unknown }) => {
+        if (receipt.reply === null) {
           return unresolved();
         }
-        if ('failed' in found.data) {
-          return Object.hasOwn(voiceFailures, found.data.failed) ? refuse(voiceFailures[found.data.failed]!) : abandon();
-        }
-        if (!('resolved' in found.data)) {
-          return deliver(asking.grant, found.data);
-        }
-      }
-      if ('refusal' in voice) {
-        return refuse(voice.refusal);
-      }
-      if ('retry' in voice) {
-        return last ? refuse(VOICE_UNOPENED_REPLY) : later(0, false, true);
-      }
-    }
+        await client.query(`UPDATE chat_visitor_grants SET core_revision=$4 WHERE ${threadGrant}`, [...key(claim), claim.threadId, receipt.revision]);
 
-    const fenced = await fence(client, claim, 'send');
-    if (!fenced.ok) {
-      if (fenced.reason === 'bound') {
-        return refused();
-      }
-      if (fenced.reason === 'grant') {
-        // Never dispatched: the next claim gets a new grant. Dispatched: the conversation ends.
-        return (await readDispatch(client, claim)).count > 0 ? abandon() : later(1000);
-      }
-      return fenced.reason === 'gate' ? later(GATE_DELAY_MS) : lost;
-    }
-    const { grant, record, issued, expires } = fenced;
-    if (issued >= expires) {
-      await undoDispatch(client, claim);
-      return later(0, true);
-    }
-    // It offers Core the sign-in link deliver() sends; it grants nothing.
-    const envelope = { ...identity(grant, issued, expires), ...(await signInAvailable(client, claim) ? { sign_in_available: true } : {}) };
-    const began = performance.now();
-    const sent = voice && 'wav' in voice
-      ? await callCore(core, 'send-audio', {
-        contract: 'voice-v1',
-        ...envelope,
-        ...message(record),
-        displayed: await displayed(client, claim, grant.conversationId),
-      }, voice.wav)
-      : await callCore(core, 'send', {
-        ...envelope,
-        ...message(record),
-        text,
-        displayed: await displayed(client, claim, grant.conversationId),
-      });
-    // Audio is never submitted again while the previous call may still be accepted.
-    const inFlight = () => voice ? Math.max(0, Math.ceil(envelope.deadline - envelope.issued - (performance.now() - began))) : 0;
+        const reading = await fence(client, claim, 'history');
+        if (!reading.ok) {
+          if (reading.reason === 'bound') {
+            return refused();
+          }
+          if (reading.reason === 'grant') {
+            return abandon();
+          }
+          return reading.reason === 'gate' ? later(GATE_DELAY_MS) : lost;
+        }
+        if (reading.issued >= reading.expires) {
+          return abandon();
+        }
+        const history = await callCore(core, 'history', {
+          organization: claim.organizationId,
+          conversation: grant.conversationId,
+          actor: grant.actorId,
+          issued: reading.issued,
+          deadline: Math.min(reading.issued + 2000, reading.expires),
+          revision: receipt.revision,
+          after: receipt.reply - 1,
+          read: null,
+          channel: 'whatsapp',
+          ...(grant.bindingId ? { binding: grant.bindingId } : {}),
+        });
+        if (history.status === 423) {
+          return refused();
+        }
+        const page = historyReply.safeParse(history.json);
+        // Only the reply itself is delivered: never staff text or another turn's.
+        const answer = page.success
+          ? page.data.messages.find(item => item.ordinal === receipt.reply && (item.kind === 'ai' || item.kind === 'system'))
+          : undefined;
+        if (!answer) {
+          return unresolved();
+        }
+        // The rest is finished on the web; a chat with no customer is verified first.
+        const url = receipt.continue_on_web !== true
+          ? null
+          : grant.bindingId
+            ? await webLink(client, claim, grant, grant.bindingId)
+            : await verificationLink(client, claim, grant, null);
+        return settle({
+          parts: [answer.body],
+          after: url ? [CONTINUE_WEB_REPLY(url)] : undefined,
+          // A system notice reports no outcome, so it clears nothing.
+          outcome: answer.kind === 'system' ? 'notice' : 'replied',
+          reply: {
+            ordinal: receipt.reply,
+            withhold: receipt.withhold,
+            presentation: native && answer.kind === 'ai' ? answer.presentation : undefined,
+          },
+        });
+      };
 
-    if (sent.status === 400) {
-      const earlier = await undoDispatch(client, claim);
-      if (!last) {
-        return later(0, true, true);
+      if (voice) {
+        // A dispatched recording is asked about before anything else may settle it.
+        if ((await readDispatch(client, claim)).count > 0) {
+          const asking = await fence(client, claim, 'history');
+          if (!asking.ok) {
+            if (asking.reason === 'bound') {
+              return refused();
+            }
+            if (asking.reason === 'grant') {
+              return abandon();
+            }
+            return asking.reason === 'gate' ? later(GATE_DELAY_MS) : lost;
+          }
+          const asked = await callCore(core, 'resolve', {
+            contract: 'voice-v1',
+            resolve: true,
+            ...identity(asking.grant, asking.issued, asking.expires),
+            ...message(asking.record),
+          });
+          if (asked.status === 409) {
+            return later(BUSY_DELAY_MS, true);
+          }
+          if (asked.status === 423) {
+            return refused();
+          }
+          // Gone after a dispatch: never a new grant.
+          if (asked.status === 410) {
+            return abandon();
+          }
+          const found = resolveReply.safeParse(asked.json);
+          if (!found.success) {
+            return unresolved();
+          }
+          if ('failed' in found.data) {
+            return Object.hasOwn(voiceFailures, found.data.failed) ? refuse(voiceFailures[found.data.failed]!) : abandon();
+          }
+          if (!('resolved' in found.data)) {
+            return deliver(asking.grant, found.data);
+          }
+        }
+        if ('refusal' in voice) {
+          return refuse(voice.refusal);
+        }
+        if ('retry' in voice) {
+          return last ? refuse(VOICE_UNOPENED_REPLY) : later(0, false, true);
+        }
       }
-      return earlier > 0 ? abandon() : settle({ parts: [UNPROCESSED_REPLY], outcome: 'fixed' });
-    }
-    if (sent.status === 409) {
-      await undoDispatch(client, claim);
-      return later(BUSY_DELAY_MS, true);
-    }
-    if (sent.status === 410) {
-      // Gone on the first dispatch: nothing ran there, so once it starts over on a new grant.
-      if (record.count !== 1 || record.restarted) {
-        return abandon();
+
+      // Retries of what has not been accepted, ending in "busy".
+      const busy = async () => last ? refuse(FILE_BUSY_REPLY) : later(BUSY_DELAY_MS, false, true);
+      let attached: string | undefined;
+      if (file) {
+        // Nothing was loaded: the sign-in or the grant moved since the check above.
+        if (!load || 'wait' in load) {
+          return later(1000);
+        }
+        if ('refusal' in load) {
+          return refuse(load.refusal);
+        }
+        if ('retry' in load) {
+          return busy();
+        }
+        if ('dispatched' in load) {
+          attached = load.dispatched;
+          if (!attached) {
+            return abandon();
+          }
+        }
+        if ('ready' in load) {
+          attached = load.ready;
+          const grant = await readGrant(client, claim);
+          const checked = grant && await sendRefusal(client, { organizationId: claim.organizationId, conversationId: grant.conversationId, actorId: grant.actorId }, [attached]);
+          // Not this conversation's file any more: it is loaded again.
+          if (!checked) {
+            return busy();
+          }
+          if ('failed' in checked) {
+            return refuse(FILE_OFF_REPLY);
+          }
+          if ('rejected' in checked) {
+            return refuse(checked.rejected === 'removed' ? FILE_EXPIRED_REPLY : FILE_TOO_LARGE_REPLY);
+          }
+        }
       }
-      // Nothing ran there, but a closed grant is not replaced.
-      if (await bound()) {
+
+      if (lease && !await lease.renew()) {
+        return lost;
+      }
+      lease?.stop();
+      const fenced = await fence(client, claim, 'send');
+      if (!fenced.ok) {
+        if (fenced.reason === 'bound') {
+          return refused();
+        }
+        if (fenced.reason === 'grant') {
+          // Never dispatched: the next claim gets a new grant. Dispatched: the conversation ends.
+          return (await readDispatch(client, claim)).count > 0 ? abandon() : later(1000);
+        }
+        return fenced.reason === 'gate' ? later(GATE_DELAY_MS) : lost;
+      }
+      const { grant, record, issued, expires } = fenced;
+      if (issued >= expires) {
+        await undoDispatch(client, claim);
+        return later(0, true);
+      }
+      // Committed apart from this transaction: once Core may have accepted the turn, the file counts as sent.
+      if (load && 'ready' in load) {
+        await markSent(connection, { organizationId: claim.organizationId, conversationId: grant.conversationId, actorId: grant.actorId }, [load.ready]);
+      }
+      // It offers Core the sign-in link deliver() sends; it grants nothing.
+      const envelope = { ...identity(grant, issued, expires), ...(await signInAvailable(client, claim) ? { sign_in_available: true } : {}) };
+      const began = performance.now();
+      const sent = voice && 'wav' in voice
+        ? await callCore(core, 'send-audio', {
+          contract: 'voice-v1',
+          ...envelope,
+          ...message(record),
+          displayed: await displayed(client, claim, grant.conversationId),
+        }, voice.wav)
+        : await callCore(core, 'send', {
+          ...envelope,
+          ...message(record),
+          text,
+          ...(attached ? { attachments: [attached], contract: 'attachment-v1' } : {}),
+          displayed: await displayed(client, claim, grant.conversationId),
+        });
+      // Audio is never submitted again while the previous call may still be accepted.
+      const inFlight = () => voice ? Math.max(0, Math.ceil(envelope.deadline - envelope.issued - (performance.now() - began))) : 0;
+
+      if (sent.status === 400) {
+        const earlier = await undoDispatch(client, claim);
+        if (!last) {
+          return later(0, true, true);
+        }
+        return earlier > 0 ? abandon() : settle({ parts: [UNPROCESSED_REPLY], outcome: 'fixed' });
+      }
+      if (sent.status === 409) {
+        await undoDispatch(client, claim);
+        return later(BUSY_DELAY_MS, true);
+      }
+      if (sent.status === 410) {
+        // Gone on the first dispatch: nothing ran there, so once it starts over on a new grant.
+        if (record.count !== 1 || record.restarted) {
+          return abandon();
+        }
+        // Nothing ran there, but a closed grant is not replaced.
+        if (await bound()) {
+          await undoDispatch(client, claim);
+          return refused();
+        }
+        const moved = await detach(client, claim);
+        await undoDispatch(client, claim);
+        if (!moved) {
+          return refused();
+        }
+        await client.query(`UPDATE whatsapp_events SET dispatch_restarted=true
+          WHERE organization_id=$1 AND installation_id=$2 AND id=$3`, [...key(claim), claim.eventId]);
+        return later(0, true);
+      }
+      // The customer boundary: not accepted, and the thread stays where it is.
+      if (sent.status === 423) {
         await undoDispatch(client, claim);
         return refused();
       }
-      const moved = await detach(client, claim);
-      await undoDispatch(client, claim);
-      if (!moved) {
-        return refused();
+      if (sent.json === undefined) {
+        return [0, 403, 408, 429].includes(sent.status) || sent.status >= 500 || sent.status < 300 ? unresolved(inFlight()) : abandon();
       }
-      await client.query(`UPDATE whatsapp_events SET dispatch_restarted=true
-        WHERE organization_id=$1 AND installation_id=$2 AND id=$3`, [...key(claim), claim.eventId]);
-      return later(0, true);
-    }
-    // The customer boundary: not accepted, and the thread stays where it is.
-    if (sent.status === 423) {
-      await undoDispatch(client, claim);
-      return refused();
-    }
-    if (sent.json === undefined) {
-      return [0, 403, 408, 429].includes(sent.status) || sent.status >= 500 || sent.status < 300 ? unresolved(inFlight()) : abandon();
-    }
-    const parsed = sendReply.safeParse(sent.json);
-    if (!parsed.success) {
-      return unresolved(inFlight());
-    }
-    if ('failed' in parsed.data) {
-      return voice && Object.hasOwn(voiceFailures, parsed.data.failed) ? refuse(voiceFailures[parsed.data.failed]!) : abandon();
-    }
-    return deliver(grant, parsed.data);
-  });
+      const parsed = sendReply.safeParse(sent.json);
+      if (!parsed.success) {
+        return unresolved(inFlight());
+      }
+      if ('failed' in parsed.data) {
+        if (file && parsed.data.failed === 'unavailable') {
+          return unresolved(BUSY_DELAY_MS);
+        }
+        // Accepted turns replay first, so this one was not: our own row says what happened to the file.
+        if (file && parsed.data.failed === 'attachments') {
+          if (await bound()) {
+            return refused();
+          }
+          const open = await threadUploadGrant(claim, false);
+          if (!open) {
+            return abandon();
+          }
+          const row = await lookupUpload(open, claim.requestId);
+          return !row || row.gone || row.state === 'received' ? refuse(FILE_EXPIRED_REPLY) : busy();
+        }
+        return voice && Object.hasOwn(voiceFailures, parsed.data.failed) ? refuse(voiceFailures[parsed.data.failed]!) : abandon();
+      }
+      return deliver(grant, parsed.data);
+    });
 
-  try {
-    return await turn();
-  } finally {
-    if (voice && 'wav' in voice) {
-      voice.wav.fill(0);
+    try {
+      return await turn();
+    } finally {
+      if (voice && 'wav' in voice) {
+        voice.wav.fill(0);
+      }
     }
+  } finally {
+    lease?.stop();
   }
 }
