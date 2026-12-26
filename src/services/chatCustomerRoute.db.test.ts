@@ -600,7 +600,7 @@ it.skipIf(!isolated)('an empty verified chat reads as the exact empty page; the 
 
   expect(empty.status).toBe(200);
   // The beforeAll row enables takeover only (ADR-012 3A).
-  expect(await empty.json()).toEqual({ revision: null, read: 0, unread: false, messages: [], enquiry: false });
+  expect(await empty.json()).toEqual({ revision: null, read: 0, unread: false, messages: [], enquiry: false, others: expect.stringMatching(/^[0-9a-f]{64}$/) });
   expect((await read(3)).status).toBe(403);
 
   await core.query('INSERT INTO core_state.conversations(organization_id,conversation_id,last_ordinal,ownership_revision) VALUES(1,$1,1,1)', [v.ids![0]]);

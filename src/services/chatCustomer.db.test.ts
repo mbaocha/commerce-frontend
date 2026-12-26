@@ -150,6 +150,7 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
       enquiry: false,
       takeover: false,
       return: false,
+      others: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     // ADR-012 B2: the verified customer advances their own read cursor; no other credential does.
     expect(await owner.history(f.token, { ...cursor, read: 1 })).toBeNull();
@@ -179,7 +180,7 @@ describe.skipIf(!isolated)('sole customer association owner with isolated Core h
     const next = (await owner.upgrade(f.token))!;
     const open = { revision: null, after: 0, read: null };
 
-    expect(await owner.history(next.token, open)).toEqual({ revision: null, read: 0, unread: false, messages: [], enquiry: false, takeover: false, return: false });
+    expect(await owner.history(next.token, open)).toEqual({ revision: null, read: 0, unread: false, messages: [], enquiry: false, takeover: false, return: false, others: expect.stringMatching(/^[0-9a-f]{64}$/) });
     // A cursor cannot match an empty conversation; the anonymous token is not a verified credential.
     expect(await owner.history(next.token, cursor)).toBeNull();
     expect(await owner.history(f.token, open)).toBeNull();
