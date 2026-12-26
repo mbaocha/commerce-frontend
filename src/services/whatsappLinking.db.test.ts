@@ -1409,12 +1409,13 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       expect(calls('send')).toEqual([]);
     });
 
-    it('judges a tap itself, and tells Core nothing of it, where only WhatsApp has written and linking is off', async () => {
+    it('judges a tap itself, and still names the tapped reply, where only WhatsApp has written and linking is off', async () => {
       vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
       vi.stubEnv('CHAT_CHANNEL_LINKING', '');
       const { target, from } = await start('tap-local');
       presentation = { kind: 'confirm_create', labels: ['Confirm'] };
       await say(target, from, 'book it');
+      const recap = ordinal;
       const button = (await outbox()).at(-1)!.interactive.action.buttons[0].reply;
       presentation = undefined;
       const tap = { ...text(from, ''), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: button } };
@@ -1422,8 +1423,7 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       await deliver(target, tap);
       await turn();
 
-      expect(calls('send')[0]).toMatchObject({ text: 'Confirm' });
-      expect(calls('send')[0]).not.toHaveProperty('tapped');
+      expect(calls('send')[0]).toMatchObject({ text: 'Confirm', tapped: recap });
 
       await flush();
       core.requests.splice(0);

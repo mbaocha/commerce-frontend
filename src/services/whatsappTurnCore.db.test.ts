@@ -468,10 +468,12 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
     const typist = await offer('typist');
     const tapped = await exchange(tapper.from, tap(tapper.from, choices[1].id, choices[1].title));
     const typed = await exchange(typist.from, text(typist.from, 'Silver'));
-    const turnOf = ({ request }: Exchange) => ({ members: Object.keys(request).sort(), text: request.text, channel: request.channel, restricted: request.restricted });
+    const turnOf = ({ request }: Exchange) => ({ members: Object.keys(request).filter(key => key !== 'tapped').sort(), text: request.text, channel: request.channel, restricted: request.restricted });
 
     expect([tapped.sends.length, typed.sends.length]).toEqual([1, 1]);
     expect(turnOf(tapped.sends[0]!)).toEqual(turnOf(typed.sends[0]!));
+    // Only a tap names the reply it answered.
+    expect([tapped.sends[0]!.request.tapped, typed.sends[0]!.request.tapped]).toEqual([expect.any(Number), undefined]);
     expect(tapped.sends[0]!.request).toMatchObject({ text: 'Silver', channel: 'whatsapp' });
     expect(tapped.sent.map(body => body.text?.body)).toEqual([seen('Silver')]);
     expect(typed.sent.map(body => body.text?.body)).toEqual([seen('Silver')]);

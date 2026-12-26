@@ -168,7 +168,11 @@ export type Controls = { form: 'buttons' | 'list'; labels: string[] };
 
 const optionsPresentation = z.object({ kind: z.literal('options'), options: z.array(z.string()).min(1).max(8) });
 // Core sends this only with a complete recap.
-const confirmPresentation = z.object({ kind: z.literal('confirm_create'), labels: z.tuple([z.string()]) });
+const confirmPresentation = z.union([
+  z.object({ kind: z.literal('confirm_create'), labels: z.tuple([z.string()]) }),
+  // A webchat visitor's create recap. Cancel, move and payment confirmations stay typed.
+  z.object({ kind: z.literal('confirm'), operation: z.literal('create'), recap: z.literal(true), labels: z.tuple([z.string()]) }),
+]);
 
 /**
  * The controls a published reply may carry, or null for plain text. Lengths are code units, so an

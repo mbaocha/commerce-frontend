@@ -53,6 +53,26 @@ describe('outbound controls', () => {
   });
 });
 
+describe('create recap confirmation', () => {
+  const recap = { kind: 'confirm', operation: 'create', recap: true, reference: 'r1', labels: ['Confirm appointment'] };
+
+  it('is one button, or a one-row list when the recap is too long for one', () => {
+    expect(nativeControls('Shall I?', recap)).toEqual({ form: 'buttons', labels: ['Confirm appointment'] });
+    expect(nativeControls('x'.repeat(1025), recap)).toEqual({ form: 'list', labels: ['Confirm appointment'] });
+    expect(nativeControls('x'.repeat(4097), recap)).toBeNull();
+  });
+
+  it('gives no button to another operation, a reply without the recap or a missing label', () => {
+    for (const operation of ['cancel', 'reschedule', 'payment_link']) {
+      expect(nativeControls('Shall I?', { ...recap, operation })).toBeNull();
+    }
+
+    expect(nativeControls('Shall I?', { ...recap, recap: false })).toBeNull();
+    expect(nativeControls('Shall I?', { ...recap, labels: undefined })).toBeNull();
+    expect(nativeControls('Shall I?', { ...recap, labels: ['Confirm', 'Cancel'] })).toBeNull();
+  });
+});
+
 describe('long replies', () => {
   it('keep a link at the limit whole by preferring a line break to a hard cut', () => {
     const link = 'https://shop.example.org/pay/0123456789';
