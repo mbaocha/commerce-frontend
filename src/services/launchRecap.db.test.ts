@@ -384,7 +384,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
     expect(booked[0].starts_at).toContain('T14:00');
   });
 
-  it.each(['none', 'sent'] as const)('LAUNCH-D (%s): no delivery status: one repeat, then the web, no booking', async (receipts) => {
+  it.each(['none', 'sent'] as const)('LAUNCH-D (%s): no delivery status: no booking on WhatsApp, web offered, one web yes books once', async (receipts) => {
     const wa = await phone(`nostatus-${receipts}`, receipts);
     const who = account();
     const recap = await recapOnWhatsapp(wa, consultationAt(receipts === 'none' ? '11' : '15'), who);
