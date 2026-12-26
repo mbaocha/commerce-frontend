@@ -2,7 +2,7 @@
 import { z } from 'zod';
 
 /** Sent instead of a reply Core withholds, or one whose `withhold` is absent or unreadable. */
-export const WITHHELD_REPLY = 'I can\'t send those details here. A booking may already be in progress, so please check its status with the business, by contacting them directly, before trying again. Send "new chat" to start over.';
+export const WITHHELD_REPLY = 'I can\'t send those details here. If you\'ve already asked to book, pay for, change or cancel a booking, please check its status directly with the business before trying again. Send "new chat" to start over.';
 /** Only typed messages are handled. Ingress also files over-long and unstorable text as unsupported. */
 export const UNSUPPORTED_REPLY = 'I can only read typed messages here. Please send a short typed message.';
 export const VOICE_UNAVAILABLE_REPLY = 'I can\'t process voice messages here right now. Please type your message.';

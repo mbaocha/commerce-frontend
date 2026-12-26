@@ -23,6 +23,11 @@ function iban(country: string, length: number) {
 const spaced = (value: string) => value.match(/.{1,4}/g)!.join(' ');
 
 describe('whatsApp outgoing check', () => {
+  // The approved wording claims neither that something is in progress nor that nothing was booked.
+  it('words the withheld reply as approved', () => {
+    expect(WITHHELD_REPLY).toBe('I can\'t send those details here. If you\'ve already asked to book, pay for, change or cancel a booking, please check its status directly with the business before trying again. Send "new chat" to start over.');
+  });
+
   it('passes text through only when Core says exactly withhold false', () => {
     expect(outgoing('hello', { withhold: false })).toEqual({ text: 'hello', unaltered: true });
 
