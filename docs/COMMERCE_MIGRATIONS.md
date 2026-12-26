@@ -264,12 +264,12 @@ let queued and claimed `file` events drain before older code is deployed, and
 keep the constraint and ledger.
 
 Initial-release limits. Free-form WhatsApp document questions are not included.
-The check of WhatsApp replies for restricted details in document evidence belongs
-to Core and is to run only while Core's own `WHATSAPP_DOCUMENTS` is `1`; this
-Commerce release does not provide it. With the flag off, including after a
-rollback, evidence from web-uploaded files can reach a linked WhatsApp reply
-without that check, as it could before this release. The owner should know this
-before activation.
+The check of WhatsApp replies for restricted details belongs to Core and runs on
+every WhatsApp reply, whatever `WHATSAPP_DOCUMENTS` says, because a file
+uploaded on the web stays in a linked conversation; the flag decides only whether
+WhatsApp takes files. A Core without this check, including one restored by a
+rollback, can put evidence from web-uploaded files into a linked WhatsApp reply
+while its own flag is off. The owner should know this before activation.
 
 ### 0031 web messages and the dispatch value
 
