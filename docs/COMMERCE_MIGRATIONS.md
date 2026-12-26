@@ -262,3 +262,11 @@ refuses the newer ledger. Adoption treats the previous release as 30 entries
 (`beforeWhatsappDocuments`) and this one as 31. To roll back, turn the flag off,
 let queued and claimed `file` events drain before older code is deployed, and
 keep the constraint and ledger.
+
+Initial-release limits. Free-form WhatsApp document questions are not included.
+The check of WhatsApp replies for restricted details in document evidence belongs
+to Core and is to run only while Core's own `WHATSAPP_DOCUMENTS` is `1`; this
+Commerce release does not provide it. With the flag off, including after a
+rollback, evidence from web-uploaded files can reach a linked WhatsApp reply
+without that check, as it could before this release. The owner should know this
+before activation.
