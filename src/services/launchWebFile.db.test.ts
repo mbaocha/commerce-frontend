@@ -68,6 +68,8 @@ const NAME = 'My name is Liz Stone';
 const consultationAt = (hour: string) => `Book a consultation on ${day} at ${hour}:00`;
 const haircutAt = (hour: string) => `Book a haircut on ${day} at ${hour}:00`;
 const combinedAt = (hour: string) => `Book a haircut and beard trim on ${day} at ${hour}:00`;
+const phoneRedirect = /\bphone\b|call us|give us a call|ring us/i;
+const noRedirect = (replies: string[]) => expect(replies.filter(reply => phoneRedirect.test(reply ?? '')), 'phone redirect').toEqual([]);
 
 describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)('ADR-012 launch: web files and WhatsApp', { timeout: 400000 }, () => {
   const outbound: unknown[] = [];
@@ -342,6 +344,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     note({ channel: 'whatsapp', said: messages.map(([, message]) => typeof message !== 'string' ? message.type : message.startsWith('DCLINK1') ? 'DCLINK1 <secret>' : message), results, replies: replies.map(list => list.map(reply => reply?.replace(/#[\w-]+/, '#<secret>').replace(/DCLINK1%20[\w-]+/, 'DCLINK1%20<secret>'))), core: core.slice(before), served: served.slice(beforeServed) });
     for (const list of replies) {
       expect(new Set(list).size, 'duplicate reply').toBe(list.length);
+
+      noRedirect(list);
     }
     return replies;
   }
@@ -391,6 +395,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
       await read();
 
       expect(sent.status).toBe(200);
+
+      noRedirect([reply]);
 
       return reply;
     };
