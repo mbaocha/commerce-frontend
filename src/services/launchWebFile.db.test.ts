@@ -80,6 +80,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
   const DIGEST = randomBytes(32).toString('base64url');
   const sessions = new Map<string, string>();
   const served: string[] = [];
+  // Core's attachment manifest calls, as answered: status and body.
+  const manifests: { status: number; body: string }[] = [];
   const core: string[] = [];
   const log: unknown[] = [];
   const sentIds: { id: string; callback?: string; url: string }[] = [];
@@ -188,6 +190,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
       }
       const data = Buffer.from(await response.arrayBuffer());
       served.push(`${req.method} ${url.pathname.replace('/api/internal/', '')} ${response.status}${response.status >= 400 ? ` ${data.toString().slice(0, 200)}` : ''}`);
+      if (url.pathname.includes('chat/attachments/manifest')) {
+        manifests.push({ status: response.status, body: data.toString() });
+      }
       res.writeHead(response.status, { 'content-type': response.headers.get('content-type') ?? 'application/json' });
       res.end(data);
     });
@@ -566,6 +571,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     await noContentOnWhatsapp();
 
     // The web continuation: the link sent to WhatsApp, opened in another browser of the same account.
+    const manifestsBefore = manifests.length;
     await request({ action: 'link-open', secret: link! }, {});
     const joined = await request({ action: 'link-join', secret: link! }, { authorization: `Bearer ${bearer(who)}` });
 
@@ -576,15 +582,26 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
 
     expect(JSON.stringify(page.body.messages)).toContain(fileId);
 
-    let typed = 0;
-    for (let attempt = 1; attempt <= 2 && !typed; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 1100));
-      await next.say('yes');
-      typed = await count() ? attempt : 0;
-    }
-    note({ step: 'web continuation', typed, outcomes: await outcomes() });
+    // Joining neither books nor drops the value read from the file.
+    expect(await count()).toBe(0);
+    expect(Object.keys(await stored())).toContain('Quokka');
 
-    expect(typed, 'the web continuation did not book').toBeGreaterThan(0);
+    // One approval is enough: the pending request is neither asked again nor lapsed.
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    const reply = await next.say('yes');
+    const typed = await count() ? 1 : 0;
+    const asked = manifests.slice(manifestsBefore);
+    note({ step: 'web continuation', typed, reply, manifests: asked.map(call => call.status), outcomes: await outcomes() });
+
+    expect(asked.length, 'Core did not ask for the manifest').toBeGreaterThan(0);
+
+    for (const call of asked) {
+      expect(call.status, call.body).toBe(200);
+      expect(call.body).toContain(fileId);
+    }
+
+    expect(typed, 'the first yes did not book').toBe(1);
+    expect(reply).not.toContain('Nothing has been booked yet');
     expect(await outcomes()).toEqual([{ service: 'Haircut', booking_type: 'service', status: 'confirmed', starts_at: `${day}T11:00:00.000Z`, ends_at: `${day}T12:00:00.000Z`, total_amount: '25.00' }]);
 
     // Booking on the web does not reopen WhatsApp.
@@ -592,6 +609,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
   }
 
   it('LAUNCH-A: a file uploaded on a linked chat: WhatsApp gets fixed guidance only and the web continues', async () => {
+    vi.stubEnv('WHATSAPP_DOCUMENTS', '1');
     const { who, web } = await signedIn();
     await bookOnWeb(web, consultationAt('09'));
     const { wa } = await join(web, who, 'launcha');
