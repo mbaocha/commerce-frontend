@@ -58,6 +58,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     const turns: Record<string, unknown> = {
       'yes': { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
       'Yes': { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
+      'Nothing to see here': { stage1: decision('UNKNOWN'), stage2: booking({}) },
       'My policy number is AB12': create({ entities: { policy_number: 'AB12' }, text_ownership: { customer_contact_name: null, policy_number: 'REQUESTED_ANSWER' } }),
       'My name is Liz Stone': create({ entities: { customer_contact_name: 'Liz Stone' }, text_ownership: { customer_contact_name: 'REQUESTED_ANSWER' } }),
       [`Book a consultation on ${day}`]: create({ entities: { service: 'Consultation' }, date: { start: day } }),
@@ -335,6 +336,12 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     const identified = await request({ action: 'customer-identify', installation, origin: siteOrigin }, { cookie: issued.set!, authorization: `Bearer ${bearer(who)}` });
     const web = browser(slot, [issued.set, identified.set].filter(Boolean).join('; '), who);
     const started = await web.call({ action: 'customer-start' });
+    // A link is only offered for a chat Core holds, so the web speaks first.
+    const turn = await web.say('Nothing to see here');
+
+    expect(turn.status).toBe(200);
+    expect(turn.reply).not.toBeNull();
+
     const offer = await web.call({ action: 'link-whatsapp' });
     note({ step: 'customer web', identify: identified.status, start: started.status, offer: offer.body?.status });
 
@@ -356,6 +363,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
 
     expect(replies.join()).toContain('continuing your web chat here');
     expect((await wa.grant()).binding).toBeTruthy();
+    // The first message after moving a chat is answered with where the chat had got to.
+    expect((await wa.say('Nothing to see here')).join()).toContain('Please send your reply again');
 
     return { who, web };
   }
@@ -912,6 +921,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     const grant = await wa.grant();
     note({ step: 'pending', recap, actors: await actors(grant.conversation) });
     const before = await count();
+    expect(await approvalState(grant.conversation)).toBe('pending');
     await age(grant.conversation);
     sessions.delete(who.session);
     const from = core.length;
@@ -947,6 +957,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     }
     const grant = await wa.grant();
     const before = await count();
+    expect(await approvalState(grant.conversation)).toBe('pending');
     await age(grant.conversation);
     const from = core.length;
     const stale = await wa.say('yes');
