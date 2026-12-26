@@ -585,7 +585,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     note({ step: 'web continuation', typed, outcomes: await outcomes() });
 
     expect(typed, 'the web continuation did not book').toBeGreaterThan(0);
-    expect(await count()).toBe(1);
+    expect(await outcomes()).toEqual([{ service: 'Haircut', booking_type: 'service', status: 'confirmed', starts_at: `${day}T11:00:00.000Z`, ends_at: `${day}T12:00:00.000Z`, total_amount: '25.00' }]);
 
     // Booking on the web does not reopen WhatsApp.
     expect((await wa.say(QUESTION)).join('\n')).toContain(HELD);
@@ -641,19 +641,25 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     const wa = await phone('launchc');
     const offer = await web.call({ action: 'link-whatsapp' });
     const seen: string[] = [];
-    let verified: unknown;
-    if (offer.body?.status === 'return') {
-      seen.push(...await wa.say(waMessage(offer.body.url)), ...await wa.say('join'));
-      const secret = secretIn(seen);
-      if (secret) {
-        await request({ action: 'link-open', secret }, {});
-        const answer = await request({ action: 'link-verify', secret }, { authorization: `Bearer ${bearer(who)}` });
-        verified = answer.body?.status;
-        if (answer.body?.url) {
-          seen.push(...await wa.say(waMessage(answer.body.url)));
-        }
-      }
-    }
+
+    // Every step of the offered path runs; a refusal at any of them fails here.
+    expect(offer.body?.status).toBe('return');
+
+    seen.push(...await wa.say(waMessage(offer.body.url)), ...await wa.say('join'));
+    const secret = secretIn(seen);
+
+    expect(secret, 'no verification link was offered').toBeDefined();
+
+    await request({ action: 'link-open', secret: secret! }, {});
+    const answer = await request({ action: 'link-verify', secret: secret! }, { authorization: `Bearer ${bearer(who)}` });
+    const verified = answer.body?.status;
+
+    expect(verified).toBe('return');
+
+    seen.push(...await wa.say(waMessage(answer.body.url)));
+
+    expect(seen.join('\n')).toContain('I can\'t continue that web chat here.');
+
     for (const message of ['yes', QUESTION]) {
       seen.push(...await wa.say(message));
     }
