@@ -12,7 +12,7 @@ import { attachmentManifest } from './chatAttachments';
 import { othersValue } from './chatOthers';
 import type { Endpoint, MetaReply, MetaRequest, User } from './whatsapp.fixtures';
 import { captureConsole, change, database, entry, fakeMeta, isolated, payload, secretDirectory, text, user } from './whatsapp.fixtures';
-import { ingest } from './whatsappIngress';
+import { ingest, LIMITS } from './whatsappIngress';
 import { createMetaClient } from './whatsappMeta';
 import { ABANDONED_REPLY, UNSUPPORTED_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, claimDelivery, claimEvent, cleanup, purge, reapLeases, sendDelivery, settleEvent, transaction } from './whatsappQueue';
@@ -710,5 +710,168 @@ describe.skipIf(!isolated)('whatsApp turn cases owed before review', () => {
     await say(target, from, 'yes');
 
     expect(answeredFlags()).toEqual([false, false, true]);
+  });
+
+  // A web participant of this conversation, as the web routes would see it.
+  const webView = (target: Target, conversation: string) => othersValue(connection, { organizationId: target.organizationId, conversationId: conversation, actorId: '00000000-0000-4000-8000-000000000001' });
+  const limited = async (limit: 'perThread' | 'endpointBacklog', run: () => Promise<unknown>) => {
+    const before = LIMITS[limit];
+    LIMITS[limit] = 0;
+    try {
+      await run();
+    } finally {
+      LIMITS[limit] = before;
+    }
+  };
+  // Each is received after the recap and never answered by Core.
+  const unanswered: Record<string, (target: Target, from: User) => Promise<unknown>> = {
+    'a sticker or other unsupported message': unsupported,
+    'an over-long message': (target, from) => say(target, from, 'x'.repeat(LIMITS.text + 1)),
+    'a stale tap': async (target, from) => {
+      await deliver(target, { ...text(from, ''), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: { id: `c1.${randomUUID()}.0`, title: 'Confirm' } } });
+      return turn();
+    },
+    'a rate-limited message': (target, from) => limited('perThread', () => deliver(target, text(from, 'too fast'))),
+    'a backlog refusal': (target, from) => limited('endpointBacklog', () => deliver(target, text(from, 'too busy'))),
+    'a message outside the window': (target, from) => deliver(target, text(from, 'late', undefined, 25)),
+    'a failed message': async (target, from) => {
+      await deliver(target, text(from, 'fails'));
+      const claim = await claimed();
+      await transaction(client => settleEvent(client, claim, { failed: 'test' }));
+    },
+    'an expired message': async (target, from) => {
+      await deliver(target, text(from, 'waits'));
+      await db.rows('UPDATE whatsapp_events SET received_at=received_at - interval \'25 hours\', sent_at=sent_at - interval \'25 hours\' WHERE state=\'pending\'');
+      await cleanup();
+    },
+  };
+
+  it.each(Object.keys(unanswered))('after %s, the next "yes" is not continuous, the one after is, and web sees it', async (name) => {
+    const { target, from } = await start('not-answered');
+    await say(target, from, 'book');
+    const [{ conversation }] = await grants() as [{ conversation: string }];
+    const seen = await webView(target, conversation);
+    await unanswered[name]!(target, from);
+
+    expect((await events())[1]!.state).not.toBe('pending');
+    expect((await events())[1]!.outcome).not.toBe('replied');
+    expect(await webView(target, conversation)).not.toBe(seen);
+
+    core.requests.splice(0);
+    await say(target, from, 'yes');
+    await say(target, from, 'yes');
+
+    expect(answeredFlags()).toEqual([false, true]);
+  });
+
+  it('does not count a number change as a received message', async () => {
+    const { target, from } = await start('changed-number');
+    await say(target, from, 'book');
+    const [{ conversation }] = await grants() as [{ conversation: string }];
+    const seen = await webView(target, conversation);
+    await deliver(target, change(from, moved(from)));
+
+    expect(await webView(target, conversation)).toBe(seen);
+  });
+
+  // The loss stays counted for a web participant of the first conversation, whatever the thread does next.
+  it.each(['"new chat"', 'a replacement thread'] as const)('keeps a loss counted in the first conversation after %s', async (next) => {
+    const { target, from } = await start('moved-on');
+    await earlier(target, from, 'book');
+    const [{ conversation }] = await grants() as [{ conversation: string }];
+    const before = await webView(target, conversation);
+    await unsupported(target, from);
+    const lost = await webView(target, conversation);
+
+    expect(lost).not.toBe(before);
+
+    const sender = next === '"new chat"' ? from : moved(from);
+    if (next === '"new chat"') {
+      await say(target, sender, 'new chat');
+    }
+    // "new chat" is itself received by the first conversation; nothing after it is.
+    const left = await webView(target, conversation);
+    await say(target, sender, 'book again');
+
+    expect(sends().at(-1)!.conversation).not.toBe(conversation);
+    expect(left).not.toBe(before);
+    expect(await webView(target, conversation)).toBe(next === '"new chat"' ? left : lost);
+  });
+
+  it('keeps counting a message that was waiting when the thread lost the conversation and was answered in another', async () => {
+    const { target, from } = await start('answered-elsewhere');
+    await say(target, from, 'book');
+    const [{ conversation }] = await grants() as [{ conversation: string }];
+    const before = await webView(target, conversation);
+    await deliver(target, text(from, 'change it'));
+    // What "Remove WhatsApp" on the web does to the thread.
+    await db.rows('UPDATE chat_visitor_grants SET revoked_at=clock_timestamp() WHERE thread_id IS NOT NULL');
+    const removed = await webView(target, conversation);
+
+    expect(removed).not.toBe(before);
+
+    core.requests.splice(0);
+    await turn();
+
+    expect(sends()[0]).toMatchObject({ text: 'change it', continuous: false });
+    expect(sends()[0].conversation).not.toBe(conversation);
+    expect(await webView(target, conversation)).toBe(removed);
+
+    await say(target, from, 'after removal');
+
+    expect(await webView(target, conversation)).toBe(removed);
+  });
+
+  it('counts a message a restart moved to a new conversation in both, and restates it there', async () => {
+    const { target, from } = await start('restarted');
+    await say(target, from, 'book');
+    const [{ conversation }] = await grants() as [{ conversation: string }];
+    const before = await webView(target, conversation);
+    sendStatus = [410];
+    core.requests.splice(0);
+
+    expect(await say(target, from, 'yes')).toBe('released');
+    expect(await turn()).toBe('settled');
+
+    const moved = sends()[1].conversation as string;
+
+    expect(moved).not.toBe(conversation);
+    expect(answeredFlags()).toEqual([true, false]);
+    expect(await webView(target, conversation)).not.toBe(before);
+    expect(await webView(target, moved)).not.toBe(await webView(target, randomUUID()));
+  });
+
+  it('removes the recorded value when the dispatch is undone to nothing, and keeps it otherwise', async () => {
+    const { target, from } = await start('undone');
+    const recorded = async () => (await db.rows('SELECT dispatch_others AS value, dispatch_count AS count FROM whatsapp_events WHERE kind=\'message\' ORDER BY seq DESC LIMIT 1'))[0]!;
+    sendStatus = [409];
+    await say(target, from, 'busy');
+
+    expect(await recorded()).toEqual({ value: null, count: 0 });
+
+    sendStatus = [500, 409];
+    await turn();
+    await turn();
+
+    expect(sends()).toHaveLength(3);
+    expect(await recorded()).toEqual({ value: expect.stringMatching(/^[\da-f]{64}$/), count: 1 });
+  });
+
+  // A new worker dispatches, an old one dispatches again without knowing the column, and a new one
+  // finishes. The release's switch steps clear the column while no worker runs.
+  it.each([['with', false], ['without', true]] as const)('%s the switch step, an event an older worker continued is as %s', async (step, kept) => {
+    const { target, from } = await start('mixed');
+    await say(target, from, 'book');
+    sendStatus = [500];
+    await say(target, from, 'change it');
+    await db.rows('UPDATE whatsapp_events SET dispatch_count=dispatch_count + 1 WHERE state=\'pending\'');
+    if (step === 'with') {
+      await db.rows('UPDATE whatsapp_events SET dispatch_others=NULL WHERE dispatch_others IS NOT NULL');
+    }
+    await turn();
+    core.requests.splice(0);
+    await say(target, from, 'yes');
+
+    expect(answeredFlags()).toEqual([kept]);
   });
 });

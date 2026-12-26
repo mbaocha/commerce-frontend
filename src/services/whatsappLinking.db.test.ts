@@ -16,6 +16,7 @@ import { threadUploadGrant } from './chatAttachments';
 import { recordConversationBinding } from './chatConversationBinding';
 import { startCustomer } from './chatCustomerHost';
 import { issueLink, LINK_FAILED, linkDigest, type LinkPurpose, sealSession } from './chatLinks';
+import { othersValue } from './chatOthers';
 import { verifyWhatsapp } from './chatWebLinks';
 import { establishBinding } from './customerBinding';
 import { decodeVoice } from './voiceDecode';
@@ -519,6 +520,13 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       await flush();
       core.requests.splice(0);
       const flags = () => calls('send').map(send => send.continuous);
+      const web = () => othersValue(connection, { organizationId: first.target.organizationId, conversationId: source.conversation as string, actorId: randomUUID() });
+
+      // The joined thread was never answered in this conversation: its first message there is not held.
+      await say(second.target, second.from, 'hi');
+      await say(second.target, second.from, 'yes');
+
+      expect(flags()).toEqual([false, true]);
 
       await say(first.target, first.from, 'yes');
       await say(first.target, first.from, 'yes');
@@ -526,6 +534,7 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       expect(flags().at(-1)).toBe(true);
 
       // The other thread's message counts, even while it still waits and has no outcome.
+      const seen = await web();
       await deliver(second.target, text(second.from, 'change it'));
       await db.rows('UPDATE whatsapp_events SET available_at=clock_timestamp() + interval \'1 hour\' WHERE installation_id=$1 AND state<>\'done\'', [second.target.installationId]);
       await deliver(first.target, text(first.from, 'yes'));
@@ -533,6 +542,7 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       await runTurn((await claimEvent())!);
 
       expect(flags().at(-1)).toBe(false);
+      expect(await web()).not.toBe(seen);
     });
 
     it('redeems the link the web chat issues', async () => {
@@ -1304,7 +1314,23 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       await deliver(target, { ...text(from, ''), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: button } });
       await turn();
 
-      expect(calls('send')[0]).toMatchObject({ text: 'Confirm', tapped: recap });
+      expect(calls('send')[0]).toMatchObject({ text: 'Confirm', tapped: recap, continuous: true });
+    });
+
+    it('sends a tap after a message Core never answered as not continuous', async () => {
+      vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
+      const { target, from } = await start('tap-after-sticker');
+      presentation = { kind: 'confirm_create', labels: ['Confirm'] };
+      await say(target, from, 'book it');
+      const button = (await outbox()).at(-1)!.interactive.action.buttons[0].reply;
+      presentation = undefined;
+      await deliver(target, { ...text(from, 'x'), type: 'image', text: undefined, image: { id: '1' } });
+      await turn();
+      core.requests.splice(0);
+      await deliver(target, { ...text(from, ''), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: button } });
+      await turn();
+
+      expect(calls('send')[0]).toMatchObject({ text: 'Confirm', continuous: false });
     });
   });
 
