@@ -270,3 +270,53 @@ Commerce release does not provide it. With the flag off, including after a
 rollback, evidence from web-uploaded files can reach a linked WhatsApp reply
 without that check, as it could before this release. The owner should know this
 before activation.
+
+### 0031 web messages and the dispatch value
+
+`chat_web_messages` holds one row per organization, conversation and actor: the
+last web message that may not have reached Core. It holds no text.
+`whatsapp_events.dispatch_others` holds the value recorded when a WhatsApp
+message was first sent to Core. No backfill. A tree without this entry refuses
+the newer ledger. Adoption treats the previous release as 31 entries
+(`beforeWebMessages`) and this one as 32.
+
+Rows older than 30 days are deleted by the WhatsApp worker's maintenance pass,
+or by `npm run whatsapp:worker -- --cleanup`. Where no worker runs, schedule
+that command.
+
+With this release a "yes" books only when Commerce and the page can say nothing
+was lost since Core's last reply. Deploy Core first: it must already accept the
+optional `continuous` member, because it rejects members it does not know, and
+it must not be rolled back below that release while Commerce sends it. Then, in
+this order:
+
+1. Apply the migration.
+2. Deploy the server files to every web instance.
+3. Only then switch the WhatsApp worker (`npm run whatsapp:worker`). Old and new
+   workers must never run together: an old one records no value and sends no
+   `continuous`. Stop every worker, let their leases end or force them, then
+   start the new version. Incoming messages wait in the queue meanwhile.
+4. Deploy the page last, when every web instance runs the new server files,
+   because the old send routes reject its new fields. Keep this switchover
+   short: an instance still serving the old page cannot see the new browser key
+   and offers a new chat.
+
+The first "yes" after the change may be answered by repeating the terms once, as
+is the first "yes" for a WhatsApp message first sent by an old worker. A tab
+opened before the page release says that chat access changed and clears its
+unsent text once a newer tab has been used; reloading it returns to the chat.
+
+To roll back, revert the code and keep the table, column and ledger, in this
+order: the page first; then stop every WhatsApp worker before rolling back the
+web servers, and start the older worker afterwards; then Core. While no worker
+runs, on a rollback and again before moving forward, clear the recorded value on
+every event, whatever its outcome:
+
+```sql
+UPDATE whatsapp_events SET dispatch_others = NULL WHERE dispatch_others IS NOT NULL;
+```
+
+Rolling the page back makes open chats appear to start again, because the old
+page cannot read the new browser key. Once Core refuses a visitor message that
+lacks `continuous` (a later Core release), Commerce must not be rolled back
+below this page release.
