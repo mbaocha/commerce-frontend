@@ -170,6 +170,25 @@ describe('recording', () => {
     expect(screen.getByText('Voice input is unavailable. You can still type.')).toBeVisible();
   });
 
+  it('says a recording continues the chat, and a retry repeats what it was first sent with', async () => {
+    hints = { voice: true, others: 'v1' };
+    await opened();
+    await sentVoice();
+    await gone();
+    audio = () => [200, { failed: 'retry' }];
+    await sentVoice();
+    await press('Try again');
+    await waitFor(() => expect(audios).toHaveLength(3));
+
+    const [first, second, third] = audios.map(item => item.header);
+
+    expect(first).toMatchObject({ continuous: false });
+    expect(first).not.toHaveProperty('others');
+    expect(second).toMatchObject({ continuous: true, others: 'v1' });
+    expect(third).toMatchObject({ retry: second!.retry, continuous: true, others: 'v1', markers: [{ retry: second!.retry, attempt: second!.attempt }] });
+    expect(third!.attempt).not.toBe(second!.attempt);
+  });
+
   it('previews, sends the shared browser header with the recording, then releases it and marks the row', async () => {
     await opened();
     await recorded();
@@ -185,7 +204,8 @@ describe('recording', () => {
 
     expect(createHash('sha256').update(contract).digest('hex')).toBe('83341ab23f6cb8961e588d750fbb90fff465d549e2f30887727b68f2c25a0e98');
     expect(audios).toHaveLength(1);
-    expect(Object.keys(audios[0]!.header).sort()).toEqual(Object.keys(JSON.parse(contract.toString()).browser).sort());
+    // Every new send also carries its attempt and whether it continues the chat; neither is in the shared contract.
+    expect(Object.keys(audios[0]!.header).sort()).toEqual([...Object.keys(JSON.parse(contract.toString()).browser), 'attempt', 'continuous'].sort());
     expect(audios[0]!.header).toMatchObject({ mode: 'visitor', revision: 3, slot: 'slot-1', installation: 'inst-1', origin: shop });
     expect(audios[0]!.size).toBe(32044);
     expect(revoked).toHaveLength(1);

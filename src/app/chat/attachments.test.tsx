@@ -287,7 +287,13 @@ describe('sending files', () => {
     await press('Retry same message');
     await waitFor(() => expect(sends).toHaveLength(2));
 
-    expect(sends[1]).toEqual(sends[0]);
+    // The same request again, under its own attempt, reporting the attempt that was never answered.
+    const { attempt, ...first } = sends[0]!;
+    const { attempt: repeated, markers, ...second } = sends[1]!;
+
+    expect(second).toEqual(first);
+    expect(repeated).not.toBe(attempt);
+    expect(markers).toEqual([{ retry: first.retry, attempt }]);
   });
 
   it('keeps the words and marks the files to add again when a file is gone', async () => {

@@ -413,6 +413,9 @@ describe('same requests in both layouts', () => {
   it.each(Object.keys(flows))('%s', async (name) => {
     const seen = [];
     for (const layout of layouts) {
+      // Each layout starts from the same browser: what one run left unanswered is not the other's.
+      localStorage.clear();
+      localStorage.setItem(slotKey, 'slot-1');
       requests = [];
       chat = { control: 'ai', revision: 3, messages: history };
       visit();
@@ -734,12 +737,12 @@ describe('a chat continued as its own page', () => {
     const first = render(<ChatFrame />);
     await screen.findByText(/^Chat access unavailable/);
     first.unmount();
-    localStorage.setItem(slotKey, 'slot-later');
+    localStorage.setItem('dc-chat-inst-1', 'slot-later');
     requests = [];
     render(<ChatFrame />);
     await screen.findByText(/^Chat access unavailable/);
 
-    expect(localStorage.getItem(slotKey)).toBe('slot-later');
+    expect(localStorage.getItem('dc-chat-inst-1')).toBe('slot-later');
     expect(requests.find(item => item.body.action === 'check')?.body.slot).toBe('slot-later');
   });
 });

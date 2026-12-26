@@ -18,10 +18,11 @@ import { endSession } from './endSession';
 import { ChatHeader, ChatMenu, Composer, Starters } from './Presentation';
 import { ReviewEntry } from './ReviewEntry';
 import { type Clip, VoiceMessage } from './VoiceMessage';
+import { type Health, webMemory } from './webMemory';
 
 type Site = { installation: string; origin: string };
 type Row = { question?: import('@/services/chatReply').Question; voice?: import('@/services/chatVoice').VoiceStatus; ordinal: number; kind: 'visitor' | 'customer' | 'ai' | 'system' | 'staff'; body: string; modality?: 'audio'; attachments?: { id: string; type: 'pdf' | 'png' | 'jpeg' | null; state: 'available' | 'removed' }[] };
-type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false; return?: false; voice?: true; attachments?: true | 'sign-in' };
+type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false; return?: false; voice?: true; attachments?: true | 'sign-in'; others?: string; recorded?: string[] };
 // `voice`: a saved recording, or (`files`) a saved message with files, whose reply is pending. It is asked
 // about and never resent.
 type Submission = { voice?: true; files?: true; attachments?: string[]; contact_phone?: string; marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
@@ -179,7 +180,7 @@ export default function ChatFrame() {
             // Applied once: a reload must not undo "Sign out" or "Start new chat".
             const applied = `dc-continued-${installation}`;
             if (localStorage.getItem(applied) !== continued) {
-              localStorage.setItem(`dc-slot-${installation}`, continued);
+              localStorage.setItem(`dc-chat-${installation}`, continued);
               localStorage.setItem(applied, continued);
             }
             setName(result.name);
@@ -216,7 +217,8 @@ export default function ChatFrame() {
 }
 
 function Widget({ site, name, linking, layout }: { site: Site; name: string; linking: boolean; layout: Layout }) {
-  const key = `dc-slot-${site.installation}`;
+  const health = useRef<Health>({ broken: false, stuck: false });
+  const memory = webMemory(site.installation, health.current);
   const [open, setOpen] = useState(false);
   // Page layout only: true once the first connection has settled, whatever its outcome.
   const [connected, setConnected] = useState(false);
@@ -473,6 +475,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
 
   // Shows what the server holds after a receipt. The message is already saved.
   async function saved(active: string, receipt: { revision: number; input: number; reply: number | null }, retry: string) {
+    memory.receipt(active, retry, receipt);
     asked.current.add(retry);
     setClip(undefined);
     taken.current = [];
@@ -565,8 +568,9 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
     running.current = true;
     setBusy(true);
     try {
-      await navigator.locks.request(key, async () => {
-        const active = localStorage.getItem(key);
+      await navigator.locks.request(memory.lock, async () => {
+        memory.retire();
+        const active = memory.slot();
         if (!active || active !== slot) {
           setClip(undefined);
           setStatus('Chat access changed. Reconnect to continue.');
@@ -647,6 +651,8 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
       if (invalidPhone) {
         return;
       }
+      // A retry keeps the recording's identity; anything else is a new message.
+      const again = item.sent && item.state !== 'unsaved';
       const next: Clip = item.state === 'unsaved'
         ? { ...item, retry: crypto.randomUUID(), supersedes: item.retry, state: 'unknown', sent: true }
         : { ...item, state: 'unknown', sent: true };
@@ -658,7 +664,8 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
       const sending = attached.length ? attached : undefined;
       try {
         spoken.current = { retry: next.retry, ids: attached };
-        result = await audioRequest({ ...site, slot: active, retry: next.retry, revision: latest.revision, mode: customer ? 'customer' : 'visitor', supersedes: next.supersedes, contact_phone: contact || undefined, attachments: sending }, next.audio, customer ? jwt.current ?? undefined : undefined);
+        const said = again ? memory.again(active, next.retry) : memory.take(active, next.retry, latest);
+        result = await audioRequest({ ...site, slot: active, retry: next.retry, revision: latest.revision, mode: customer ? 'customer' : 'visitor', supersedes: next.supersedes, contact_phone: contact || undefined, attachments: sending, ...said, ...memory.mark(active, next.retry) }, next.audio, customer ? jwt.current ?? undefined : undefined);
       } catch (error) {
         if (error instanceof Throttled) {
           // Refused before any reservation.
@@ -720,7 +727,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
   function anonymous(message: string) {
     setClip(undefined);
     setFiles([]);
-    localStorage.removeItem(key);
+    memory.forget();
     setCustomer(false);
     setSlot(null);
     setPage(undefined);
@@ -794,7 +801,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
       let result: Page;
       do {
         try {
-          result = await request(site, { action: 'customer-history', slot: active, after, revision, read: after ? null : mark }, jwt.current ?? undefined);
+          result = await request(site, { action: 'customer-history', slot: active, after, revision, read: after ? null : mark, markers: memory.report(active) }, jwt.current ?? undefined);
         } catch (error) {
           if (error instanceof AccessDenied) {
             throw revision !== null ? new Stale() : expired() ? new TokenNeeded() : new SignInEnded();
@@ -802,6 +809,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
           throw error;
         }
         revision = result.revision;
+        memory.confirmed(result.recorded);
         for (const row of result.messages) {
           if (invalidRow(row, after)) {
             throw new Error('Invalid history');
@@ -813,6 +821,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
       if (result.discard && (messages.at(-1)?.kind !== 'ai' || messages.at(-1)?.ordinal !== result.discard.seen)) {
         throw new Error('Invalid presentation');
       }
+      memory.shown(active, { ...result, messages });
       return { ...result, messages, reread: false };
     }
     try {
@@ -1073,8 +1082,9 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
     const messages: Row[] = [];
     let result: Page;
     do {
-      result = await request(site, { action: 'history', slot: active, after, revision, read: after ? null : read });
+      result = await request(site, { action: 'history', slot: active, after, revision, read: after ? null : read, markers: memory.report(active) });
       revision = result.revision;
+      memory.confirmed(result.recorded);
       for (const row of result.messages) {
         if (invalidRow(row, after)) {
           throw new Error('Invalid history');
@@ -1086,6 +1096,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
     if (result.discard && (messages.at(-1)?.kind !== 'ai' || messages.at(-1)?.ordinal !== result.discard.seen)) {
       throw new Error('Invalid presentation');
     }
+    memory.shown(active, { ...result, messages });
     return { ...result, messages };
   }
 
@@ -1175,8 +1186,9 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
     running.current = true;
     setBusy(true);
     try {
-      await navigator.locks.request(key, async () => {
-        const active = localStorage.getItem(key);
+      await navigator.locks.request(memory.lock, async () => {
+        memory.retire();
+        const active = memory.slot();
         if (active !== slot && slot !== null) {
           setDraft('');
           setClip(undefined);
@@ -1205,7 +1217,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
           const next = crypto.randomUUID();
           await request(site, { action: 'issue', slot: next, consent: true });
           await request(site, { action: 'check', slot: next });
-          localStorage.setItem(key, next);
+          memory.keep(next);
           setSlot(next);
           setDenied(false);
           setPage({ revision: null, messages: [], read: 0, unread: false, takeover: false, enquiry: false });
@@ -1272,8 +1284,10 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
             return;
           }
           let next = command;
+          let fresh: Page | undefined;
           if (!pending) {
             const latest = await load();
+            fresh = latest;
             setPage(latest);
             if (command.revision !== latest.revision
               && !(command.revision === null && latest.revision === 1)) {
@@ -1293,7 +1307,8 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
             }
           }
           dispatched = true;
-          const body = { slot: active, contact_phone: next.contact_phone, text: next.text, retry: next.retry, revision: next.revision, attachments: next.attachments, displayed: linking ? rows.at(-1)?.ordinal : undefined };
+          const said = fresh ? memory.take(active, next.retry, fresh) : memory.again(active, next.retry);
+          const body = { slot: active, contact_phone: next.contact_phone, text: next.text, retry: next.retry, revision: next.revision, attachments: next.attachments, displayed: linking ? rows.at(-1)?.ordinal : undefined, ...said, ...memory.mark(active, next.retry) };
           const receipt = await (customer
             ? request(site, { action: 'customer-send', ...body }, jwt.current ?? undefined)
             : request(site, { action: 'send', ...body })
@@ -1310,6 +1325,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
             setStatus('That didn’t go through. Retry the same message.');
             return;
           }
+          memory.receipt(active, next.retry, receipt);
           taken.current = [];
           unresolved = receipt.reply === null ? { ...next, revision: receipt.revision, accepted: receipt.input } : undefined;
           confirmed = !!receipt.reply;

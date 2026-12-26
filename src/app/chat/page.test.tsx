@@ -358,6 +358,34 @@ describe('signed-in conversation (ADR-012 B2)', () => {
     expect(actions('customer-send')[1]!.body).not.toHaveProperty('contact_phone');
   });
 
+  it.each([false, true])('says a signed-in send continues the chat, linking %s, and sign-out forgets it', async (linking) => {
+    handlers.site = () => [200, { name: 'Shop', linking }];
+    handlers['link-status'] = () => [200, { joined: false, offered: false }];
+    handlers['customer-history'] = () => [200, { ...snapshot(), others: 'v1' }];
+    handlers['customer-end'] = () => [200, {}];
+    await customer('ai');
+    handlers['customer-send'] = (body) => {
+      const input = chat.messages.length + 1;
+      chat = { ...chat, messages: [...chat.messages, { ordinal: input, kind: 'customer', body: body.text }, { ordinal: input + 1, kind: 'ai', body: `Noted ${input}` }] };
+      return [200, { revision: 3, input, reply: input + 1 }];
+    };
+    await type('Book me in');
+    await screen.findByText('Noted 3');
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled());
+    await type('yes');
+    await screen.findByText('Noted 5');
+
+    expect(actions('customer-send').map(item => [item.body.continuous, item.body.others])).toEqual([[false, undefined], [true, 'v1']]);
+
+    fireEvent.click(screen.getByLabelText('Chat options'));
+    await press('Sign out');
+    await screen.findByRole('button', { name: 'Agree and start chat' });
+
+    for (const key of ['dc-chat-inst-1', 'dc-slot-inst-1', 'dc-reply-inst-1']) {
+      expect(localStorage.getItem(key)).toBeNull();
+    }
+  });
+
   it('posts a message to staff and a draft discard as signed-in controls', async () => {
     await customer('joined', staffChat());
     handlers['customer-control'] = (body) => {
@@ -383,7 +411,13 @@ describe('signed-in conversation (ADR-012 B2)', () => {
     await press('Retry same message');
     await waitFor(() => expect(actions('customer-send')).toHaveLength(2));
 
-    expect(actions('customer-send')[1]!.body).toEqual(actions('customer-send')[0]!.body);
+    // The same request again, under its own attempt, reporting the attempt that was never answered.
+    const { attempt, ...first } = actions('customer-send')[0]!.body;
+    const { attempt: repeated, markers, ...second } = actions('customer-send')[1]!.body;
+
+    expect(second).toEqual(first);
+    expect(repeated).not.toBe(attempt);
+    expect(markers).toEqual([{ retry: first.retry, attempt }]);
     expect(actions('customer-end')).toHaveLength(0);
   });
 
