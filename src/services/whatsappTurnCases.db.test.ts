@@ -744,6 +744,14 @@ describe.skipIf(!isolated)('whatsApp turn cases owed before review', () => {
       await db.rows('UPDATE whatsapp_events SET received_at=received_at - interval \'25 hours\', sent_at=sent_at - interval \'25 hours\' WHERE state=\'pending\'');
       await cleanup();
     },
+    'a message whose content cannot be read': async (target, from) => {
+      await deliver(target, text(from, 'garbled'));
+      await writers['an unreadable row']!(target);
+    },
+    'a message purged while the endpoint was off': async (target, from) => {
+      await deliver(target, text(from, 'purged'));
+      await writers.purge!(target);
+    },
   };
 
   it.each(Object.keys(unanswered))('after %s, the next "yes" is not continuous, the one after is, and web sees it', async (name) => {
@@ -762,6 +770,94 @@ describe.skipIf(!isolated)('whatsApp turn cases owed before review', () => {
     await say(target, from, 'yes');
 
     expect(answeredFlags()).toEqual([false, true]);
+  });
+
+  const age = async (days: number) => {
+    await db.rows('UPDATE whatsapp_threads SET created_at=created_at - make_interval(days => $1)', [days]);
+    await db.rows('UPDATE whatsapp_events SET received_at=received_at - make_interval(days => $1)', [days]);
+    await db.rows('UPDATE chat_web_messages SET recorded_at=recorded_at - make_interval(days => $1)', [days]);
+  };
+
+  it('keeps counting an unanswered message of a thread retired as idle', async () => {
+    vi.stubEnv('WHATSAPP_THREAD_IDLE_DAYS', '1');
+    const { target, from } = await start('idle');
+    await say(target, from, 'book');
+    const [{ conversation }] = await grants() as [{ conversation: string }];
+    const seen = await webView(target, conversation);
+    await unsupported(target, from);
+    await flush();
+    const counted = await webView(target, conversation);
+
+    expect(counted).not.toBe(seen);
+
+    await age(2);
+    await cleanup();
+
+    expect(await db.rows('SELECT retired_at IS NOT NULL AS retired FROM whatsapp_threads')).toEqual([{ retired: true }]);
+    expect(await messages(target)).toBe(2);
+    // Losing the thread takes nothing back: it still counts up to the unanswered message.
+    expect(await webView(target, conversation)).toBe(counted);
+
+    core.requests.splice(0);
+    await say(target, from, 'yes');
+
+    expect(sends()[0]).toMatchObject({ continuous: false });
+    expect(await webView(target, conversation)).not.toBe(seen);
+  });
+
+  it('restates once after the 30-day cleanup deletes the other participant\'s web message', async () => {
+    const { target, from } = await start('aged-web');
+    await say(target, from, 'book');
+    await webMessage();
+    core.requests.splice(0);
+    await say(target, from, 'yes');
+    await say(target, from, 'yes');
+    await db.rows('UPDATE chat_web_messages SET recorded_at=recorded_at - interval \'31 days\'');
+    await cleanup();
+
+    expect(await db.rows('SELECT 1 FROM chat_web_messages')).toEqual([]);
+
+    await say(target, from, 'yes');
+    await say(target, from, 'yes');
+
+    expect(answeredFlags()).toEqual([false, true, false, true]);
+  });
+
+  it('restates once after the 30-day cleanup deletes the previous thread message', async () => {
+    const { target, from } = await start('aged-message');
+    await say(target, from, 'book');
+    await flush();
+    await db.rows('UPDATE whatsapp_events SET received_at=received_at - interval \'31 days\'');
+    await cleanup();
+
+    expect(await messages(target)).toBe(0);
+
+    core.requests.splice(0);
+    await say(target, from, 'yes');
+    await say(target, from, 'yes');
+
+    expect(answeredFlags()).toEqual([false, true]);
+  });
+
+  it('does not forget a loss on either channel when the 30-day cleanup deletes it', async () => {
+    const { target, from } = await start('aged-loss');
+    await say(target, from, 'book');
+    const [{ conversation }] = await grants() as [{ conversation: string }];
+    const seen = await webView(target, conversation);
+    await unsupported(target, from);
+    await webMessage();
+    await flush();
+    await db.rows('UPDATE whatsapp_events SET received_at=received_at - interval \'31 days\'');
+    await db.rows('UPDATE chat_web_messages SET recorded_at=recorded_at - interval \'31 days\'');
+    await cleanup();
+
+    expect(await messages(target)).toBe(0);
+    expect(await webView(target, conversation)).not.toBe(seen);
+
+    core.requests.splice(0);
+    await say(target, from, 'yes');
+
+    expect(answeredFlags()).toEqual([false]);
   });
 
   it('does not count a number change as a received message', async () => {

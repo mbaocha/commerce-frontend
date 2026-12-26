@@ -289,6 +289,225 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
     await db.rows('UPDATE whatsapp_endpoints SET web_installation_id=$2 WHERE installation_id=$1', [target.installationId, id]);
   }
 
+  // A web visitor and a WhatsApp thread on one conversation. `yes` is what the thread's next "yes" says to Core.
+  async function joined(name: string) {
+    const { target, from } = await start(name);
+    await webInstallation(target);
+    const [site] = await db.rows('SELECT i.id, i.origin FROM chat_installations i JOIN whatsapp_endpoints e ON e.web_installation_id=i.id WHERE e.installation_id=$1', [target.installationId]);
+    await db.rows('UPDATE whatsapp_endpoints SET display_phone_number=$2 WHERE installation_id=$1', [target.installationId, '+447700900123']);
+    const own = 'https://chat.example.org';
+    vi.stubEnv('CHAT_COMMERCE_ORIGIN', own);
+    vi.stubEnv('CHAT_INSTALL_ORIGINS', site!.origin as string);
+    const slot = randomUUID();
+    const post = (body: object, cookie = '') => POST(new NextRequest(`${own}/api/chat`, {
+      method: 'POST',
+      body: JSON.stringify({ installation: site!.id, origin: site!.origin, slot, ...body }),
+      headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'origin': own, cookie },
+    }));
+    const chat = (await post({ action: 'issue', consent: true })).headers.get('set-cookie')!.split(';')[0]!;
+    const web = (body: object) => post(body, chat);
+    const join = async () => {
+      const offer = await (await web({ action: 'link-whatsapp' })).json();
+      await say(target, from, decodeURIComponent((offer.url as string).split('text=')[1]!));
+      await say(target, from, 'join');
+
+      expect(await flush()).toEqual([JOIN_OFFER_REPLY, JOINED_REPLY]);
+    };
+    await join();
+    const conversation = (await grantOf(target)).conversation as string;
+    const flag = () => calls('send').at(-1)!.continuous;
+    const wa = async (body: string) => {
+      const before = calls('send').length;
+      await say(target, from, body);
+      await flush();
+
+      expect(calls('send')).toHaveLength(before + 1);
+
+      return flag();
+    };
+    const history = async (markers?: { retry: string; attempt: string }[]) => {
+      core.state.reply = async request => request.url.endsWith('/history') ? { body: { revision: null, read: 0, unread: false, messages: [] } } : fakeCore(request);
+      const response = await web({ action: 'history', revision: null, after: 0, read: null, ...(markers ? { markers } : {}) });
+      core.state.reply = fakeCore;
+
+      expect(response.status).toBe(200);
+
+      return response.json() as Promise<{ others: string; recorded?: string[] }>;
+    };
+    const send = (fields: object = {}) => web({ action: 'send', retry: randomUUID(), revision: null, text: 'make it 4pm', attempt: randomUUID(), ...fields });
+    // Reaches Commerce, then Core gives no answer.
+    const lost = async (retry: string = randomUUID()) => {
+      const before = calls('send').length;
+      sent = [{ status: 500 }];
+      const response = await send({ retry });
+
+      expect(response.ok).toBe(false);
+      expect(calls('send')).toHaveLength(before + 1);
+    };
+    const answer = async (fields: object = {}) => {
+      ordinal += 2;
+      sent = [{ body: { revision: ordinal, input: ordinal - 1, reply: ordinal } }];
+      const response = await send(fields);
+
+      expect(response.status).toBe(200);
+
+      return flag();
+    };
+    const token = async () => (await db.rows('SELECT token FROM chat_web_messages WHERE conversation_id=$1', [conversation]))[0]?.token as string | undefined;
+    // What a second browser of this conversation would be told.
+    const second = '00000000-0000-4000-8000-000000000002';
+    const view = () => transaction(client => othersValue(client, { organizationId: target.organizationId, conversationId: conversation, actorId: second }));
+    return { target, from, web, join, conversation, wa, history, send, lost, answer, token, view };
+  }
+
+  describe('a loss on one channel, seen from the other', () => {
+    // Terms shown on WhatsApp, and a "yes" there that is continuous while nobody else writes.
+    async function terms(name: string) {
+      const chat = await joined(name);
+      await chat.wa('book it');
+
+      expect(await chat.wa('yes')).toBe(true);
+
+      return chat;
+    }
+
+    it('b1: a web message lost, then lost again on its retry, is restated each time and then writes once', async () => {
+      const chat = await terms('seq-b1');
+      const retry = randomUUID();
+      await chat.lost(retry);
+      const first = await chat.token();
+      const seen = await chat.view();
+
+      expect(await chat.wa('yes')).toBe(false);
+
+      await chat.lost(retry);
+
+      expect(await chat.token()).not.toBe(first);
+      // A second browser that stored its value after the first loss no longer holds the current one.
+      expect(await chat.view()).not.toBe(seen);
+      expect(await chat.wa('yes')).toBe(false);
+      expect(await chat.wa('yes')).toBe(true);
+    });
+
+    it('b1: the retry answered instead costs one more restatement, as any answered message elsewhere does', async () => {
+      const chat = await terms('seq-b1-answered');
+      const retry = randomUUID();
+      await chat.lost(retry);
+
+      expect(await chat.wa('yes')).toBe(false);
+
+      await chat.answer({ retry });
+
+      expect(await chat.wa('yes')).toBe(false);
+      expect(await chat.wa('yes')).toBe(true);
+    });
+
+    it('two web messages lost and the first retried and answered: restated once on WhatsApp, then one "yes"', async () => {
+      const chat = await terms('seq-two');
+      const retry = randomUUID();
+      const seen = await chat.view();
+      await chat.lost(retry);
+      await chat.lost();
+      await chat.answer({ retry });
+
+      expect(await chat.view()).not.toBe(seen);
+      expect(await chat.wa('yes')).toBe(false);
+      expect(await chat.wa('yes')).toBe(true);
+    });
+
+    it('two web messages that never reached Commerce are counted once the page reports them', async () => {
+      const chat = await terms('seq-unreported');
+      const markers = [{ retry: randomUUID(), attempt: randomUUID() }, { retry: randomUUID(), attempt: randomUUID() }];
+      const reported = await chat.history(markers);
+
+      expect(reported.recorded).toEqual(markers.map(marker => marker.attempt));
+
+      const token = await chat.token();
+
+      expect(token).toBeDefined();
+      expect(await chat.wa('yes')).toBe(false);
+
+      // A repeated report of the attempt now on the row changes nothing.
+      await chat.history(markers.slice(-1));
+
+      expect(await chat.token()).toBe(token);
+      expect(await chat.wa('yes')).toBe(true);
+    });
+
+    it('a web message lost and then one refused for its content keeps a changed token', async () => {
+      const chat = await terms('seq-refused');
+      const before = await chat.token();
+      await chat.lost();
+      const sends = calls('send').length;
+      // A file of this visitor's that has expired: Commerce refuses the message for what it holds.
+      const file = randomUUID();
+      await db.rows(`INSERT INTO chat_attachments (organization_id,id,conversation_id,actor_id,type,bytes,sha256,pages,object_key,upload,input_sha256,expires_at,state)
+        SELECT organization_id,$2,conversation_id,actor_id,'png',1,'a',1,$3,$2,'a',clock_timestamp() - interval '1 hour','stored'
+        FROM chat_web_messages WHERE conversation_id=$1`, [chat.conversation, file, `seq/${file}`]);
+      const response = await chat.send({ attachments: [file] });
+
+      expect(await response.json()).toHaveProperty('rejected');
+      expect(calls('send')).toHaveLength(sends);
+      expect(await chat.token()).not.toBe(before);
+      expect(await chat.wa('yes')).toBe(false);
+      expect(await chat.wa('yes')).toBe(true);
+    });
+
+    it('a message answered on the web costs a WhatsApp "yes" one restatement, not two', async () => {
+      const chat = await terms('seq-answered-web');
+      await chat.answer();
+
+      expect(await chat.wa('yes')).toBe(false);
+      expect(await chat.wa('yes')).toBe(true);
+    });
+
+    it('a message answered on WhatsApp costs a web "yes" one restatement, not two', async () => {
+      const chat = await terms('seq-answered-wa');
+      let held = (await chat.history()).others;
+
+      expect(await chat.answer({ text: 'yes', continuous: true, others: held })).toBe(true);
+
+      await chat.wa('make it 4pm');
+
+      expect(await chat.answer({ text: 'yes', continuous: true, others: held })).toBe(false);
+
+      held = (await chat.history()).others;
+
+      expect(await chat.answer({ text: 'yes', continuous: true, others: held })).toBe(true);
+    });
+
+    it('b2: a thread with an unanswered message that loses its link still changes what the web is told, also after it rejoins', async () => {
+      const chat = await terms('seq-rejoin');
+      const held = (await chat.history()).others;
+
+      expect(await chat.answer({ text: 'yes', continuous: true, others: held })).toBe(true);
+
+      // Not answered, and not abandoned: the thread keeps its link until the web removes it.
+      await deliver(chat.target, { ...text(chat.from, 'x'), type: 'image', text: undefined, image: { id: '1' } });
+      await turn();
+
+      expect(await lastEvent()).toMatchObject({ outcome: 'fixed' });
+
+      await flush();
+      const counted = (await chat.history()).others;
+
+      expect(counted).not.toBe(held);
+      expect(await grantOf(chat.target)).toMatchObject({ conversation: chat.conversation, revoked: false });
+      expect((await chat.web({ action: 'link-detach' })).status).toBe(200);
+      expect(await grantsOf(chat.target)).toSatisfy((grants: { revoked: boolean }[]) => grants.every(grant => grant.revoked));
+      // Losing the link takes nothing back: it still counts up to the unanswered message.
+      expect((await chat.history()).others).toBe(counted);
+      expect(await chat.answer({ text: 'yes', continuous: true, others: held })).toBe(false);
+
+      await chat.join();
+
+      expect((await grantOf(chat.target)).conversation).toBe(chat.conversation);
+      expect(await chat.answer({ text: 'yes', continuous: true, others: held })).toBe(false);
+      expect(await chat.wa('yes')).toBe(false);
+      expect(await chat.wa('yes')).toBe(true);
+    });
+  });
+
   it('signs in a thread upload only for a bound grant whose sign-in is live, on an open conversation', async () => {
     const { target } = await bound('link-upload');
     const [thread] = await db.rows('SELECT thread_id AS "threadId", conversation_id AS conversation FROM chat_visitor_grants WHERE installation_id=$1 AND revoked_at IS NULL', [target.installationId]);
@@ -907,6 +1126,19 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       expect(calls('send')).toEqual([]);
 
       await untouched(target);
+
+      // Signed in again: the message the lapsed sign-in stopped was never answered.
+      sessions.set(proof.session, proof.subject);
+
+      expect(await lastEvent()).not.toMatchObject({ outcome: 'replied' });
+
+      await say(target, from, 'yes');
+
+      expect(calls('send').at(-1)!.continuous).toBe(false);
+
+      await say(target, from, 'yes');
+
+      expect(calls('send').at(-1)!.continuous).toBe(true);
     });
 
     it('says a turn is authenticated only while the sign-in it asked about stands', async () => {
@@ -1043,6 +1275,25 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
         vi.stubEnv('WHATSAPP_VOICE', '');
       }
     }
+
+    it('a lost WhatsApp voice message makes the next web "yes" not continuous', async () => {
+      const chat = await joined('seq-voice');
+      await chat.wa('book it');
+      let held = (await chat.history()).others;
+
+      expect(await chat.answer({ text: 'yes', continuous: true, others: held })).toBe(true);
+
+      await voice(async ({ speak }) => {
+        expect(await speak(chat.target, chat.from)).toBe('released');
+      });
+
+      expect(await lastEvent()).toMatchObject({ state: 'pending' });
+      expect(await chat.answer({ text: 'yes', continuous: true, others: held })).toBe(false);
+
+      held = (await chat.history()).others;
+
+      expect(await chat.answer({ text: 'yes', continuous: true, others: held })).toBe(true);
+    });
 
     it('says so on the audio and resolve requests of a live bound chat', async () => {
       const { target, from, proof } = await bound('voice-authenticated');

@@ -22,6 +22,8 @@ let pending: { retry: string; input: number } | undefined;
 let hints: object;
 let audios: Frame[];
 let sent: string[];
+let typed: Record<string, any>[];
+let typedAnswer: (body: Record<string, any>) => object;
 let audio: (header: Record<string, any>) => Answer;
 let tracks: { stop: ReturnType<typeof vi.fn> }[];
 let nodes: { options: any }[];
@@ -58,6 +60,8 @@ beforeEach(() => {
   hints = { voice: true };
   audios = [];
   sent = [];
+  typed = [];
+  typedAnswer = () => ({ customer: true });
   tracks = [];
   nodes = [];
   revoked = [];
@@ -77,9 +81,13 @@ beforeEach(() => {
       const [status, body] = audio(header);
       return new Response(JSON.stringify(body), { status });
     }
-    const { action } = JSON.parse(String(init.body));
+    const request = JSON.parse(String(init.body));
+    const { action } = request;
     sent.push(action);
-    const body = action === 'site' ? { name: 'Shop' } : action.endsWith('history') ? snapshot() : { customer: true };
+    if (action.endsWith('send')) {
+      typed.push(request);
+    }
+    const body = action === 'site' ? { name: 'Shop' } : action.endsWith('history') ? snapshot() : action.endsWith('send') ? typedAnswer(request) : { customer: true };
     return new Response(JSON.stringify(body), { status: 200 });
   }));
   vi.stubGlobal('isSecureContext', true);
@@ -187,6 +195,48 @@ describe('recording', () => {
     expect(second).toMatchObject({ continuous: true, others: 'v1' });
     expect(third).toMatchObject({ retry: second!.retry, continuous: true, others: 'v1', markers: [{ retry: second!.retry, attempt: second!.attempt }] });
     expect(third!.attempt).not.toBe(second!.attempt);
+  });
+
+  it('does not let a throttled recording, resent after a refused typed change, continue the chat', async () => {
+    hints = { voice: true, others: 'v1' };
+    await opened();
+    const exchange = (question: string) => {
+      const next = messages.length + 1;
+      messages = [...messages, { ordinal: next, kind: 'visitor', body: question }, { ordinal: next + 1, kind: 'ai', body: `Reply ${next}` }];
+      return { revision: 3, input: next, reply: next + 1 };
+    };
+    const say = async (text: string) => {
+      const count = typed.length;
+      fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: text } });
+      await press('Send');
+      await waitFor(() => expect(typed).toHaveLength(count + 1));
+      await waitFor(() => expect(screen.queryByText('Connecting…')).not.toBeInTheDocument());
+    };
+    typedAnswer = request => exchange(request.text);
+    await say('book me in');
+    await screen.findByText('Reply 3');
+    audio = () => [429, {}];
+    await sentVoice();
+    await screen.findByText('Chat limit reached. Please wait a minute, then try again or type.');
+    typedAnswer = () => ({ rejected: 'text' });
+    await say('make it Friday');
+    await screen.findByText('These PDFs have too much text for one message. Remove a file, then send again.');
+    audio = () => [200, exchange('A haircut please')];
+    await press('Try again');
+    await gone();
+
+    expect(audios).toHaveLength(2);
+    expect(audios[0]!.header).toMatchObject({ continuous: true, others: 'v1' });
+    expect(audios[1]!.header).toMatchObject({ retry: audios[0]!.header.retry, continuous: false });
+    expect(audios[1]!.header).not.toHaveProperty('others');
+
+    typedAnswer = request => exchange(request.text);
+    await screen.findByText('Reply 5');
+    await say('yes');
+    await screen.findByText('Reply 7');
+    await say('yes');
+
+    expect(typed.slice(2).map(body => body.continuous)).toEqual([false, true]);
   });
 
   it('previews, sends the shared browser header with the recording, then releases it and marks the row', async () => {

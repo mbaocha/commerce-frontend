@@ -358,6 +358,35 @@ describe.skipIf(!isolated)('WhatsApp file turns on PostgreSQL', { timeout: 30_00
     expect(await events()).toMatchObject([{ state: 'done', dispatched: 0, content: null }]);
   });
 
+  const yes = async () => {
+    await deliver(text(from, 'yes'));
+
+    expect(await turn()).toBe('settled');
+  };
+
+  it.each([
+    ['for its type', () => {}, { mime: 'text/plain' }, FILE_UNSUPPORTED_REPLY],
+    ['for its size', () => {
+      download = () => new Response(Buffer.alloc(6_000_000));
+    }, {}, FILE_TOO_LARGE_REPLY],
+    ['by the allowance', () => policy(0), {}, FILE_QUOTA_REPLY],
+    ['by the business', () => speech(false), {}, FILE_OFF_REPLY],
+  ] as const)('a file refused %s makes the next "yes" not continuous, and only that one', async (_, arrange, change, reply) => {
+    await deliver(text(from, 'book'));
+    await turn();
+    await flush();
+    await deliver(file(change));
+    await arrange();
+
+    expect(await turn()).toBe('settled');
+    expect(await flush()).toEqual([reply]);
+
+    await yes();
+    await yes();
+
+    expect(sends.map(sent => [sent.text, sent.continuous])).toEqual([['book', false], ['yes', false], ['yes', true]]);
+  });
+
   it('says busy when storage never answers', async () => {
     memory.onPut = () => {
       throw new Error('put failed');

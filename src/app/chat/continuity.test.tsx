@@ -257,6 +257,45 @@ describe('a new message', () => {
 
     expect(last().continuous).toBe(false);
   });
+
+  it('keeps the second loss counted after the first of two lost messages is retried and answered', async () => {
+    const first = await open();
+    const second = await open();
+    await first.say('book me in');
+    fate = ['unsent', 'unsent'];
+    await first.say('yes');
+    const one = last();
+    await second.say('change the day');
+    const two = last();
+    await first.retry();
+
+    expect(last()).toMatchObject({ retry: one.retry, continuous: false });
+    expect([recorded.has(one.attempt), recorded.has(two.attempt)]).toEqual([true, true]);
+    expect(entry()).not.toHaveProperty('ordinal');
+
+    await first.say('yes');
+
+    expect(last().continuous).toBe(false);
+
+    await first.say('yes');
+
+    expect(last().continuous).toBe(true);
+  });
+
+  it('restates once, not twice, after a message answered on another channel', async () => {
+    const chat = await open();
+    await chat.say('book me in');
+    add('visitor', 'On the other channel');
+    add('ai', 'Answered there');
+    others = 'v2';
+    await chat.say('yes');
+
+    expect(last()).toMatchObject({ continuous: false });
+
+    await chat.say('yes');
+
+    expect(last()).toMatchObject({ continuous: true, others: 'v2' });
+  });
 });
 
 describe('a same-identity retry', () => {

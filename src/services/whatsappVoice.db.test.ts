@@ -285,6 +285,26 @@ describe.skipIf(!isolated)('whatsApp voice turns on PostgreSQL', () => {
     expect(decodeVoice).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['media Meta does not know', () => (lookupStatus = 404)],
+    ['a download that is not the recording', () => (download = () => new Response(Buffer.alloc(RECORDING.length, 1)))],
+    ['a download failing to the attempt limit', () => (download = () => new Response(null, { status: 503 }))],
+  ] as [string, () => unknown][])('a recording not opened for %s makes the next "yes" not continuous, and only that one', async (name, change) => {
+    const { target, from } = await start(`unopened-${name}`);
+    await say(target, from, 'book');
+    change();
+    await deliver(target, note(from));
+    let result = await turn();
+    while (result === 'released') {
+      result = await turn();
+    }
+    await say(target, from, 'yes');
+    await say(target, from, 'yes');
+
+    expect(await flush()).toContain(VOICE_UNOPENED_REPLY);
+    expect(of('send').map(call => [call.header.text, call.header.continuous])).toEqual([['book', false], ['yes', false], ['yes', true]]);
+  });
+
   it('retries a failing download to the attempt limit, then asks for it again', async () => {
     const { target, from } = await start('voice-fetch');
     download = () => new Response(null, { status: 503 });
