@@ -224,6 +224,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
       DIALOGCART_ASSISTANCE_DRAIN_TENANTS: '',
       WHATSAPP_TEXT_TURNS: '1',
       WHATSAPP_VOICE: '',
+      // Run once unset and once with 1, matching Core's WHATSAPP_DOCUMENTS.
+      WHATSAPP_DOCUMENTS: process.env.P4_DOCUMENTS ?? '',
       WHATSAPP_MEDIA_HOSTS: 'media.example.test',
       WHATSAPP_RESTRICTED_POLICY: POLICY,
       WHATSAPP_NOTICE: JSON.stringify({ version: 'n1', text: 'the notice' }),
@@ -688,6 +690,27 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
 
     await heldAndContinues(web, who, wa, fileId);
     await noContentOnWhatsapp();
+  });
+
+  it('LAUNCH-A-EMPTY: an empty restricted list still sends no card number to WhatsApp', async () => {
+    vi.stubEnv('WHATSAPP_RESTRICTED_POLICY', JSON.stringify({ version: 1, fields: [] }));
+    const { who, web } = await signedIn();
+    await bookOnWeb(web, consultationAt('09'));
+    const { wa } = await join(web, who, 'launchempty');
+    await sendReceipt(web, who);
+
+    const replies: string[] = [];
+    for (const message of [consultationAt('10'), consultationAt('10'), 'yes']) {
+      replies.push(...await wa.say(message));
+    }
+    note({ step: 'empty policy', replies: replies.map(reply => reply.replace(/#[\w-]+/, '#<secret>')), outcomes: await outcomes() });
+
+    expect(replies.length).toBeGreaterThan(0);
+
+    // An empty list may show ordinary file values; the card number is masked whatever the list says.
+    const deliveries = await db.rows('SELECT row_to_json(d)::text AS row FROM whatsapp_deliveries d');
+
+    expect(JSON.stringify([outbound, deliveries])).not.toContain(CARD);
   });
 
   it('LAUNCH-B1: a file uploaded before the chat is linked (linking feature on)', async () => {
