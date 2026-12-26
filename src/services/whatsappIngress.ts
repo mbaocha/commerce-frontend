@@ -39,11 +39,16 @@ export type Status = Scope & {
   code: number | null;
 };
 
-export type InboundContent = { type: 'text'; text: string } | { type: 'audio'; id: string; sha256: string; mime: string } | { type: 'unsupported' };
+// ADR-012 6F-2. The turn adds `reserved` (an upload was already charged) and `attachment` (the stored upload) to a file.
+export type FileContent = { type: 'file'; id: string; sha256: string; mime: string; caption?: string; reserved?: true; attachment?: string };
+export type InboundContent = { type: 'text'; text: string } | { type: 'audio'; id: string; sha256: string; mime: string } | FileContent | { type: 'unsupported' };
 
 const VOICE_MIME = /^audio\/ogg; *codecs=opus$/i;
 // A SHA-256 in hex or base64: which of the two Meta sends is unverified.
 const VOICE_DIGEST = /^(?:[a-f0-9]{64}|[\w+/-]{43}=?)$/i;
+const MEDIA_ID = /^\w{1,128}$/;
+// Any well-formed type is kept, so that the turn can name what it accepts.
+const FILE_MIME = /^[\w.+-]{1,80}\/[\w.+-]{1,80}$/;
 
 const typed = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= LIMITS.text && !value.includes('\0');
@@ -62,15 +67,33 @@ const linkMarker = (digest: string) => `\0link:${digest}`;
 
 export const decodeLink = (stored: string) => /^\0link:([0-9a-f]{64})$/u.exec(stored)?.[1] ?? null;
 
+// The file name is never stored. A caption carrying a return message's secret is dropped and the file kept.
+function fileContent(media: any): InboundContent {
+  const { id, sha256, mime_type: mime, caption } = media ?? {};
+  if (typeof id !== 'string' || !MEDIA_ID.test(id) || typeof sha256 !== 'string' || !VOICE_DIGEST.test(sha256)
+    || typeof mime !== 'string' || !FILE_MIME.test(mime)) {
+    return { type: 'unsupported' };
+  }
+  if (caption !== undefined && caption !== '' && (typeof caption !== 'string' || caption.includes('\0') || new TextEncoder().encode(caption).length > LIMITS.text)) {
+    return { type: 'unsupported' };
+  }
+  const kept = typeof caption === 'string' && caption !== '' && !LINK_MESSAGE.test(caption.trim()) ? caption : undefined;
+  return { type: 'file', id, sha256, mime: mime.toLowerCase(), ...(kept === undefined ? {} : { caption: kept }) };
+}
+
 // The one place that decides what is stored from a message.
 export function inboundContent(
   message: any,
   native = process.env.WHATSAPP_NATIVE_INTERACTIONS === '1',
   voice = process.env.WHATSAPP_VOICE === '1',
+  documents = process.env.WHATSAPP_DOCUMENTS === '1',
 ): InboundContent {
+  if (documents && (message?.type === 'document' || message?.type === 'image')) {
+    return fileContent(message[message.type]);
+  }
   if (voice && message?.type === 'audio') {
     const { id, sha256, mime_type: mime } = message.audio ?? {};
-    if (typeof id === 'string' && /^\w{1,128}$/.test(id) && typeof sha256 === 'string' && VOICE_DIGEST.test(sha256)
+    if (typeof id === 'string' && MEDIA_ID.test(id) && typeof sha256 === 'string' && VOICE_DIGEST.test(sha256)
       && typeof mime === 'string' && VOICE_MIME.test(mime)) {
       return { type: 'audio', id, sha256, mime };
     }
@@ -345,9 +368,13 @@ async function insertMessage(client: PoolClient, keys: DataKeys, item: Message, 
     count(counts, outcome);
   }
   const id = randomUUID();
-  const stored = item.content.type === 'text'
-    ? item.content.text
-    : item.content.type === 'audio' ? JSON.stringify({ id: item.content.id, sha256: item.content.sha256, mime: item.content.mime }) : null;
+  let stored: string | null = null;
+  if (item.content.type === 'text') {
+    stored = item.content.text;
+  } else if (item.content.type !== 'unsupported') {
+    const { type: _, ...media } = item.content;
+    stored = JSON.stringify(media);
+  }
   const content = !outcome && stored !== null ? encrypt(keys.content[0], contentAad('events', item, id), stored) : null;
   await client.query(`
     INSERT INTO whatsapp_events(organization_id,installation_id,id,thread_id,message_digest,digest_key_id,

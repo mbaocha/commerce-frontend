@@ -251,3 +251,14 @@ entry refuses the newer ledger. Adoption treats the previous release as 29
 entries (`beforeChannelLinks`) and this one as 30. To roll back, revert the code
 and keep the table, columns and ledger; before linking is ever enabled, no grant
 holds the new form.
+
+### 0030 WhatsApp documents
+
+`whatsapp_events.content_type` also accepts `file`, a received WhatsApp
+document or image; its content holds the media id, digest, type and caption, not
+the filename. The migration is applied whether or not `WHATSAPP_DOCUMENTS` is
+on, and `file` events are written only when it is `1`. A tree without this entry
+refuses the newer ledger. Adoption treats the previous release as 30 entries
+(`beforeWhatsappDocuments`) and this one as 31. To roll back, turn the flag off,
+let queued and claimed `file` events drain before older code is deployed, and
+keep the constraint and ledger.
