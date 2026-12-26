@@ -2,6 +2,8 @@ import { Buffer } from 'node:buffer';
 import { randomInt, randomUUID } from 'node:crypto';
 
 import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
 import Stripe from 'stripe';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,9 +28,17 @@ const isolatedDatabase = process.env.RUN_EXACT_CREATE_DB_TESTS === '1'
   && /^dialogcart_test[a-z0-9_]*$/.test(process.env.DB_NAME ?? '')
   && process.env.DB_HOST?.startsWith('/');
 
-// Needs chat_visitor_grants rows: run as the fixture superuser.
+// The application role may not write WhatsApp endpoints or delete the fixture rows: those
+// statements run as CHAT_FIXTURE_USER, and the product calls stay on the suite's connection.
 describe.skipIf(!isolatedDatabase)('checkout return link in isolated PostgreSQL', () => {
   const organizations: number[] = [];
+  const ownerPool = new Pool({
+    host: process.env.DB_HOST,
+    port: Number(process.env.DB_PORT),
+    user: process.env.CHAT_FIXTURE_USER || process.env.DB_USER,
+    database: process.env.DB_NAME,
+  });
+  const owner = drizzle(ownerPool);
 
   beforeEach(() => {
     Object.values(stripe).forEach(mock => mock.mockReset());
@@ -49,15 +59,16 @@ describe.skipIf(!isolatedDatabase)('checkout return link in isolated PostgreSQL'
   afterAll(async () => {
     try {
       for (const id of organizations) {
-        await db.delete(chatVisitorGrants).where(eq(chatVisitorGrants.organizationId, id));
-        await db.delete(whatsappThreads).where(eq(whatsappThreads.organizationId, id));
-        await db.delete(whatsappEndpoints).where(eq(whatsappEndpoints.organizationId, id));
-        await db.delete(chatInstallations).where(eq(chatInstallations.organizationId, id));
-        await db.delete(bookingsSchema).where(eq(bookingsSchema.organizationId, id));
-        await db.delete(organizationsSchema).where(eq(organizationsSchema.id, id));
+        await owner.delete(chatVisitorGrants).where(eq(chatVisitorGrants.organizationId, id));
+        await owner.delete(whatsappThreads).where(eq(whatsappThreads.organizationId, id));
+        await owner.delete(whatsappEndpoints).where(eq(whatsappEndpoints.organizationId, id));
+        await owner.delete(chatInstallations).where(eq(chatInstallations.organizationId, id));
+        await owner.delete(bookingsSchema).where(eq(bookingsSchema.organizationId, id));
+        await owner.delete(organizationsSchema).where(eq(organizationsSchema.id, id));
       }
     } finally {
       await connection.end();
+      await ownerPool.end();
     }
   });
 
@@ -98,7 +109,7 @@ describe.skipIf(!isolatedDatabase)('checkout return link in isolated PostgreSQL'
     const threadId = randomUUID();
     const number = `+44${String(randomInt(1e9, 1e10))}`;
     await db.insert(chatInstallations).values({ organizationId, id: installationId, channel: 'whatsapp', revision, enabled: true, verifiedAt: issuedAt });
-    await db.insert(whatsappEndpoints).values({
+    await owner.insert(whatsappEndpoints).values({
       organizationId,
       installationId,
       phoneNumberId: String(randomInt(1e9, 1e10)),
@@ -199,7 +210,7 @@ describe.skipIf(!isolatedDatabase)('checkout return link in isolated PostgreSQL'
     const conversationId = randomUUID();
     const actor = await threadGrant(ids.organizationId, conversationId, new Date());
     const issuance = await checkout(ids, { conversationId, actorId: actor.actorId });
-    const endpoint = (patch: object) => db.update(whatsappEndpoints).set(patch)
+    const endpoint = (patch: object) => owner.update(whatsappEndpoints).set(patch)
       .where(eq(whatsappEndpoints.installationId, actor.installationId));
     const installation = (patch: object) => db.update(chatInstallations).set(patch)
       .where(eq(chatInstallations.id, actor.installationId));
