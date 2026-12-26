@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
 
 import { connection } from '@/libs/DB';
@@ -73,7 +74,9 @@ export async function visitorGrant(visitor: Site & { token: string }): Promise<G
 }
 
 // Gate and rate debit, before any byte of the file is read.
-export async function admitUpload(grant: Grant, installation: string): Promise<{ status: 503 } | null> {
+// `charge` records the debit with whatever retries the upload, in the debit's own transaction, so that a
+// retry is not charged again. The gate is asked every time.
+export async function admitUpload(grant: Grant, installation: string, charge?: { done: boolean; record: (client: PoolClient) => Promise<void> }): Promise<{ status: 503 } | null> {
   if (!await attachmentUploadsOpen(connection, grant.organizationId)
     || (!grant.signedIn && !attachmentPolicy()?.anonymous.enabled)) {
     return { status: 503 };
@@ -82,8 +85,11 @@ export async function admitUpload(grant: Grant, installation: string): Promise<{
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL lock_timeout = \'1s\'');
-    if (!await reserve(client, grant.organizationId, installation, 'upload')) {
-      throw new ChatLimit();
+    if (!charge?.done) {
+      if (!await reserve(client, grant.organizationId, installation, 'upload')) {
+        throw new ChatLimit();
+      }
+      await charge?.record(client);
     }
     await client.query('COMMIT');
     return null;
@@ -144,6 +150,12 @@ async function findUpload(querier: Pick<typeof connection, 'query'>, grant: Gran
   const found = await querier.query<Row>(`SELECT ${columns} FROM chat_attachments
     WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND upload=$4`, uploadKey(grant, upload));
   return found.rows[0];
+}
+
+// The row an upload identity has, for a caller that must know before it fetches the bytes again.
+export async function lookupUpload(grant: Grant, upload: string) {
+  const row = await findUpload(connection, grant, upload);
+  return row ? { id: row.id, state: row.state, gone: row.gone, input: row.input_sha256 } : undefined;
 }
 
 // What an upload identity that already has a row answers; null when its objects still need to be put.
