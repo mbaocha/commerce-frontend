@@ -63,6 +63,8 @@ const own = 'https://chat.example.org';
 const siteOrigin = 'https://shop.example.net';
 const installation = randomUUID();
 const day = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+// A day no other journey books on.
+const later = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
 const POLICY = JSON.stringify({ version: 1, fields: ['card_number'] });
 const spoken = 'Send the payment link for PAY123';
 const linking = process.env.P4_LINK !== '0';
@@ -105,6 +107,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
     };
     for (const hour of ['09', '10', '11', '12', '13', '14', '15', '16']) {
       turns[`Book a consultation on ${day} at ${hour}:00`] = create({ entities: { service: 'Consultation' }, date: { start: day }, time: { start: `${hour}:00` } });
+    }
+    for (const hour of ['10', '11']) {
+      turns[`Book a consultation on ${later} at ${hour}:00`] = create({ entities: { service: 'Consultation' }, date: { start: later }, time: { start: `${hour}:00` } });
     }
     writeFileSync(process.env.P4_SCRIPT!, JSON.stringify({ ...turns, ...extra }));
   };
@@ -283,6 +288,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
   });
 
   // ---- WhatsApp side ----
+  // How the last WhatsApp turn ended: 'released' is retried, so no reply was accepted.
+  let settled = '';
+
   async function phone(name: string) {
     const target = await db.endpoint({ org: 1 });
     // One web installation links to one number: the newest phone takes it.
@@ -321,6 +329,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
       const replies = await flush();
       const said = body.startsWith('DCLINK1') ? 'DCLINK1 <secret>' : body;
       note({ channel: 'whatsapp', said, result, receipts: seen, replies: replies.map(reply => reply?.replace(/#[\w-]+/, '#<secret>').replace(/DCLINK1%20[\w-]+/, 'DCLINK1%20<secret>')), core: core.slice(before), served: served.slice(beforeServed) });
+      settled = result;
+
       return replies;
     };
     const grant = async () => (await db.rows(`SELECT conversation_id AS conversation, actor_id AS actor, customer_binding_id AS binding
@@ -580,8 +590,81 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
 
     expect(core.filter(item => item.startsWith('send') && item.includes('authenticated=true'))).toHaveLength(1);
     expect(served).toContain(`GET customers/${theirs.customer_id}/financial-summary 200`);
+    expect(served.join()).toContain(`GET bookings/${owned.code} 404`);
     expect(refused).toEqual([NO_LINK_SENT]);
+    expect(settled).toBe('settled');
     expect(recoveries()).toEqual([]);
+
+    // A reference that exists for nobody reads exactly the same.
+    served.length = 0;
+
+    expect(await other.say(askLink('NOPE99'))).toEqual([NO_LINK_SENT]);
+    expect(served.join()).toContain('GET bookings/NOPE99 404');
+    expect(settled).toBe('settled');
+    expect(recoveries()).toEqual([]);
+
+    // Their own reference still works, on the message after a refusal.
+    served.length = 0;
+
+    expect((await other.say(askLink(theirs.code))).join()).toMatch(URL_IN_REPLY);
+    expect(recoveries()).toHaveLength(1);
+  });
+
+  it.runIf(linking)('6D-2: a refused reference does not leave a waiting recap approvable', async () => {
+    const wa = await phone('d2-waiting');
+    const { who } = await verifyByWebJoin(wa);
+    const book = `Book a consultation on ${later} at 10:00`;
+    let recap = (await wa.say(book)).join();
+    if (recap.includes('What name')) {
+      recap = (await wa.say('My name is Liz Stone')).join();
+    }
+
+    expect(recap).toContain('Would you like me to go ahead?');
+
+    const before = (await bookings()).length;
+    served.length = 0;
+
+    expect(await wa.say(askLink('NOPE99'))).toEqual([NO_LINK_SENT]);
+    expect(settled).toBe('settled');
+
+    // Neither this "yes" nor the next approves what waited before the other question.
+    for (let answer = 0; answer < 2; answer++) {
+      const replies = await wa.say('yes');
+
+      expect(await bookings(), replies.join()).toHaveLength(before);
+    }
+
+    // Asking again puts the terms again, and those can be approved.
+    expect((await wa.say(book)).join()).toContain('Would you like me to go ahead?');
+    expect(await bookings()).toHaveLength(before);
+
+    await wa.say('yes');
+
+    expect(await bookings()).toHaveLength(before + 1);
+
+    // The same interruption on a signed-in web chat of this customer.
+    const web = await webChat(who);
+    let webRecap = (await web.say(`Book a consultation on ${later} at 11:00`)).reply;
+    if (webRecap?.includes('What name')) {
+      webRecap = (await web.say('My name is Liz Stone')).reply;
+    }
+
+    expect(webRecap).toContain('Would you like me to go ahead?');
+
+    // Somebody else's reference and nobody's read the same here as on WhatsApp.
+    const notTheirs = (await db.rows('SELECT booking_code AS code FROM bookings WHERE organization_id=1 AND customer_id<>$1 LIMIT 1', [(await bookings()).at(-1)!.customer_id]))[0]!.code;
+    for (const code of [notTheirs, 'NOPE99']) {
+      served.length = 0;
+      const refused = await web.say(askLink(code));
+
+      expect(served.join()).toContain(`GET bookings/${code} 404`);
+      expect(refused, code).toMatchObject({ status: 200, reply: NO_LINK_SENT });
+      expect(recoveries()).toEqual([]);
+    }
+
+    const answered = await web.say('yes');
+
+    expect(await bookings(), answered.reply ?? '').toHaveLength(before + 1);
   });
 
   it.runIf(linking)('6D-2: cancel and reschedule still defer on WhatsApp', async () => {
