@@ -22,12 +22,14 @@ import { captureConsole, database, entry, fakeMeta, isolated, payload, secretDir
 import { ingest } from './whatsappIngress';
 import { createMetaClient } from './whatsappMeta';
 import { ABANDONED_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
-import { ATTEMPTS, claimDelivery, claimEvent, cleanup, sendDelivery } from './whatsappQueue';
+import { ATTEMPTS, claimDelivery, claimEvent, cleanup, runWorker, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
 
 const coreUrl = process.env.CORE_CONTRACT_URL ?? '';
 const gaps = (process.env.CORE_CONTRACT_GAPS ?? 'M1,M2').split(',');
 const ANSWER = 'the stubbed answer';
+// Core's fixed reply to a turn that failed and is proven to have written nothing (6i).
+const FAILED_REPLY = 'I couldn\'t complete that request. Please try again.';
 const OPTIONS = ['White', 'Silver'];
 const QUESTION = 'Which finish: White or Silver?';
 // The harness's echo of the engine's input: the turn's text and the displayed choices Core holds for it.
@@ -154,6 +156,19 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
     throw new Error('never settled');
   };
   const reply = gaps.includes('M1') ? WITHHELD_REPLY : ANSWER;
+  const failedReply = gaps.includes('M1') ? WITHHELD_REPLY : FAILED_REPLY;
+  // Keeps a failed turn open: while `run` runs, Core cannot store its fixed failed-turn reply.
+  const unanswered = async <T>(run: () => Promise<T>) => {
+    await coreDb.query(`CREATE FUNCTION public.refuse_failed_reply() RETURNS trigger LANGUAGE plpgsql
+      AS $fn$ BEGIN RAISE EXCEPTION 'uncommittable reply'; END $fn$;
+      CREATE TRIGGER refuse_failed_reply BEFORE INSERT ON core_state.conversation_messages FOR EACH ROW
+      WHEN (NEW.body = $body$${FAILED_REPLY}$body$) EXECUTE FUNCTION public.refuse_failed_reply()`);
+    try {
+      return await run();
+    } finally {
+      await coreDb.query('DROP TRIGGER refuse_failed_reply ON core_state.conversation_messages; DROP FUNCTION public.refuse_failed_reply()');
+    }
+  };
 
   it('first send and history: the reply is stored and delivered (M1: withheld while Core sends no withhold)', async () => {
     const chat = await start('first');
@@ -250,7 +265,7 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
       return await response.json() as { reply: number | null };
     };
 
-    expect((await direct()).reply).toBeNull();
+    expect((await unanswered(direct)).reply).toBeNull();
     expect(await say(chat, 'two')).toBe('released');
     expect((await events())[1]).toMatchObject({ outcome: null, attempts: 0, dispatched: 0 });
 
@@ -264,10 +279,46 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
     expect(await flush()).toEqual([reply]);
   }, 120_000);
 
-  it('a failed turn answers reply null until the cutoff, then recovers on the same retry (M3)', async () => {
+  it('a failed turn that wrote nothing is answered with the fixed reply on the first run (M3)', async () => {
     const chat = await start('failed');
 
-    expect(await say(chat, 'fail-turn now')).toBe('released');
+    expect(await say(chat, 'fail-turn now')).toBe('settled');
+    expect(sends().map(item => item.status)).toEqual([200]);
+    expect(sends()[0]!.response.reply).toBeGreaterThan(0);
+    expect((await events())[0]).toMatchObject({ state: 'done', outcome: 'replied', attempts: 0, dispatched: 1 });
+    expect(mine().find(item => item.path === 'history')!.response.messages).toMatchObject([{ kind: 'ai', body: FAILED_REPLY }]);
+    expect(await flush()).toEqual([failedReply]);
+  });
+
+  // The queue's own schedule: nothing here makes a released message claimable early.
+  it('under the worker\'s natural schedule a failed turn is answered without waiting for the cutoff', async () => {
+    const chat = await start('timing');
+    vi.stubEnv('WHATSAPP_TEXT_TURNS', '1');
+    const delivered = () => meta.requests.map(request => request.body.text.body as string).filter(body => body !== 'the notice');
+    const stop = new AbortController();
+    const started = performance.now();
+    await deliver(chat, chat.from, 'fail-turn now');
+    const worker = runWorker({ signal: stop.signal, meta: createMetaClient({ baseUrl: meta.url, timeoutMs: 1000 }), turn: runTurn });
+    try {
+      while (delivered().length === 0 && performance.now() - started < 150_000) {
+        await sleep(100);
+      }
+    } finally {
+      stop.abort();
+      await worker;
+    }
+    const milliseconds = Math.round(performance.now() - started);
+    process.stdout.write(`natural schedule (node ${process.version}): reply delivered after ${milliseconds} ms, ${sends().length} send(s), ${JSON.stringify(delivered())}\n`);
+
+    expect(milliseconds).toBeLessThan(10_000);
+    expect(delivered()).toEqual([failedReply]);
+    expect(sends()).toHaveLength(1);
+  }, 180_000);
+
+  it('a failed turn whose reply cannot be stored answers reply null until the cutoff, then recovers on the same retry', async () => {
+    const chat = await start('unknown');
+
+    expect(await unanswered(() => say(chat, 'fail-turn now'))).toBe('released');
     expect(await turn()).toBe('released');
     expect(sends().map(item => item.response.reply)).toEqual([null, null]);
 
@@ -286,7 +337,7 @@ describe.skipIf(!isolated || !coreUrl)('whatsApp turns against real Core', () =>
 
     const history = mine().find(item => item.path === 'history')!.response.messages;
     const notice = 'Your message was saved, but no reply was posted. You can send a new message.';
-    process.stdout.write(`M3 event: ${JSON.stringify(event)}\n`);
+    process.stdout.write(`cutoff recovery event: ${JSON.stringify(event)}\n`);
 
     expect(history).toMatchObject([{ kind: 'system', body: notice }]);
     // M1 covers Core's own recovery notice too.
