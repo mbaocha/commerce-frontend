@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { maskAccountNumbers, outgoing, WITHHELD_REPLY } from './whatsappOutgoing';
+import {
+  ABANDONED_REPLY,
+  BOUND_DISPATCHED_REPLY,
+  maskAccountNumbers,
+  NEW_CHAT_FILE_REPLY,
+  NEW_CHAT_REPLY,
+  outgoing,
+  WITHHELD_REPLY,
+} from './whatsappOutgoing';
 
 // SWIFT IBAN registry: country code and total length.
 const registry = `AD24 AE23 AL28 AT20 AZ28 BA20 BE16 BG22 BH22 BI27 BR29 BY28 CH21 CR22 CY28 CZ24 DE22 DJ27 DK18 DO28 EE20
@@ -26,6 +34,19 @@ describe('whatsApp outgoing check', () => {
   // The approved wording claims neither that something is in progress nor that nothing was booked.
   it('words the withheld reply as approved', () => {
     expect(WITHHELD_REPLY).toBe('I can\'t send those details here. If you\'ve already asked to book, pay for, change or cancel a booking, please check its status directly with the business before trying again. Send "new chat" to start over.');
+  });
+
+  // ADR-012 6D-2c: these three cover an earlier change or cancellation, not only a booking.
+  it('words the recovery notices as approved and sends them unaltered', () => {
+    for (const [reply, approved] of [
+      [ABANDONED_REPLY, 'An earlier message may not have finished. A booking may already have been made, changed or cancelled. Please check with the business before trying again, then send a new message.'],
+      [NEW_CHAT_REPLY, 'Started a new chat. If you were booking, changing or cancelling, check with the business before trying again.'],
+      [NEW_CHAT_FILE_REPLY, 'Started a new chat. If you were booking, changing or cancelling, check with the business before trying again. Please send your file again.'],
+      [BOUND_DISPATCHED_REPLY, 'I can\'t show the result of an earlier request here. It may already have gone through, so please check with the business before trying again.'],
+    ] as const) {
+      expect(reply).toBe(approved);
+      expect(outgoing(reply)).toEqual({ text: approved, unaltered: true });
+    }
   });
 
   it('passes text through only when Core says exactly withhold false', () => {
