@@ -67,6 +67,8 @@ const POLICY = JSON.stringify({ version: 1, fields: ['card_number'] });
 const spoken = 'Send the payment link for PAY123';
 const linking = process.env.P4_LINK !== '0';
 const URL_IN_REPLY = /https:\/\/checkout\.stripe\.test\/\w+/;
+const NO_LINK_SENT = 'I haven\'t sent a payment link. Please send your booking reference together with your request for the payment link.';
+const NO_CHANGES_HERE = 'I can\'t view or change bookings in this chat. Please contact the business.';
 
 describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys against Core', { timeout: 200000 }, () => {
   let db: ReturnType<typeof database>;
@@ -555,7 +557,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
     const owner = await phone('d2-owner');
     await verifyByWebJoin(owner);
     await bookOnWhatsapp(owner, '13');
-    const said = askLink((await bookings())[0]!.code);
+    const owned = (await bookings())[0]!;
+    const said = askLink(owned.code);
     const stranger = await phone('d2-anonymous');
     served.length = 0;
     const anonymous = await stranger.say(said);
@@ -565,11 +568,19 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
 
     const other = await phone('d2-other');
     await verifyByWebJoin(other);
+    // A booking of their own makes them an authenticated customer, so only ownership can refuse the reference.
+    await bookOnWhatsapp(other, '09');
+    const theirs = (await bookings())[1]!;
+
+    expect(theirs.customer_id).not.toBe(owned.customer_id);
+
     served.length = 0;
+    core.length = 0;
     const refused = await other.say(said);
 
-    expect(refused).not.toHaveLength(0);
-    expect(refused.join()).not.toMatch(URL_IN_REPLY);
+    expect(core.filter(item => item.startsWith('send') && item.includes('authenticated=true'))).toHaveLength(1);
+    expect(served).toContain(`GET customers/${theirs.customer_id}/financial-summary 200`);
+    expect(refused).toEqual([NO_LINK_SENT]);
     expect(recoveries()).toEqual([]);
   });
 
@@ -586,7 +597,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
       served.length = 0;
       const replies = await wa.say(said);
 
-      expect(replies, said).not.toHaveLength(0);
+      expect(replies, said).toEqual([NO_CHANGES_HERE]);
       expect(served.filter(item => !item.startsWith('GET ') && item.includes('bookings')), said).toEqual([]);
     }
 
