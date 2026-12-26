@@ -780,18 +780,33 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     expect(await added(before)).toBe(1);
   };
 
-  it('w07-live: web sign-in still live, the web-displayed recap books on the first WhatsApp yes', async () => {
-    const { before, from, first } = await lateJoin('w07-live', false, true);
+  // Limitation 7: a recap shown on another channel is shown here once before the "yes" counts.
+  const restatedThenBooks = async ({ wa, before, first }: Awaited<ReturnType<typeof lateJoin>>) => {
+    expect(await added(before), `booked before the terms were shown here: ${first.join(' | ')}`).toBe(0);
+    expect(first.join('\n').match(/check these details first/g)).toHaveLength(1);
+    expect(first.join('\n')).toContain('9:00–9:30 AM');
 
-    expect(await added(before), `live approval lost: ${first.join(' | ')}`).toBe(1);
-    expect(nullCalls(from)).toHaveLength(0);
+    await wa.say('yes');
+
+    expect(await added(before)).toBe(1);
+
+    await wa.say('yes');
+
+    expect(await added(before)).toBe(1);
+  };
+
+  it('w07-live: web sign-in still live, the web-displayed recap is restated once on WhatsApp, then books once', async () => {
+    const joined = await lateJoin('w07-live', false, true);
+    await restatedThenBooks(joined);
+
+    expect(nullCalls(joined.from)).toHaveLength(0);
   });
 
-  it('w07-other: web still live, verified from another session: books on the first yes', async () => {
-    const { before, from, first } = await lateJoin('w07-other', false, true, true);
+  it('w07-other: web still live, verified from another session: restated once, then books once', async () => {
+    const joined = await lateJoin('w07-other', false, true, true);
+    await restatedThenBooks(joined);
 
-    expect(await added(before), `live approval lost: ${first.join(' | ')}`).toBe(1);
-    expect(nullCalls(from)).toHaveLength(0);
+    expect(nullCalls(joined.from)).toHaveLength(0);
     expect(getSessionList.mock.calls.map(([params]) => params.offset)).toEqual([0, 100]);
   });
 
