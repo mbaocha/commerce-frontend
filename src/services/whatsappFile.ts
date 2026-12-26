@@ -87,6 +87,10 @@ export async function loadFile(claim: FileClaim, options: {
     claim.content = content;
   };
   let liveness = await options.live();
+  // Unchecked is not signed out: going on would refuse the file of a signed-in customer for good.
+  if (liveness === 'unavailable') {
+    return { unavailable: true };
+  }
   const grant = async () => threadUploadGrant(claim, liveness === 'live');
   let bytes: Buffer | undefined;
   try {

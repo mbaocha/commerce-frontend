@@ -889,6 +889,30 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       }
     }
 
+    it('defers a file when an aged sign-in cannot be checked again, rather than refusing it', async () => {
+      const { target, from } = await bound('file-aged');
+      const files = await documents(target);
+
+      await aged(1, async () => {
+        expect(await files.send(from)).toBe('released');
+      }, () => {
+        outage = true;
+      });
+
+      expect(await flush()).toEqual([]);
+      expect(files.media).toEqual([]);
+      expect(await files.stored()).toEqual([]);
+      expect(await files.charges()).toBe(0);
+      expect(calls('send')).toEqual([]);
+
+      outage = false;
+
+      expect(await turn()).toBe('settled');
+      expect(await flush()).toEqual(['the answer']);
+      expect(await files.stored()).toHaveLength(1);
+      expect(await files.charges()).toBe(1);
+    });
+
     it('asks again about a sign-in answered too long ago, and sends nothing if it has since ended', async () => {
       const { target, from, proof } = await bound('authenticated-aged');
 
