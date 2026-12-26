@@ -423,6 +423,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
       expect(turn.status).toBe(200);
       expect(turn.reply).not.toBeNull();
     }
+
     const offer = await web.call({ action: 'link-whatsapp' });
     note({ step: 'customer web offer', offer: offer.body?.status });
 

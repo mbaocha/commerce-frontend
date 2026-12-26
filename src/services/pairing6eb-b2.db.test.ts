@@ -921,7 +921,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     const grant = await wa.grant();
     note({ step: 'pending', recap, actors: await actors(grant.conversation) });
     const before = await count();
+
     expect(await approvalState(grant.conversation)).toBe('pending');
+
     await age(grant.conversation);
     sessions.delete(who.session);
     const from = core.length;
@@ -957,7 +959,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     }
     const grant = await wa.grant();
     const before = await count();
+
     expect(await approvalState(grant.conversation)).toBe('pending');
+
     await age(grant.conversation);
     const from = core.length;
     const stale = await wa.say('yes');
