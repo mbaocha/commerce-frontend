@@ -445,6 +445,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
 
     expect(replies.join()).toContain('continuing your web chat here');
     expect((await wa.grant()).binding).toBeTruthy();
+
     if (!first) {
       // The first message after moving a chat is answered with where the chat had got to.
       expect((await wa.say('Nothing to see here')).join()).toContain('Please send your reply again');
