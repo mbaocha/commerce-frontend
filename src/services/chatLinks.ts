@@ -121,7 +121,8 @@ type Core = { base: string; secret: string };
 export type AuthorizeResult =
   | { ok: true; revision: number | null }
   // 'refused' is Core's own refusal; 'unavailable' is no usable answer, so the same request may be tried again.
-  | { ok: false; reason: 'boundary' | 'stale' | 'unchecked' | 'refused' | 'unavailable' };
+  // 'empty' is Commerce's: the caller needs a conversation Core holds, and Core holds none yet.
+  | { ok: false; reason: 'boundary' | 'stale' | 'unchecked' | 'refused' | 'unavailable' | 'empty' };
 
 async function post(core: Core, path: 'history' | 'authorize', body: object) {
   try {
@@ -145,9 +146,27 @@ const refusal = (status: number): AuthorizeResult => ({
 });
 
 /**
+ * Whether Core holds this conversation, asked as its web visitor before another channel is offered into
+ * it. The read may record the visitor's binding. Only a numbered revision says yes: an empty
+ * conversation, a refusal and an outage all say no.
+ */
+export async function conversationHeld(core: Core, request: {
+  organizationId: number;
+  conversationId: string;
+  actorId: string;
+  binding: string | null;
+}) {
+  const issued = Date.now();
+  const read = await post(core, 'history', { organization: request.organizationId, conversation: request.conversationId, issued, deadline: issued + 2000, actor: request.actorId, revision: null, after: 0, read: null, channel: 'web', ...request.binding ? { binding: request.binding } : {} });
+  return read.status === 200 && typeof read.json?.revision === 'number';
+}
+
+/**
  * Adds one actor to a conversation, with no Commerce lock held. `member` is an actor already in it,
- * used to read the current ownership revision. A conversation Core has never seen needs no authorization:
- * its first send creates it with the reference. A member whose own access has lapsed cannot read, so a
+ * used to read the current ownership revision. A conversation Core has never seen needs no authorization
+ * when the added actor is the member itself: its first send creates it with the reference. A different
+ * actor's first send would leave the member unauthorized in it, and Core then refuses both; a caller
+ * adding one sets `requireHistory` and is answered 'empty'. A member whose own access has lapsed cannot read, so a
  * bound actor is then asked for once with no revision: Core admits only a reference it already holds.
  * A `returning` customer is asked for the same way even when the read succeeds: only that retires an
  * approval left pending from before their access lapsed, so what they approved must be shown again.
@@ -161,6 +180,7 @@ export async function authorizeLinkedActor(core: Core, request: {
   binding: string | null;
   expires: number;
   returning?: boolean;
+  requireHistory?: boolean;
 }): Promise<AuthorizeResult> {
   const issued = Date.now();
   const envelope = { organization: request.organizationId, conversation: request.conversationId, issued, deadline: Math.min(issued + 2000, request.expires) };
@@ -173,7 +193,7 @@ export async function authorizeLinkedActor(core: Core, request: {
     }
     const current = read.json?.revision;
     if (current === null) {
-      return { ok: true, revision: null };
+      return request.requireHistory ? { ok: false, reason: 'empty' } : { ok: true, revision: null };
     }
     if (typeof current !== 'number') {
       return { ok: false, reason: 'unavailable' };
