@@ -7,7 +7,7 @@ import { connection } from '@/libs/DB';
 import { authorizeVisitor, findAssociation, verifiedDigest } from './chatAdmission';
 import { conversationAllows, lockConversation, recordConversationBinding } from './chatConversationBinding';
 import { establishCustomer, throttle, type VerifiedCustomer } from './chatCustomerHost';
-import { authorizeLinkedActor, confirmLink, coreConfig, findLink, issueLink, type Link, LINK_MINUTES, linkDigest, type LinkPurpose, sealSession, useLink } from './chatLinks';
+import { authorizeLinkedActor, confirmLink, conversationHeld, coreConfig, findLink, issueLink, type Link, LINK_MINUTES, linkDigest, type LinkPurpose, sealSession, useLink } from './chatLinks';
 import { recentVerification, sessionLiveness } from './chatSession';
 import { auditInsert, auditTime, findBinding, grantTarget, lockAccount, sessionDigests } from './customerBinding';
 import { LIVENESS_MS } from './whatsappLinks';
@@ -151,6 +151,7 @@ export async function joinWeb(secret: string, identity: VerifiedCustomer) {
     channel: 'web',
     binding: bindingId,
     expires: claimed.expires,
+    requireHistory: true,
   });
   // An outage is not a refusal: the link stays unused.
   if (!authorized.ok) {
@@ -226,17 +227,27 @@ async function ownConversation(visitor: Visitor, identity: VerifiedCustomer | nu
 
 const joined = 'organization_id=$1 AND conversation_id=$2 AND thread_id IS NOT NULL AND revoked_at IS NULL';
 
+type Own = NonNullable<Awaited<ReturnType<typeof ownConversation>>>;
+
+const isJoined = async (own: Own) => !!(await connection.query(`SELECT 1 FROM chat_visitor_grants WHERE ${joined} LIMIT 1`, [own.organizationId, own.conversationId])).rowCount;
+
+// Until Core holds the conversation, a WhatsApp chat joined to it would speak first and lock both out.
+async function held(own: Own) {
+  const core = coreConfig();
+  return !!core && conversationHeld(core, { organizationId: own.organizationId, conversationId: own.conversationId, actorId: own.actorId, binding: own.bindingId });
+}
+
 export async function linkStatus(visitor: Visitor, identity: VerifiedCustomer | null) {
   const own = await ownConversation(visitor, identity);
   if (!own) {
     return null;
   }
-  const [grant, available] = await Promise.all([
-    connection.query(`SELECT 1 FROM chat_visitor_grants WHERE ${joined} LIMIT 1`, [own.organizationId, own.conversationId]),
+  const [already, available] = await Promise.all([
+    isJoined(own),
     endpoints(own.organizationId, 'web_installation_id', visitor.installation),
   ]);
-  // Offered only when there is exactly one number to continue on.
-  return { joined: !!grant.rowCount, offered: available.length === 1 };
+  // Offered only when there is exactly one number to continue on, and a conversation to continue.
+  return { joined: already, offered: available.length === 1 && (already || await held(own)) };
 }
 
 // Flow 2: "Continue on WhatsApp". Nothing is joined until the message is sent from WhatsApp.
@@ -247,7 +258,7 @@ export async function joinWhatsapp(visitor: Visitor, identity: VerifiedCustomer 
   }
   const available = await endpoints(own.organizationId, 'web_installation_id', visitor.installation);
   const endpoint = available[0];
-  if (available.length !== 1 || !endpoint) {
+  if (available.length !== 1 || !endpoint || (!await isJoined(own) && !await held(own))) {
     return failed;
   }
   const issued = await transaction(client => issueLink(client, {

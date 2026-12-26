@@ -2,18 +2,14 @@
 // Only the model provider (scripted), Meta (loopback fake), Clerk and the voice decoder are stand-ins.
 // Run through the paired runner; skipped without P4_SCRIPT.
 import { Buffer } from 'node:buffer';
-import { type ChildProcess, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { createHash, createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
-import { auth } from '@clerk/nextjs/server';
 import { type NextFetchEvent, NextRequest } from 'next/server';
 import { Client } from 'pg';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { POST as upload } from '@/app/api/chat/attachments/route';
 import { POST } from '@/app/api/chat/route';
@@ -23,10 +19,10 @@ import middleware from '@/middleware';
 import { memory } from '../../tests/support/attachmentStore';
 import { frame } from './chatFrame';
 import { decodeVoice } from './voiceDecode';
-import { captureConsole, database, entry, fakeMeta, isolated, payload, post as webhook, secretDirectory, status, text, user, type User } from './whatsapp.fixtures';
+import { captureConsole, database, entry, fakeMeta, isolated, payload, post as webhook, secretDirectory, status, text, type User, user } from './whatsapp.fixtures';
 import { createMetaClient } from './whatsappMeta';
-import { STALE_TAP_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
-import { claimDelivery, claimEvent, cleanup, reapLeases, runWorker, sendDelivery } from './whatsappQueue';
+import { WITHHELD_REPLY } from './whatsappOutgoing';
+import { claimDelivery, claimEvent, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
 
 const { getSession, orgList, userList, updateUser } = vi.hoisted(() => ({ getSession: vi.fn(), orgList: vi.fn(), userList: vi.fn(), updateUser: vi.fn() }));
@@ -72,7 +68,8 @@ const NAME = 'My name is Liz Stone';
 const consultationAt = (hour: string) => `Book a consultation on ${day} at ${hour}:00`;
 const haircutAt = (hour: string) => `Book a haircut on ${day} at ${hour}:00`;
 const combinedAt = (hour: string) => `Book a haircut and beard trim on ${day} at ${hour}:00`;
-const phoneRedirect =/\bphone\b|call us|give us a call|ring us/i;
+const phoneRedirect = /\bphone\b|call us|give us a call|ring us/i;
+const noRedirect = (replies: string[]) => expect(replies.filter(reply => phoneRedirect.test(reply ?? '')), 'phone redirect').toEqual([]);
 
 describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)('ADR-012 launch: web files and WhatsApp', { timeout: 400000 }, () => {
   const outbound: unknown[] = [];
@@ -83,8 +80,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
   const DIGEST = randomBytes(32).toString('base64url');
   const sessions = new Map<string, string>();
   const served: string[] = [];
+  // Core's attachment manifest calls, as answered: status and body.
+  const manifests: { status: number; body: string }[] = [];
   const core: string[] = [];
-  let lastTurnCall: { url: string; init: any } | undefined;
   const log: unknown[] = [];
   const sentIds: { id: string; callback?: string; url: string }[] = [];
   const children = new Set<ChildProcess>();
@@ -100,8 +98,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
   const create = (values: object) => ({ stage1: decision('CREATE_APPOINTMENT'), stage2: booking(values) });
   const script = () => {
     const turns: Record<string, unknown> = {
-      'yes': { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
-      'Yes': { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
+      yes: { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
+      Yes: { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
       [NAME]: create({ entities: { customer_contact_name: 'Liz Stone' }, text_ownership: { customer_contact_name: 'REQUESTED_ANSWER' } }),
       [`Book a haircut on ${day}`]: create({ entities: { service: 'Haircut' }, date: { start: day } }),
     };
@@ -133,7 +131,14 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     await db.rows('INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at) VALUES ($1,$2,$3,true,now()-interval \'1 hour\')', [org, sites[org], siteOrigin]);
     return ids;
   };
-  let services: Record<string, number> = {};
+
+  // ---- Bookings ----
+  const outcomes = async (org: Org = 1) => (await db.rows(`SELECT c.name AS service, b.booking_type, b.status, b.starts_at, b.ends_at, b.total_amount
+    FROM bookings b JOIN catalog_items c ON c.id=b.catalog_item_id WHERE b.organization_id=$1 AND b.status<>'cancelled' ORDER BY b.created_at`, [org]))
+    .map(row => JSON.parse(JSON.stringify(row)));
+  const count = async (org: Org = 1) => (await outcomes(org)).length;
+  // Frees the slot, so that the other channel can book the same service at the same time.
+  const release = async () => db.rows('UPDATE bookings SET status=\'cancelled\' WHERE status<>\'cancelled\'');
 
   beforeAll(async () => {
     script();
@@ -150,7 +155,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
 
     await db.rows('UPDATE organizations SET business_category_id=\'other_services\', timezone=\'UTC\', clerk_org_id=CASE WHEN id=1 THEN \'one\' ELSE \'two\' END');
     await db.rows('INSERT INTO organization_members (organization_id,clerk_user_id,role) VALUES (1,\'owner_6g\',\'owner\')');
-    services = await seed(1, 'Ana', [
+    await seed(1, 'Ana', [
       ['Consultation', { durationMinutes: 30, price: 0, reservationFee: 0 }],
       ['Haircut', { durationMinutes: 60, price: 25, reservationFee: 0 }],
       // A combined service is ordinary catalogue configuration, not a multi-service booking.
@@ -185,6 +190,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
       }
       const data = Buffer.from(await response.arrayBuffer());
       served.push(`${req.method} ${url.pathname.replace('/api/internal/', '')} ${response.status}${response.status >= 400 ? ` ${data.toString().slice(0, 200)}` : ''}`);
+      if (url.pathname.includes('chat/attachments/manifest')) {
+        manifests.push({ status: response.status, body: data.toString() });
+      }
       res.writeHead(response.status, { 'content-type': response.headers.get('content-type') ?? 'application/json' });
       res.end(data);
     });
@@ -206,9 +214,6 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
         try {
           sent = JSON.parse(init.body);
         } catch {}
-        if (sent.channel === 'whatsapp' && 'text' in sent) {
-          lastTurnCall = { url, init };
-        }
         const answer = (await response.clone().text()).slice(0, 400);
         core.push(`${url.split('/').pop()} channel=${sent.channel ?? '-'} bound=${!!sent.binding} -> ${response.status} ${answer}`);
       }
@@ -272,14 +277,6 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     await db?.operator.end();
     await connection.end();
   });
-
-  // ---- Bookings ----
-  const outcomes = async (org: Org = 1) => (await db.rows(`SELECT c.name AS service, b.booking_type, b.status, b.starts_at, b.ends_at, b.total_amount
-    FROM bookings b JOIN catalog_items c ON c.id=b.catalog_item_id WHERE b.organization_id=$1 AND b.status<>'cancelled' ORDER BY b.created_at`, [org]))
-    .map(row => JSON.parse(JSON.stringify(row)));
-  const count = async (org: Org = 1) => (await outcomes(org)).length;
-  // Frees the slot, so that the other channel can book the same service at the same time.
-  const release = async () => db.rows('UPDATE bookings SET status=\'cancelled\' WHERE status<>\'cancelled\'');
 
   // ---- WhatsApp side ----
   type Phone = Awaited<ReturnType<typeof phone>>;
@@ -354,6 +351,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     note({ channel: 'whatsapp', said: messages.map(([, message]) => typeof message !== 'string' ? message.type : message.startsWith('DCLINK1') ? 'DCLINK1 <secret>' : message), results, replies: replies.map(list => list.map(reply => reply?.replace(/#[\w-]+/, '#<secret>').replace(/DCLINK1%20[\w-]+/, 'DCLINK1%20<secret>'))), core: core.slice(before), served: served.slice(beforeServed) });
     for (const list of replies) {
       expect(new Set(list).size, 'duplicate reply').toBe(list.length);
+
+      noRedirect(list);
     }
     return replies;
   }
@@ -401,24 +400,16 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
       const reply = (sent.body?.reply ? (await history()).body?.messages.find((item: any) => item.ordinal === sent.body.reply)?.body : '') as string;
       note({ channel: 'web', said: body, status: sent.status, reply, core: core.slice(before), served: served.slice(beforeServed) });
       await read();
+
       expect(sent.status).toBe(200);
+
+      noRedirect([reply]);
 
       return reply;
     };
     const conversation = async () => (await db.rows('SELECT conversation_id FROM chat_visitor_grants WHERE installation_id=$1 AND thread_id IS NULL AND revoked_at IS NULL ORDER BY issued_at DESC LIMIT 1', [sites[1]]))[0]!.conversation_id as string;
     return { call, say, conversation, cookie: () => cookie, slot };
   }
-
-  const signedInWeb = async () => {
-    const who = account();
-    const slot = randomUUID();
-    const visitor = browser(slot);
-    const issued = await visitor.call({ action: 'issue', consent: true });
-    const identified = await request({ action: 'customer-identify', installation: sites[1], origin: siteOrigin }, { cookie: issued.set!, authorization: `Bearer ${bearer(who)}` });
-    const web = browser(slot, [issued.set, identified.set].filter(Boolean).join('; '), who);
-    await web.call({ action: 'customer-start' });
-    return web;
-  };
 
   const secretIn = (replies: string[]) => replies.map(reply => /\/chat\/link#([\w-]+)/.exec(reply)?.[1]).find(Boolean);
   const waMessage = (url: string) => decodeURIComponent(url.split('text=')[1]!);
@@ -432,81 +423,13 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     return wa.say(waMessage(verified.body.url));
   };
 
-  // Brings a WhatsApp conversation to the recap for `message`, verifying the customer if asked.
-  async function recapOnWhatsapp(wa: Phone, message: string) {
-    const seen: string[] = [];
-    const ask = async () => {
-      let replies = await wa.say(message);
-      // A newer-reply notice means the message was not read; send it again.
-      if (replies.join().includes('newer reply')) {
-        replies = await wa.say(message);
-      }
-      if (/What name|send the name for the booking/.test(replies.join())) {
-        replies = await wa.say(NAME);
-      }
-      seen.push(...replies);
-      return replies;
-    };
-    let replies = await ask();
-    const secret = secretIn(replies);
-    if (secret) {
-      seen.push(...await verify(wa, secret));
-      replies = await ask();
-    }
-    return { replies, seen };
-  }
-
-  // Types "yes" until the booking exists. On WhatsApp the first typed "yes" may show the recap again.
-  async function confirmOnWhatsapp(wa: Phone) {
-    const before = await count();
-    const seen: string[] = [];
-    for (let typed = 1; typed <= 2; typed++) {
-      seen.push(...await wa.say('yes'));
-      if (await count() > before) {
-        return { typed, seen };
-      }
-    }
-    return { typed: 0, seen };
-  }
-
-  async function bookOnWeb(web: Awaited<ReturnType<typeof signedInWeb>>, message: string) {
+  async function bookOnWeb(web: ReturnType<typeof browser>, message: string) {
     const seen = [await web.say(message)];
     if (/what name/i.test(seen[0]!)) {
       seen.push(await web.say(NAME));
     }
     return { recap: seen.at(-1)!, seen };
   }
-
-  const noRedirect = (replies: string[]) => expect(replies.filter(reply => phoneRedirect.test(reply ?? ''))).toEqual([]);
-
-  // ---- Publication ----
-  const flag = async (configuration: object) => {
-    const revision = randomUUID();
-    // Stored requirements are guarded: a writer must name the revision it replaces.
-    const client = await db.operator.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query('SELECT set_config(\'dialogcart.publication_revision\', revision::text, true) FROM organization_entity_publications WHERE organization_id=1');
-      await client.query('UPDATE organization_entity_publications SET revision=$1, entity_configuration=$2 WHERE organization_id=1', [revision, { schema_version: 3, entities: {}, service_overrides: {}, ...configuration, revision }]);
-      await client.query('COMMIT');
-    } finally {
-      client.release();
-    }
-  };
-
-  const publisher = async () => {
-    vi.mocked(auth).mockResolvedValue({ userId: 'owner_6g', orgId: 'one' } as Awaited<ReturnType<typeof auth>>);
-    return import('@/app/actions/booking-requirements');
-  };
-
-  // Core runs as its own process under the paired runner; this kills it and, unless told not to, starts it again.
-  const coreControl = async (path: string) => {
-    expect((await fetch(process.env.P4_CORE_CONTROL + path, { method: 'POST' })).status).toBe(200);
-  };
-  const restartCore = async (start: '/start' | '/start-images') => {
-    await coreControl('/kill');
-    await coreControl(start);
-  };
 
   const coreDb = async (sql: string, params: unknown[] = []) => {
     const client = new Client({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.CHAT_FIXTURE_USER, database: 'dialogcart_core' });
@@ -609,6 +532,17 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     return { wa, replies: [...offered, ...joined, ...replies] };
   }
 
+  const noContentOnWhatsapp = async () => {
+    const deliveries = await db.rows('SELECT row_to_json(d)::text AS row FROM whatsapp_deliveries d');
+
+    expect(outbound.length).toBeGreaterThan(0);
+    expect(deliveries.length).toBeGreaterThan(0);
+    expect(found(outbound), 'sent to WhatsApp').toEqual([]);
+    expect(found(deliveries), 'queued for WhatsApp').toEqual([]);
+
+    note({ step: 'whatsapp sweep', outbound: outbound.length, deliveries: deliveries.length, leaked: found([outbound, deliveries]) });
+  };
+
   // WhatsApp gets only the fixed guidance and the web link; then the web chat carries on and books.
   async function heldAndContinues(web: Web, who: Who, wa: Phone, fileId: string) {
     const conversation = await web.conversation();
@@ -634,10 +568,12 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
 
     expect(nlu(), 'a held WhatsApp message was interpreted').toBe(calls);
     expect(await count()).toBe(0);
+
     // The leak sweep runs here so that it still counts if the continuation below fails.
     await noContentOnWhatsapp();
 
     // The web continuation: the link sent to WhatsApp, opened in another browser of the same account.
+    const manifestsBefore = manifests.length;
     await request({ action: 'link-open', secret: link! }, {});
     const joined = await request({ action: 'link-join', secret: link! }, { authorization: `Bearer ${bearer(who)}` });
 
@@ -648,33 +584,42 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
 
     expect(JSON.stringify(page.body.messages)).toContain(fileId);
 
-    let typed = 0;
-    for (let attempt = 1; attempt <= 2 && !typed; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 1100));
-      await next.say('yes');
-      typed = await count() ? attempt : 0;
-    }
-    note({ step: 'web continuation', typed, outcomes: await outcomes() });
+    // Joining neither books nor drops the value read from the file.
+    expect(await count()).toBe(0);
+    expect(Object.keys(await stored())).toContain('Quokka');
 
-    expect(typed, 'the web continuation did not book').toBeGreaterThan(0);
-    expect(await count()).toBe(1);
+    // WhatsApp replies followed the recap, so it is no longer the latest assistant output (ADR-012 plan
+    // v9 line 672): the first yes shows the terms once more (line 681) and only the second books.
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    const reply = await next.say('yes');
+    const typed = await count();
+    const asked = manifests.slice(manifestsBefore);
+    note({ step: 'web continuation', typed, reply, manifests: asked.map(call => call.status), outcomes: await outcomes() });
+
+    expect(asked.length, 'Core did not ask for the manifest').toBeGreaterThan(0);
+
+    for (const call of asked) {
+      expect(call.status, call.body).toBe(200);
+      expect(call.body).toContain(fileId);
+    }
+
+    expect(typed, 'the first yes booked without the terms being shown again').toBe(0);
+
+    for (const term of ['Nothing has been booked yet', 'Haircut', '11:00 AM', '£25.00']) {
+      expect(reply).toContain(term);
+    }
+
+    await next.say('yes');
+
+    expect(await count(), 'the second yes did not book exactly once').toBe(1);
+    expect(await outcomes()).toEqual([{ service: 'Haircut', booking_type: 'service', status: 'confirmed', starts_at: `${day}T11:00:00.000Z`, ends_at: `${day}T12:00:00.000Z`, total_amount: '25.00' }]);
 
     // Booking on the web does not reopen WhatsApp.
     expect((await wa.say(QUESTION)).join('\n')).toContain(HELD);
   }
 
-  const noContentOnWhatsapp = async () => {
-    const deliveries = await db.rows('SELECT row_to_json(d)::text AS row FROM whatsapp_deliveries d');
-
-    expect(outbound.length).toBeGreaterThan(0);
-    expect(deliveries.length).toBeGreaterThan(0);
-    expect(found(outbound), 'sent to WhatsApp').toEqual([]);
-    expect(found(deliveries), 'queued for WhatsApp').toEqual([]);
-
-    note({ step: 'whatsapp sweep', outbound: outbound.length, deliveries: deliveries.length, leaked: found([outbound, deliveries]) });
-  };
-
   it('LAUNCH-A: a file uploaded on a linked chat: WhatsApp gets fixed guidance only and the web continues', async () => {
+    vi.stubEnv('WHATSAPP_DOCUMENTS', '1');
     const { who, web } = await signedIn();
     await bookOnWeb(web, consultationAt('09'));
     const { wa } = await join(web, who, 'launcha');
@@ -745,19 +690,25 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     const wa = await phone('launchc');
     const offer = await web.call({ action: 'link-whatsapp' });
     const seen: string[] = [];
-    let verified: unknown;
-    if (offer.body?.status === 'return') {
-      seen.push(...await wa.say(waMessage(offer.body.url)), ...await wa.say('join'));
-      const secret = secretIn(seen);
-      if (secret) {
-        await request({ action: 'link-open', secret }, {});
-        const answer = await request({ action: 'link-verify', secret }, { authorization: `Bearer ${bearer(who)}` });
-        verified = answer.body?.status;
-        if (answer.body?.url) {
-          seen.push(...await wa.say(waMessage(answer.body.url)));
-        }
-      }
-    }
+
+    // Every step of the offered path runs; a refusal at any of them fails here.
+    expect(offer.body?.status).toBe('return');
+
+    seen.push(...await wa.say(waMessage(offer.body.url)), ...await wa.say('join'));
+    const secret = secretIn(seen);
+
+    expect(secret, 'no verification link was offered').toBeDefined();
+
+    await request({ action: 'link-open', secret: secret! }, {});
+    const answer = await request({ action: 'link-verify', secret: secret! }, { authorization: `Bearer ${bearer(who)}` });
+    const verified = answer.body?.status;
+
+    expect(verified).toBe('return');
+
+    seen.push(...await wa.say(waMessage(answer.body.url)));
+
+    expect(seen.join('\n')).toContain('I can\'t continue that web chat here.');
+
     for (const message of ['yes', QUESTION]) {
       seen.push(...await wa.say(message));
     }
@@ -771,4 +722,3 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     await noContentOnWhatsapp();
   });
 });
-

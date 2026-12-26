@@ -7,6 +7,7 @@ import { BookingError } from '@/libs/errors/bookingErrors';
 import { organizationEntityPublicationsSchema as publications } from '@/models/Schema';
 
 import { attachmentPolicy } from './attachmentGate';
+import { ownOrJoined } from './chatAttachments';
 
 // ADR-012 5C.4 §2.3: a file is held for one booking attempt, then kept with the booking. Everything here
 // reads and writes `chat_attachments` only, with no grant lock or foreign key (5B.0 C4): a send holds the
@@ -68,7 +69,7 @@ export async function holdAttachments({ organization, conversation, actor, opera
     const found = await client.query<Held>(`
       SELECT id, type, content_revision AS revision, sha256, state, showable, hold_key, booking_id,
         delete_requested_at IS NULL AND expires_at>clock_timestamp() AS live
-      FROM chat_attachments WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=ANY($4::uuid[])
+      FROM chat_attachments WHERE organization_id=$1 AND conversation_id=$2 AND ${ownOrJoined()} AND id=ANY($4::uuid[])
       ORDER BY id FOR UPDATE`, [organization, conversation, actor, ids]);
     const published = await client.query<{ entity_configuration: unknown }>(
       'SELECT entity_configuration FROM organization_entity_publications WHERE organization_id=$1',
@@ -95,11 +96,12 @@ export async function holdAttachments({ organization, conversation, actor, opera
   });
 }
 
-// Core's claim for this key is durable.
-export async function bindHold({ organization, conversation, actor, operation_key: key }: z.infer<typeof holdBindRequest>) {
+// Core's claim for this key is durable. The hold was made under the access rule, and the key names it, so a
+// grant that ended since does not undo it.
+export async function bindHold({ organization, conversation, operation_key: key }: z.infer<typeof holdBindRequest>) {
   const bound = await connection.query(`
     UPDATE chat_attachments SET hold_bound=true, state_version=state_version+1
-    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND hold_key=$4`, [organization, conversation, actor, key]);
+    WHERE organization_id=$1 AND conversation_id=$2 AND hold_key=$3`, [organization, conversation, key]);
   return !!bound.rowCount;
 }
 

@@ -157,11 +157,13 @@ export async function admitLinkedActor(organizationId: number, target: Target, p
     binding: target.bindingId,
     expires,
     returning: target.returning,
+    // Joining another actor's conversation: there has to be one.
+    requireHistory: target.member.actorId !== target.actorId,
   });
   if (added.ok) {
     return { ok: true, actorId, expires, revision: added.revision, asked };
   }
-  return { ok: false, reason: added.reason === 'boundary' ? 'failed' : added.reason === 'unchecked' ? 'unchecked' : 'retry' };
+  return { ok: false, reason: added.reason === 'boundary' || added.reason === 'empty' ? 'failed' : added.reason === 'unchecked' ? 'unchecked' : 'retry' };
 }
 
 /** A grant that can speak for the conversation: a web grant, or a WhatsApp one, with this binding. */

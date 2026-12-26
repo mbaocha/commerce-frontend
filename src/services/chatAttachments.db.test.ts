@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { NextRequest } from 'next/server';
@@ -13,10 +13,11 @@ import { POST as contentRoute } from '@/app/api/internal/chat/attachments/conten
 import { POST as manifestRoute } from '@/app/api/internal/chat/attachments/manifest/route';
 import { POST as stateRoute } from '@/app/api/internal/chat/attachments/state/route';
 import { connection } from '@/libs/DB';
+import { bindHold, holdAttachments } from '@/services/attachmentHold';
 import { renderPages } from '@/services/attachmentInspect';
 import { reconcileAttachments } from '@/services/attachmentReconcile';
-import { authorizeVisitor, issueVisitor, sendVisitor, widgetHistory } from '@/services/chatAdmission';
-import { attachmentManifest, bindAttachments, type Grant, storeUpload } from '@/services/chatAttachments';
+import { authorizeVisitor, issueVisitor, sendVisitor, tokenDigest, widgetHistory } from '@/services/chatAdmission';
+import { attachmentContent, attachmentManifest, attachmentState, bindAttachments, type Grant, removeAttachment, storeUpload, type TokenHolder } from '@/services/chatAttachments';
 import { frame, frameReader } from '@/services/chatFrame';
 
 import { memory } from '../../tests/support/attachmentStore';
@@ -1000,6 +1001,187 @@ describe.skipIf(!isolated)('customer files', { timeout: 30_000 }, () => {
         await client.query('ROLLBACK');
         client.release();
       }
+    });
+  });
+
+  // ADR-012 Phase 6: a second actor of the same conversation with a live grant of its own, as a join creates.
+  describe.each(['1', ''])('files of a joined conversation with WHATSAPP_DOCUMENTS=%j', (flag) => {
+    beforeEach(async () => {
+      vi.stubEnv('WHATSAPP_DOCUMENTS', flag);
+      const publication = randomUUID();
+      await connection.query(`INSERT INTO organization_entity_publications (organization_id,revision,entity_configuration) VALUES (1,$1,$2)
+        ON CONFLICT DO NOTHING`, [publication, { schema_version: 3, revision: publication, entities: { referral: { type: 'document', formats: ['pdf', 'png'], retention_class: 'short', display_label: 'Referral letter' } }, service_overrides: {} }]);
+      vi.stubEnv('DIALOGCART_ATTACHMENT_POLICY', JSON.stringify({ ...policy, classes: { short: { seconds: 3600, label: '1 hour' } }, categories: ['referral'] }));
+    });
+
+    async function joiner(who: Participant): Promise<Participant> {
+      const actor = randomUUID();
+      const token = randomBytes(32).toString('hex');
+      await connection.query(`INSERT INTO chat_visitor_grants
+        SELECT (jsonb_populate_record(g, jsonb_build_object('actor_id',$3::text,'token_digest',$4::text))).*
+        FROM chat_visitor_grants g WHERE g.organization_id=1 AND g.conversation_id=$1 AND g.actor_id=$2`, [who.conversation, who.actor, actor, tokenDigest(token)]);
+      return { ...who, actor, token };
+    }
+
+    // The issuer uploads one file that is ready to keep and one not yet read; then the second actor arrives.
+    async function joined() {
+      const who = await participant();
+      const done = (await send(who, await png(), { declared_type: 'image/png' })).body.id as string;
+      const unread = await stored(who);
+      await connection.query('UPDATE chat_attachments SET state=\'ready\' WHERE id=$1', [done]);
+      return { who, other: await joiner(who), done, unread };
+    }
+    type Joined = Awaited<ReturnType<typeof joined>>;
+
+    const identifiers = (who: Participant) => ({ organization: 1, conversation: who.conversation, actor: who.actor });
+    const grantFor = (who: Participant, organizationId = 1): Grant<TokenHolder> => ({ organizationId, conversationId: who.conversation, actorId: who.actor, holder: { kind: 'token', digest: tokenDigest(who.token) }, expires: 0, signedIn: false });
+    const listed = async (who: Participant, id: string, organization = 1) => attachmentManifest({ ...identifiers(who), organization, attachments: [id] });
+    const picture = (who: Participant, id: string, organization = 1) => attachmentContent({ ...identifiers(who), organization, attachment: id, revision: 1, representation: 'image', purpose: 'send' });
+    const claim = async (who: Participant, id: string, organization = 1) => attachmentState({ ...identifiers(who), organization, attachment: id, revision: 1, state_version: (await row(id)).state_version, retry: randomUUID(), state: 'processing' });
+    const keep = async (who: Participant, id: string, key = `op-${randomUUID()}`, organization = 1) => holdAttachments({ ...identifiers(who), organization, operation_key: key, items: [{ attachment: id, revision: 1, sha256: (await row(id)).sha256, requirement: 'referral' }] });
+    const rows = async (files: Joined) => [await row(files.done), await row(files.unread)];
+
+    async function refused(files: Joined, who: Participant, { organization = 1, removal = true } = {}) {
+      const before = await rows(files);
+
+      expect(await listed(who, files.done, organization), 'manifest').toBeNull();
+      expect(await picture(who, files.done, organization), 'content').toBeNull();
+      expect(await claim(who, files.unread, organization), 'state').toBeNull();
+      expect(await keep(who, files.done, undefined, organization), 'hold').toEqual({ refused: [files.done] });
+
+      if (removal) {
+        expect(await removeAttachment(grantFor(who, organization), files.done), 'removal').toBeNull();
+      }
+
+      expect(await rows(files)).toEqual(before);
+    }
+
+    const newBinding = async () => (await connection.query(`INSERT INTO customer_identity_bindings (organization_id,issuer,subject_digest,key_id)
+      VALUES (1,'clerk',$1,'k') RETURNING id`, [randomBytes(32).toString('hex')])).rows[0].id as string;
+    const bind = (who: Participant, binding: string) => connection.query(`UPDATE chat_visitor_grants
+      SET customer_binding_id=$3, customer_upgraded_at=clock_timestamp(), provider_session_digest=$4
+      WHERE conversation_id=$1 AND actor_id=$2`, [who.conversation, who.actor, binding, randomBytes(32).toString('hex')]);
+    const record = (who: Participant, binding: string | null) => connection.query('INSERT INTO chat_conversation_bindings (organization_id,conversation_id,binding_id) VALUES (1,$1,$2)', [who.conversation, binding]);
+    const grant = (who: Participant, set: string) => connection.query(`UPDATE chat_visitor_grants SET ${set} WHERE conversation_id=$1 AND actor_id=$2`, [who.conversation, who.actor]);
+
+    it.each([false, true])('lets the second actor read, hold and remove the earlier file (bound customer: %s)', async (bound) => {
+      const files = await joined();
+      if (bound) {
+        const binding = await newBinding();
+        await record(files.who, binding);
+        await bind(files.other, binding);
+      }
+
+      expect(await listed(files.other, files.done)).toHaveLength(1);
+      expect(await picture(files.other, files.done)).toMatchObject({ contentType: 'image/png' });
+      expect(await claim(files.other, files.unread)).toEqual(expect.any(Number));
+
+      const key = `op-${randomUUID()}`;
+
+      expect(await keep(files.other, files.done, key)).toHaveProperty('held_until');
+      expect(await bindHold({ ...identifiers(files.other), operation_key: key })).toBe(true);
+      expect(await removeAttachment(grantFor(files.other), files.unread)).toBe('removed');
+      expect((await row(files.unread)).delete_reason).toBe('removed');
+    });
+
+    it('refuses a guest once another actor has bound the conversation', async () => {
+      const files = await joined();
+      await record(files.who, await newBinding());
+
+      await refused(files, files.other);
+    });
+
+    it('refuses everyone on a closed conversation record', async () => {
+      const files = await joined();
+      await record(files.who, null);
+
+      await refused(files, files.other);
+    });
+
+    it.each(['another binding', 'an inactive binding'])('refuses a grant of %s', async (kind) => {
+      const files = await joined();
+      const mine = await newBinding();
+      await record(files.who, mine);
+      await bind(files.other, kind === 'another binding' ? await newBinding() : mine);
+      if (kind === 'an inactive binding') {
+        await connection.query('UPDATE customer_identity_bindings SET state=\'revoked\', revoked_at=clock_timestamp(), revoked_by=\'test\', revoked_reason=\'test\' WHERE id=$1', [mine]);
+      }
+
+      await refused(files, files.other);
+    });
+
+    it.each([
+      ['revoked', 'revoked_at=greatest(clock_timestamp(), issued_at)'],
+      ['expired', 'issued_at=clock_timestamp()-interval \'2 hours\', expires_at=clock_timestamp()-interval \'1 hour\''],
+    ])('refuses a %s grant', async (_, set) => {
+      const files = await joined();
+      await grant(files.other, set);
+
+      await refused(files, files.other);
+    });
+
+    it.each(['enabled=false', 'revision=gen_random_uuid()'])('refuses once the installation has %s', async (set) => {
+      const files = await joined();
+      await connection.query(`UPDATE chat_installations SET ${set} WHERE id=$1`, [files.who.installation]);
+
+      await refused(files, files.other);
+    });
+
+    it('refuses from another conversation, another organization and an actor with no grant', async () => {
+      const files = await joined();
+      const elsewhere = await participant();
+      const foreign = await participant(2);
+
+      // Its own live conversation, and the file's conversation claimed by an actor of another one.
+      await refused(files, elsewhere);
+      await refused(files, { ...elsewhere, conversation: files.who.conversation });
+      await refused(files, foreign, { organization: 2 });
+      await refused(files, files.other, { organization: 2 });
+      await refused(files, { ...files.other, actor: randomUUID(), token: randomBytes(32).toString('hex') });
+    });
+
+    // Removal of an expired or already deleted file is unchanged: it stays idempotent.
+    it.each([
+      ['expired', 'expires_at=clock_timestamp()-interval \'2 seconds\''],
+      ['delete-requested', 'delete_reason=\'removed\', delete_requested_at=clock_timestamp()'],
+      ['purged', 'delete_reason=\'removed\', delete_requested_at=clock_timestamp(), core_deleted_at=clock_timestamp(), purged_at=clock_timestamp()'],
+    ])('keeps a %s file unavailable to the second actor', async (_, set) => {
+      const files = await joined();
+      await connection.query(`UPDATE chat_attachments SET ${set} WHERE id=ANY($1::uuid[])`, [[files.done, files.unread]]);
+
+      await refused(files, files.other, { removal: false });
+    });
+
+    it.each(['while the grant is live', 'after the grant ended'])('discards a sensitive file for the second actor %s, only within its conversation', async (when) => {
+      const files = await joined();
+      const elsewhere = await participant();
+      const discard = (who: Participant, organization = 1) => attachmentState({ ...identifiers(who), organization, attachment: files.done, revision: 1, state_version: 1, retry: randomUUID(), discard: 'sensitive' });
+      if (when === 'after the grant ended') {
+        await grant(files.other, 'revoked_at=greatest(clock_timestamp(), issued_at)');
+      }
+      const before = await row(files.done);
+
+      expect(await discard(elsewhere)).toBeNull();
+      expect(await discard(files.other, 2)).toBeNull();
+      expect(await row(files.done)).toEqual(before);
+      expect(await discard(files.other)).toEqual(expect.any(Number));
+      expect((await row(files.done)).delete_reason).toBe('sensitive');
+    });
+
+    it('binds a hold made before the grant ended, only within its conversation', async () => {
+      const files = await joined();
+      const elsewhere = await participant();
+      const key = `op-${randomUUID()}`;
+
+      expect(await keep(files.other, files.done, key)).toHaveProperty('held_until');
+
+      await grant(files.other, 'revoked_at=greatest(clock_timestamp(), issued_at)');
+
+      expect(await bindHold({ ...identifiers(elsewhere), operation_key: key })).toBe(false);
+      expect(await bindHold({ ...identifiers(files.other), organization: 2, operation_key: key })).toBe(false);
+      expect((await row(files.done)).hold_bound).toBe(false);
+      expect(await bindHold({ ...identifiers(files.other), operation_key: key })).toBe(true);
+      expect((await row(files.done)).hold_bound).toBe(true);
     });
   });
 

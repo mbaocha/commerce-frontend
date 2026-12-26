@@ -26,6 +26,7 @@ import { reconcileAttachments } from '@/services/attachmentReconcile';
 import { deleteBookingDocument, listBookingDocuments, viewBookingDocument } from '@/services/bookingDocuments';
 import { createBooking, lookupExactServiceCreate } from '@/services/bookings';
 import { issueVisitor } from '@/services/chatAdmission';
+import { removeAttachment } from '@/services/chatAttachments';
 import { setOperator } from '@/services/chatOperators';
 import { writePublication } from '@/services/organizationEntityPublication';
 import { createServiceBookingDbFixture } from '@/services/serviceBookingDbFixture';
@@ -224,7 +225,9 @@ describe.skipIf(!isolated)('documents kept with a booking', () => {
 
     const scope = { organization: shop.org, conversation: shop.conversation, actor: shop.actor, operation_key: key };
 
-    expect((await internal(bindHoldRoute, { ...scope, actor: randomUUID() })).status).toBe(404);
+    // Binding follows the conversation and the operation, so a hold made before the actor's grant ends still binds.
+    expect((await internal(bindHoldRoute, { ...scope, conversation: randomUUID() })).status).toBe(404);
+    expect((await internal(bindHoldRoute, { ...scope, organization: shop.org + 1 })).status).toBe(404);
     expect((await internal(bindHoldRoute, scope)).body.data).toEqual({ bound: true });
     expect(await hold(shop, operation(), [good])).toEqual({ refused: [good.attachment] });
 
@@ -1007,6 +1010,32 @@ describe.skipIf(!isolated)('documents kept with a booking', () => {
       await owner.query('UPDATE chat_attachments SET delete_reason=NULL, delete_requested_at=NULL, retain_until=now()-interval \'1 second\' WHERE id=$1', [value.attachment]);
 
       expect(await viewBookingDocument(target(value))).toEqual({ status: 'denied' });
+    });
+
+    it('keeps the booking\'s copy when a second actor of the conversation removes the file', async () => {
+      const shop = await business();
+      const installation = randomUUID();
+      const origin = `https://a${installation.replaceAll('-', '')}.example.org`;
+      vi.stubEnv('CHAT_COMMERCE_ORIGIN', 'https://chat.example.org');
+      vi.stubEnv('CHAT_INSTALL_ORIGINS', origin);
+      vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+      await owner.query('INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at) VALUES ($1,$2,$3,true,now()-interval \'1 hour\')', [shop.org, installation, origin]);
+      const visitor = (await issueVisitor({ installation, origin }, true))!;
+      Object.assign(shop, { conversation: visitor.conversationId, actor: visitor.actorId });
+      const value = await booked(shop);
+      const actor = randomUUID();
+      const digest = sha256(Buffer.from(randomUUID()));
+      await owner.query(`INSERT INTO chat_visitor_grants
+        SELECT (jsonb_populate_record(g, jsonb_build_object('actor_id',$2::text,'token_digest',$3::text))).*
+        FROM chat_visitor_grants g WHERE g.conversation_id=$1`, [shop.conversation, actor, digest]);
+
+      expect(await removeAttachment({ organizationId: shop.org, conversationId: shop.conversation, actorId: actor, holder: { kind: 'token', digest }, expires: 0, signedIn: false }, value.attachment)).toBe('retained');
+      expect(await row(value.attachment)).toMatchObject({ delete_reason: 'removed', booking_id: value.bookingId, purged_at: null });
+      expect(memory.objects.has(value.key)).toBe(true);
+
+      await operator(shop);
+
+      expect((await viewBookingDocument(target(value))).status).toBe('image');
     });
 
     it('asks staff to try again when storage cannot be read', async () => {

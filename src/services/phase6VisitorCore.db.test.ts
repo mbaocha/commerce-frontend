@@ -101,6 +101,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
     const turns: Record<string, unknown> = {
       'yes': { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
       'Yes': { stage1: decision('CONFIRM_ACTION'), stage2: booking({}) },
+      'Nothing to see here': { stage1: decision('UNKNOWN'), stage2: booking({}) },
       'My policy number is AB12': create({ custom_evidence: [{ field: 'policy_number', status: 'RESOLVED', values: ['AB12'], ownership: 'REQUESTED_ANSWER' }] }),
       'My name is Liz Stone': create({ entities: { customer_contact_name: 'Liz Stone' }, text_ownership: { customer_contact_name: 'REQUESTED_ANSWER' } }),
       [`Book a consultation on ${day}`]: create({ entities: { service: 'Consultation' }, date: { start: day } }),
@@ -413,7 +414,16 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
   async function verifyByWebJoin(wa: Awaited<ReturnType<typeof phone>>, first?: (web: Awaited<ReturnType<typeof webChat>>) => Promise<unknown>) {
     const who = account();
     const web = await webChat(who);
-    await first?.(web);
+    // A link is only offered for a chat Core holds, so the web speaks first.
+    if (first) {
+      await first(web);
+    } else {
+      const turn = await web.say('Nothing to see here');
+
+      expect(turn.status).toBe(200);
+      expect(turn.reply).not.toBeNull();
+    }
+
     const offer = await web.call({ action: 'link-whatsapp' });
     note({ step: 'customer web offer', offer: offer.body?.status });
 
@@ -435,6 +445,11 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
 
     expect(replies.join()).toContain('continuing your web chat here');
     expect((await wa.grant()).binding).toBeTruthy();
+
+    if (!first) {
+      // The first message after moving a chat is answered with where the chat had got to.
+      expect((await wa.say('Nothing to see here')).join()).toContain('Please send your reply again');
+    }
 
     return { who, web };
   }
