@@ -52,6 +52,7 @@ describe.skipIf(!isolated)('whatsApp queue on PostgreSQL', () => {
   const deliveries = () => db.rows(`SELECT id, part, state, attempts, error_code AS code, content IS NOT NULL AS held,
     provider_digest IS NOT NULL AS provider, delivered_at, read_at, lease_token FROM whatsapp_deliveries ORDER BY created_at, part`);
   const events = () => db.rows('SELECT id, state, outcome, attempts, content IS NOT NULL AS held FROM whatsapp_events ORDER BY seq');
+  const failures = () => lines.filter(line => line.includes('"whatsapp_event_failed"'));
   const age = (table: 'whatsapp_events' | 'whatsapp_deliveries', column: string, interval: string) =>
     db.rows(`UPDATE ${table} SET ${column}=${column} - $1::interval`, [interval]);
   const expire = (table: 'whatsapp_events' | 'whatsapp_deliveries') => db.rows(`UPDATE ${table} SET lease_until=clock_timestamp() - interval '1 second' WHERE lease_until IS NOT NULL`);
@@ -178,6 +179,7 @@ describe.skipIf(!isolated)('whatsApp queue on PostgreSQL', () => {
     }
 
     expect((await events()).slice(0, 25)).toEqual(Array.from({ length: 25 }, () => expect.objectContaining({ state: 'failed', outcome: 'unreadable', attempts: ATTEMPTS, held: false })));
+    expect(failures()).toEqual(Array.from({ length: 25 }, () => '{"event":"whatsapp_event_failed","reason":"unreadable","count":1}'));
   });
 
   it('w-11 records a status whose error code does not fit the column as having none', async () => {
@@ -219,10 +221,31 @@ describe.skipIf(!isolated)('whatsApp queue on PostgreSQL', () => {
       expect(await claimEvent()).not.toBeNull();
 
       await expire('whatsapp_events');
+
+      // Nothing is reported while the event can still be retried.
+      expect(failures()).toEqual([]);
+
       await reapLeases();
     }
 
     expect(await events()).toEqual([expect.objectContaining({ state: 'failed', outcome: 'attempts', attempts: ATTEMPTS, held: false })]);
+    expect(failures()).toEqual(['{"event":"whatsapp_event_failed","reason":"attempts","count":1}']);
+  });
+
+  it('w-05 reports an event whose last charged release fails it', async () => {
+    const target = await db.endpoint();
+    await deliver(target, text(user('refused'), 'work'));
+    for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
+      await due('whatsapp_events');
+      const claim = await claimEvent();
+
+      expect(failures()).toEqual([]);
+
+      await releaseEvent(claim!, 0, true);
+    }
+
+    expect(await events()).toEqual([expect.objectContaining({ state: 'failed', outcome: 'attempts', attempts: ATTEMPTS, held: false })]);
+    expect(failures()).toEqual(['{"event":"whatsapp_event_failed","reason":"attempts","count":1}']);
   });
 
   it('w-05 never resends a delivery abandoned before or after the call', async () => {
