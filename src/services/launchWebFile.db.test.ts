@@ -586,10 +586,11 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
     expect(await count()).toBe(0);
     expect(Object.keys(await stored())).toContain('Quokka');
 
-    // One approval is enough: the pending request is neither asked again nor lapsed.
+    // WhatsApp replies followed the recap, so it is no longer the latest assistant output (ADR-012 plan
+    // v9 line 672): the first yes shows the terms once more (line 681) and only the second books.
     await new Promise(resolve => setTimeout(resolve, 1100));
     const reply = await next.say('yes');
-    const typed = await count() ? 1 : 0;
+    const typed = await count();
     const asked = manifests.slice(manifestsBefore);
     note({ step: 'web continuation', typed, reply, manifests: asked.map(call => call.status), outcomes: await outcomes() });
 
@@ -600,8 +601,15 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT || !process.env.P4_PROVIDER)
       expect(call.body).toContain(fileId);
     }
 
-    expect(typed, 'the first yes did not book').toBe(1);
-    expect(reply).not.toContain('Nothing has been booked yet');
+    expect(typed, 'the first yes booked without the terms being shown again').toBe(0);
+
+    for (const term of ['Nothing has been booked yet', 'Haircut', '11:00 AM', '£25.00']) {
+      expect(reply).toContain(term);
+    }
+
+    await next.say('yes');
+
+    expect(await count(), 'the second yes did not book exactly once').toBe(1);
     expect(await outcomes()).toEqual([{ service: 'Haircut', booking_type: 'service', status: 'confirmed', starts_at: `${day}T11:00:00.000Z`, ends_at: `${day}T12:00:00.000Z`, total_amount: '25.00' }]);
 
     // Booking on the web does not reopen WhatsApp.
