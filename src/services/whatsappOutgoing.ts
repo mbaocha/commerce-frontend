@@ -38,7 +38,8 @@ export const verificationChoices = (url: string | null) => url
   ? `Please verify it's you to continue this chat: ${url}\n\nOr send "new chat" to start again.`
   : BOUND_REPLY;
 export const PART_NOT_SENT_REPLY = 'Part of a reply wasn\'t sent because this chat needs you to verify.';
-export const JOIN_OFFER_REPLY = 'Tap Join, or reply "join", to continue your web chat here. Any other message carries on with this chat.';
+export const JOIN_OFFER_REPLY = (business: string) =>
+  `This links to an existing web chat with ${business}. If you join, messages and files you send here will be visible in that web chat. Join only if you started this yourself: tap Join, or reply "join". Any other message keeps your current chat.`;
 export const JOIN_VERIFY_REPLY = (url: string) => `To continue your web chat here, please verify it's you: ${url}`;
 export const LINKED_REPLY = 'You\'re verified. You can carry on here.';
 export const JOINED_REPLY = 'You\'re now continuing your web chat here.';

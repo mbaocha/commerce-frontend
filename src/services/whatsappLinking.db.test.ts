@@ -176,6 +176,7 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
     .map(body => (body.text?.body ?? body.interactive?.body?.text) as string)
     .filter(body => body !== 'the notice');
   const calls = (path: string) => core.requests.filter(request => request.url.endsWith(`/${path}`)).map(request => request.body);
+  const joinOffer = async () => JOIN_OFFER_REPLY((await db.rows('SELECT business_name AS name FROM organizations WHERE id=1'))[0]!.name as string);
   const events = () => db.rows('SELECT state, outcome, attempts, dispatch_count AS dispatched FROM whatsapp_events ORDER BY seq');
   const lastEvent = async () => (await events()).at(-1)!;
   const grantsOf = (target: Target) => db.rows(`SELECT conversation_id AS conversation, actor_id AS actor, customer_binding_id AS binding,
@@ -312,7 +313,7 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       await say(target, from, decodeURIComponent((offer.url as string).split('text=')[1]!));
       await say(target, from, 'join');
 
-      expect(await flush()).toEqual([JOIN_OFFER_REPLY, JOINED_REPLY]);
+      expect(await flush()).toEqual([await joinOffer(), JOINED_REPLY]);
     };
     await join();
     const conversation = (await grantOf(target)).conversation as string;
@@ -787,7 +788,7 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       const [issued] = await db.rows('SELECT conversation_id AS conversation FROM chat_channel_links WHERE organization_id=$1 AND purpose=\'join_whatsapp\' ORDER BY expires_at DESC LIMIT 1', [target.organizationId]);
       await say(target, from, decodeURIComponent((offer.url as string).split('text=')[1]!));
 
-      expect(await flush()).toEqual([JOIN_OFFER_REPLY]);
+      expect(await flush()).toEqual([await joinOffer()]);
 
       await say(target, from, 'join');
 
@@ -802,7 +803,7 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       const own = await grantOf(second.target);
       await say(second.target, second.from, await joinMessage(second, source, null));
 
-      expect(await flush()).toEqual([JOIN_OFFER_REPLY]);
+      expect(await flush()).toEqual([await joinOffer()]);
 
       const files = await documents(second.target, true);
 
@@ -820,7 +821,7 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       // The member Core knows is the other thread; the link itself names the thread it was sent to.
       await say(second.target, second.from, await joinMessage(second, source, null));
 
-      expect(await flush()).toEqual([JOIN_OFFER_REPLY]);
+      expect(await flush()).toEqual([await joinOffer()]);
       expect(await grantsOf(second.target)).toEqual([own]);
       expect(calls('authorize')).toEqual([]);
 
@@ -828,6 +829,44 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
 
       expect(await flush()).toEqual([JOINED_REPLY]);
       expect(await grantOf(second.target)).toMatchObject({ conversation: source.conversation, binding: null, revoked: false });
+    });
+
+    it('says who the web chat is with and what joining shows, with or without the button', async () => {
+      const before = (await db.rows('SELECT business_name AS name FROM organizations WHERE id=1'))[0]!.name;
+      const name = (business: string) => db.rows('UPDATE organizations SET business_name=$1 WHERE id=1', [business]);
+      try {
+        await name('Kemi Hair Studio');
+        const expected = 'This links to an existing web chat with Kemi Hair Studio. If you join, messages and files you send here will be visible in that web chat. Join only if you started this yourself: tap Join, or reply "join". Any other message keeps your current chat.';
+        const first = await start('warn-from');
+        const source = await grantOf(first.target);
+        const offerTo = async (from: string) => {
+          const second = await start(from);
+          await say(second.target, second.from, await joinMessage(second, source, null));
+          return outbox();
+        };
+
+        vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
+        const tapped = await offerTo('warn-button');
+
+        expect(tapped).toMatchObject([{ type: 'interactive', interactive: { body: { text: expected }, action: { buttons: [{ reply: { title: 'Join' } }] } } }]);
+        expect(tapped).toHaveLength(1);
+
+        vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '');
+        const typed = await offerTo('warn-text');
+
+        expect(typed).toMatchObject([{ type: 'text', text: { body: expected } }]);
+        expect(typed).toHaveLength(1);
+
+        // The longest name the column holds still leaves room for the button.
+        vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
+        await name('n'.repeat(255));
+        const [long] = await offerTo('warn-long');
+
+        expect(long!.interactive.body.text.length).toBeLessThanOrEqual(1024);
+        expect(long!.interactive.action.buttons[0].reply.title).toBe('Join');
+      } finally {
+        await name(before as string);
+      }
     });
 
     it('joins on a tap of the Join button', async () => {

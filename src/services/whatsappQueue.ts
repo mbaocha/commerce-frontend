@@ -70,6 +70,14 @@ const chargeAttempt = (reason: 'attempts' | 'unreadable') => `
   available_at=clock_timestamp() + LEAST(interval '5 seconds' * 2 ^ (attempts + 1), interval '5 minutes'),
   attempts=attempts + 1, lease_token=NULL, lease_until=NULL`;
 
+// Events that ran out of attempts, reported once the change has committed.
+function signalFailed(reason: 'attempts' | 'unreadable', rows: { state: string }[]) {
+  const count = rows.filter(row => row.state === 'failed').length;
+  if (count) {
+    signal('whatsapp_event_failed', { reason, count }, 'error');
+  }
+}
+
 const finalize = `content=NULL, content_key_id=NULL, final_at=COALESCE(final_at, clock_timestamp())`;
 
 // An identity change retires the thread: nothing unsent on it may still be used.
@@ -212,6 +220,7 @@ export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<
     FROM whatsapp_events e WHERE ${claimableEvent} AND ${capacity('e', 1)} AND ${readableEvent(3)}
     ORDER BY e.seq LIMIT 20`, [limits.total, limits.perEndpoint, configured]);
   for (const candidate of rows) {
+    let unreadable: { state: string }[] = [];
     const claim = await transaction(async (client) => {
       await lockCapacity(client);
       // The thread before its rows, so a claim and an identity change cannot interleave.
@@ -236,8 +245,8 @@ export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<
         }
       } catch {
         // Committed, so that an unreadable row cannot hold its place ahead of the readable ones.
-        await client.query(`UPDATE whatsapp_events SET ${chargeAttempt('unreadable')}
-          WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4`, [...key(candidate), candidate.id, leaseToken]);
+        ({ rows: unreadable } = await client.query(`UPDATE whatsapp_events SET ${chargeAttempt('unreadable')}
+          WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 RETURNING state`, [...key(candidate), candidate.id, leaseToken]));
         signal('whatsapp_event_unreadable', {}, 'error');
         return null;
       }
@@ -253,6 +262,7 @@ export async function claimEvent(limits: WorkerLimits = WORKER_LIMITS): Promise<
         attempts: event.attempts as number,
       };
     });
+    signalFailed('unreadable', unreadable);
     if (claim) {
       // Checked after the claim committed, which closes the race with disable.
       if (await getWhatsappEndpoint(claim) && assistanceOff(claim.organizationId)) {
@@ -285,24 +295,27 @@ export async function keepContent(querier: Pick<PoolClient, 'query'>, claim: Eve
 
 // Waiting is not an attempt; an unresolved or refused call is charged, and backs off instead.
 export async function releaseEvent(claim: EventClaim, delayMs: number, charge = false) {
-  await transaction(async (client) => {
+  const released = await transaction(async (client) => {
     if (!await lockThread(client, claim, claim.threadId)) {
       await client.query(`${expireEventSql} AND id=$4 AND lease_token=$5`, [...key(claim), 'thread_retired', claim.eventId, claim.leaseToken]);
-      return;
+      return [];
     }
     const set = charge
       ? chargeAttempt('attempts')
       : 'state=\'pending\', lease_token=NULL, lease_until=NULL, available_at=clock_timestamp() + make_interval(secs => $5)';
-    const { rowCount } = await client.query(`
+    const { rows, rowCount } = await client.query<{ state: string }>(`
       UPDATE whatsapp_events SET ${set}
-      WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'`, [...key(claim), claim.eventId, claim.leaseToken, ...(charge ? [] : [delayMs / 1000])]);
+      WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'
+      RETURNING state`, [...key(claim), claim.eventId, claim.leaseToken, ...(charge ? [] : [delayMs / 1000])]);
     // A charged release may also have to wait: the later of the backoff and `delayMs`.
     if (charge && delayMs > 0 && rowCount) {
       await client.query(`
         UPDATE whatsapp_events SET available_at=GREATEST(available_at, clock_timestamp() + make_interval(secs => $4))
         WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND state='pending'`, [...key(claim), claim.eventId, delayMs / 1000]);
     }
+    return rows;
   });
+  signalFailed('attempts', released);
 }
 
 // An interactive delivery's content starts with this; a plain part has every NUL stripped.
@@ -684,9 +697,11 @@ const deliveryBatch = (where: string) => `(organization_id, installation_id, id)
 
 // An expired event lease charges an attempt; an expired send is unknown and is never resent.
 export async function reapLeases() {
-  const events = await connection.query(`
+  const events = await connection.query<{ state: string }>(`
     UPDATE whatsapp_events SET ${chargeAttempt('attempts')}
-    WHERE ${eventBatch(`state='claimed' AND lease_until <= clock_timestamp()`)}`);
+    WHERE ${eventBatch(`state='claimed' AND lease_until <= clock_timestamp()`)}
+    RETURNING state`);
+  signalFailed('attempts', events.rows);
   const sends = await connection.query(`
     UPDATE whatsapp_deliveries SET state='unknown', ${finalize}
     WHERE ${deliveryBatch(`state='sending' AND lease_until <= clock_timestamp()`)}`);
