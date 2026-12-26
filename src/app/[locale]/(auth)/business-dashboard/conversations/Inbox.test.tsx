@@ -408,7 +408,7 @@ describe('ADR-012 5A dashboard while assistance is off or unknown', () => {
 
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Customer chat');
     expect(screen.queryByRole('heading', { name: 'Assistance categories' })).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Customer chat installation', hidden: true })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Customer chat installation', hidden: true })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Load members', hidden: true }));
     await screen.findByText('Membership refreshed.');

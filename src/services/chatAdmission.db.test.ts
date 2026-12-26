@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { POST as audioPost } from '@/app/api/chat/audio/route';
 import { connection } from '@/libs/DB';
-import { associateCustomer, audioVisitor, authorizeVisitor, ChatLimit, claimAudio, controlVisitor, issueVisitor, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory, widgetHistory, withdrawAssociation } from '@/services/chatAdmission';
+import { associateCustomer, audioVisitor, authorizeVisitor, ChatLimit, claimAudio, controlVisitor, issueVisitor, listInstallations, manageInstallation, replaceVisitorCredential, sendVisitor, upgradeVisitor, verifiedHistory, visitorHistory, widgetHistory, withdrawAssociation } from '@/services/chatAdmission';
 import { frame, frameReader } from '@/services/chatFrame';
 import { sessionDigests } from '@/services/customerBinding';
 
@@ -728,6 +728,43 @@ describe.skipIf(!isolated)('installation administration', () => {
     expect(await issueVisitor(first!, true)).toBeNull();
     expect((await connection.query('SELECT 1 FROM chat_usage WHERE installation_id=$1', [first!.installation])).rowCount).toBe(0);
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('lists only the administrator\'s own websites, active first, and writes nothing', async () => {
+    const actor = await administrator();
+    const member = randomUUID();
+    await connection.query('INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES(1,$1,\'member\')', [member]);
+    const site = async (organization: number, prefix: string, enabled: boolean) => {
+      const installation = randomUUID();
+      const origin = `https://${prefix}-${installation}.example.org`;
+      await connection.query(`
+        INSERT INTO chat_installations (organization_id,id,origin,enabled,verified_at)
+        VALUES ($1,$2,$3,$4,CASE WHEN $4 THEN now() END)`, [organization, installation, origin, enabled]);
+      return { installation, origin };
+    };
+    const later = await site(1, 'b', false);
+    const active = await site(1, 'z', true);
+    const earlier = await site(1, 'a', false);
+    const foreign = await site(2, 'a', true);
+    const snapshot = async () => (await connection.query('SELECT * FROM chat_installations ORDER BY organization_id,id')).rows;
+    const before = await snapshot();
+    for (const claims of [{ userId: null }, { orgId: null }, { orgRole: 'org:member' }, { userId: member }, { userId: randomUUID() }, { orgId: randomUUID() }]) {
+      auth.mockResolvedValueOnce({ ...actor, ...claims });
+
+      expect(await listInstallations()).toBeNull();
+    }
+
+    const listed = (await listInstallations())!;
+    const origins = listed.map(row => row.origin);
+
+    expect(origins).not.toContain(foreign.origin);
+    expect(listed.map(row => row.installation)).not.toContain(foreign.installation);
+    expect(listed).toHaveLength(before.filter(row => row.organization_id === 1).length);
+    expect(origins.filter(origin => [later, active, earlier].some(row => row.origin === origin)))
+      .toEqual([active.origin, earlier.origin, later.origin]);
+    expect(listed).toEqual([...listed].sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.origin < b.origin ? -1 : 1)));
+    expect(listed.find(row => row.installation === active.installation)).toEqual({ ...active, revision: expect.any(String), enabled: true, verified: true });
+    expect(await snapshot()).toEqual(before);
   });
 
   it('rolls back blocked revocation and disables exactly one generation across racing grants', async () => {

@@ -1,6 +1,6 @@
 'use server';
 
-import { manageInstallation } from '@/services/chatAdmission';
+import { listInstallations, manageInstallation } from '@/services/chatAdmission';
 import { allowedSite, commerceOrigin } from '@/services/chatEmbed';
 import { assistanceEnabled, type CapabilityEdit, type CategoryEdit, type Change, editCategory, emailPreference, listCategories, operatorDirectory, setCapabilities, setOperator, staffInbox, staffWork } from '@/services/chatOperators';
 
@@ -10,6 +10,11 @@ export async function configureChat(input: Parameters<typeof manageInstallation>
   }
   const site = await manageInstallation(input);
   return site && { ...site, service: commerceOrigin() };
+}
+
+export async function loadWebsiteChat() {
+  const sites = await listInstallations();
+  return sites && { service: commerceOrigin(), sites: sites.map(site => ({ ...site, available: allowedSite(site.origin) })) };
 }
 
 export async function loadStaff() {
