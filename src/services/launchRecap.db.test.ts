@@ -225,6 +225,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
       if (message === 'yes' || message === 'no') {
         await new Promise(resolve => setTimeout(resolve, 1100));
       }
+
       expect(await webhook(payload(entry(target, { messages: [text(from, message)] })))).toBe(200);
 
       const before = core.length;
