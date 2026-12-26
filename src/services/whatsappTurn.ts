@@ -489,9 +489,13 @@ async function redeem(claim: EventClaim, digest: string, join: boolean, notice: 
   if (link.purpose === 'join_whatsapp') {
     // Nothing is joined until the customer says so.
     if (!join) {
+      const { rows: [business] } = await connection.query<{ name: string }>('SELECT business_name AS name FROM organizations WHERE id=$1', [claim.organizationId]);
+      if (!business) {
+        return failed();
+      }
       return inTurn(claim, async (tx) => {
         await tx.query('UPDATE chat_channel_links SET grant_actor_id=$2 WHERE id=$1 AND used_at IS NULL', [link.id, grant.actorId]);
-        return await settleEvent(tx, claim, { parts: [JOIN_OFFER_REPLY], outcome: 'fixed', presentation: process.env.WHATSAPP_NATIVE_INTERACTIONS === '1' ? { kind: 'options', options: ['Join'] } : undefined, notice }) ? settled : lost;
+        return await settleEvent(tx, claim, { parts: [JOIN_OFFER_REPLY(business.name)], outcome: 'fixed', presentation: process.env.WHATSAPP_NATIVE_INTERACTIONS === '1' ? { kind: 'options', options: ['Join'] } : undefined, notice }) ? settled : lost;
       });
     }
     // A conversation with a customer also needs this customer verified from this thread.

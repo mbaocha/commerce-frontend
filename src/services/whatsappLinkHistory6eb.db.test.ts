@@ -723,7 +723,9 @@ describe.skipIf(!isolated || realCore)('linking before Core holds the conversati
     const message = await seedJoin(second, source);
     await second.say('hello');
 
-    expect(await second.say(message)).toEqual([JOIN_OFFER_REPLY]);
+    const [business] = await db.rows('SELECT business_name AS name FROM organizations WHERE id=1');
+
+    expect(await second.say(message)).toEqual([JOIN_OFFER_REPLY(business!.name as string)]);
     expect(await second.say('join')).toEqual([LINK_FAILED]);
     expect(await threadGrantsOf(source.conversation)).toBe(1);
   });
