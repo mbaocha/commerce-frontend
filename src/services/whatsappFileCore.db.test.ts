@@ -18,7 +18,8 @@ import { runTurn } from './whatsappTurn';
 
 // ADR-012 6F-2 paired: one WhatsApp file turn (as the runtime role) against a real Core with scripted NLU.
 // Core calls the internal file routes back over HTTP. Meta and object storage are stood in for.
-// This Core sends no `withhold` (gap M1), so Commerce delivers the withheld text in place of the reply.
+// This Core marks the conversation `restricted_seen` for any WhatsApp file (6F-2 proposal §1, held for the
+// owner), so the reply is withheld. This proves the path, not a document answer.
 vi.mock('@clerk/nextjs/server', () => ({ auth: vi.fn(), clerkClient: vi.fn() }));
 vi.mock('@/utils/storage', async original => ({
   ...await original<typeof import('@/utils/storage')>(),
