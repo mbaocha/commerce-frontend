@@ -341,7 +341,7 @@ export async function customerGrant(identity: VerifiedCustomer, visitor: Visitor
   };
 }
 
-export async function customerSend(identity: VerifiedCustomer, visitor: Visitor, input: { contact_phone?: string; retry: string; text: string; revision: number | null; attachments?: string[]; supersedes?: string; displayed?: number }) {
+export async function customerSend(identity: VerifiedCustomer, visitor: Visitor, input: { contact_phone?: string; retry: string; text: string; revision: number | null; attachments?: string[]; supersedes?: string; displayed?: number; continuous?: boolean; others?: string }) {
   const found = await siteTenant(visitor);
   if (!found || !configured()) {
     return null;

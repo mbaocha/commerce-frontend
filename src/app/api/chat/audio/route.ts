@@ -6,6 +6,7 @@ import { audioVisitor, authorizeVisitor, ChatLimit, claimAudio } from '@/service
 import { customerAudio, verifiedCustomer } from '@/services/chatCustomerHost';
 import { allowedSite, commerceOrigin } from '@/services/chatEmbed';
 import { CUSTOMER_AUDIO, frameReader } from '@/services/chatFrame';
+import { attemptOf, markedAttempts, recordWebMessage } from '@/services/chatWebMessages';
 
 // ADR-012 5B: customer recordings and their `resolve`, in the binary frame of chatFrame.ts.
 const position = z.number().int().safe().nonnegative();
@@ -20,6 +21,10 @@ const header = z.object({
   attachments: z.array(z.string().uuid()).max(3).optional(),
   contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(),
   resolve: z.literal(true).optional(),
+  continuous: z.boolean().optional(),
+  others: z.string().max(64).optional(),
+  attempt: z.unknown().optional(),
+  markers: z.unknown().optional(),
 }).strict();
 
 function reply(data: unknown, status = 200) {
@@ -38,25 +43,30 @@ export async function POST(request: NextRequest) {
   let release: (() => void) | undefined;
   let audio: Uint8Array | undefined;
   try {
-    const authorization = request.headers.get('authorization');
-    const identity = authorization === null ? null : await verifiedCustomer(authorization);
-    if (authorization !== null && !identity) {
-      return deny();
-    }
     reader = frameReader(request.body);
     const parsed = header.safeParse(await reader.header(5000));
     if (!parsed.success || !allowedSite(parsed.data.origin)) {
       return deny();
     }
-    const { installation, origin, slot, mode, resolve, ...input } = parsed.data;
+    const { installation, origin, slot, mode, resolve, attempt, markers, continuous, others, ...input } = parsed.data;
     const token = request.cookies.get(`__Host-dc-${installation}-${slot}`)?.value;
-    if (!token || (mode === 'customer' && !identity)) {
+    if (!token) {
+      return deny();
+    }
+    const visitor = { installation, origin, token };
+    // Written first, before the sign-in proof, the voice slot and the recording: the small header names
+    // the chat. Asking what became of a recording is not a send and writes nothing.
+    if (!resolve) {
+      await recordWebMessage(visitor, mode === 'customer', [...markedAttempts(markers), attemptOf(attempt)]);
+    }
+    const authorization = request.headers.get('authorization');
+    const identity = authorization === null ? null : await verifiedCustomer(authorization);
+    if ((authorization !== null || mode === 'customer') && !identity) {
       return deny();
     }
     release = claimAudio(installation, !resolve);
     audio = await reader.bytes(resolve ? 0 : CUSTOMER_AUDIO, 20000);
-    const visitor = { installation, origin, token };
-    const submission = { ...input, audio: resolve ? null : audio };
+    const submission = resolve ? { ...input, audio: null } : { ...input, continuous, others, audio };
     const result = mode === 'customer'
       ? await customerAudio(identity!, visitor, submission)
       : await audioVisitor(visitor, submission, true);

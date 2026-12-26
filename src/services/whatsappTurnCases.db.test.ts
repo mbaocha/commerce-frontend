@@ -9,6 +9,7 @@ import { connection } from '@/libs/DB';
 
 import { offboardAttachments } from './attachmentDeletion';
 import { attachmentManifest } from './chatAttachments';
+import { othersValue } from './chatOthers';
 import type { Endpoint, MetaReply, MetaRequest, User } from './whatsapp.fixtures';
 import { captureConsole, change, database, entry, fakeMeta, isolated, payload, secretDirectory, text, user } from './whatsapp.fixtures';
 import { ingest } from './whatsappIngress';
@@ -155,7 +156,7 @@ describe.skipIf(!isolated)('whatsApp turn cases owed before review', () => {
     await say(target, from, 'two');
     await turn();
     const shared = ['actor', 'conversation', 'deadline', 'issued', 'organization', 'revision'];
-    const sent = [...shared, 'channel', 'expires', 'purpose', 'restricted', 'retry', 'sent_at', 'text'];
+    const sent = [...shared, 'channel', 'continuous', 'expires', 'purpose', 'restricted', 'retry', 'sent_at', 'text'];
 
     expect(sends()).toHaveLength(3);
 
@@ -597,5 +598,117 @@ describe.skipIf(!isolated)('whatsApp turn cases owed before review', () => {
     await flush();
 
     expect(await content()).toEqual([{ events: 0, deliveries: 0 }]);
+  });
+
+  // ---- ADR-012 limitation 7: whether this thread still holds Core's answer ----
+
+  const answeredFlags = () => sends().map(send => send.continuous);
+  // What Commerce records when another participant's web message reaches it.
+  const webMessage = (actor: string = randomUUID()) => db.rows(`
+    INSERT INTO chat_web_messages AS m (organization_id, conversation_id, actor_id, attempt_id, recorded_at)
+    SELECT organization_id, conversation_id, $1, gen_random_uuid(), clock_timestamp()
+    FROM chat_visitor_grants WHERE thread_id IS NOT NULL AND revoked_at IS NULL
+    ON CONFLICT (organization_id, conversation_id, actor_id) DO UPDATE SET token=gen_random_uuid()`, [actor]);
+  const unsupported = async (target: Target, from: User) => {
+    await deliver(target, { ...text(from, 'x'), type: 'image', text: undefined, image: { id: '1' } });
+    return turn();
+  };
+
+  it('changes a web participant\'s value with each received thread message, and not after the thread lost the conversation', async () => {
+    const { target, from } = await start('seen-from-web');
+    await say(target, from, 'book');
+    const [{ conversation }] = await grants() as [{ conversation: string }];
+    const value = () => othersValue(connection, { organizationId: target.organizationId, conversationId: conversation, actorId: randomUUID() });
+    const before = await value();
+
+    expect(await value()).toBe(before);
+
+    // Received and still waiting: no outcome, never sent to Core.
+    await deliver(target, text(from, 'change it'));
+    const waiting = await value();
+
+    expect(waiting).not.toBe(before);
+
+    await turn();
+
+    expect(await value()).toBe(waiting);
+
+    await db.rows('UPDATE chat_visitor_grants SET revoked_at=clock_timestamp() WHERE thread_id IS NOT NULL');
+    const revoked = await value();
+    await deliver(target, text(from, 'after the thread left'));
+
+    expect(revoked).toBe(waiting);
+    expect(await value()).toBe(revoked);
+  });
+
+  it('is continuous only once Core has answered the thread\'s previous message', async () => {
+    const { target, from } = await start('held');
+    await say(target, from, 'book');
+    await say(target, from, 'yes');
+    await say(target, from, 'thanks');
+
+    expect(answeredFlags()).toEqual([false, true, true]);
+  });
+
+  it('counts a previous message that Core never answered, once', async () => {
+    const { target, from } = await start('unanswered');
+    await say(target, from, 'book');
+    await unsupported(target, from);
+    await say(target, from, 'yes');
+    await say(target, from, 'yes');
+
+    expect(answeredFlags()).toEqual([false, false, true]);
+
+    sendAlways = 400;
+    await say(target, from, 'move it');
+    while ((await events()).at(-1)!.state !== 'done') {
+      await turn();
+    }
+    sendAlways = null;
+    const refused = sends().length;
+    await say(target, from, 'yes');
+    await say(target, from, 'yes');
+
+    expect((await events())[4]!.outcome).toBe('fixed');
+    expect(answeredFlags().slice(refused)).toEqual([false, true]);
+  });
+
+  it('counts another participant\'s web message once, and not its own actor\'s', async () => {
+    const { target, from } = await start('web-other');
+    await say(target, from, 'book');
+    await webMessage((await grants())[0]!.actor as string);
+    await say(target, from, 'yes');
+    const other = randomUUID();
+    await webMessage(other);
+    await say(target, from, 'yes');
+    await say(target, from, 'yes');
+    await webMessage(other);
+    await say(target, from, 'yes');
+
+    expect(answeredFlags()).toEqual([false, true, false, true, false]);
+  });
+
+  it('keeps the value of a message\'s first dispatch across its retries', async () => {
+    const { target, from } = await start('retried');
+    await say(target, from, 'book');
+    sendStatus = [500];
+    await say(target, from, 'yes');
+    await webMessage();
+    await turn();
+    await say(target, from, 'yes');
+    await say(target, from, 'yes');
+
+    // The write came between the two dispatches: the retry says so, and so does the next message.
+    expect(answeredFlags()).toEqual([false, true, false, false, true]);
+  });
+
+  it('treats a previous message recorded without a value, as an older worker leaves it, as not held', async () => {
+    const { target, from } = await start('older-worker');
+    await say(target, from, 'book');
+    await db.rows('UPDATE whatsapp_events SET dispatch_others=NULL');
+    await say(target, from, 'yes');
+    await say(target, from, 'yes');
+
+    expect(answeredFlags()).toEqual([false, false, true]);
   });
 });

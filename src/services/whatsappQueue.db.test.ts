@@ -61,7 +61,7 @@ describe.skipIf(!isolated)('whatsApp queue on PostgreSQL', () => {
     const tx = await connection.connect();
     try {
       await tx.query('BEGIN');
-      const done = await settleEvent(tx, claim, { parts });
+      const done = await settleEvent(tx, claim, { parts, outcome: 'replied' });
       await tx.query(done ? 'COMMIT' : 'ROLLBACK');
       return done;
     } finally {

@@ -14,6 +14,7 @@ import { boundedText, installed } from './chatEmbed';
 import { frame } from './chatFrame';
 import { linkingEnabled } from './chatLinks';
 import { capabilityHints, lockedChatCategories } from './chatOperators';
+import { othersValue } from './chatOthers';
 import { emptyPage, historyPage, page, verifiedPage } from './chatPage';
 import { auditInsert, auditTime, businessAccount, grantTarget, lockAccount } from './customerBinding';
 import { customerModeConfigured } from './customerSession';
@@ -59,8 +60,10 @@ const identity = z.object({
   retry: uuid,
 }).strict();
 const send = identity.extend({ text: words });
+// What a web page says it still holds: Core's last reply to it, and the others' value of then.
+const held = { continuous: z.boolean().optional(), others: z.string().max(64).optional() };
 // Only a message with files may have no words. `supersedes` retires an earlier identity.
-const message = identity.extend({ text: z.union([words, z.literal('')]), attachments: files.optional(), supersedes: uuid.optional(), displayed: position.positive().optional() })
+const message = identity.extend({ text: z.union([words, z.literal('')]), attachments: files.optional(), supersedes: uuid.optional(), displayed: position.positive().optional(), ...held })
   .refine(value => (value.text || value.attachments) && value.supersedes !== value.retry);
 const human = z.object({ revision: position.positive(), seen: position.positive(), retry: send.shape.retry });
 export const visitorControl = z.discriminatedUnion('action', [
@@ -84,7 +87,7 @@ const receipt = z.object({
 
 // ADR-012 5B: `audio: null` asks what became of an earlier recording (`resolve`); it sends no bytes,
 // reserves no inference and is not gated by activation.
-const audioFields = identity.extend({ supersedes: uuid.optional(), attachments: files.optional() });
+const audioFields = identity.extend({ supersedes: uuid.optional(), attachments: files.optional(), ...held });
 export type AudioInput = z.infer<typeof audioFields> & { audio: Uint8Array | null };
 const failure = z.object({ failed: z.enum(['retry', 'spent', 'unavailable', 'attachments']) }).strict();
 const submitted = z.union([receipt, failure]);
@@ -245,20 +248,25 @@ export async function findAssociation(visitor: Visitor, organizationId: number, 
     : null;
 }
 
+// The digests the credential would have under each binding of this site that may still hold its chat.
+export async function candidateDigests(db: Pick<import('pg').PoolClient, 'query'>, visitor: Visitor, only?: string) {
+  const candidates = await db.query<{ organization_id: number; binding: string }>(`
+    SELECT DISTINCT g.organization_id, g.customer_binding_id AS binding
+    FROM chat_visitor_grants g
+    JOIN chat_installations i ON i.organization_id=g.organization_id AND i.id=g.installation_id
+    JOIN customer_identity_bindings b ON b.organization_id=g.organization_id AND b.id=g.customer_binding_id AND b.state='active'
+    WHERE i.id=$1 AND i.origin=$2 AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp() - interval '30 days'`, [visitor.installation, visitor.origin]);
+  return candidates.rows.filter(row => only === undefined || row.binding === only)
+    .map(row => verifiedDigest(visitor.token, { organizationId: row.organization_id, bindingId: row.binding }));
+}
+
 // Withdrawal only reduces authority, so possession of the slot credential is enough. The raw credential
 // never reaches the database: its digest is computed for each candidate binding. A browser keeps a bound
 // chat's credential for 30 days, so an older grant has no credential left to present.
 // True when the presented grant was revoked; `only` restricts it to one binding.
 export async function withdrawAssociation(visitor: Visitor, only?: string) {
   const site = [visitor.installation, visitor.origin];
-  const candidates = await connection.query<{ organization_id: number; binding: string }>(`
-    SELECT DISTINCT g.organization_id, g.customer_binding_id AS binding
-    FROM chat_visitor_grants g
-    JOIN chat_installations i ON i.organization_id=g.organization_id AND i.id=g.installation_id
-    JOIN customer_identity_bindings b ON b.organization_id=g.organization_id AND b.id=g.customer_binding_id AND b.state='active'
-    WHERE i.id=$1 AND i.origin=$2 AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp() - interval '30 days'`, site);
-  const digests = candidates.rows.filter(row => only === undefined || row.binding === only)
-    .map(row => verifiedDigest(visitor.token, { organizationId: row.organization_id, bindingId: row.binding }));
+  const digests = await candidateDigests(connection, visitor, only);
   if (!digests.length) {
     return false;
   }
@@ -899,8 +907,14 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       if (deadline <= issued || !timelyAuthority(proof, deadline)) {
         return await refuse();
       }
-      const { audio: bytes, attachments: _files, ...header } = voice ?? {};
-      const { displayed, ...fields } = (voice ? {} : request ?? {}) as { displayed?: number };
+      const { audio: bytes, attachments: _files, continuous: _held, others: _value, ...header } = voice ?? {} as Partial<AudioInput>;
+      const { displayed, continuous: _typedHeld, others: _typedValue, ...fields } = (voice ? {} : request ?? {}) as Partial<z.infer<typeof message>>;
+      // What the page says it holds counts only while nobody else has written since. Read as late as
+      // possible before Core is called; a missing or unequal value is "not continuous".
+      const said = sending ? voice ?? request as z.infer<typeof message> : undefined;
+      const continuity = said?.continuous === undefined
+        ? {}
+        : { continuous: said.continuous && !!said.others && said.others === await othersValue(client, owner) };
       // ADR-012 6E: Core refuses a bound conversation's request that names no channel. A
       // recording's question (`resolve`) has none. The restricted policy goes on turns only.
       const linked = linkingEnabled() && !(voice && !bytes);
@@ -924,6 +938,7 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
           ? { ...header, contract: 'voice-v1', ...(bytes ? {} : { resolve: true }), ...(attached ? { attachments: attached, attachment_contract: 'attachment-v1' } : {}) }
           : { ...fields, ...(attached ? { contract: 'attachment-v1' } : {}) }),
         ...channel,
+        ...continuity,
         // The Core header of `resolve` carries the send fields.
         ...(voice && !bytes ? { expires: expiry, purpose: 'ordinary-v1' } : {}),
         ...((sending || voice) && !assistance ? { authenticated: proof ? true : undefined, sign_in_available: customerModeConfigured() } : {}),
@@ -1011,6 +1026,8 @@ async function admit(site: Site, command: Command | 'issue', token: string, requ
       const hints = messaging
         ? undefined
         : {
+            // The page saves this beside its next message and sends it back with the one after.
+            others: await othersValue(client, owner),
             ...await capabilityHints(client, organizationId),
             ...await attachmentsHint(client, organizationId, !!proof).then(attachments => attachments ? { attachments } : {}),
             ...(state !== 'on' && await voiceOpen(client, organizationId) ? { voice: true as const } : {}),

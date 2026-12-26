@@ -191,7 +191,7 @@ describe.skipIf(!isolated)('private history sender', () => {
 
     expect(await visitorHistory(visitor, { ...cursor, read: 1 })).toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
-    expect(await visitorHistory(visitor, cursor)).toEqual(shown);
+    expect(await visitorHistory(visitor, cursor)).toEqual({ ...shown, others: expect.stringMatching(/^[\da-f]{64}$/) });
 
     const [url, config] = fetcher.mock.calls[0]!;
 
@@ -263,7 +263,7 @@ describe.skipIf(!isolated)('private history sender', () => {
 
     expect(await visitorHistory(visitor, cursor)).toBeNull();
     expect(delayed).toBe(true);
-    expect(await visitorHistory(visitor, cursor)).toEqual(shown);
+    expect(await visitorHistory(visitor, cursor)).toEqual({ ...shown, others: expect.stringMatching(/^[\da-f]{64}$/) });
   });
 
   it('suppresses late or malformed pages', async () => {
@@ -896,7 +896,7 @@ describe.skipIf(!isolated)('ordinary visitor credential replacement', () => {
     }
 
     expect(fetcher).not.toHaveBeenCalled();
-    expect(await visitorHistory(current, cursor)).toEqual({ ...page, takeover: false, enquiry: false, return: false });
+    expect(await visitorHistory(current, cursor)).toEqual({ ...page, takeover: false, enquiry: false, return: false, others: expect.stringMatching(/^[\da-f]{64}$/) });
     expect(JSON.parse(String(fetcher.mock.calls[0]![1].body))).toMatchObject({
       organization: 1,
       actor: grant.actorId,
@@ -1000,7 +1000,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     // ADR-012 B2: an unreadable Core answer is an unknown outcome, not a refusal; nothing of it is returned.
     await expect(verifiedHistory(successor, cursor, () => proof)).rejects.toThrow('Visitor admission unavailable');
     expect(JSON.parse(String(fetcher.mock.calls[0]![1].body))).not.toHaveProperty('recover');
-    expect(await verifiedHistory(successor, cursor, () => proof)).toEqual({ ...history, takeover: false, enquiry: false, return: false });
+    expect(await verifiedHistory(successor, cursor, () => proof)).toEqual({ ...history, takeover: false, enquiry: false, return: false, others: expect.stringMatching(/^[\da-f]{64}$/) });
   });
 
   it('binds exactly one successor to fresh canonical evidence and the original ordinary cursor', async () => {
@@ -1039,7 +1039,7 @@ describe.skipIf(!isolated)('verified ordinary history', () => {
     }
 
     expect(fetcher).not.toHaveBeenCalled();
-    expect(await verifiedHistory(successor, cursor, verify)).toEqual({ ...history, takeover: false, enquiry: false, return: false });
+    expect(await verifiedHistory(successor, cursor, verify)).toEqual({ ...history, takeover: false, enquiry: false, return: false, others: expect.stringMatching(/^[\da-f]{64}$/) });
 
     const [, config] = fetcher.mock.calls[0]!;
     const payload = JSON.parse(String(config.body));

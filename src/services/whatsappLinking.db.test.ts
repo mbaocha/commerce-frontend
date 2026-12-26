@@ -510,6 +510,31 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
       return `DCLINK1 ${secret}`;
     }
 
+    it('says whether anyone else in the joined conversation wrote since this thread was answered', async () => {
+      const first = await start('others-from');
+      const second = await start('others-to');
+      const source = await grantOf(first.target);
+      await say(second.target, second.from, await joinMessage(second, source, null));
+      await say(second.target, second.from, 'join');
+      await flush();
+      core.requests.splice(0);
+      const flags = () => calls('send').map(send => send.continuous);
+
+      await say(first.target, first.from, 'yes');
+      await say(first.target, first.from, 'yes');
+
+      expect(flags().at(-1)).toBe(true);
+
+      // The other thread's message counts, even while it still waits and has no outcome.
+      await deliver(second.target, text(second.from, 'change it'));
+      await db.rows('UPDATE whatsapp_events SET available_at=clock_timestamp() + interval \'1 hour\' WHERE installation_id=$1 AND state<>\'done\'', [second.target.installationId]);
+      await deliver(first.target, text(first.from, 'yes'));
+      await db.rows('UPDATE whatsapp_events SET available_at=clock_timestamp() - interval \'1 second\' WHERE installation_id=$1 AND state<>\'done\'', [first.target.installationId]);
+      await runTurn((await claimEvent())!);
+
+      expect(flags().at(-1)).toBe(false);
+    });
+
     it('redeems the link the web chat issues', async () => {
       const own = 'https://chat.example.org';
       const { target, from } = await start('join-from-web');
@@ -529,7 +554,7 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
 
       expect(offer).toMatchObject({ status: 'return', url: expect.stringContaining('https://wa.me/447700900123?text=') });
 
-      const [issued] = await db.rows('SELECT conversation_id AS conversation FROM chat_channel_links WHERE organization_id=$1 AND purpose=\'join_whatsapp\'', [target.organizationId]);
+      const [issued] = await db.rows('SELECT conversation_id AS conversation FROM chat_channel_links WHERE organization_id=$1 AND purpose=\'join_whatsapp\' ORDER BY expires_at DESC LIMIT 1', [target.organizationId]);
       await say(target, from, decodeURIComponent((offer.url as string).split('text=')[1]!));
 
       expect(await flush()).toEqual([JOIN_OFFER_REPLY]);
@@ -791,6 +816,34 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
 
   describe('a bound chat', () => {
     const untouched = async (target: Target) => expect(await grantOf(target)).toMatchObject({ revoked: false });
+
+    it('does not count a previous message as answered when a signed-in thread gave up on it', async () => {
+      const { target, from } = await bound('given-up');
+      const flags = () => calls('send').map(send => send.continuous);
+      await say(target, from, 'book');
+      await say(target, from, 'yes');
+
+      expect(flags().at(-1)).toBe(true);
+
+      sent = Array.from({ length: 5 }, () => ({ status: 500 }));
+      await say(target, from, 'change it');
+      for (let attempt = 1; attempt < 5; attempt++) {
+        await turn();
+      }
+
+      expect(await lastEvent()).toMatchObject({ outcome: 'abandoned', dispatched: 5 });
+
+      await untouched(target);
+
+      // Same conversation and nobody else wrote: only the missing answer makes it false.
+      await say(target, from, 'yes');
+
+      expect(flags().at(-1)).toBe(false);
+
+      await say(target, from, 'yes');
+
+      expect(flags().at(-1)).toBe(true);
+    });
 
     it('replays whatsapp_boundary_send: the dispatch is undone and the thread stays', async () => {
       const { target, from } = await bound('boundary-send');
@@ -1228,8 +1281,9 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
 
       expect(await turn()).toBe('settled');
       expect(await flush()).toEqual([fixture.followup!.response.body.messages[0]!.body]);
-      // The shared fixtures were written before a verified WhatsApp turn said it is authenticated.
-      expect(Object.keys(calls('send')[0]!).toSorted()).toEqual([...Object.keys(fixture.request), 'authenticated'].toSorted());
+      // The shared fixtures were written before a verified WhatsApp turn said it is authenticated, and before every
+      // send said whether the conversation is continuous.
+      expect(Object.keys(calls('send')[0]!).toSorted()).toEqual([...Object.keys(fixture.request), 'authenticated', 'continuous'].toSorted());
       expect(Object.keys(calls('history')[0]!).toSorted()).toEqual(Object.keys(fixture.followup!.request).toSorted());
       expect(calls('history')[0]).toMatchObject({ after: fixture.followup!.request.after });
       expect(await grantOf(target)).toMatchObject({ revoked: false });

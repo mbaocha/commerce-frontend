@@ -336,8 +336,9 @@ export function splitText(text: string, limit = 4096) {
 
 export type Settlement = { failed: string } | {
   parts: string[];
-  // Only 'replied' and 'abandoned' clear a dispatch.
-  outcome?: 'replied' | 'fixed' | 'notice' | 'abandoned';
+  // Only 'replied' and 'abandoned' clear a dispatch. Only 'replied' says Core answered this message:
+  // the next one relies on it, so every caller says which.
+  outcome: 'replied' | 'fixed' | 'notice' | 'abandoned';
   // For a Core reply: its ordinal in the conversation, and whether Core lets it be sent.
   reply?: { ordinal: number; withhold: unknown; presentation?: unknown };
   // Fixed texts carrying a link, stored as written after the parts. They are not what Core said.
@@ -359,7 +360,7 @@ export async function settleEvent(tx: PoolClient, claim: EventClaim, result: Set
     UPDATE whatsapp_events SET state=$5, outcome=$6, content=NULL, content_key_id=NULL,
       lease_token=NULL, lease_until=NULL, settled_at=clock_timestamp()
     WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'
-      AND lease_until > clock_timestamp()`, [...key(claim), claim.eventId, claim.leaseToken, failed ? 'failed' : 'done', failed ? result.failed : result.outcome ?? 'replied']);
+      AND lease_until > clock_timestamp()`, [...key(claim), claim.eventId, claim.leaseToken, failed ? 'failed' : 'done', failed ? result.failed : result.outcome]);
   if (!rowCount) {
     return false;
   }

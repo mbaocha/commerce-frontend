@@ -57,7 +57,7 @@ describe.skipIf(!isolated)('whatsApp ingress on PostgreSQL', () => {
     const tx = await connection.connect();
     try {
       await tx.query('BEGIN');
-      const done = await settleEvent(tx, claim, { parts });
+      const done = await settleEvent(tx, claim, { parts, outcome: 'replied' });
       await tx.query(done ? 'COMMIT' : 'ROLLBACK');
       return done;
     } finally {
@@ -358,7 +358,7 @@ describe.skipIf(!isolated)('whatsApp ingress on PostgreSQL', () => {
     try {
       await tx.query('BEGIN');
 
-      expect(await settleEvent(tx, claim!, { parts: ['answer'] })).toBe(true);
+      expect(await settleEvent(tx, claim!, { parts: ['answer'], outcome: 'replied' })).toBe(true);
 
       const changing = deliver(target, change(a, b));
       await db.waiting();

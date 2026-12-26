@@ -18,6 +18,7 @@ import { lookupUpload, threadUploadGrant } from './chatAttachments';
 import { conversationAllows, recordConversationBinding, recordedBinding, revokeUnrecorded } from './chatConversationBinding';
 import { frame } from './chatFrame';
 import { coreConfig, findLink, LINK_FAILED, linkingEnabled, useLink } from './chatLinks';
+import { othersValue } from './chatOthers';
 import { auditInsert, auditTime, grantTarget } from './customerBinding';
 import { speechSettings } from './speechSettings';
 import { decodeVoice } from './voiceDecode';
@@ -268,7 +269,24 @@ async function ensureGrant(claim: EventClaim) {
 
 type Fence =
   | { ok: false; reason: 'bound' | 'grant' | 'gate' | 'lost' }
-  | { ok: true; grant: Grant; record: Dispatch; issued: number; expires: number };
+  | { ok: true; grant: Grant; record: Dispatch; issued: number; expires: number; continuous: boolean };
+
+// Whether this thread still holds Core's answer to it: the customer message just before this one was
+// answered by Core in this conversation, and nobody else has written since that one was sent.
+async function held(client: PoolClient, claim: EventClaim, grant: Grant) {
+  const value = await othersValue(client, {
+    organizationId: claim.organizationId,
+    conversationId: grant.conversationId,
+    actorId: grant.actorId,
+    thread: { installationId: claim.installationId, threadId: claim.threadId },
+  });
+  const { rows: [previous] } = await client.query<{ outcome: string | null; conversation: string | null; value: string | null }>(`
+    SELECT outcome, dispatch_conversation_id AS conversation, dispatch_others AS value FROM whatsapp_events
+    WHERE organization_id=$1 AND installation_id=$2 AND thread_id=$3 AND kind='message'
+      AND seq < (SELECT seq FROM whatsapp_events WHERE organization_id=$1 AND installation_id=$2 AND id=$4)
+    ORDER BY seq DESC LIMIT 1`, [...key(claim), claim.threadId, claim.eventId]);
+  return { value, continuous: previous?.outcome === 'replied' && previous.conversation === grant.conversationId && previous.value === value };
+}
 
 // Run before every Core call. The last statement is autocommitted on a second connection: it proves
 // the lease, extends it past the call and, before a send, records the dispatch.
@@ -292,20 +310,22 @@ export async function fence(client: PoolClient, claim: EventClaim, call: 'send' 
     return { ok: false, reason: 'gate' };
   }
   const send = call === 'send';
+  const others = send ? await held(client, claim, grant) : undefined;
   const record = send
     ? `, dispatch_conversation_id=$6::uuid, dispatch_actor_id=$7::uuid,
       dispatch_revision=CASE WHEN dispatch_count=0 THEN $8::bigint ELSE dispatch_revision END,
-      dispatch_retry_id=COALESCE(dispatch_retry_id, $9::uuid), dispatch_count=dispatch_count + 1`
+      dispatch_retry_id=COALESCE(dispatch_retry_id, $9::uuid),
+      dispatch_others=CASE WHEN dispatch_count=0 THEN $10::text ELSE dispatch_others END, dispatch_count=dispatch_count + 1`
     : '';
   const { rowCount } = await connection.query(`
     UPDATE whatsapp_events SET lease_until=clock_timestamp() + make_interval(secs => $5)${record}
     WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'
-      AND lease_until > clock_timestamp()`, [...key(claim), claim.eventId, claim.leaseToken, FENCE_LEASE_SECONDS, ...(send ? [grant.conversationId, grant.actorId, grant.coreRevision, claim.requestId] : [])]);
+      AND lease_until > clock_timestamp()`, [...key(claim), claim.eventId, claim.leaseToken, FENCE_LEASE_SECONDS, ...(others ? [grant.conversationId, grant.actorId, grant.coreRevision, claim.requestId, others.value] : [])]);
   if (!rowCount) {
     return { ok: false, reason: 'lost' };
   }
   const { rows: [clock] } = await client.query<{ now: string }>('SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now');
-  return { ok: true, grant, record: await readDispatch(client, claim), issued: Number(clock!.now), expires: grant.expiresAt.getTime() };
+  return { ok: true, grant, record: await readDispatch(client, claim), issued: Number(clock!.now), expires: grant.expiresAt.getTime(), continuous: !!others?.continuous };
 }
 
 // A call that proved not to have been accepted no longer counts. Without any, there is no record.
@@ -313,7 +333,7 @@ async function undoDispatch(client: PoolClient, claim: EventClaim) {
   const kept = (column: string) => `${column}=CASE WHEN dispatch_count > 1 THEN ${column} END`;
   const { rows: [row] } = await client.query<{ count: number }>(`
     UPDATE whatsapp_events SET ${kept('dispatch_conversation_id')}, ${kept('dispatch_actor_id')},
-      ${kept('dispatch_revision')}, ${kept('dispatch_retry_id')}, dispatch_count=GREATEST(dispatch_count - 1, 0)
+      ${kept('dispatch_revision')}, ${kept('dispatch_retry_id')}, ${kept('dispatch_others')}, dispatch_count=GREATEST(dispatch_count - 1, 0)
     WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'
     RETURNING dispatch_count AS count`, [...key(claim), claim.eventId, claim.leaseToken]);
   return row?.count ?? 0;
@@ -323,7 +343,7 @@ async function undoDispatch(client: PoolClient, claim: EventClaim) {
 async function clearDispatch(client: PoolClient, claim: EventClaim) {
   await client.query(`
     UPDATE whatsapp_events SET dispatch_conversation_id=NULL, dispatch_actor_id=NULL, dispatch_revision=NULL,
-      dispatch_retry_id=NULL, dispatch_count=0, dispatch_restarted=false
+      dispatch_retry_id=NULL, dispatch_others=NULL, dispatch_count=0, dispatch_restarted=false
     WHERE organization_id=$1 AND installation_id=$2 AND id=$3 AND lease_token=$4 AND state='claimed'`, [...key(claim), claim.eventId, claim.leaseToken]);
 }
 
@@ -902,7 +922,7 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
         }
         return fenced.reason === 'gate' ? later(GATE_DELAY_MS) : lost;
       }
-      const { grant, record, issued, expires } = fenced;
+      const { grant, record, issued, expires, continuous } = fenced;
       if (issued >= expires) {
         await undoDispatch(client, claim);
         return later(0, true);
@@ -919,6 +939,7 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
           contract: 'voice-v1',
           ...envelope,
           ...message(record),
+          continuous,
           displayed: await displayed(client, claim, grant.conversationId),
         }, voice.wav)
         : await callCore(core, 'send', {
@@ -926,6 +947,7 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
           ...message(record),
           text,
           ...(attached ? { attachments: [attached], contract: 'attachment-v1' } : {}),
+          continuous,
           displayed: await displayed(client, claim, grant.conversationId),
         });
       // Audio is never submitted again while the previous call may still be accepted.

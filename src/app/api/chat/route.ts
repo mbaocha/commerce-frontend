@@ -9,12 +9,17 @@ import { allowedSite, boundedText, commerceOrigin } from '@/services/chatEmbed';
 import { linkingEnabled } from '@/services/chatLinks';
 import { revokeOwnSession } from '@/services/chatSession';
 import { detachWhatsapp, joinWeb, joinWhatsapp, linkStatus, openLink, verifyWhatsapp } from '@/services/chatWebLinks';
+import { attemptOf, markedAttempts, recordWebMessage } from '@/services/chatWebMessages';
 
 const site = z.object({ installation: z.string().uuid(), origin: z.string().max(512) });
 const scoped = site.extend({ slot: z.string().uuid() });
 const position = z.number().int().safe().nonnegative();
 // ADR-012 5C.1: validated in full by chatAdmission.
 const files = { attachments: z.array(z.string().uuid()).max(3).optional(), supersedes: z.string().uuid().optional() };
+// Whether this browser still holds Core's last reply to it, and the attempts it has no answer about.
+// Markers and the attempt ID are read by chatWebMessages: an unreadable one never refuses a send.
+const reported = { markers: z.unknown().optional() };
+const continuity = { continuous: z.boolean().optional(), others: z.string().max(64).optional(), attempt: z.unknown().optional(), ...reported };
 // ADR-012 6E-b. These act on a link secret or the caller's own sign-in, not on a site.
 const accountCommand = z.discriminatedUnion('action', [
   z.object({ action: z.literal('link-open'), secret: z.string().min(1).max(128) }).strict(),
@@ -28,12 +33,12 @@ const command = z.discriminatedUnion('action', [
   scoped.extend({ action: z.literal('issue'), consent: z.literal(true) }).strict(),
   scoped.extend({ action: z.literal('check') }).strict(),
   scoped.extend({ action: z.literal('control'), command: visitorControl }).strict(),
-  scoped.extend({ action: z.literal('send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(), displayed: position.positive().optional(), ...files }).strict(),
-  scoped.extend({ action: z.literal('history'), revision: position.nullable(), after: position, read: position.nullable() }).strict(),
+  scoped.extend({ action: z.literal('send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(), displayed: position.positive().optional(), ...files, ...continuity }).strict(),
+  scoped.extend({ action: z.literal('history'), revision: position.nullable(), after: position, read: position.nullable(), ...reported }).strict(),
   site.extend({ action: z.literal('customer-identify') }).strict(),
   scoped.extend({ action: z.literal('customer-start') }).strict(),
-  scoped.extend({ action: z.literal('customer-history'), revision: position.positive().nullable(), after: position, read: position.nullable() }).strict(),
-  scoped.extend({ action: z.literal('customer-send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(), displayed: position.positive().optional(), ...files }).strict(),
+  scoped.extend({ action: z.literal('customer-history'), revision: position.positive().nullable(), after: position, read: position.nullable(), ...reported }).strict(),
+  scoped.extend({ action: z.literal('customer-send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(), displayed: position.positive().optional(), ...files, ...continuity }).strict(),
   scoped.extend({ action: z.literal('customer-control'), command: visitorControl }).strict(),
   scoped.extend({ action: z.literal('customer-end') }).strict(),
   scoped.extend({ action: z.literal('customer-unlink') }).strict(),
@@ -161,6 +166,19 @@ export async function POST(request: NextRequest) {
       response.cookies.set(name, '', cookie(0));
       return response;
     }
+    // Written first: before slot limits, the sign-in proof, admission locks and the debit, so a send
+    // refused by any of them still counts as received. A send that cannot be recorded is refused.
+    if (body.action === 'send' || body.action === 'customer-send') {
+      await recordWebMessage(visitor, body.action === 'customer-send', [...markedAttempts(body.markers), attemptOf(body.attempt)]);
+    }
+    // A failed report is not confirmed, so the page sends it again, at the latest with its next message.
+    let recorded: { recorded: string[] } | undefined;
+    if (body.action === 'history' || body.action === 'customer-history') {
+      const attempts = markedAttempts(body.markers);
+      if (attempts.length && await recordWebMessage(visitor, body.action === 'customer-history', attempts).catch(() => false)) {
+        recorded = { recorded: attempts };
+      }
+    }
     if (body.action !== 'check' && body.action !== 'control' && body.action !== 'send' && body.action !== 'history') {
       const identity = await verifiedCustomer(request.headers.get('authorization'));
       if (!identity) {
@@ -183,10 +201,10 @@ export async function POST(request: NextRequest) {
       }
       if (body.action === 'customer-history') {
         const page = await customerHistory(identity, visitor, { revision: body.revision, after: body.after, read: body.read });
-        return page ? reply(page) : deny();
+        return page ? reply({ ...page, ...recorded }) : deny();
       }
       if (body.action === 'customer-send') {
-        const receipt = await customerSend(identity, visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone, attachments: body.attachments, supersedes: body.supersedes, displayed: body.displayed });
+        const receipt = await customerSend(identity, visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone, attachments: body.attachments, supersedes: body.supersedes, displayed: body.displayed, continuous: body.continuous, others: body.others });
         if (receipt === 'changed') {
           return reply(null, 409);
         }
@@ -220,10 +238,10 @@ export async function POST(request: NextRequest) {
     const result = body.action === 'control'
       ? await controlVisitor(visitor, body.command)
       : body.action === 'send'
-        ? await sendVisitor(visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone, attachments: body.attachments, supersedes: body.supersedes, displayed: body.displayed }, true)
+        ? await sendVisitor(visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone, attachments: body.attachments, supersedes: body.supersedes, displayed: body.displayed, continuous: body.continuous, others: body.others }, true)
         : await widgetHistory(visitor, { revision: body.revision, read: body.read, after: body.after });
     if (result) {
-      return reply(result);
+      return reply(recorded && typeof result === 'object' ? { ...result, ...recorded } : result);
     }
     return await authorizeVisitor(visitor, 'read', true) ? reply(null, 409) : deny();
   } catch (error) {
