@@ -42,6 +42,15 @@ const liveGrant = `
 const readerGrant = () => `SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3
   AND ${process.env.WHATSAPP_DOCUMENTS === '1' ? conversationOpenSql : `(g.thread_id IS NULL OR ${conversationOpenSql})`}`;
 
+// A joined conversation shares its files (ADR-012): the uploader keeps them, and so does an actor holding a
+// live grant of its own on that open conversation whose customer binding, if it names one, is still active.
+// $1 organization, $2 conversation, $3 actor.
+const joinedGrant = () => `SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3
+  AND ${conversationOpenSql}
+  AND (g.customer_binding_id IS NULL OR EXISTS (SELECT 1 FROM customer_identity_bindings c
+    WHERE c.organization_id=g.organization_id AND c.id=g.customer_binding_id AND c.state='active'))`;
+export const ownOrJoined = () => `(actor_id=$3 OR EXISTS (${joinedGrant()}))`;
+
 // A thread grant may upload only while it is live, for its own conversation and actor, on an open one.
 const threadUpload = `SELECT 1 ${liveGrant} AND g.organization_id=$1 AND g.conversation_id=$2 AND g.actor_id=$3
   AND g.thread_id=$4 AND ${conversationOpenSql}`;
@@ -296,7 +305,7 @@ export async function removeAttachment(grant: Grant<TokenHolder>, id: string): P
   const changed = await connection.query<{ retained: boolean }>(`
     UPDATE chat_attachments SET delete_reason=coalesce(delete_reason,'removed'),
       delete_requested_at=coalesce(delete_requested_at,clock_timestamp()), state_version=state_version+1
-    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4
+    WHERE organization_id=$1 AND conversation_id=$2 AND ${ownOrJoined()} AND id=$4
       AND EXISTS (SELECT 1 ${liveGrant} AND g.token_digest=$5 AND ${conversationOpenSql})
     RETURNING hold_key IS NOT NULL OR coalesce(retain_until>clock_timestamp(),false) AS retained`, [grant.organizationId, grant.conversationId, grant.actorId, id, grant.holder.digest]);
   if (!changed.rowCount) {
@@ -340,7 +349,7 @@ export async function attachmentManifest({ organization, conversation, actor, at
       floor(extract(epoch FROM expires_at)*1000)::float8 AS expires,
       -- A booking, or a hold whose claim is durable. An unbound hold is judged only by hold itself.
       booking_id IS NOT NULL OR (hold_key IS NOT NULL AND hold_bound) AS used${showable ? ', showable' : ''}
-    FROM chat_attachments WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=ANY($4::uuid[])
+    FROM chat_attachments WHERE organization_id=$1 AND conversation_id=$2 AND ${ownOrJoined()} AND id=ANY($4::uuid[])
       AND state<>'received' AND delete_requested_at IS NULL AND expires_at>clock_timestamp()`, [organization, conversation, actor, attachments]);
   const rows = attachments.map(id => found.rows.find(row => row.id === id)!);
   if (found.rows.length !== attachments.length || rows.reduce((sum, row) => sum + row.pages, 0) > 10
@@ -359,7 +368,7 @@ export async function bindAttachments({ organization, conversation, actor, attac
       expires_at=greatest(least(to_timestamp($5::float8/1000), created_at+make_interval(secs => $6::int)),
         CASE WHEN bound_ordinal IS NULL THEN '-infinity' ELSE expires_at END),
       bound_ordinal=coalesce(bound_ordinal,$7)
-    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=ANY($4::uuid[])
+    WHERE organization_id=$1 AND conversation_id=$2 AND ${ownOrJoined()} AND id=ANY($4::uuid[])
       AND state<>'received' AND delete_requested_at IS NULL`, [organization, conversation, actor, attachments, message_expires, retention, ordinal]);
   return bound.rowCount === attachments.length;
 }
@@ -389,7 +398,7 @@ export async function attachmentContent({ organization, conversation, actor, att
   }
   const current = async () => (await connection.query<Content>(`
     SELECT type, sha256, object_key, text_key FROM chat_attachments
-    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND content_revision=$5 AND state=ANY($6::text[])
+    WHERE organization_id=$1 AND conversation_id=$2 AND ${ownOrJoined()} AND id=$4 AND content_revision=$5 AND state=ANY($6::text[])
       AND delete_requested_at IS NULL AND expires_at>clock_timestamp()
       AND EXISTS (${readerGrant()})`, [organization, conversation, actor, attachment, revision, readable[purpose]])).rows[0];
   const row = await current();
@@ -405,7 +414,7 @@ export async function attachmentContent({ organization, conversation, actor, att
     }
     await connection.query(`
       UPDATE chat_attachments SET state='failed', state_version=state_version+1, state_at=clock_timestamp()
-      WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND content_revision=$5 AND state='stored'
+      WHERE organization_id=$1 AND conversation_id=$2 AND ${ownOrJoined()} AND id=$4 AND content_revision=$5 AND state='stored'
         AND delete_requested_at IS NULL AND expires_at>clock_timestamp()`, [organization, conversation, actor, attachment, revision]);
     return 'unreadable' as const;
   };
@@ -442,13 +451,13 @@ export async function attachmentState(input: z.infer<typeof stateRequest>) {
   const { organization, conversation, actor, attachment, revision, state_version: version, retry } = input;
   const key = [organization, conversation, actor, attachment];
   if ('discard' in input) {
-    return discardSensitive(key);
+    return discardSensitive(organization, conversation, attachment);
   }
   const { state } = input;
   if (state === 'processing' && !await attachmentsEnabled(connection, organization)) {
     return null;
   }
-  const live = `organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND content_revision=$5
+  const live = `organization_id=$1 AND conversation_id=$2 AND ${ownOrJoined()} AND id=$4 AND content_revision=$5
     AND delete_requested_at IS NULL AND expires_at>clock_timestamp()
     AND EXISTS (${readerGrant()})`;
   const from = state === 'processing' ? 'state IN (\'stored\', \'failed\', \'unknown\')' : 'state=\'processing\' AND state_retry=$7';
@@ -466,14 +475,15 @@ export async function attachmentState(input: z.infer<typeof stateRequest>) {
 
 // Commits delete intent `sensitive` from any state: no grant, expiry, version or switch can hold it back.
 // Core's deletion and the purge follow without holding up the turn that asked; reconciliation retries them.
-async function discardSensitive(key: (number | string)[]) {
-  const [organization, , , attachment] = key as [number, string, string, string];
+// Scoped to the conversation, not the uploader: the turn that found it may be another participant's.
+async function discardSensitive(organization: number, conversation: string, attachment: string) {
+  const key = [organization, conversation, attachment];
   await connection.query(`
     UPDATE chat_attachments SET delete_reason='sensitive', delete_requested_at=clock_timestamp(), state_version=state_version+1
-    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND delete_requested_at IS NULL`, key);
+    WHERE organization_id=$1 AND conversation_id=$2 AND id=$3 AND delete_requested_at IS NULL`, key);
   const found = await connection.query<{ state_version: number }>(`
     SELECT state_version FROM chat_attachments
-    WHERE organization_id=$1 AND conversation_id=$2 AND actor_id=$3 AND id=$4 AND delete_requested_at IS NOT NULL`, key);
+    WHERE organization_id=$1 AND conversation_id=$2 AND id=$3 AND delete_requested_at IS NOT NULL`, key);
   if (!found.rows[0]) {
     return null;
   }

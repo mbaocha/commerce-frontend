@@ -12,11 +12,12 @@ import { connection } from '@/libs/DB';
 
 import contract from '../../tests/contracts/linking/boundary-responses.json';
 import { memory } from '../../tests/support/attachmentStore';
-import { threadUploadGrant } from './chatAttachments';
+import { bindHold, holdAttachments } from './attachmentHold';
+import { attachmentContent, attachmentManifest, attachmentState, removeAttachment, storeUpload, threadUploadGrant, visitorGrant } from './chatAttachments';
 import { recordConversationBinding } from './chatConversationBinding';
-import { startCustomer } from './chatCustomerHost';
+import { customerGrant, startCustomer } from './chatCustomerHost';
 import { issueLink, LINK_FAILED, linkDigest, type LinkPurpose, sealSession } from './chatLinks';
-import { verifyWhatsapp } from './chatWebLinks';
+import { joinWeb, joinWhatsapp, verifyWhatsapp } from './chatWebLinks';
 import { establishBinding } from './customerBinding';
 import { decodeVoice } from './voiceDecode';
 import type { MetaReply, MetaRequest, User } from './whatsapp.fixtures';
@@ -1355,6 +1356,214 @@ describe.skipIf(!isolated)('whatsApp channel links on PostgreSQL', () => {
 
       expect((await grantsOf(target))[0]).toMatchObject({ actor: before.actor, revoked: true });
       expect(await db.rows('SELECT 1 FROM chat_conversation_bindings WHERE conversation_id=$1', [before.conversation])).toHaveLength(1);
+    });
+  });
+
+  // ADR-012 Phase 6: a supported join keeps the conversation's files usable by the actor it created.
+  describe('files after a join', () => {
+    const own = 'https://chat.example.org';
+    type Who = { conversation: string; actor: string };
+    type Files = Awaited<ReturnType<typeof documents>>;
+
+    afterEach(() => {
+      vi.stubEnv('WHATSAPP_DOCUMENTS', '');
+    });
+
+    const identity = (subject: string) => {
+      const session = `sess_${randomUUID().replaceAll('-', '')}`;
+      sessions.set(session, subject);
+      return { issuer: 'clerk' as const, subject, session, factorAge: 0, expiresAt: Date.now() + 60_000, until: performance.now() + 60_000 };
+    };
+
+    async function site(target: Target) {
+      await webInstallation(target);
+      const [found] = await db.rows('SELECT i.id, i.origin, i.revision FROM chat_installations i JOIN whatsapp_endpoints e ON e.web_installation_id=i.id WHERE e.installation_id=$1', [target.installationId]);
+      await db.rows('UPDATE whatsapp_endpoints SET display_phone_number=$2 WHERE installation_id=$1', [target.installationId, '+447700900123']);
+      vi.stubEnv('CHAT_COMMERCE_ORIGIN', own);
+      vi.stubEnv('CHAT_INSTALL_ORIGINS', found!.origin as string);
+      vi.stubEnv('CLERK_JWT_KEY', 'configured');
+      return { id: found!.id as string, origin: found!.origin as string, revision: found!.revision as string };
+    }
+
+    // A web chat issued through the chat route, as a browser gets one.
+    async function webChat(target: Target) {
+      const found = await site(target);
+      const issued = await POST(new NextRequest(`${own}/api/chat`, {
+        method: 'POST',
+        body: JSON.stringify({ installation: found.id, origin: found.origin, slot: randomUUID(), action: 'issue', consent: true }),
+        headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'origin': own },
+      }));
+      const chat = issued.headers.get('set-cookie')!.split(';')[0]!;
+      const visitor = { installation: found.id, origin: found.origin, token: chat.slice(chat.indexOf('=') + 1) };
+      const [grant] = await db.rows('SELECT conversation_id AS conversation, actor_id AS actor FROM chat_visitor_grants WHERE installation_id=$1', [found.id]);
+      return { visitor, who: grant as unknown as Who };
+    }
+
+    const stored = async (files: Files) => (await files.stored()).map(row => row.id as string);
+
+    async function fromThread(files: Files, from: User) {
+      const before = await stored(files);
+      await files.send(from);
+      await flush();
+      const [id] = (await stored(files)).filter(item => !before.includes(item));
+
+      expect(id).toBeTruthy();
+
+      return id!;
+    }
+
+    async function fromWeb(files: Files, current: () => ReturnType<typeof visitorGrant>) {
+      const outcome = await storeUpload((await current())!, current, randomUUID(), 'image/png', files.image);
+
+      expect(outcome).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+
+      return (outcome as { body: { id: string } }).body.id;
+    }
+
+    // What the holder of a file gets by every route Core uses.
+    async function uses(organization: number, who: Who, file: string) {
+      const scope = { organization, conversation: who.conversation, actor: who.actor };
+      const [row] = await db.rows('SELECT content_revision AS revision, sha256 FROM chat_attachments WHERE id=$1', [file]);
+      const revision = row!.revision as number;
+      const [current] = await db.rows(`UPDATE chat_attachments SET state='stored' WHERE id=$1 RETURNING state_version AS version`, [file]);
+      const state = !!await attachmentState({ ...scope, attachment: file, revision, state_version: current!.version as number, retry: randomUUID(), state: 'processing' });
+      await db.rows(`UPDATE chat_attachments SET state='ready' WHERE id=$1`, [file]);
+      const publication = randomUUID();
+      await db.rows(`INSERT INTO organization_entity_publications (organization_id,revision,entity_configuration) VALUES ($1,$2,$3)
+        ON CONFLICT DO NOTHING`, [organization, publication, { schema_version: 3, revision: publication, entities: { referral: { type: 'document', formats: ['pdf', 'png'], retention_class: 'short', display_label: 'Referral letter' } }, service_overrides: {} }]);
+      const manifest = !!await attachmentManifest({ ...scope, attachments: [file] });
+      const content = !!await attachmentContent({ ...scope, attachment: file, revision, representation: 'image', purpose: 'send' });
+      const key = `op-${randomUUID()}`;
+      const held = 'held_until' in await holdAttachments({ ...scope, operation_key: key, items: [{ attachment: file, revision, sha256: row!.sha256 as string, requirement: 'referral' }] });
+      const bound = await bindHold({ ...scope, operation_key: key });
+      return { state, manifest, content, held, bound };
+    }
+    const all = { state: true, manifest: true, content: true, held: true, bound: true };
+
+    const removedAt = async (file: string) => (await db.rows('SELECT delete_requested_at AS at FROM chat_attachments WHERE id=$1', [file]))[0]!.at;
+
+    describe.each(['1', ''])('with WHATSAPP_DOCUMENTS=%j', (flag) => {
+      it('a WhatsApp guest who joins a web guest can use its files, both ways, and the issuer can remove them', async () => {
+        const { target, from } = await start(`files-guest-${flag}`);
+        const files = await documents(target, true);
+        const web = await webChat(target);
+        const browser = () => visitorGrant(web.visitor);
+        const earlier = await fromWeb(files, browser);
+        const offer = await joinWhatsapp(web.visitor, null);
+        await say(target, from, decodeURIComponent((offer as { url: string }).url.split('text=')[1]!));
+        await say(target, from, 'join');
+
+        expect((await flush()).at(-1)).toBe(JOINED_REPLY);
+
+        const joiner = await grantOf(target) as unknown as Who;
+
+        expect(joiner).toMatchObject({ conversation: web.who.conversation });
+        expect(joiner.actor).not.toBe(web.who.actor);
+
+        const later = await fromThread(files, from);
+        const spare = await fromThread(files, from);
+        vi.stubEnv('WHATSAPP_DOCUMENTS', flag);
+
+        expect(!!await attachmentManifest({ organization: target.organizationId, conversation: joiner.conversation, actor: joiner.actor, attachments: [earlier, later] })).toBe(true);
+        expect(await uses(target.organizationId, joiner, earlier)).toEqual(all);
+        expect(await uses(target.organizationId, web.who, later)).toEqual(all);
+        await expect(removeAttachment((await browser())!, spare)).resolves.toBe('removed');
+        expect(await removedAt(spare)).not.toBeNull();
+      });
+
+      it('a verified WhatsApp customer who joins a verified web chat can use its files, and the issuer can remove them', async () => {
+        const { target, from } = await start(`files-verified-${flag}`);
+        const files = await documents(target);
+        const web = await webChat(target);
+        const subject = `user_${randomUUID().replaceAll('-', '')}`;
+        const signed = identity(subject);
+        await transaction(client => establishBinding(client, target.organizationId, 'clerk', subject));
+
+        const started = await startCustomer(signed, web.visitor);
+
+        expect(started).toMatchObject({ customer: true, token: expect.any(String) });
+
+        // Sign-in replaces the browser's token.
+        const visitor = { ...web.visitor, token: (started as { token: string }).token };
+        const browser = () => customerGrant(signed, visitor);
+        const earlier = await fromWeb(files, browser);
+        const offer = await joinWhatsapp(visitor, signed);
+        await say(target, from, decodeURIComponent((offer as { url: string }).url.split('text=')[1]!));
+        await flush();
+        await say(target, from, 'join');
+        const [reply] = await flush();
+        const returned = await verifyWhatsapp(/\/chat\/link#([\w-]+)/u.exec(reply!)![1]!, identity(subject));
+        await say(target, from, new URL((returned as { url: string }).url).searchParams.get('text')!);
+
+        expect((await flush()).at(-1)).toBe(JOINED_REPLY);
+
+        const joiner = await grantOf(target) as unknown as Who;
+        const issuer = (await browser())!;
+
+        expect(joiner).toMatchObject({ conversation: issuer.conversationId });
+        expect(joiner.actor).not.toBe(issuer.actorId);
+
+        const spare = await fromThread(files, from);
+        vi.stubEnv('WHATSAPP_DOCUMENTS', flag);
+
+        expect(await uses(target.organizationId, joiner, earlier)).toEqual(all);
+        await expect(removeAttachment((await browser())!, spare)).resolves.toBe('removed');
+        expect(await removedAt(spare)).not.toBeNull();
+      });
+
+      it('a web browser that joins a verified WhatsApp chat can use and remove its files', async () => {
+        const { target, from, proof } = await bound(`files-web-${flag}`);
+        const files = await documents(target);
+        const earlier = await fromThread(files, from);
+        const spare = await fromThread(files, from);
+        const found = await site(target);
+        const source = await grantOf(target);
+        const endpoint = { id: target.installationId, revision: await endpointRevision(target) };
+        const issued = await transaction(client => issueLink(client, {
+          organizationId: target.organizationId,
+          purpose: 'join_web',
+          conversationId: source.conversation as string,
+          actorId: source.actor as string,
+          bindingId: proof.bindingId,
+          endpoint,
+          web: { installationId: found.id, revision: found.revision },
+        }));
+        const signed = identity(proof.subject);
+        const joinedWeb = await joinWeb(issued!.secret, signed);
+
+        expect(joinedWeb).toMatchObject({ status: 'joined' });
+
+        const visitor = { installation: found.id, origin: found.origin, token: (joinedWeb as { token: string }).token };
+        const grant = (await customerGrant(signed, visitor))!;
+
+        expect(grant.conversationId).toBe(source.conversation);
+        expect(grant.actorId).not.toBe(source.actor);
+
+        vi.stubEnv('WHATSAPP_DOCUMENTS', flag);
+
+        expect(await uses(target.organizationId, { conversation: grant.conversationId, actor: grant.actorId }, earlier)).toEqual(all);
+        await expect(removeAttachment(grant, spare)).resolves.toBe('removed');
+        expect(await removedAt(spare)).not.toBeNull();
+      });
+
+      it('a WhatsApp guest who uploads and then verifies in the same thread keeps the file', async () => {
+        const { target, from } = await start(`files-same-${flag}`);
+        const files = await documents(target, true);
+        const before = await grantOf(target);
+        const earlier = await fromThread(files, from);
+        const proof = await verified(target);
+        await say(target, from, proof.message);
+
+        expect((await flush()).at(-1)).toBe(LINKED_REPLY);
+
+        const after = await grantOf(target) as unknown as Who;
+
+        expect(after).toMatchObject({ conversation: before.conversation });
+
+        vi.stubEnv('WHATSAPP_DOCUMENTS', flag);
+
+        expect(await uses(target.organizationId, after, earlier)).toEqual(all);
+      });
     });
   });
 });
