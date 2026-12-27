@@ -102,7 +102,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
     meta = await fakeMeta();
     meta.state.reply = (request) => {
       const id = `wamid.out.${randomUUID()}`;
-      const hit = undeliverable && String(request.body.text?.body).includes('Consultation') ? undeliverable : undefined;
+      const hit = undeliverable && String(request.body.text?.body ?? request.body.interactive?.body?.text).includes('Consultation') ? undeliverable : undefined;
       if (hit === 'refused' || hit === 'closed window') {
         return { status: 400, body: { error: { code: hit === 'refused' ? 100 : 131047 } } };
       }
@@ -215,6 +215,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
     await db.rows('UPDATE whatsapp_endpoints SET web_installation_id=$2, display_phone_number=$3 WHERE installation_id=$1', [target.installationId, site, '+447700900123']);
     const from: User = user(name);
     const mine = (url: string) => url.includes(`/${target.phoneNumberId}/`);
+    let offeredButton: { id: string; title: string } | undefined;
     const flush = async () => {
       const client = createMetaClient({ baseUrl: meta.url, timeoutMs: 1000 });
       for (let claim = await claimDelivery(); claim; claim = await claimDelivery()) {
@@ -228,15 +229,25 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
 
       const requests = meta.requests.filter(request => mine(request.url));
       meta.requests.splice(0, meta.requests.length, ...meta.requests.filter(request => !mine(request.url)));
+      // The last button Meta accepted for this phone.
+      for (const request of requests) {
+        const { interactive } = request.body as any;
+        const offered = interactive?.action.buttons?.[0]?.reply ?? interactive?.action.sections?.[0].rows[0];
+        if (offered && !(undeliverable && String(interactive.body.text).includes('Consultation'))) {
+          offeredButton = offered;
+        }
+      }
       return requests.map(request => (request.body.text?.body ?? request.body.interactive?.body?.text) as string).filter(body => body !== 'the notice');
     };
-    const say = async (message: string): Promise<string[]> => {
+    const say = async (message: string | { id: string; title: string }): Promise<string[]> => {
       // Meta timestamps are whole seconds; a person never confirms within the second of delivery.
-      if (message === 'yes' || message === 'no') {
+      if (message === 'yes' || message === 'no' || typeof message !== 'string') {
         await new Promise(resolve => setTimeout(resolve, 1100));
       }
 
-      expect(await webhook(payload(entry(target, { messages: [text(from, message)] })))).toBe(200);
+      expect(await webhook(payload(entry(target, { messages: [typeof message === 'string'
+        ? text(from, message)
+        : { ...text(from, 'x'), type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: message } }] })))).toBe(200);
 
       const before = core.length;
       let result = 'released';
@@ -247,7 +258,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
         result = claim ? await runTurn(claim) : 'released';
       }
       const replies = await flush();
-      note({ said: message.startsWith('DCLINK1') ? 'DCLINK1 <secret>' : message, result, replies: replies.map(masked), core: core.slice(before), bookings: await count() });
+      note({ said: typeof message !== 'string' ? `tap ${message.title}` : message.startsWith('DCLINK1') ? 'DCLINK1 <secret>' : message, result, replies: replies.map(masked), core: core.slice(before), bookings: await count() });
 
       expect(new Set(replies).size, 'duplicate reply').toBe(replies.length);
 
@@ -267,7 +278,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
       }
       return replies;
     };
-    return { say, drain };
+    return { say, drain, button: () => offeredButton };
   }
   type Phone = Awaited<ReturnType<typeof phone>>;
 
@@ -475,6 +486,42 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
     undeliverable = undefined;
     const later = how === 'rate limited' ? await wa.drain() : await wa.say('yes');
     note({ step: 'after delivery resumes', later: later.map(masked), booked: await outcomes() });
+
+    expect(await count()).toBe(0);
+  });
+
+  // Limitation 7, check 3, button replies: the earlier recap's button after a newer one never arrived.
+  it.each([
+    ['failed status', 'failed'],
+    // Refused buttons are queued once more as plain text.
+    ['refused', 'pending'],
+    ['closed window', 'expired'],
+    ['rate limited', 'pending'],
+  ] as const)('LAUNCH-G (%s): an earlier Confirm button writes nothing after an undelivered recap', async (how, state) => {
+    vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
+    const wa = await phone(`tap-${how.replaceAll(' ', '-')}`);
+    await recapOnWhatsapp(wa, consultationAt('14'), account());
+    const button = wa.button();
+
+    expect(button?.title).toBe('Confirm appointment');
+    expect(await count()).toBe(0);
+
+    undeliverable = how;
+    const changed = await wa.say(consultationAt('15'));
+
+    expect(changed.join()).toContain('Consultation');
+
+    const newest = await db.rows('SELECT state FROM whatsapp_deliveries WHERE reply_ordinal IS NOT NULL ORDER BY reply_ordinal DESC LIMIT 1');
+
+    expect(newest.map(row => row.state)).toEqual([state]);
+
+    await wa.say(button!);
+
+    expect(await count()).toBe(0);
+
+    undeliverable = undefined;
+    note({ step: 'after delivery resumes', later: (await wa.drain()).map(masked), booked: await outcomes() });
+    await wa.say(button!);
 
     expect(await count()).toBe(0);
   });

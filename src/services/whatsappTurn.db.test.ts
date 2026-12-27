@@ -189,10 +189,12 @@ describe.skipIf(!isolated)('whatsApp text turns on PostgreSQL', () => {
     expect(dispatched).toEqual(['control takeover', 'control reply staff handover words', 'work reply staff enquiry words']);
     expect(await deliveries()).toBe(before);
     expect(await flush()).toEqual([]);
+
     // The same capture still sees what an ordinary turn delivers. WhatsApp is held while assistance is on.
     vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
     vi.stubEnv('CORE_BASE_URL', core.url);
     vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'ab'.repeat(32));
+
     expect(await say(target, from, 'again')).toBe('settled');
     expect(await flush()).toEqual(['the answer']);
   });
