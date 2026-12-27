@@ -114,7 +114,7 @@ Set the scheduler cadence and runtime budget for the hold volume and Stripe requ
 - `npm run test:e2e` - Run end-to-end tests (Playwright)
 - `npm run e2e:auth:setup` - Set up authentication for E2E tests
 
-For authenticated sandbox verification, follow the [shared Playwright and Clerk procedure](../dialogcart/scripts/booking-e2e/README.md#authenticated-browser-testing).
+For owner-led authenticated sandbox browser acceptance, follow the [shared Playwright and Clerk procedure](../dialogcart/scripts/booking-e2e/README.md#authenticated-browser-testing). Stabilization agents do not run it; see [browser acceptance](../dialogcart/.agents/stabilization-workflow.md#browser-acceptance).
 
 ### Database
 - `npm run db:generate` - Generate database migrations
