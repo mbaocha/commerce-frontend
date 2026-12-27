@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { auth } from '@clerk/nextjs/server';
 import { type NextFetchEvent, NextRequest } from 'next/server';
 import { Client } from 'pg';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { POST } from '@/app/api/chat/route';
 import { connection } from '@/libs/DB';
@@ -58,6 +58,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
   const sessions = new Map<string, string>();
   const served: string[] = [];
   const core: string[] = [];
+  // What Commerce told Core about assistance on each input it sent.
+  const assisted: { channel: string; categories?: unknown; capabilities?: unknown }[] = [];
   let lastTurnCall: { url: string; init: any } | undefined;
   const log: unknown[] = [];
   const sentIds: { id: string; callback?: string; url: string }[] = [];
@@ -180,6 +182,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
         } catch {}
         if (sent.channel === 'whatsapp' && 'text' in sent) {
           lastTurnCall = { url, init };
+        }
+        if (url.endsWith('/send')) {
+          assisted.push({ channel: sent.channel, categories: sent.assistance_categories, capabilities: sent.human_interaction });
         }
         const answer = (await response.clone().text()).slice(0, 400);
         core.push(`${url.split('/').pop()} channel=${sent.channel ?? '-'} bound=${!!sent.binding} -> ${response.status} ${answer}`);
@@ -468,7 +473,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
   const coreControl = async (path: string) => {
     expect((await fetch(process.env.P4_CORE_CONTROL + path, { method: 'POST' })).status).toBe(200);
   };
-  const restartCore = async (start: '/start' | '/start-images') => {
+  const restartCore = async (start: '/start' | '/start-images' | '/start-assistance') => {
     await coreControl('/kill');
     await coreControl(start);
   };
@@ -483,37 +488,114 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
     }
   };
 
-  // ---- J1(i): consultation, assistance capability off and on ----
-  for (const capability of [false, true]) {
-    it(`J1(i): consultation books alike on both channels with the assistance capability ${capability ? 'on' : 'off'}`, async () => {
+  // ---- J1(i): consultation, assistance capability off, on and drain ----
+  const expectAssisted = (channels: string[], on: boolean) => {
+    expect([...new Set(assisted.map(sent => sent.channel))].sort(), 'channels whose inputs reached Core').toEqual(channels);
+
+    for (const sent of assisted) {
+      expect(sent.categories, `${sent.channel}: assistance categories sent to Core`).toEqual(on ? [] : undefined);
+      expect(sent.capabilities, `${sent.channel}: assistance capability sent to Core`)
+        .toEqual(on ? { enquiry_enabled: true, takeover_enabled: true } : undefined);
+    }
+  };
+
+  it('J1(i): consultation books alike on both channels with the assistance capability off', async () => {
+    assisted.splice(0);
+    const web = await signedInWeb();
+    const webRecap = await bookOnWeb(web, consultationAt('09'));
+    const webYes = await web.say('yes');
+    const onWeb = await outcomes();
+    await web.say('yes');
+
+    expect(await outcomes(), 'web: a second yes changed the bookings').toEqual(onWeb);
+
+    await release();
+
+    const wa = await phone('j1i-off');
+    const recap = await recapOnWhatsapp(wa, consultationAt('09'));
+    const confirmed = await confirmOnWhatsapp(wa);
+    const onWhatsapp = await outcomes();
+    const again = await wa.say('yes');
+    note({ step: 'J1(i) off outcomes', web: onWeb, whatsapp: onWhatsapp, typedYesOnWhatsapp: confirmed.typed, assisted });
+
+    expectAssisted(['web', 'whatsapp'], false);
+
+    expect(onWeb).toHaveLength(1);
+    expect(onWhatsapp).toEqual(onWeb);
+    expect(await outcomes(), 'WhatsApp: a further yes changed the bookings').toEqual(onWhatsapp);
+
+    noRedirect([...webRecap.seen, webYes, ...recap.seen, ...confirmed.seen, ...again]);
+  });
+
+  // KNOWN FAILURE, kept failing so that it is reported as not passed. With assistance on, a new web
+  // conversation of a listed tenant is in referral mode and no create can be confirmed (ADR-012
+  // implementation plan line 37). It predates Phase 6 and blocks enabling assistance; see TODO.md.
+  it('J1(i) KNOWN FAILURE (web referral mode, blocks assistance on): consultation books on web with the assistance capability on', async () => {
+    await db.rows('DELETE FROM chat_categories WHERE organization_id=1');
+    await db.rows('INSERT INTO chat_categories(organization_id,categories,enquiry_enabled,takeover_enabled) VALUES (1,\'[]\',true,true)');
+    onTestFinished(async () => {
       await db.rows('DELETE FROM chat_categories WHERE organization_id=1');
-      if (capability) {
-        await db.rows('INSERT INTO chat_categories(organization_id,categories,enquiry_enabled,takeover_enabled) VALUES (1,\'[]\',true,true)');
-      }
+    });
+    // Both services must list the organisation; Core reads its list when it starts.
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+    await restartCore('/start-assistance');
+    onTestFinished(() => restartCore('/start'));
+    // With assistance on, the classification must also say whether there were excess goals.
+    const turns = JSON.parse(readFileSync(process.env.P4_SCRIPT!, 'utf8'));
+    for (const turn of Object.values<any>(turns)) {
+      turn.stage1 = { ...turn.stage1, has_excess_goals: false };
+    }
+    writeFileSync(process.env.P4_SCRIPT!, JSON.stringify(turns));
+    onTestFinished(() => script());
+    assisted.splice(0);
 
-      const web = await signedInWeb();
-      const webRecap = await bookOnWeb(web, consultationAt('09'));
-      const webYes = await web.say('yes');
-      const onWeb = await outcomes();
-      await web.say('yes');
+    const web = await signedInWeb();
+    const webRecap = await bookOnWeb(web, consultationAt('09'));
+    const webYes = await web.say('yes');
+    const onWeb = await outcomes();
+    note({ step: 'J1(i) on web outcomes', web: onWeb, assisted });
 
-      expect(await outcomes(), 'web: a second yes changed the bookings').toEqual(onWeb);
+    expectAssisted(['web'], true);
 
-      await release();
+    expect(onWeb, 'known failure: referral mode books nothing on web with assistance on').toHaveLength(1);
 
-      const wa = await phone(`j1i-${capability}`);
-      const recap = await recapOnWhatsapp(wa, consultationAt('09'));
-      const confirmed = await confirmOnWhatsapp(wa);
-      const onWhatsapp = await outcomes();
-      const again = await wa.say('yes');
-      note({ step: 'J1(i) outcomes', capability, web: onWeb, whatsapp: onWhatsapp, typedYesOnWhatsapp: confirmed.typed });
+    await web.say('yes');
 
-      expect(onWeb).toHaveLength(1);
-      expect(onWhatsapp).toEqual(onWeb);
-      expect(await outcomes(), 'WhatsApp: a further yes changed the bookings').toEqual(onWhatsapp);
+    expect(await outcomes(), 'web: a second yes changed the bookings').toEqual(onWeb);
 
-      noRedirect([...webRecap.seen, webYes, ...recap.seen, ...confirmed.seen, ...again]);
-      await db.rows('DELETE FROM chat_categories WHERE organization_id=1');
+    noRedirect([...webRecap.seen, webYes]);
+  });
+
+  // W-19: WhatsApp fails closed; the admitted event waits, then expires with a recorded reason.
+  for (const state of ['on', 'drain'] as const) {
+    it(`J1(i) W-19: with assistance ${state}, WhatsApp calls nothing and books nothing, and the event waits and then expires`, async () => {
+      const wa = await phone(`j1i-${state}`);
+      vi.stubEnv(state === 'on' ? 'DIALOGCART_ASSISTANCE_TENANTS' : 'DIALOGCART_ASSISTANCE_DRAIN_TENANTS', '1');
+      const before = core.length;
+      await wa.post(text(wa.from, consultationAt('09')));
+      const stop = new AbortController();
+      const running = runWorker({ signal: stop.signal, meta: createMetaClient({ baseUrl: meta.url, timeoutMs: 1000 }), turn: runTurn, idleMs: 200 });
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      stop.abort();
+      await running;
+      const stored = () => db.rows(`SELECT state, attempts, outcome, content IS NOT NULL AS kept, dispatch_count AS dispatched,
+        available_at > received_at + interval '1 second' AS deferred FROM whatsapp_events WHERE installation_id=$1`, [wa.target.installationId]);
+      const waiting = await stored();
+      note({ step: 'J1(i) W-19 waiting', state, events: waiting });
+
+      // Deferred shows that the worker did take the event up and put it back.
+      expect(waiting).toEqual([{ state: 'pending', attempts: 0, outcome: null, kept: true, dispatched: 0, deferred: true }]);
+
+      // Test-only: age the event past the retention limit.
+      await db.rows('UPDATE whatsapp_events SET received_at=clock_timestamp() - interval \'24 hours\' WHERE installation_id=$1', [wa.target.installationId]);
+      await cleanup();
+      const expired = await stored();
+      note({ step: 'J1(i) W-19 expired', state, events: expired });
+
+      expect(expired).toEqual([expect.objectContaining({ state: 'expired', outcome: 'retention', kept: false, dispatched: 0 })]);
+      expect(core.length, 'Core was called').toBe(before);
+      expect(meta.requests).toEqual([]);
+      expect(await count()).toBe(0);
     });
   }
 
@@ -553,7 +635,10 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
       expect(await outcomes(), `${channel}: B booked without its own approval`).toEqual(first);
 
       expect.soft(recap, `${channel}: B's recap`).toMatch(/haircut/i);
-      expect.soft(recap, `${channel}: B's recap shows A's terms`).not.toMatch(/consultation|\b0?9:00|\b9 ?am\b/i);
+      // A's service, staff, time and price; then B's own time and price.
+      expect.soft(recap, `${channel}: B's recap shows A's terms`).not.toMatch(/consultation|\bAna\b|\b0?9:00|\b9:30|\b9 ?am\b|£0\.00/i);
+      expect.soft(recap, `${channel}: B's time`).toContain('2:00–3:00 PM');
+      expect.soft(recap, `${channel}: B's price`).toContain('£25.00');
 
       for (let typed = 0; typed < 2 && (await count()) < 2; typed++) {
         await say('yes');
@@ -697,11 +782,13 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
     const stored = await db.rows('SELECT state FROM whatsapp_events WHERE installation_id=$1', [wa.target.installationId]);
     note({ step: 'endpoint off', answered, stored });
 
+    expect(answered).toBe(200);
     expect(stored).toEqual([]);
     expect(meta.requests).toEqual([]);
   });
 
   // ---- J2: isolation ----
+  // Partial: crossing of voice media, saved requests and history between the tenants is not exercised.
   it('J2: two tenants, two numbers and one sender never cross', async () => {
     vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
     const a = await phone('j2shared', 1);
@@ -760,7 +847,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
     const strangerGrant = await stranger.grant();
     note({ step: 'J2 foreign link', foreignLink, strangerGrant });
 
-    expect(foreignLink.join()).not.toContain('continuing your web chat here');
+    expect(foreignLink).toEqual(['That link can\'t be used. Please start again.']);
     expect(strangerGrant?.binding ?? null).toBeNull();
 
     // Stored rows: every row's tenant is its installation's tenant.
@@ -786,11 +873,13 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
     const body = JSON.parse(call.init.body);
     const same = await fetch(call.url, call.init);
     const wrong = await fetch(call.url, { ...call.init, body: JSON.stringify({ ...body, organization: body.organization === 1 ? 2 : 1 }) });
-    note({ step: 'J2 wrong tenant', keys: Object.keys(body), same: same.status, wrong: wrong.status, answer: (await wrong.text()).slice(0, 300) });
+    const refusal = (await wrong.text()).slice(0, 300);
+    note({ step: 'J2 wrong tenant', keys: Object.keys(body), same: same.status, wrong: wrong.status, answer: refusal });
 
     expect(body.organization).toBeTruthy();
     expect(same.status).toBe(200);
-    expect(wrong.status).toBeGreaterThanOrEqual(400);
+    expect(wrong.status).toBe(410);
+    expect(JSON.parse(refusal)).toEqual({ detail: 'Chat is gone' });
     expect(await count(1) + await count(2)).toBe(2);
 
     // Stale and foreign taps. This Core's recap carries no button, so the taps come from a real
@@ -1247,6 +1336,9 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 6G journeys', { ti
 
         expect(selected[1]!.reply, `${channel}: selecting did not activate the detail`).toContain('What is the layout reference?');
         expect(selected[2]!.slots?.reference, channel).toBe('001A');
+        expect(selected[2]!.reply, `${channel}: the information request did not complete`)
+          .toBe('I have all the information needed for Document formatting.\nLayout: Custom\nReference: 001A');
+        expect(omitted.at(-1)!.reply, `${channel}: omitted did not complete`).toBe('I have all the information needed for Document formatting.');
         expect(omitted.at(-1)!.reply, `${channel}: omitted`).not.toContain('layout reference');
         expect(omitted.at(-1)!.slots?.reference ?? null, channel).toBeNull();
       }
