@@ -408,7 +408,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
     expect(booked[0].starts_at).toContain('T14:00');
   });
 
-  it.each(['none', 'sent'] as const)('LAUNCH-D (%s): no delivery status: one repeat, then the web, no booking', async (receipts) => {
+  it.each(['none', 'sent'] as const)('LAUNCH-D (%s): no delivery status: no booking on WhatsApp, web offered, one web yes books once', async (receipts) => {
     const wa = await phone(`nostatus-${receipts}`, receipts);
     const who = account();
     const recap = await recapOnWhatsapp(wa, consultationAt(receipts === 'none' ? '11' : '15'), who);
@@ -444,7 +444,8 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
 
     expect(web.joined).toBe('joined');
     expect(web.beforeYes).toBe(0);
-    expect(await count()).toBeLessThanOrEqual(1);
+    expect(web.typed, 'the first web "yes" books').toBe(1);
+    expect(await outcomes()).toEqual([{ status: 'confirmed', starts_at: `${day}T${receipts === 'none' ? '11' : '15'}:00:00.000Z` }]);
   });
 
   // Limitation 7, check 3: a recap Core published that WhatsApp never showed the customer.
@@ -501,25 +502,34 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('ADR-012 launch checks: rec
       replies = await say(consultationAt('09'));
       secret = secretIn(replies);
     }
-    note({ step: 'sign-in', offered: Boolean(secret), signInText: replies.some(reply => reply.includes(SIGN_IN_WHATSAPP)) });
+    const signInText = replies.some(reply => reply.includes(SIGN_IN_WHATSAPP));
+    note({ step: 'sign-in', offered: Boolean(secret), signInText });
+    const restrictedName = (fields as readonly string[]).includes('customer_contact_name');
 
-    if (secret) {
-      all.push(...await verify(wa, secret, who));
-      await say(NAME);
-      await say(consultationAt('09'));
-      await say('yes');
-      await say('yes');
+    // The link is always offered and delivered. A restricted name field replaces the sign-in text.
+    expect(secret, 'no sign-in link was offered').toBeDefined();
+    expect(signInText).toBe(!restrictedName);
+
+    if (restrictedName) {
+      expect(replies.join()).toContain('I can’t collect that detail in this chat.');
     }
+    const sent = await db.rows('SELECT count(*)::int AS total, count(delivered_at)::int AS delivered FROM whatsapp_deliveries');
+
+    expect(sent[0]!.total).toBeGreaterThan(0);
+    expect(sent[0]!.delivered).toBe(sent[0]!.total);
+
+    all.push(...await verify(wa, secret!, who));
+    await say(NAME);
+    await say(consultationAt('09'));
+    await say('yes');
+    await say('yes');
     const booked = await outcomes();
     const stored = await db.rows('SELECT count(*)::int AS total FROM whatsapp_deliveries WHERE delivered_at IS NOT NULL');
     note({ step: 'end', booked, delivered: stored[0]!.total, withheld: all.filter(reply => reply.includes(WITHHELD_REPLY)).length });
 
-    // A restricted name never comes back to the phone. (An unrestricted one may.)
-    const named = all.filter(reply => /\bLiz\b|\bStone\b/.test(masked(reply)));
-    if ((fields as readonly string[]).includes('customer_contact_name')) {
-      expect(named).toEqual([]);
-    }
-
-    expect(booked.length).toBeLessThanOrEqual(1);
+    // Neither variant sends the supplied name, or any email address, back to the phone.
+    expect(all.filter(reply => /\bLiz\b|\bStone\b/.test(masked(reply)))).toEqual([]);
+    expect(all.filter(reply => /[\w.+-]+@[\w-]+\.\w+/.test(masked(reply)))).toEqual([]);
+    expect(booked).toEqual([]);
   });
 });
