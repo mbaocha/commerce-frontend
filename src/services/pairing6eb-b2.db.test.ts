@@ -477,18 +477,19 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
     expect(replies.join()).not.toContain('can’t continue');
   };
 
-  // This Core stamps a WhatsApp recap `kind: 'confirm'`, which Commerce sends as text: no Confirm
-  // button exists to tap. A tap that says "yes" is the nearest thing, and must book nothing either.
-  it('r-wa-tap: native controls on, the recap has no button and a tap after re-verification books nothing', async () => {
+  // A create recap carries one Confirm button. Core is told which reply was tapped, so only a tap on
+  // the current recap approves it.
+  it('r-wa-tap: a tap on a lapsed recap books nothing, and a tap on the current one books once', async () => {
     vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '1');
     const wa = await phone('r-tap');
     const { who } = await verifyByWebJoin(wa);
     const seen = wa.buttons().length;
     await waRecap(wa, '10');
+    const [old, ...rest] = wa.buttons().slice(seen);
     note({ step: 'buttons', offered: wa.buttons().slice(seen) });
 
-    expect(wa.buttons().slice(seen)).toEqual([]);
-
+    expect(old?.title).toBe('Confirm appointment');
+    expect(rest).toEqual([]);
     expect(await approvalState((await wa.grant()).conversation)).toBe('pending');
 
     const before = await count();
@@ -496,7 +497,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
 
     expect(await approvalState((await wa.grant()).conversation), 'the approval survived the lapse').not.toBe('pending');
 
-    const tapped = await wa.say({ id: 'confirm_create:old:1', title: 'yes' });
+    const tapped = await wa.say(old!);
 
     expect(await added(before), `tap committed: ${tapped.join(' | ')}`).toBe(0);
 
@@ -504,8 +505,17 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('6E-b B2: no approval survi
 
     expect(await added(before), `old approval committed: ${stale.join(' | ')}`).toBe(0);
 
+    const offered = wa.buttons().length;
     await waRecap(wa, '10');
-    await wa.say('yes');
+    const current = wa.buttons().slice(offered).at(-1)!;
+
+    expect(current?.title).toBe('Confirm appointment');
+
+    const confirmed = await wa.say(current);
+
+    expect(await added(before), `tap did not book: ${confirmed.join(' | ')}`).toBe(1);
+
+    await wa.say(current);
 
     expect(await added(before)).toBe(1);
   });

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { browseInbox, handleEnquiry } from '@/app/[locale]/(auth)/business-dashboard/conversations/actions';
 import { connection } from '@/libs/DB';
 
 import type { MetaReply, MetaRequest, User } from './whatsapp.fixtures';
@@ -11,6 +12,9 @@ import { createMetaClient } from './whatsappMeta';
 import { ABANDONED_REPLY, NEW_CHAT_REPLY, UNPROCESSED_REPLY, UNSUPPORTED_REPLY, WITHHELD_REPLY } from './whatsappOutgoing';
 import { ATTEMPTS, claimDelivery, claimEvent, cleanup, sendDelivery } from './whatsappQueue';
 import { runTurn } from './whatsappTurn';
+
+const { auth, list } = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn() }));
+vi.mock('@clerk/nextjs/server', () => ({ auth, clerkClient: async () => ({ organizations: { getOrganizationMembershipList: list } }) }));
 
 describe.skipIf(!isolated)('whatsApp text turns on PostgreSQL', () => {
   let db: ReturnType<typeof database>;
@@ -139,6 +143,58 @@ describe.skipIf(!isolated)('whatsApp text turns on PostgreSQL', () => {
     expect(sends()[0].displayed.ordinal).toBe(2);
     expect(await flush()).toEqual(['the answer']);
     expect(await grants()).toHaveLength(1);
+  });
+
+  it('p6-d7 sends nothing to WhatsApp for staff handover or enquiry messages', async () => {
+    const { target, from } = await start('turn-staff');
+
+    expect(await say(target, from, 'hello')).toBe('settled');
+
+    await flush();
+    const [{ conversation }] = await grants() as [{ conversation: string }];
+    const deliveries = async () => (await db.rows('SELECT count(*)::int AS n FROM whatsapp_deliveries'))[0]!.n;
+    const before = await deliveries();
+
+    const org = 'whatsapp-staff';
+    const [grant, catalogue, category] = [randomUUID(), randomUUID(), randomUUID()];
+    await db.rows('UPDATE organizations SET clerk_org_id=$1 WHERE id=1', [org]);
+    await db.rows('DELETE FROM chat_operator_access WHERE organization_id=1');
+    await db.rows('INSERT INTO chat_operator_access(organization_id,user_id,membership_id,revision,reply,triage,history,reassign) VALUES(1,\'s1\',\'ms1\',$1,true,true,true,true)', [grant]);
+    await db.rows('INSERT INTO chat_categories(organization_id,revision,categories,takeover_enabled) VALUES(1,$1,$2,true) ON CONFLICT (organization_id) DO UPDATE SET revision=$1, categories=$2, takeover_enabled=true', [catalogue, JSON.stringify([{ id: category, name: 'Access', description: 'Access questions', members: ['ms1'] }])]);
+    auth.mockResolvedValue({ orgId: org, userId: 's1', orgRole: 'org:member' });
+    list.mockResolvedValue({ totalCount: 1, data: [{ id: 'ms1', role: 'org:member', organization: { id: org }, publicUserData: { userId: 's1', firstName: 's1' } }] });
+    const dispatched: string[] = [];
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '1');
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'b'.repeat(64));
+    vi.stubEnv('CORE_BASE_URL', 'https://core:8000');
+    vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      const command = body.control ?? body.work.command;
+      dispatched.push(`${body.control ? 'control' : 'work'} ${command.action} ${command.text ?? ''}`.trim());
+      if (body.work) {
+        return Response.json({ version: command.version + 1, ordinal: command.action === 'reply' ? command.seen + 1 : null });
+      }
+      return Response.json({ revision: body.revision + (command.action === 'reply' ? 0 : 1), ordinal: command.seen + 1 });
+    });
+    const base = { org, user: 's1', grant, conversation, revision: 1, seen: 2 };
+
+    try {
+      expect((await browseInbox({ ...base, action: 'takeover', retry: randomUUID() }))?.result).toBeTruthy();
+      expect((await browseInbox({ ...base, action: 'reply', revision: 2, seen: 3, retry: randomUUID(), text: 'staff handover words' }))?.result).toBeTruthy();
+      expect(await handleEnquiry({ ...base, action: 'reply', catalogue, enquiry: randomUUID(), version: 0, retry: randomUUID(), text: 'staff enquiry words' })).toEqual({ page: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(dispatched).toEqual(['control takeover', 'control reply staff handover words', 'work reply staff enquiry words']);
+    expect(await deliveries()).toBe(before);
+    expect(await flush()).toEqual([]);
+    // The same capture still sees what an ordinary turn delivers. WhatsApp is held while assistance is on.
+    vi.stubEnv('DIALOGCART_ASSISTANCE_TENANTS', '');
+    vi.stubEnv('CORE_BASE_URL', core.url);
+    vi.stubEnv('COMMERCE_TO_CORE_CHAT_KEY', 'ab'.repeat(32));
+    expect(await say(target, from, 'again')).toBe('settled');
+    expect(await flush()).toEqual(['the answer']);
   });
 
   it.each([[undefined], [true], ['false']])('withholds the reply when Core sends withhold %s', async (withhold) => {

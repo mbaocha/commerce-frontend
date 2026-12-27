@@ -389,8 +389,8 @@ async function writtenOnWeb(client: PoolClient, claim: EventClaim) {
   return !!rowCount;
 }
 
-// For a conversation only WhatsApp writes, a tap is judged here: its delivery is the latest reply and
-// was sent unaltered. Core is told nothing about it, so a Core that does not know `tapped` still answers.
+// For a conversation only WhatsApp writes, a tap is also judged here: its delivery is the latest reply
+// and was sent unaltered. Core is told which reply was tapped, so it must know `tapped`.
 async function currentTap(client: PoolClient, claim: EventClaim, deliveryId: string) {
   const grant = await readGrant(client, claim);
   if (!grant) {
@@ -725,7 +725,7 @@ export async function runTurn(claim: EventClaim): Promise<TurnResult> {
       }
       // Once dispatched, the same text is sent again without another check.
       const shared = !!tap && (linkingEnabled() || await writtenOnWeb(client, claim));
-      const tapped = tap && shared ? await tappedOrdinal(client, claim, tap.deliveryId) : undefined;
+      const tapped = tap ? await tappedOrdinal(client, claim, tap.deliveryId) : undefined;
       if (tap && (await readDispatch(client, claim)).count === 0
         && (shared ? tapped === undefined : !await currentTap(client, claim, tap.deliveryId))) {
         return settle({ parts: [STALE_TAP_REPLY], outcome: 'fixed' });

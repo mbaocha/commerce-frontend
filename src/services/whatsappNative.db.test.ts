@@ -27,6 +27,8 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
   let kind = 'ai';
   // null is Core without DIALOGCART_SERVICE_IMAGES: no reply carries a presentation.
   let options: string[] | null = null;
+  // A webchat visitor's create recap, in place of options.
+  let recapReply = false;
   let onSend: (() => Promise<void>) | null = null;
 
   const LABELS = ['Haircut', 'Wash'];
@@ -35,7 +37,10 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     const body = request.body;
     if (request.url.endsWith('/history')) {
       // Like Core, a presentation goes only to a read that names a channel.
-      const presentation = body.channel && options ? { kind: 'options', reference: 'r1', options } : undefined;
+      const offered = recapReply
+        ? { kind: 'confirm', operation: 'create', recap: true, reference: 'r1', labels: ['Confirm appointment'] }
+        : options ? { kind: 'options', reference: 'r1', options } : undefined;
+      const presentation = body.channel ? offered : undefined;
       return { body: { messages: [{ ordinal: body.after + 1, kind, body: answer, presentation }] } };
     }
     const failure = sendStatus.shift();
@@ -76,7 +81,7 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     meta.requests.splice(0);
     core.requests.splice(0);
     meta.state.reply = echoed;
-    [sendStatus, receipt, kind, onSend] = [[], {}, 'ai', null];
+    [sendStatus, receipt, kind, onSend, recapReply] = [[], {}, 'ai', null, false];
     options = LABELS;
     answer = 'Which one: Haircut or Wash?';
   });
@@ -223,6 +228,30 @@ describe.skipIf(!isolated)('whatsApp native interactions on PostgreSQL', () => {
     expect(await tap(target, from, ids[1]!, 'Wash')).toBe('settled');
     expect(sends().map(body => body.text)).toEqual(['Wash']);
     expect(bodies(await flush())).toEqual(['Done']);
+  });
+
+  it('offers a create recap one Confirm button, and its tap names the recap to Core', async () => {
+    recapReply = true;
+    answer = 'Haircut tomorrow at 10. Would you like me to go ahead?';
+    const { target, from, ids, titles } = await offered('native-recap');
+    const recap = ordinal;
+
+    expect(titles).toEqual(['Confirm appointment']);
+    expect(await tap(target, from, ids[0]!, 'Confirm appointment')).toBe('settled');
+    // Only WhatsApp has written this conversation, and Core is still told which reply was tapped.
+    expect(sends()).toMatchObject([{ text: 'Confirm appointment', tapped: recap }]);
+
+    await flush();
+    await expectStale(target, from, ids[0]!);
+  });
+
+  it('sends a create recap as plain text when off', async () => {
+    vi.stubEnv('WHATSAPP_NATIVE_INTERACTIONS', '');
+    recapReply = true;
+    const { target, from } = await start('native-recap-off');
+    await say(target, from, 'book');
+
+    expect((await flush()).map(body => body.type)).toEqual(['text', 'text']);
   });
 
   it('the same button twice acts once', async () => {
