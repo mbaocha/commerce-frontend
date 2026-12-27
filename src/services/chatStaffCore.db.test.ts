@@ -369,6 +369,9 @@ it.skipIf(!assisted || !process.env.P4_SCRIPT)('genuine visitor enquiries reach 
     expect((acknowledged as { messages: { ordinal: number; kind: string; body: string }[] }).messages.filter(m => m.kind === 'ai').map(m => [m.ordinal, /with the team/.test(m.body)])).toEqual([[2, true], [4, true]]);
 
     const [access, billing] = durable.map(r => r.enquiry_id as string);
+    if (!access || !billing) {
+      throw new Error('Expected both durable enquiry IDs');
+    }
     const revision = await revisionNow();
 
     // inbox shows both waiting in their categories
@@ -404,6 +407,7 @@ it.skipIf(!assisted || !process.env.P4_SCRIPT)('genuine visitor enquiries reach 
     captured.replied = { customer, staffView };
     for (const surface of [customer, staffView]) {
       const replies = (surface as unknown as { messages: { ordinal: number; kind: string; question?: { source: number } }[] }).messages.filter(m => m.ordinal === 5 || m.ordinal === 6);
+
       expect(replies.map(m => [m.ordinal, m.kind, m.question?.source])).toEqual([[5, 'staff', 3], [6, 'staff', 1]]);
     }
 
@@ -453,6 +457,7 @@ it.skipIf(!assisted || !process.env.P4_SCRIPT)('genuine visitor enquiries reach 
     captured.closedSend = { status: note.status, body: await note.json() };
 
     expect(note.status).toBe(200);
+
     captured.afterInput = { archive: await archived(), conversation: await conversationRow(conversation), list: (await browseInbox({ org: 'alpha', user: 'staff', action: 'open', listing: 'open' }))?.result, enquiries: await rows() };
 
     expect((captured.afterInput as { list: { rows: { conversation: string }[] } }).list.rows.map(r => r.conversation)).toContain(conversation);
@@ -487,6 +492,7 @@ it.skipIf(!assisted || !process.env.P4_SCRIPT)('genuine visitor enquiries reach 
     const refusal = (disabledHistory as { messages: { kind: string; body: string }[] }).messages.at(-1)!;
 
     expect([refusal.kind, /isn’t available in this chat\. I haven’t sent anything\./.test(refusal.body)]).toEqual(['ai', true]);
+
     captured.disabledTakeover = (await browseInbox({ ...control, action: 'takeover', revision: held + 1, seen: await seen(), retry: randomUUID() }))?.result ?? null;
 
     expect(await rows()).toEqual(enquiriesBefore);

@@ -64,7 +64,7 @@ const send = identity.extend({ text: words });
 // What a web page says it still holds: Core's last reply to it, and the others' value of then.
 const held = { continuous: z.boolean().optional(), others: z.string().max(64).optional() };
 // Only a message with files may have no words. `supersedes` retires an earlier identity.
-const message = identity.extend({ text: z.union([words, z.literal('')]), attachments: files.optional(), supersedes: uuid.optional(), displayed: position.positive().optional(), ...held })
+const message = identity.extend({ text: z.union([words, z.literal('')]), attachments: files.optional(), supersedes: uuid.optional(), displayed: position.positive().optional(), composed_at_ordinal: position.positive().optional(), ...held })
   .refine(value => (value.text || value.attachments) && value.supersedes !== value.retry);
 const human = z.object({ revision: position.positive(), seen: position.positive(), retry: send.shape.retry });
 export const visitorControl = z.discriminatedUnion('action', [

@@ -33,12 +33,12 @@ const command = z.discriminatedUnion('action', [
   scoped.extend({ action: z.literal('issue'), consent: z.literal(true) }).strict(),
   scoped.extend({ action: z.literal('check') }).strict(),
   scoped.extend({ action: z.literal('control'), command: visitorControl }).strict(),
-  scoped.extend({ action: z.literal('send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(), displayed: position.positive().optional(), ...files, ...continuity }).strict(),
+  scoped.extend({ action: z.literal('send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(), displayed: position.positive().optional(), composed_at_ordinal: position.positive().optional(), ...files, ...continuity }).strict(),
   scoped.extend({ action: z.literal('history'), revision: position.nullable(), after: position, read: position.nullable(), ...reported }).strict(),
   site.extend({ action: z.literal('customer-identify') }).strict(),
   scoped.extend({ action: z.literal('customer-start') }).strict(),
   scoped.extend({ action: z.literal('customer-history'), revision: position.positive().nullable(), after: position, read: position.nullable(), ...reported }).strict(),
-  scoped.extend({ action: z.literal('customer-send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(), displayed: position.positive().optional(), ...files, ...continuity }).strict(),
+  scoped.extend({ action: z.literal('customer-send'), retry: z.string().uuid(), revision: position.nullable(), text: z.string().max(4096), contact_phone: z.string().regex(/^\+\d{7,15}$/).optional(), displayed: position.positive().optional(), composed_at_ordinal: position.positive().optional(), ...files, ...continuity }).strict(),
   scoped.extend({ action: z.literal('customer-control'), command: visitorControl }).strict(),
   scoped.extend({ action: z.literal('customer-end') }).strict(),
   scoped.extend({ action: z.literal('customer-unlink') }).strict(),
@@ -204,7 +204,7 @@ export async function POST(request: NextRequest) {
         return page ? reply({ ...page, ...recorded }) : deny();
       }
       if (body.action === 'customer-send') {
-        const receipt = await customerSend(identity, visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone, attachments: body.attachments, supersedes: body.supersedes, displayed: body.displayed, continuous: body.continuous, others: body.others });
+        const receipt = await customerSend(identity, visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone, attachments: body.attachments, supersedes: body.supersedes, displayed: body.displayed, composed_at_ordinal: body.composed_at_ordinal, continuous: body.continuous, others: body.others });
         if (receipt === 'changed') {
           return reply(null, 409);
         }
@@ -238,7 +238,7 @@ export async function POST(request: NextRequest) {
     const result = body.action === 'control'
       ? await controlVisitor(visitor, body.command)
       : body.action === 'send'
-        ? await sendVisitor(visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone, attachments: body.attachments, supersedes: body.supersedes, displayed: body.displayed, continuous: body.continuous, others: body.others }, true)
+        ? await sendVisitor(visitor, { retry: body.retry, text: body.text, revision: body.revision, contact_phone: body.contact_phone, attachments: body.attachments, supersedes: body.supersedes, displayed: body.displayed, composed_at_ordinal: body.composed_at_ordinal, continuous: body.continuous, others: body.others }, true)
         : await widgetHistory(visitor, { revision: body.revision, read: body.read, after: body.after });
     if (result) {
       return reply(recorded && typeof result === 'object' ? { ...result, ...recorded } : result);

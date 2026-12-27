@@ -159,12 +159,27 @@ describe('a new message', () => {
 
     expect(last()).toMatchObject({ continuous: false });
     expect(last()).not.toHaveProperty('others');
+    expect(last()).not.toHaveProperty('composed_at_ordinal');
     expect(entry()).toEqual({ slot: 'slot-1', ordinal: 4, others: 'v1' });
     expect(markers()).toEqual([]);
 
     await chat.say('yes');
 
-    expect(last()).toMatchObject({ continuous: true, others: 'v1' });
+    expect(last()).toMatchObject({ continuous: true, others: 'v1', composed_at_ordinal: 4 });
+  });
+
+  it('keeps the original composition ordinal when a different tab advances shared memory', async () => {
+    const first = await open();
+    const other = await open();
+    await first.say('start');
+    fireEvent.change(first.tab.getByRole('textbox', { name: 'Message' }), { target: { value: 'y' } });
+    await other.say('change the time');
+
+    expect(entry().ordinal).toBe(6);
+
+    await first.say('yes');
+
+    expect(last()).toMatchObject({ continuous: true, composed_at_ordinal: 4 });
   });
 
   it('sends the value saved before the previous send, never the one just loaded', async () => {
@@ -313,7 +328,7 @@ describe('a same-identity retry', () => {
     others = 'v3';
     await chat.retry();
 
-    expect(last()).toMatchObject({ retry: first.retry, continuous: true, others: 'v1' });
+    expect(last()).toMatchObject({ retry: first.retry, continuous: true, others: 'v1', composed_at_ordinal: 4 });
 
     await chat.say('thanks');
 
@@ -338,6 +353,7 @@ describe('a same-identity retry', () => {
 
     expect(last()).toMatchObject({ retry: stuck.retry, continuous: false });
     expect(last()).not.toHaveProperty('others');
+    expect(last()).not.toHaveProperty('composed_at_ordinal');
   });
 
   it('is not continuous once another tab has sent a new message, and writes no entry', async () => {

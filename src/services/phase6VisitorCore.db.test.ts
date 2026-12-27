@@ -93,7 +93,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
   };
 
   const booking = (values: object) => ({ entities: {}, text_ownership: { customer_contact_name: null }, calendar_assertion: { weekday: 'none', day: 0 }, semantic_availability: 'direct', date: { start: '' }, availability_branches: [], excluded_dates: [], ...values });
-  const decision = (intent: string) => ({ intent, response_act: null, secondary_intent: null, has_material_condition: false });
+  const decision = (intent: string) => ({ intent, response_act: null, secondary_intent: null, has_material_condition: false, condition_utterance: [] });
   const create = (values: object) => ({ stage1: decision('CREATE_APPOINTMENT'), stage2: booking(values) });
   const about = (intent: string, values: object) => ({ stage1: decision(intent), stage2: values });
   const extra: Record<string, unknown> = {};
@@ -225,7 +225,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
           }
         } catch {}
         const answer = (await response.clone().text()).slice(0, 400);
-        core.push(`${url.split('/').pop()} channel=${sent.channel ?? '-'} bound=${!!sent.binding} authenticated=${sent.authenticated === true} phone=${'contact_phone' in sent} displayed=${sent.displayed?.ordinal ?? '-'} restricted=${sent.restricted ? JSON.stringify(sent.restricted.fields) : '-'} -> ${response.status} ${answer}`);
+        core.push(`${url.split('/').pop()} channel=${sent.channel ?? '-'} bound=${!!sent.binding} authenticated=${sent.authenticated === true} phone=${'contact_phone' in sent} composed=${sent.composed_at_ordinal ?? '-'} displayed=${sent.displayed?.ordinal ?? '-'} restricted=${sent.restricted ? JSON.stringify(sent.restricted.fields) : '-'} -> ${response.status} ${answer}`);
       }
       return response;
     });
@@ -240,7 +240,7 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
       WHATSAPP_RESTRICTED_POLICY: POLICY,
       WHATSAPP_NOTICE: JSON.stringify({ version: 'n1', text: 'the notice' }),
       WHATSAPP_NATIVE_INTERACTIONS: '',
-      CHAT_CHANNEL_LINKING: '1',
+      CHAT_CHANNEL_LINKING: journey.includes('SF1 paired') && !linking ? '' : '1',
       CHAT_COMMERCE_ORIGIN: own,
       CHAT_INSTALL_ORIGINS: siteOrigin,
       CLERK_JWT_KEY: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
@@ -410,6 +410,113 @@ describe.skipIf(!isolated || !process.env.P4_SCRIPT)('phase 6 visitor journeys a
 
     return web;
   }
+
+  it.each([true, false])('SF1 paired validates original composition ordinal before forwarding (signed %s)', async (signed) => {
+    const web = signed ? await webChat(account()) : browser();
+    if (!signed) {
+      expect((await web.call({ action: 'issue', consent: true })).status).toBe(200);
+    }
+    const first = await web.say('Nothing to see here');
+
+    expect(first.status).toBe(200);
+
+    const page = await web.call({ action: signed ? 'customer-history' : 'history', revision: null, after: 0, read: null });
+    const ordinal = page.body.messages.at(-1).ordinal;
+    const input = {
+      action: signed ? 'customer-send' : 'send',
+      retry: randomUUID(),
+      revision: page.body.revision,
+      text: 'Nothing to see here',
+      displayed: ordinal,
+    };
+    const before = core.length;
+    for (const invalid of [0, 1.5, Number.MAX_SAFE_INTEGER + 1, null, '2']) {
+      expect((await web.call({ ...input, composed_at_ordinal: invalid })).status).toBe(403);
+    }
+
+    expect(core).toHaveLength(before);
+    expect((await web.call({ ...input, composed_at_ordinal: ordinal })).status).toBe(200);
+    expect(core.slice(before).join()).toContain(`composed=${ordinal} `);
+    expect(created).toHaveLength(0);
+  });
+
+  it('SF1 paired customer-send separates withdrawal review from fresh appointment approval', async () => {
+    const web = await webChat(account());
+    const restriction = 'Only if the consultation is free';
+    const remove = 'Price no longer matters';
+    extra[restriction] = {
+      stage1: { ...decision('CORRECTION'), has_material_condition: true, condition_utterance: [restriction] },
+      stage2: booking({}),
+    };
+    extra[remove] = {
+      stage1: { ...decision('CORRECTION'), has_material_condition: true, withdraw_refs: [1], independent_draft: false },
+      stage2: booking({}),
+    };
+    extra['Yes, remove it'] = {
+      stage1: { ...decision('CONFIRM_ACTION'), withdraw_refs: [] },
+      stage2: booking({}),
+    };
+    extra['Yes, remove that'] = {
+      stage1: { ...decision('UNKNOWN'), withdraw_refs: [] },
+      stage2: booking({}),
+    };
+    script();
+
+    let previous: { ordinal: number; others: string } | undefined;
+    const say = async (body: string, proof = true) => {
+      const page = await web.call({ action: 'customer-history', revision: null, after: 0, read: null });
+      const shown = page.body.messages.at(-1)?.ordinal;
+      const continuous = previous !== undefined && previous.ordinal === shown;
+      const sent = await web.call({
+        action: 'customer-send',
+        text: body,
+        retry: randomUUID(),
+        revision: page.body.revision,
+        continuous,
+        others: continuous ? previous?.others : undefined,
+        displayed: shown,
+        composed_at_ordinal: proof ? shown : undefined,
+      });
+
+      expect(sent.status).toBe(200);
+      expect(sent.body.reply).toBeGreaterThan(0);
+
+      previous = { ordinal: sent.body.reply, others: page.body.others };
+      const result = await web.call({ action: 'customer-history', revision: null, after: 0, read: null });
+      const answer = result.body.messages.find((m: { ordinal: number }) => m.ordinal === sent.body.reply)?.body;
+      note({ channel: 'web', proof, continuous, ordinal: sent.body.reply, created: created.length });
+      return answer as string;
+    };
+
+    let recap = await say(`Book a consultation on ${day} at 11:00`);
+    if (recap.includes('What name')) {
+      recap = await say('My name is Liz Stone');
+    }
+
+    expect(recap).toContain('Would you like me to go ahead?');
+    expect(await say(restriction)).toContain('kept your restriction');
+    expect(await say(remove)).toContain(restriction);
+    expect(await say('Yes, remove that', false)).not.toContain('removed the restrictions');
+    expect(await say(remove)).toContain('remove all restrictions');
+    expect(await say('Yes, remove it')).toContain('removed the restrictions');
+    expect(created).toHaveLength(0);
+    expect(await bookings()).toHaveLength(0);
+    expect(await say(`Book a consultation on ${day} at 15:00`)).toContain('Would you like me to go ahead?');
+
+    await say('yes', false);
+
+    expect(created).toHaveLength(0);
+    expect(await bookings()).toHaveLength(0);
+
+    await say('yes');
+
+    expect(created).toHaveLength(1);
+
+    const rows = await bookings();
+
+    expect(rows).toHaveLength(1);
+    expect(new Date(rows[0]!.starts_at).toISOString()).toBe(`${day}T15:00:00.000Z`);
+  });
 
   async function verifyByWebJoin(wa: Awaited<ReturnType<typeof phone>>, first?: (web: Awaited<ReturnType<typeof webChat>>) => Promise<unknown>) {
     const who = account();

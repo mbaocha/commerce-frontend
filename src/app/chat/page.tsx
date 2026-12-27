@@ -25,7 +25,7 @@ type Row = { question?: import('@/services/chatReply').Question; voice?: import(
 type Page = { discard?: { marker: string; seen: number }; control?: 'ai' | 'waiting' | 'joined'; messages: Row[]; revision: number | null; pending?: { retry: string; input: number }; read: number; unread: boolean; takeover?: false; enquiry?: false; return?: false; voice?: true; attachments?: true | 'sign-in'; others?: string; recorded?: string[] };
 // `voice`: a saved recording, or (`files`) a saved message with files, whose reply is pending. It is asked
 // about and never resent.
-type Submission = { voice?: true; files?: true; attachments?: string[]; contact_phone?: string; marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
+type Submission = { composed?: number; voice?: true; files?: true; attachments?: string[]; contact_phone?: string; marker?: string; control?: 'discard' | 'takeover' | 'return' | 'message';seen?: number; slot: string; text: string; revision: number | null; retry: string; accepted?: number };
 const labels = { visitor: 'You', customer: 'You', ai: 'DialogCart assistant', staff: 'Staff', system: 'Conversation update' };
 const empty: Row[] = [];
 
@@ -232,7 +232,21 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
   const [phone, setPhone] = useState('');
   const contact = phone.replace(/[ ().-]/g, '');
   const invalidPhone = !!phone.trim() && !/^\+\d{7,15}$/.test(contact);
-  const [draft, setDraft] = useState('');
+  const [draft, writeDraft] = useState('');
+  const [composition, setComposition] = useState<{ slot: string; revision: number; ordinal: number }>();
+
+  // Programmatic drafts (including restored and refused text) have no display proof.
+  function setDraft(text: string) {
+    setComposition(undefined);
+    writeDraft(text);
+  }
+
+  function composedAt(text: string) {
+    return composition && composition.slot === slot && composition.revision === page?.revision
+      && text === draft && text.trim()
+      ? composition.ordinal
+      : undefined;
+  }
   const [pending, setPending] = useState<Submission>();
   const [handover, setHandover] = useState<Handover>();
   const [busy, setBusy] = useState(false);
@@ -1133,7 +1147,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
       setStatus(waiting);
       return true;
     }
-    setPending({ contact_phone: prior?.contact_phone, slot: active, text: row.body, retry: marker.retry, revision: latest.revision, accepted: marker.input });
+    setPending({ composed: prior?.composed, contact_phone: prior?.contact_phone, slot: active, text: row.body, retry: marker.retry, revision: latest.revision, accepted: marker.input });
     setStatus(waiting);
     return true;
   }
@@ -1308,7 +1322,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
           }
           dispatched = true;
           const said = fresh ? memory.take(active, next.retry, fresh) : memory.again(active, next.retry);
-          const body = { slot: active, contact_phone: next.contact_phone, text: next.text, retry: next.retry, revision: next.revision, attachments: next.attachments, displayed: linking ? rows.at(-1)?.ordinal : undefined, ...said, ...memory.mark(active, next.retry) };
+          const body = { slot: active, contact_phone: next.contact_phone, text: next.text, retry: next.retry, revision: next.revision, attachments: next.attachments, composed_at_ordinal: said.continuous ? next.composed : undefined, displayed: linking ? rows.at(-1)?.ordinal : undefined, ...said, ...memory.mark(active, next.retry) };
           const receipt = await (customer
             ? request(site, { action: 'customer-send', ...body }, jwt.current ?? undefined)
             : request(site, { action: 'send', ...body })
@@ -1470,7 +1484,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
       if (invalidPhone) {
         return;
       }
-      const command = { slot, contact_phone: contact || undefined, retry: crypto.randomUUID(), text: part.text, revision: page?.revision ?? null };
+      const command = { slot, composed: composedAt(part.text), contact_phone: contact || undefined, retry: crypto.randomUUID(), text: part.text, revision: page?.revision ?? null };
       await run('send', command);
     },
   });
@@ -1547,7 +1561,7 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
       if (!slot || invalidPhone) {
         return;
       }
-      void run('send', { slot, contact_phone: contact || undefined, retry: crypto.randomUUID(), text: draft.trim() ? draft : '', revision: page.revision, attachments: attached });
+      void run('send', { slot, composed: composedAt(draft), contact_phone: contact || undefined, retry: crypto.randomUUID(), text: draft.trim() ? draft : '', revision: page.revision, attachments: attached });
     } else if (draft.trim()) {
       thread.append(draft);
     }
@@ -1777,7 +1791,14 @@ function Widget({ site, name, linking, layout }: { site: Site; name: string; lin
             onChange={(value) => {
               setReview(undefined);
               setKept(undefined);
-              setDraft(value);
+              // Capture before prefetch. Another tab may advance shared memory while typing.
+              if (!draft || !value) {
+                const ordinal = rows.at(-1)?.ordinal;
+                setComposition(value && slot && open && synced && !busy && withAi && page?.revision && ordinal
+                  ? { slot, revision: page.revision, ordinal }
+                  : undefined);
+              }
+              writeDraft(value);
             }}
             // Enter never agrees for the customer: it only moves to the button.
             onSubmit={welcome ? () => agree.current?.focus() : send}
