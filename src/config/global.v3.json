@@ -516,6 +516,10 @@
       "display_name": "Photography",
       "business_type": "services"
     },
+    "financial_services": {
+      "display_name": "Financial Services",
+      "business_type": "services"
+    },
     "other_services": {
       "display_name": "Other Services",
       "business_type": "services"

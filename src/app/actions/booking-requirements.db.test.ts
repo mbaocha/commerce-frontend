@@ -635,4 +635,83 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     expect(await actors.run(second, actions.readBookingRequirements)).toMatchObject({ data: { entity_configuration: original } });
     expect(await publish(retained)).toMatchObject({ ok: true });
   });
+
+  it('publishes Financial Services protection choices as one template-free enquiry', manyValidations, async () => {
+    const { getBusinessTypeForCategory, listBusinessCategories } = await import('@/config/globalConfig');
+    const { getOrganizationDetails } = await import('@/services/organizationDetails');
+    const { getOrganizationServices } = await import('@/services/organizationServices');
+    const category = 'financial_services';
+
+    expect(getBusinessTypeForCategory(category)).toBe('services');
+    expect(listBusinessCategories()).toContainEqual({
+      id: category,
+      display_name: 'Financial Services',
+      business_type: 'services',
+    });
+
+    const owner = actor(`clerk-protection-${head}`, `owner-protection-${head}`);
+    const { rows: [{ id: organizationId }] } = await admin.query(
+      'INSERT INTO organizations(user_id,business_name,clerk_org_id,business_category_id) VALUES ($1,$2,$3,$4) RETURNING id',
+      [owner.userId, 'Synthetic protection marketplace', owner.orgId, category],
+    );
+    try {
+      await admin.query(
+        'INSERT INTO organization_members(organization_id,clerk_user_id,role) VALUES ($1,$2,\'owner\')',
+        [organizationId, owner.userId],
+      );
+      const { rows: [{ id: protection }, { id: adviser }] } = await admin.query(
+        'INSERT INTO catalog_items(organization_id,type,name) VALUES ($1,\'service\',$2),($1,\'service\',$3) RETURNING id',
+        [organizationId, 'Personal Protection', 'Protection Adviser Consultation'],
+      );
+      const required = { applicable: true, required: true };
+      const component = (cover: string) => ({
+        ...required,
+        applicable_when: { cover_type: [cover, 'combined'] },
+        activate_on_selection: true,
+      });
+      const document = {
+        schema_version: 2,
+        entities: {
+          cover_type: { type: 'enum', role: 'booking_subject', applicable: false, values: [
+            { value: 'life', description: 'Life Insurance' },
+            { value: 'critical_illness', description: 'Critical Illness Cover' },
+            { value: 'combined', description: 'Life + Critical Illness Cover' },
+          ] },
+          term_years: { type: 'integer', unit: 'years', applicable: false },
+          life_amount: { type: 'money', currency: 'GBP', applicable: false },
+          illness_amount: { type: 'money', currency: 'GBP', applicable: false },
+        },
+        service_overrides: { [protection]: {
+          cover_type: required,
+          term_years: required,
+          life_amount: component('life'),
+          illness_amount: component('critical_illness'),
+        } },
+      };
+      const operations = [
+        { service_id: protection, completion_operation: 'information' },
+        { service_id: adviser, completion_operation: 'appointment' },
+      ];
+      const published = await actors.run(owner, () => actions.publishBookingRequirements(document, null, operations));
+
+      expect(published).toMatchObject({ ok: true });
+
+      if (!published.ok) {
+        throw new Error(published.message);
+      }
+
+      expect(await getOrganizationDetails(organizationId, true)).toMatchObject({
+        organization: { businessCategoryId: category, entity_configuration: { ...document, revision: published.data.revision } },
+      });
+      expect(await getOrganizationServices(organizationId)).toMatchObject({
+        business_category_id: category,
+        services: expect.arrayContaining([
+          { id: protection, name: 'Personal Protection', completion_operation: 'information' },
+          { id: adviser, name: 'Protection Adviser Consultation', completion_operation: 'appointment' },
+        ].map(row => expect.objectContaining(row))),
+      });
+    } finally {
+      await admin.query('DELETE FROM organizations WHERE id=$1', [organizationId]);
+    }
+  });
 });
