@@ -96,3 +96,26 @@ describe('channel restriction flag', () => {
     await expect(validatePublication(1, 'current', publicationDocument.parse(base), 4)).rejects.toThrow('validator is currently unavailable');
   });
 });
+
+// Questionnaire batching: publication version 5 carries the question group number.
+describe('question groups', () => {
+  const entities = { detail: { type: 'text', question_batch: 1 } };
+
+  it('accepts schema version 5 and keeps the group', () => {
+    expect(publicationDocument.parse({ ...base, schema_version: 5, entities })).toEqual({ ...base, schema_version: 5, entities });
+    expect(expectedSchemaVersion.parse(5)).toBe(5);
+
+    const view = authoringSchema.parse({
+      definitions: [{ name: 'detail', type: 'text', origin: 'business', question_batch: 1 }],
+      limits: { custom_fields: 10, enum_values: 10, enum_value_bytes: 80, description_bytes: 300 },
+    });
+
+    expect(view.definitions[0]?.question_batch).toBe(1);
+  });
+
+  it.each([undefined, 2, 3, 4] as const)('refuses a writer expecting version %s over a published version 5', async (expected) => {
+    Object.assign(db, { transaction: vi.fn().mockResolvedValue({ state: { entity_configuration: { schema_version: 5 } }, catalogue: {} }) });
+
+    await expect(validatePublication(1, 'current', publicationDocument.parse(base), expected)).rejects.toThrow('compatible publisher');
+  });
+});

@@ -23,6 +23,7 @@ type Change = {
   category?: string;
   acknowledge?: boolean;
   channel_restricted?: boolean;
+  question_batch?: number;
   activate_on_selection?: boolean;
   role?: 'booking_subject';
   display_label?: string;
@@ -35,7 +36,7 @@ type Change = {
   required_when?: Rule | null;
 };
 type Document = {
-  schema_version: 1 | 2 | 3 | 4;
+  schema_version: 1 | 2 | 3 | 4 | 5;
   entities: Record<string, Change>;
   service_overrides: Record<string, Record<string, Change>>;
 };
@@ -134,18 +135,27 @@ function typed(type: Change['type']) {
 // Core rejects a channel restriction on these.
 const CATALOGUE_FIELDS = ['bookable_item', 'staff'];
 
-// The publication version a draft needs: 4 for a channel restriction, 3 for document fields and
+// Core rejects a question group on files, confirmed values, WhatsApp-restricted details and catalogue fields.
+function canGroup(key: string, change: Change) {
+  return !CATALOGUE_FIELDS.includes(key) && change.type !== 'document' && change.type !== 'catalog'
+    && !change.acknowledge && !change.channel_restricted;
+}
+
+// The publication version a draft needs: 5 for a question group, 4 for a channel restriction, 3 for document fields and
 // acknowledgement. Each must also be dropped again when none remain, so that an earlier Core can read
 // the tenant (rollback).
 function versionFor(document: Document, needsTwo: boolean): Document['schema_version'] {
   const fields = Object.values(document.entities);
+  if (fields.some(field => field.question_batch !== undefined)) {
+    return 5;
+  }
   if (fields.some(field => field.channel_restricted !== undefined)) {
     return 4;
   }
   if (fields.some(field => field.type === 'document' || field.acknowledge)) {
     return 3;
   }
-  if (document.schema_version === 3 || document.schema_version === 4) {
+  if (document.schema_version === 3 || document.schema_version === 4 || document.schema_version === 5) {
     return 2;
   }
   return needsTwo ? 2 : document.schema_version;
@@ -327,7 +337,7 @@ export default function BookingRequirementsEditor() {
       const configuration = result.data.entity_configuration as Partial<Document> | null;
       // ADR-012 D03: a retired service_assistance key is not carried, so the next save removes it.
       const current: Document = {
-        schema_version: configuration?.schema_version === 2 || configuration?.schema_version === 3 || configuration?.schema_version === 4 ? configuration.schema_version : 1,
+        schema_version: configuration?.schema_version === 2 || configuration?.schema_version === 3 || configuration?.schema_version === 4 || configuration?.schema_version === 5 ? configuration.schema_version : 1,
         entities: configuration?.entities ?? {},
         service_overrides: configuration?.service_overrides ?? {},
       };
@@ -523,6 +533,11 @@ export default function BookingRequirementsEditor() {
       setEditorError('Choose the accepted file types and how long the file is kept.');
       return;
     }
+    const batch = canGroup(editing.key, editing.change) ? editing.change.question_batch : undefined;
+    if (batch !== undefined && (!Number.isInteger(batch) || batch < 1)) {
+      setEditorError('Enter a whole number of 1 or more for the question group, or leave it empty.');
+      return;
+    }
     const key = editing.key || `requirement_${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '').slice(0, 35).replace(/_+$/g, '') || 'detail'}_${crypto.randomUUID().slice(0, 8)}`;
     const entities = { ...document.entities };
@@ -555,6 +570,10 @@ export default function BookingRequirementsEditor() {
     delete update.channel_restricted;
     if (editing.change.channel_restricted && !CATALOGUE_FIELDS.includes(editing.key)) {
       update.channel_restricted = true;
+    }
+    delete update.question_batch;
+    if (batch !== undefined) {
+      update.question_batch = batch;
     }
     if (type === 'document') {
       // A file is not a detail about who the booking is for.
@@ -1181,6 +1200,16 @@ export default function BookingRequirementsEditor() {
                         Ask the customer to confirm a value read from a document
                         <small className="block text-xs text-muted-foreground">For sensitive or consequential details.</small>
                       </span>
+                    </label>
+                  )}
+                  {canGroup(editing.key, drawerField) && (
+                    <label className="block text-sm">
+                      Question group (optional)
+                      <input type="number" step="any" inputMode="numeric" className={input} value={drawerField.question_batch ?? ''} onChange={event => changeEditing({ question_batch: event.target.value === '' ? undefined : Number(event.target.value) })} />
+                      <small className="block text-xs text-muted-foreground">
+                        For non-scheduled services. Details with the same number are asked together, up to five, and lower numbers are asked first.
+                        Numbers sent without units or on separate lines may be asked again one at a time.
+                      </small>
                     </label>
                   )}
                   <RuleControls

@@ -425,8 +425,11 @@ it('edits the canonical choice on its published service only', async () => {
   const select = await screen.findByLabelText(/Option images/);
   fireEvent.change(select, { target: { value: JSON.stringify([1, 'New patient']) } });
   await waitFor(() => expect(loadImage).toHaveBeenCalledWith(1, {
-    fieldName: 'patient_type', optionValue: 'New patient', publicationRevision: 'original',
+    fieldName: 'patient_type',
+    optionValue: 'New patient',
+    publicationRevision: 'original',
   }));
+
   expect(save).not.toHaveBeenCalled();
 });
 
@@ -550,4 +553,66 @@ it.each([
 
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ schema_version: version }), 'original', [], 4);
   expect(JSON.stringify(save.mock.calls[0]?.[0])).not.toContain('channel_restricted');
+});
+
+// Questionnaire batching: the optional group number and its publication version 5.
+const groupName = /Question group/;
+
+it('publishes a grouped field as version 5', async () => {
+  render(<BookingRequirementsEditor />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Shared service field' }));
+  const drawer = within(screen.getByRole('dialog'));
+  fireEvent.change(drawer.getByRole('spinbutton', { name: groupName }), { target: { value: '2' } });
+  fireEvent.click(drawer.getByRole('button', { name: 'Save' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    schema_version: 5,
+    entities: expect.objectContaining({ shared_service_field: expect.objectContaining({ question_batch: 2 }) }),
+  }), 'original');
+});
+
+it.each(['0', '1.5'])('refuses the question group %s', async (value) => {
+  render(<BookingRequirementsEditor />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Shared service field' }));
+  const drawer = within(screen.getByRole('dialog'));
+  fireEvent.change(drawer.getByRole('spinbutton', { name: groupName }), { target: { value } });
+  fireEvent.click(drawer.getByRole('button', { name: 'Save' }));
+
+  expect(drawer.getByRole('alert')).toHaveTextContent('whole number of 1 or more');
+});
+
+const grouped = {
+  ...configuration,
+  schema_version: 5,
+  entities: {
+    ...configuration.entities,
+    shared_service_field: { type: 'text', applicable: false, question_batch: 1 },
+  },
+};
+
+it.each(['emptying the group', 'restricting the field'])('%s drops the property and returns to version 2', async (action) => {
+  read.mockResolvedValue({ ok: true, data: { ...snapshot, entity_configuration: grouped } });
+  render(<BookingRequirementsEditor />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Shared service field' }));
+  const drawer = within(screen.getByRole('dialog'));
+  if (action === 'emptying the group') {
+    fireEvent.change(drawer.getByRole('spinbutton', { name: groupName }), { target: { value: '' } });
+  } else {
+    fireEvent.click(drawer.getByRole('checkbox', { name: channelFlag }));
+
+    expect(drawer.queryByRole('spinbutton', { name: groupName })).not.toBeInTheDocument();
+  }
+  fireEvent.click(drawer.getByRole('button', { name: 'Save' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Changes saved.');
+
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ schema_version: action === 'emptying the group' ? 2 : 4 }),
+    'original',
+    [],
+    5,
+  );
+  expect(JSON.stringify(save.mock.calls[0]?.[0])).not.toContain('question_batch');
 });

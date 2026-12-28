@@ -278,7 +278,7 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     if (!before.ok) {
       throw new Error(before.message);
     }
-    for (const version of [undefined, '2', 5, null, true]) {
+    for (const version of [undefined, '2', 6, null, true]) {
       const revision = randomUUID();
       const document = JSON.stringify({ ...draft, revision, schema_version: version });
       const result = await connection.query(
@@ -474,6 +474,69 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     const lower = await publish(unflagged, again, 4);
 
     expect(await read()).toMatchObject({ data: { entity_configuration: { ...unflagged, revision: lower } } });
+
+    const removed = await owner(() => actions.removeBookingRequirements(lower, 2));
+    if (!removed.ok) {
+      throw new Error(removed.message);
+    }
+    await publish(draft, removed.data.revision);
+  });
+
+  it('publishes a grouped version 5 document, refuses older writers and rolls it back', manyValidations, async () => {
+    const owner = <T>(work: () => Promise<T>) => actors.run(first, work);
+    const read = () => owner(actions.readBookingRequirements);
+    const initial = await read();
+    if (!initial.ok) {
+      throw new Error('Read failed');
+    }
+    const note = { type: 'text', role: 'booking_subject' };
+    const grouped = {
+      schema_version: 5,
+      entities: {
+        first_note: { ...note, question_batch: 1 },
+        second_note: { ...note, question_batch: 1 },
+      },
+      service_overrides: {},
+    };
+    const ungrouped = { schema_version: 2, entities: { first_note: note }, service_overrides: {} };
+    const publish = async (document: unknown, revision: string | null, version?: number) => {
+      const result = await owner(() => actions.publishBookingRequirements(document, revision, undefined, version));
+      if (!result.ok) {
+        throw new Error(result.message);
+      }
+      return result.data.revision;
+    };
+
+    const revision = await publish(grouped, initial.data.revision);
+    const current = await read();
+
+    expect(current).toMatchObject({ data: { entity_configuration: { ...grouped, revision } } });
+    expect(await owner(actions.readBookingRequirementsEditor))
+      .toMatchObject({ ok: true, data: { entity_configuration: grouped } });
+
+    // Editors that predate version 5 may neither replace nor remove it.
+    for (const version of [4, 3, 2, undefined]) {
+      expect(await owner(() => actions.publishBookingRequirements(ungrouped, revision, undefined, version)))
+        .toMatchObject({ ok: false, code: 'invalid' });
+      expect(await owner(() => actions.removeBookingRequirements(revision, version)))
+        .toMatchObject({ ok: false, code: 'invalid' });
+    }
+
+    expect(await owner(() => actions.publishBookingRequirements(ungrouped, initial.data.revision, undefined, 5)))
+      .toMatchObject({ ok: false, code: 'stale' });
+    await expect(admin.query(
+      'UPDATE organization_entity_publications SET entity_configuration=NULL WHERE organization_id=$1',
+      [firstId],
+    )).rejects.toThrow('cannot replace typed');
+
+    // A lower version cannot carry the property, so rollback means republishing without it.
+    expect(await owner(() => actions.publishBookingRequirements({ ...grouped, schema_version: 4 }, revision, undefined, 5)))
+      .toMatchObject({ ok: false, code: 'invalid' });
+    expect(await read()).toEqual(current);
+
+    const lower = await publish(ungrouped, revision, 5);
+
+    expect(await read()).toMatchObject({ data: { entity_configuration: { ...ungrouped, revision: lower } } });
 
     const removed = await owner(() => actions.removeBookingRequirements(lower, 2));
     if (!removed.ok) {

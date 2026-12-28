@@ -19,6 +19,11 @@ flag. To replace or remove a v4 document, supply `expected_schema_version` of 4
 along with the current revision. Before rolling Core back to a release that does
 not read v4, first republish each v4 document without the flag, as a version that
 release reads, and only then roll Core back.
+Entry 0032 admits schema version 5, which adds the `question_batch` field
+property. To replace or remove a v5 document, supply `expected_schema_version` of 5
+along with the current revision. Before rolling Core back to a release that does
+not read v5, first republish each v5 document without the property, as a version that
+release reads, and only then roll Core back.
 Entry 0004 adds document scope. Existing rows remain unclassified. Upgrade all
 FAQ readers before classifying sources. File-only uploads stage pending review.
 Use authenticated knowledge upload with explicit tenant or active service scope.

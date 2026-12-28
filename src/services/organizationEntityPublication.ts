@@ -17,7 +17,7 @@ import { attachmentPolicy, attachmentsEnabled } from '@/services/attachmentGate'
 import { reconcileOptionImages } from '@/services/serviceImages';
 
 const requestScope = { organization_id: z.number().int().positive().max(2147483647) };
-export const expectedSchemaVersion = z.union([z.literal(2), z.literal(3), z.literal(4)]).optional();
+export const expectedSchemaVersion = z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).optional();
 const writeScope = {
   ...requestScope,
   expected_revision: z.string().uuid().nullable(),
@@ -27,7 +27,7 @@ const jsonMap = z.custom<Record<string, unknown>>(
   value => value !== null && typeof value === 'object' && !Array.isArray(value),
 );
 export const publicationDocument = z.object({
-  schema_version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  schema_version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
   entities: jsonMap,
   service_overrides: jsonMap,
   // ADR-012 D03: the retired service_assistance key is rejected by .strict().
@@ -65,6 +65,7 @@ export const authoringSchema = z.object({
     category: z.string().optional(),
     acknowledge: z.boolean().optional(),
     channel_restricted: z.boolean().optional(),
+    question_batch: z.number().int().optional(),
     unit: z.string().optional(),
     currency: z.string().optional(),
     origin: z.enum(['platform', 'vertical', 'business']),
@@ -192,6 +193,8 @@ async function validate(snapshot: object, authoring = false) {
         'Too many enabled custom entity fields': 'Disable or remove some custom booking requirements.',
         'Too many potentially applicable booking subject fields': 'Reduce the number of booking details for that service.',
         'Unverified service identity': 'Reload the service list and retry with an active or retained service.',
+        'Too many fields share one question batch': 'Ask at most five details together. Give some of them a different group number.',
+        'Invalid question batch': 'Documents, details to confirm, details kept out of WhatsApp, services and staff cannot be asked together with others.',
         'Mandatory document requires a scheduled service': 'A document can be required only for scheduled services. Make it optional or not applicable for non-scheduled services.',
       };
       throw new PublicationError('invalid', messages[invalid.reason] ?? 'Review the booking requirements and try again.');
@@ -214,9 +217,9 @@ export async function inspectPublication(organizationId: number) {
   return { organization_id: organizationId, ...state };
 }
 
-function requireCompatibleWriter(document: Record<string, unknown> | null, expected?: 2 | 3 | 4) {
+function requireCompatibleWriter(document: Record<string, unknown> | null, expected?: 2 | 3 | 4 | 5) {
   const version = document?.schema_version;
-  if ((version === 2 || version === 3 || version === 4 ? version : undefined) !== expected) {
+  if ((version === 2 || version === 3 || version === 4 || version === 5 ? version : undefined) !== expected) {
     throw new PublicationError('invalid', 'Use a compatible publisher for these service requirements.');
   }
 }
@@ -271,7 +274,7 @@ export async function validatePublication(
   organizationId: number,
   expectedRevision: string | null,
   input: PublicationDocument,
-  expected?: 2 | 3 | 4,
+  expected?: 2 | 3 | 4 | 5,
 ) {
   await requireDocumentPolicy(organizationId, input);
   const document = { ...input, revision: randomUUID() };
