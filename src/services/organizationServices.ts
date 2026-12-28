@@ -18,6 +18,31 @@ export type OrganizationServicesResult = {
   appointment_terms?: ReturnType<typeof serviceAppointmentTerms>;
 };
 
+export function projectOrganizationService(
+  service: Pick<typeof catalogItemsSchema.$inferSelect, 'id' | 'name' | 'config' | 'isActive'>,
+  country?: string | null,
+  includeAppointmentTerms = false,
+): OrganizationServicesResult {
+  const config = (service.config ?? {}) as Record<string, unknown>;
+
+  const terms = includeAppointmentTerms && country !== undefined && service.isActive && supportsAppointments(config)
+    ? serviceAppointmentTerms(config, country)
+    : undefined;
+  return {
+    ...(terms && { appointment_terms: terms }),
+    id: service.id,
+    name: service.name ?? '',
+    description: (config.details as string) ?? null,
+    category: categoryLabel(config.category),
+    price: String(config.price ?? '0'),
+    duration: Number(config.durationMinutes ?? 0),
+    is_active: service.isActive ?? false,
+    ...(typeof config !== 'object' || Array.isArray(config) || service.config === null
+      ? { completion_operation: null }
+      : Object.hasOwn(config, 'completionOperation') ? { completion_operation: config.completionOperation } : {}),
+  };
+}
+
 export async function getOrganizationServices(
   organizationId: number,
   options?: {
@@ -50,33 +75,8 @@ export async function getOrganizationServices(
 
   const mappedServices = services
     .filter(service => !options?.includeRetired || service.isActive)
-    .map((service) => {
-      const config = (service.config ?? {}) as Record<string, unknown>;
-
-      // Filter by category if provided
-      const category = categoryLabel(config.category);
-      if (options?.category && category !== options.category) {
-        return null;
-      }
-
-      const terms = options?.includeAppointmentTerms && organization && service.isActive && supportsAppointments(config)
-        ? serviceAppointmentTerms(config, organization.country)
-        : undefined;
-      return {
-        ...(terms && { appointment_terms: terms }),
-        id: service.id,
-        name: service.name ?? '',
-        description: (config.details as string) ?? null,
-        category,
-        price: String(config.price ?? '0'),
-        duration: Number(config.durationMinutes ?? 0),
-        is_active: service.isActive ?? false,
-        ...(typeof config !== 'object' || Array.isArray(config) || service.config === null
-          ? { completion_operation: null }
-          : Object.hasOwn(config, 'completionOperation') ? { completion_operation: config.completionOperation } : {}),
-      };
-    })
-    .filter(service => service !== null) as OrganizationServicesResult[];
+    .map(service => projectOrganizationService(service, organization?.country, options?.includeAppointmentTerms))
+    .filter(service => !options?.category || service.category === options.category);
 
   return {
     services: mappedServices,

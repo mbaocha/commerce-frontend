@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const auth = vi.hoisted(() => vi.fn());
 vi.mock('@clerk/nextjs/server', () => ({ auth }));
+vi.mock('@/services/serviceCatalogueIndex', () => ({ refreshServiceIndex: vi.fn() }));
 
 const runDirectory = process.env.BOOKING_RUN_DIR;
 const socket = runDirectory && join(runDirectory, 'pgsock');
@@ -18,6 +19,7 @@ const actor = (orgId: string, userId: string) => ({ orgId, userId });
 const head = randomUUID();
 const first = actor(`clerk-owner-${head}`, `owner-${head}`);
 const second = actor(`clerk-peer-${head}`, `peer-${head}`);
+const schedulingOwner = actor(`clerk-scheduling-${head}`, `owner-scheduling-${head}`);
 // Every validation or publication starts Python validator processes, so tests that chain many of them
 // outlast the 5 s default (measured: up to 10 s with a compiled validator, 16 s without).
 const manyValidations = { timeout: 30_000 };
@@ -32,8 +34,10 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
   let connection: typeof import('@/libs/DB').connection;
   let actions: typeof import('./booking-requirements');
   let loadServices: typeof import('./services').loadServices;
+  let saveServices: typeof import('./services').saveServices;
   let firstId: number;
   let secondId: number;
+  let schedulingId: number;
 
   beforeAll(async () => {
     admin = new Pool({ host: socket, port: Number(process.env.DB_PORT), database: 'dcart' });
@@ -42,8 +46,8 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     expect(target.rows[0].data_directory).toBe(join(runDirectory!, 'postgres'));
 
     ({ connection } = await import('@/libs/DB'));
-    ({ loadServices } = await import('./services'));
-    for (const identity of [first, second]) {
+    ({ loadServices, saveServices } = await import('./services'));
+    for (const identity of [first, second, schedulingOwner]) {
       const response = await admin.query(
         'INSERT INTO organizations (user_id, business_name, clerk_org_id, business_category_id) VALUES ($1, $2, $3, $4) RETURNING id',
         [identity.userId, 'Synthetic publication action', identity.orgId, 'other_services'],
@@ -51,8 +55,10 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
       const id = response.rows[0].id;
       if (identity === first) {
         firstId = id;
-      } else {
+      } else if (identity === second) {
         secondId = id;
+      } else {
+        schedulingId = id;
       }
       await admin.query(
         'INSERT INTO organization_members (organization_id, clerk_user_id, role) VALUES ($1, $2, $3)',
@@ -104,7 +110,7 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
 
   afterAll(async () => {
     if (admin) {
-      await admin.query('DELETE FROM organizations WHERE id = ANY($1)', [[firstId, secondId].filter(Boolean)]);
+      await admin.query('DELETE FROM organizations WHERE id = ANY($1)', [[firstId, secondId, schedulingId].filter(Boolean)]);
       await admin.end();
     }
     await connection?.end();
@@ -713,5 +719,164 @@ describe.skipIf(!isolated)('owner booking requirements at the database boundary'
     } finally {
       await admin.query('DELETE FROM organizations WHERE id=$1', [organizationId]);
     }
+  });
+
+  it('creates and converts an information service atomically, preserving settings and retry identity', manyValidations, async () => {
+    const { rows: [{ id: originalService }] } = await admin.query(
+      'SELECT id FROM catalog_items WHERE organization_id=$1',
+      [schedulingId],
+    );
+    const existingDocument = {
+      ...draft,
+      service_overrides: { [originalService]: { booking_note: { required: true } } },
+    };
+
+    expect(await actors.run(schedulingOwner, () => actions.publishBookingRequirements(existingDocument, null)))
+      .toMatchObject({ ok: true });
+
+    const state = await actors.run(schedulingOwner, actions.readBookingRequirements);
+    if (!state.ok) {
+      throw new Error(state.message);
+    }
+    const before = await actors.run(schedulingOwner, loadServices);
+    const snapshot = (before.data ?? []).map(({ id, updatedAt }) => ({ id, updatedAt }));
+    const pending = {
+      kind: 'create',
+      organizationId: schedulingId,
+      operation: 'information',
+      creationKey: randomUUID(),
+      name: 'Information onboarding fixture',
+      price: '25',
+      duration: '',
+      reservationFee: '',
+      details: 'Fixture',
+    };
+
+    expect(await actions.saveServiceScheduling(pending, state.data.revision)).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(await actors.run(second, () => actions.saveServiceScheduling(pending, state.data.revision)))
+      .toMatchObject({ ok: false, code: 'forbidden' });
+    expect(await actors.run(actor(schedulingOwner.orgId, second.userId), () => actions.saveServiceScheduling(pending, state.data.revision)))
+      .toMatchObject({ ok: false, code: 'forbidden' });
+
+    await admin.query(`
+      CREATE FUNCTION fail_fixture_scheduling() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.name = 'Information onboarding fixture' AND NEW.config->>'completionOperation' = 'information' THEN
+          RAISE EXCEPTION 'Synthetic scheduling publication failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER fail_fixture_scheduling BEFORE UPDATE ON catalog_items
+        FOR EACH ROW EXECUTE FUNCTION fail_fixture_scheduling();
+    `);
+    try {
+      expect(await actors.run(schedulingOwner, () => actions.saveServiceScheduling(pending, state.data.revision)))
+        .toMatchObject({ ok: false });
+      expect((await admin.query('SELECT id FROM catalog_items WHERE organization_id=$1 AND name=$2', [schedulingId, pending.name])).rows).toEqual([]);
+      expect(await actors.run(schedulingOwner, actions.readBookingRequirements)).toEqual(state);
+    } finally {
+      await admin.query('DROP TRIGGER fail_fixture_scheduling ON catalog_items; DROP FUNCTION fail_fixture_scheduling()');
+    }
+
+    const [created, concurrentRetry] = await Promise.all([
+      actors.run(schedulingOwner, () => actions.saveServiceScheduling(pending, state.data.revision)),
+      actors.run(schedulingOwner, () => actions.saveServiceScheduling(pending, state.data.revision)),
+    ]);
+
+    expect(concurrentRetry).toEqual(created);
+
+    if (!created.ok) {
+      throw new Error(created.message);
+    }
+    const id = created.data.serviceId;
+    const result = await actors.run(schedulingOwner, () => actions.saveServiceScheduling(pending, state.data.revision));
+
+    expect(result).toEqual(created);
+    expect((await admin.query('SELECT id, config FROM catalog_items WHERE organization_id=$1 AND name=$2', [schedulingId, pending.name])).rows)
+      .toEqual([{ id, config: { completionOperation: 'information', price: 25, durationMinutes: 0, reservationFee: 0, details: 'Fixture' } }]);
+
+    // An ordinary save from before an uncertain publication must not retire the committed row.
+    expect(await actors.run(schedulingOwner, () => saveServices(
+      snapshot.map(service => ({ id: service.id, name: 'Fixture consultation' })),
+      { organizationId: schedulingId, activeServices: snapshot },
+    ))).toMatchObject({ success: false, error: expect.stringContaining('catalogue changed') });
+
+    const after = await actors.run(schedulingOwner, actions.readBookingRequirements);
+    if (!after.ok) {
+      throw new Error(after.message);
+    }
+    const { revision: _new, ...currentDocument } = after.data.entity_configuration!;
+    const { revision: _old, ...originalDocument } = state.data.entity_configuration ?? { schema_version: 1, entities: {}, service_overrides: {} };
+
+    expect(currentDocument).toEqual(originalDocument);
+
+    await admin.query(
+      'UPDATE catalog_items SET config = config || $2::jsonb WHERE id=$1',
+      [id, { extraSetting: true }],
+    );
+    const loaded = await actors.run(schedulingOwner, loadServices);
+    const saved = loaded.data?.find(service => service.id === id);
+    const update = {
+      kind: 'edit',
+      organizationId: schedulingId,
+      serviceId: id,
+      operation: 'appointment',
+      updatedAt: saved?.updatedAt,
+      name: pending.name,
+      price: '25',
+      duration: '40',
+      reservationFee: '12',
+      details: 'Fixture',
+    };
+
+    expect(await actors.run(schedulingOwner, () => actions.saveServiceScheduling(update, state.data.revision)))
+      .toMatchObject({ ok: false, code: 'stale' });
+    expect(await actors.run(schedulingOwner, () => actions.saveServiceScheduling(update, after.data.revision)))
+      .toEqual({ ok: true, data: { serviceId: id } });
+    expect(await actors.run(schedulingOwner, () => actions.saveServiceScheduling(update, after.data.revision)))
+      .toEqual({ ok: true, data: { serviceId: id } });
+
+    const reconvert = await actors.run(schedulingOwner, actions.readBookingRequirements);
+    const reconvertServices = await actors.run(schedulingOwner, loadServices);
+    const scheduled = reconvertServices.data?.find(service => service.id === id);
+    if (!reconvert.ok || !scheduled) {
+      throw new Error('Service readback failed');
+    }
+
+    expect(await actors.run(schedulingOwner, () => actions.saveServiceScheduling({
+      ...update,
+      operation: 'information',
+      updatedAt: scheduled.updatedAt,
+      duration: '',
+      reservationFee: '',
+    }, reconvert.data.revision))).toEqual({ ok: true, data: { serviceId: id } });
+    expect((await admin.query('SELECT config FROM catalog_items WHERE id=$1', [id])).rows[0].config)
+      .toMatchObject({ extraSetting: true, completionOperation: 'information', durationMinutes: 40, reservationFee: 12 });
+  });
+
+  it('rejects new information and foreign staff assignments before changing staff rows', async () => {
+    const { saveStaff } = await import('./staff');
+    const { rows: [member] } = await admin.query('SELECT id, name FROM staff WHERE organization_id=$1', [firstId]);
+    const { rows: [scheduled] } = await admin.query(
+      'INSERT INTO catalog_items(organization_id,type,name) VALUES ($1,\'service\',\'Staff fixture appointment\') RETURNING id',
+      [firstId],
+    );
+    const { rows: [information] } = await admin.query(
+      'INSERT INTO catalog_items(organization_id,type,name,config) VALUES ($1,$2,$3,$4) RETURNING id',
+      [firstId, 'service', 'Staff fixture information', { completionOperation: 'information' }],
+    );
+    const { rows: [foreign] } = await admin.query('SELECT id FROM catalog_items WHERE organization_id=$1', [secondId]);
+    for (const serviceId of [information.id, foreign.id]) {
+      expect(await actors.run(first, () => saveStaff([{ id: member.id, name: 'Unexpected update', serviceIds: [serviceId] }])))
+        .toMatchObject({ success: false });
+      expect((await admin.query('SELECT name FROM staff WHERE id=$1', [member.id])).rows[0].name).toBe(member.name);
+    }
+    await admin.query('INSERT INTO staff_services(staff_id,service_id) VALUES ($1,$2)', [member.id, information.id]);
+
+    expect(await actors.run(first, () => saveStaff([{ id: member.id, name: member.name, serviceIds: [scheduled.id] }])))
+      .toMatchObject({ success: true });
+    expect((await admin.query('SELECT service_id FROM staff_services WHERE staff_id=$1 ORDER BY service_id', [member.id])).rows)
+      .toEqual([scheduled.id, information.id].sort((a, b) => a - b).map(service_id => ({ service_id })));
   });
 });

@@ -15,6 +15,7 @@ import ProfileForm from '@/features/onboarding/ProfileForm';
 import RoomExtrasForm from '@/features/onboarding/RoomExtrasForm';
 import RoomTypeForm from '@/features/onboarding/RoomTypeForm';
 import ServicesForm from '@/features/onboarding/ServicesForm';
+import { isInformationOnlyCatalogue } from '@/services/serviceScheduling';
 import { formatPrice, getCurrencyFromCountry, getCurrencySymbol, getPlanPriceConfig } from '@/utils/currency';
 
 // TypeScript interfaces
@@ -38,7 +39,33 @@ type Service = {
   duration: string;
   details: string;
   reservationFee: string;
+  isActive?: boolean;
+  completionOperation?: unknown;
 };
+
+function onboardingServices(rows: Array<{
+  id: number;
+  name: string;
+  role?: string;
+  price?: unknown;
+  durationMinutes?: unknown;
+  details?: string | null;
+  reservationFee?: unknown;
+  isActive?: boolean;
+  completionOperation?: unknown;
+}>): Service[] {
+  return rows.map(row => ({
+    id: row.id,
+    name: row.name,
+    role: row.role,
+    price: String(row.price ?? ''),
+    duration: String(row.durationMinutes ?? ''),
+    details: row.details ?? '',
+    reservationFee: String(row.reservationFee ?? ''),
+    isActive: row.isActive,
+    completionOperation: row.completionOperation,
+  }));
+}
 
 type Holiday = {
   date: string;
@@ -277,6 +304,15 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   }, [formData.businessCategory]);
 
   const [services, setServices] = useState<Service[]>([]);
+  const [onboardingOrganizationId, setOnboardingOrganizationId] = useState<number | null>(null);
+  const [editingServices, setEditingServices] = useState(false);
+  const skipAvailability = formData.businessCategory !== 'hospitality' && isInformationOnlyCatalogue(services);
+
+  useEffect(() => {
+    if (skipAvailability && currentStep === 'availability') {
+      setCurrentStep('payments');
+    }
+  }, [skipAvailability, currentStep]);
 
   // Service form state
   const [showServiceForm, setShowServiceForm] = useState(false);
@@ -446,14 +482,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   // Load all data on component mount
   useEffect(() => {
     let isMounted = true; // Flag to prevent state updates after unmount
-    // Skip duplicate initial load on dev StrictMode remounts
-    if (typeof window !== 'undefined' && (window as any).__onboardingInitialLoadDone) {
-      setIsLoadingData(false);
-      setIsBootstrapping(false);
-      return;
-    }
-
-    const requestCache: Map<string, Promise<any>> = ((window as any).__onboardingRequestCache ||= new Map());
+    const requestCache = new Map<string, Promise<any>>();
     // Helper function to cache requests
     const cachedRequest = async (key: string, requestFn: () => Promise<any>): Promise<any> => {
       if (requestCache.has(key)) {
@@ -486,9 +515,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
           try {
             const res = await fetch('/api/onboarding/load', { method: 'GET' });
             const json = await res.json();
-            if (json?.success) {
+            if (isMounted && json?.success) {
               const d = json.data || {};
               if (d.organization) {
+                setOnboardingOrganizationId(d.organization.id);
                 setFormData({
                   businessType: (d.organization.businessType as 'individual' | 'company') || 'company',
                   businessName: d.organization.businessName || '',
@@ -550,28 +580,17 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 setStaff(d.staff);
               }
               if (Array.isArray(d.services)) {
-                const loadedServices = d.services.map((service: any) => ({
-                  id: service.id,
-                  name: service.name,
-                  role: service.role,
-                  price: String(service.price ?? ''),
-                  duration: String(service.durationMinutes ?? ''),
-                  details: service.details || '',
-                  reservationFee: String(service.reservationFee ?? ''),
-                }));
-
-                setServices(loadedServices);
+                setServices(onboardingServices(d.services));
               }
               if (d.cancellationRules) {
                 setCancellationRules(d.cancellationRules);
               }
             }
           } finally {
-            setIsBootstrapping(false);
-            setIsLoadingData(false);
-            isLoadingDataRef.current = false;
-            if (typeof window !== 'undefined') {
-              (window as any).__onboardingInitialLoadDone = true;
+            if (isMounted) {
+              setIsBootstrapping(false);
+              setIsLoadingData(false);
+              isLoadingDataRef.current = false;
             }
           }
           return; // Skip legacy per-action loads
@@ -588,6 +607,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         }
 
         if (orgResult.success && orgResult.data) {
+          setOnboardingOrganizationId(orgResult.data.id);
           const newFormData = {
             businessType: (orgResult.data.businessType as 'individual' | 'company') || 'company',
             businessName: orgResult.data.businessName || '',
@@ -666,16 +686,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         }
 
         if (servicesResult.success && servicesResult.data) {
-          // Transform database format to component format
-          const loadedServices = servicesResult.data.map((service: any) => ({
-            name: service.name,
-            role: service.role,
-            price: service.price.toString(),
-            duration: service.durationMinutes.toString(),
-            details: service.details || '',
-            reservationFee: service.price.toString(), // Default to full price
-          }));
-          setServices(loadedServices);
+          setServices(onboardingServices(servicesResult.data));
         }
       } catch (error) {
         console.error('Error loading data:', error);
@@ -737,6 +748,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
       if (result.success) {
         // Update form data with cleared fields from server
         if (result.data) {
+          setOnboardingOrganizationId(result.data.id);
           setFormData(prev => ({
             ...prev,
             businessName: result.data.businessName || '',
@@ -846,7 +858,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
 
   const handleStepClick = (stepId: string) => {
     const targetIndex = steps.findIndex(s => s.id === stepId);
-    if (targetIndex === -1) {
+    if (targetIndex === -1 || (skipAvailability && stepId === 'availability')
+      || (currentStep === 'services' && editingServices && targetIndex > steps.findIndex(step => step.id === 'services'))) {
       return;
     }
     // Allow navigation freely until success; after success, disallow going below success index
@@ -880,7 +893,8 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
   // Navigation helper (back)
   const goToPrevStep = () => {
     const currentIndex = steps.findIndex(step => step.id === currentStep);
-    const prev = steps[currentIndex - 1];
+    const prior = steps[currentIndex - 1];
+    const prev = skipAvailability && prior?.id === 'availability' ? steps[currentIndex - 2] : prior;
     if (!prev) {
       return;
     }
@@ -892,28 +906,36 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
     setCurrentStep(prev.id);
   };
 
-  // Save Services using current state and advance
   const saveServicesAndContinue = async () => {
+    if (editingServices || isSavingRef.current) {
+      return;
+    }
+    isSavingRef.current = true;
     try {
       setIsLoading(true);
       setSaveStatus('saving');
-
-      const { saveServices: saveServicesAction } = await import('@/app/actions/services');
-      const result = await saveServicesAction(services);
-      if (!result.success) {
-        throw new Error(result.error);
+      const { loadServices } = await import('@/app/actions/services');
+      const result = await loadServices();
+      if (!result.success || !onboardingOrganizationId || result.organizationId !== onboardingOrganizationId) {
+        throw new Error('Could not read the current service catalogue.');
       }
 
-      setSaveStatus('saved');
-      setTimeout(() => {
-        setSaveStatus('idle');
-        void goToNextStep();
-      }, 600);
-    } catch (e) {
-      console.error('Onboarding services save error:', e);
+      const confirmedServices = onboardingServices(result.data);
+      setServices(confirmedServices);
+      const next = isInformationOnlyCatalogue(confirmedServices) ? 'payments' : 'availability';
+      const progress = await saveOnboardingStep(next, result.organizationId);
+      if (!progress.success) {
+        throw new Error(progress.error);
+      }
+      window.localStorage.setItem('currentOnboardingStep', next);
+      setSaveStatus('idle');
+      setCurrentStep(next);
+    } catch (error) {
+      console.error('Could not advance onboarding from services:', error);
       setSaveStatus('error');
     } finally {
       setIsLoading(false);
+      isSavingRef.current = false;
     }
   };
 
@@ -1353,6 +1375,9 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         <h2 className="mb-4 text-base font-semibold text-card-foreground">Organization Setup</h2>
         <nav className="flex flex-col gap-1" aria-label="Onboarding steps">
           {steps.map((step, idx) => {
+            if (skipAvailability && step.id === 'availability') {
+              return null;
+            }
             const currentIndex = steps.findIndex(s => s.id === currentStep);
             // Disable if before minAllowedIndex (locked) or ahead of current step (no forward tabbing)
             const isDisabled = idx < minAllowedIndex || idx > currentIndex;
@@ -1429,9 +1454,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                 }
                 const { saveOrganization: saveOrgAction } = await import('@/app/actions/organization');
                 const result = await saveOrgAction(fd);
-                if (!result.success) {
+                if (!result.success || !result.data) {
                   throw new Error(result.error);
                 }
+                setOnboardingOrganizationId(result.data.id);
                 setSaveStatus('saved');
                 setTimeout(() => {
                   setSaveStatus('idle');
@@ -1738,32 +1764,15 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
               )
             : (
                 <>
-                  <ServicesForm
-                    mode="onboarding"
-                    country={formData.country}
-                    onChange={setServices}
-                    onSubmit={async (services: any[]) => {
-                      try {
-                        setIsLoading(true);
-                        setSaveStatus('saving');
-                        const { saveServices: saveServicesAction } = await import('@/app/actions/services');
-                        const result = await saveServicesAction(services);
-                        if (!result.success) {
-                          throw new Error(result.error);
-                        }
-                        setSaveStatus('saved');
-                        setTimeout(() => {
-                          setSaveStatus('idle');
-                          goToNextStep();
-                        }, 600);
-                      } catch (e) {
-                        console.error('Onboarding services save error:', e);
-                        setSaveStatus('error');
-                      } finally {
-                        setIsLoading(false);
-                      }
-                    }}
-                  />
+                  {onboardingOrganizationId && (
+                    <ServicesForm
+                      key={onboardingOrganizationId}
+                      mode="onboarding"
+                      country={formData.country}
+                      onChange={setServices}
+                      onEditingChange={setEditingServices}
+                    />
+                  )}
                   {/* Bottom controls for Services Step (mirror Availability) */}
                   <div className="mt-6 flex items-center gap-3">
                     <button
@@ -1777,7 +1786,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                     <button
                       type="button"
                       onClick={saveServicesAndContinue}
-                      disabled={isLoading}
+                      disabled={isLoading || editingServices || !onboardingOrganizationId}
                       className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
                     >
                       {isLoading ? 'Saving...' : 'Save & Continue'}
@@ -2028,7 +2037,7 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
         )}
 
         {/* Availability Section (kept mounted) */}
-        <section className={`max-w-6xl ${currentStep === 'availability' ? '' : 'hidden'}`}>
+        <section className={`max-w-6xl ${currentStep === 'availability' && !skipAvailability ? '' : 'hidden'}`}>
           {formData.businessCategory === 'hospitality'
             ? (
                 <>
@@ -2102,9 +2111,10 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                   </div>
                 </>
               )
-            : (
+            : !skipAvailability && onboardingOrganizationId && (
                 <>
                   <GeneralAvailabilityForm
+                    key={onboardingOrganizationId}
                     mode="onboarding"
                     onRegisterSubmit={registerGeneralAvailabilitySave}
                     onSubmit={async (payload: any) => {
@@ -2134,10 +2144,16 @@ const DashboardIndexPage = ({ initialStep: initialStepProp }: DashboardIndexPage
                           import('@/app/actions/staff'),
                         ]);
 
-                        await Promise.all([
+                        const [holidays, staff] = await Promise.all([
                           saveHolidays(payload.holidays),
                           saveStaff(payload.staff),
                         ]);
+                        if (!staff.success) {
+                          throw new Error(staff.error);
+                        }
+                        if (!holidays.success) {
+                          throw new Error(holidays.error);
+                        }
 
                         setSaveStatus('saved');
                         setTimeout(() => {

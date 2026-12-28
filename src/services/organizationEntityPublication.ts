@@ -10,11 +10,12 @@ import { z } from 'zod';
 
 import { connection, db } from '@/libs/DB';
 import { catalogItemsSchema, organizationEntityPublicationsSchema as publications, organizationsSchema } from '@/models/Schema';
-import { getOrganizationServices } from '@/services/organizationServices';
-import { getOrganizationStaff } from '@/services/organizationStaff';
-
 import { attachmentPolicy, attachmentsEnabled } from '@/services/attachmentGate';
+import { getOrganizationServices, projectOrganizationService } from '@/services/organizationServices';
+import { getOrganizationStaff } from '@/services/organizationStaff';
+import { invalidateServiceChunks, organizationServiceScope } from '@/services/serviceCategories';
 import { reconcileOptionImages } from '@/services/serviceImages';
+import { type PreparedSchedulingEdit, readSchedulingInputs, type SchedulingReceipt } from '@/services/serviceSchedulingPublication';
 
 const requestScope = { organization_id: z.number().int().positive().max(2147483647) };
 export const expectedSchemaVersion = z.union([z.literal(2), z.literal(3), z.literal(4)]).optional();
@@ -308,9 +309,31 @@ function protectedSettings(document: Record<string, unknown> | null, names: Set<
   return { entities: select(document?.entities ?? {}), overrides: Object.fromEntries(overrides) };
 }
 
+async function lockOwnerPublication(tx: Tx, organizationId: number, owner: Owner, lockCatalogue: boolean) {
+  const lock = await tx.execute(sql`SELECT public.lock_owner_entity_publication(
+    ${organizationId}, ${owner.userId}, ${owner.clerkOrgId}, ${lockCatalogue}
+  ) AS authorized`);
+  if (lock.rows[0]?.authorized !== true) {
+    throw new PublicationError('forbidden', 'Only the owner can manage booking requirements');
+  }
+}
+
+export async function confirmSchedulingReceipt(organizationId: number, owner: Owner, receipt: SchedulingReceipt) {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+    await lockOwnerPublication(tx, organizationId, owner, true);
+    const current = (await readSchedulingInputs(tx, organizationId)).rows.find(row => row.id === receipt.id);
+    if (!isDeepStrictEqual(current, receipt)) {
+      throw new PublicationError('changed', 'The service changed. Reload the service list before trying again.');
+    }
+    return { serviceId: receipt.id };
+  });
+}
+
 export async function writePublication(
   request: Exclude<Command, { action: 'inspect' }>,
   owner?: Owner,
+  serviceEdit?: PreparedSchedulingEdit,
 ) {
   const organizationId = request.organization_id;
   const original = await publicationSnapshot(organizationId, request.expected_revision, request.action === 'publish');
@@ -332,8 +355,17 @@ export async function writePublication(
     }
   }
   const changes = request.action === 'publish' ? request.service_operations ?? [] : [];
+  if (serviceEdit && (!owner || changes.length !== 1 || changes[0]?.service_id !== serviceEdit.row.id)) {
+    throw new PublicationError('invalid', 'The scheduling change does not match the service being published.');
+  }
   const operations = new Map(changes.map(change => [change.service_id, change.completion_operation]));
-  const services = original.catalogue?.services.map((service) => {
+  const proposed = serviceEdit && original.catalogue
+    ? [
+        ...original.catalogue.services.filter(service => service.id !== serviceEdit.row.id),
+        projectOrganizationService(serviceEdit.row),
+      ].sort((a, b) => a.id - b.id)
+    : original.catalogue?.services;
+  const services = proposed?.map((service) => {
     const mode = operations.get(service.id);
     return mode ? { ...service, completion_operation: mode } : service;
   });
@@ -359,12 +391,7 @@ export async function writePublication(
         : sql`LOCK TABLE public.catalog_items IN SHARE ROW EXCLUSIVE MODE`);
     }
     if (owner) {
-      const lock = await tx.execute(sql`SELECT public.lock_owner_entity_publication(
-        ${organizationId}, ${owner.userId}, ${owner.clerkOrgId}, ${document !== null}
-      ) AS authorized`);
-      if (lock.rows[0]?.authorized !== true) {
-        throw new PublicationError('forbidden', 'Only the owner can manage booking requirements');
-      }
+      await lockOwnerPublication(tx, organizationId, owner, document !== null);
     } else {
       if (original.catalogue) {
         await tx.execute(sql`LOCK TABLE public.catalog_items, public.staff, public.staff_services IN SHARE MODE`);
@@ -388,6 +415,21 @@ export async function writePublication(
     }
     if (request.expected_schema_version !== undefined) {
       await tx.execute(sql`SELECT set_config('dialogcart.publication_revision', ${state.revision}, true)`);
+    }
+    if (serviceEdit) {
+      if (!isDeepStrictEqual(await readSchedulingInputs(tx, organizationId), serviceEdit.inputs)) {
+        throw new PublicationError('changed', 'The service catalogue changed. Reload the service list and retry.');
+      }
+      const { id, ...row } = serviceEdit.row;
+      if (serviceEdit.insert) {
+        await tx.insert(catalogItemsSchema).values({ ...row, id, organizationId, type: 'service' });
+      } else {
+        await tx.update(catalogItemsSchema).set({ name: row.name, config: row.config }).where(and(
+          eq(catalogItemsSchema.id, id),
+          organizationServiceScope(organizationId),
+        ));
+        await invalidateServiceChunks(tx, organizationId, [id]);
+      }
     }
     for (const change of changes) {
       const updated = await tx.update(catalogItemsSchema).set({

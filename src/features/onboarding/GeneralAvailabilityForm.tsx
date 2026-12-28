@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
+import { isAppointmentService } from '@/services/serviceScheduling';
 
 type Mode = 'onboarding' | 'settings';
 
@@ -228,19 +229,23 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
       ...(initial?.servicePaymentSettings || {}),
     },
   }));
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
   const hasInitial = Boolean(initial && Object.keys(initial).length);
+  const [isLoading, setIsLoading] = useState(!hasInitial);
+  const [verified, setVerified] = useState(hasInitial);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     // Skip loading if initial data is already provided
     if (hasInitial) {
+      setVerified(true);
+      setIsLoading(false);
       return;
     }
 
     let cancelled = false;
 
     async function loadAll() {
+      setVerified(false);
       setIsLoading(true);
       setError(null);
       try {
@@ -261,6 +266,9 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
           return;
         }
 
+        if (!availabilityRes.success || !holidaysRes.success || !staffRes.success) {
+          throw new Error('Availability and staff could not be verified. Reload before saving.');
+        }
         // Transform availability settings data to form format
         const availabilityData = availabilityRes?.success && availabilityRes.data ? availabilityRes.data : null;
 
@@ -300,6 +308,7 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
           cancellationRules,
           servicePaymentSettings,
         }));
+        setVerified(true);
       } catch (e: any) {
         if (!cancelled) {
           setError(e?.message || 'Failed to load availability settings');
@@ -315,7 +324,7 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
     return () => {
       cancelled = true;
     };
-  }, [hasInitial]);
+  }, [hasInitial, loadAttempt]);
 
   // Sync when parent-provided initial changes
   useEffect(() => {
@@ -336,7 +345,7 @@ const useGeneralAvailabilityData = (initial?: Partial<GeneralAvailabilityData>) 
     }
   }, [initial]);
 
-  return { data, setData, isLoading, error };
+  return { data, setData, isLoading, error, verified, retryLoad: () => setLoadAttempt(previous => previous + 1) };
 };
 
 const DayChip = ({ h, i, setBusinessHourRow }: { h: BusinessHourRow; i: number; setBusinessHourRow: (index: number, patch: Partial<BusinessHourRow>) => void }) => {
@@ -463,7 +472,7 @@ const DayChip = ({ h, i, setBusinessHourRow }: { h: BusinessHourRow; i: number; 
 
 export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormProps) {
   const { mode = 'settings', initial, onSubmit, onRegisterSubmit } = props;
-  const { data, setData, isLoading, error: loadError } = useGeneralAvailabilityData(initial);
+  const { data, setData, isLoading, error: loadError, verified, retryLoad } = useGeneralAvailabilityData(initial);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -477,6 +486,8 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
   const [showStaffModal, setShowStaffModal] = useState(false);
   const [editingStaffIndex, setEditingStaffIndex] = useState<number | null>(null);
   const [isSavingStaff, setIsSavingStaff] = useState(false);
+  const [staffReadbackNeeded, setStaffReadbackNeeded] = useState(false);
+  const staffWritesBlocked = !verified || staffReadbackNeeded || isSavingStaff;
   const [staffForm, setStaffForm] = useState<StaffMember>({
     name: '',
     serviceIds: [],
@@ -537,6 +548,10 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
   };
 
   const save = async () => {
+    if (staffWritesBlocked) {
+      setError('Refresh availability and staff before saving.');
+      return;
+    }
     setError(null);
     setSuccess(null);
     setFieldErrors({});
@@ -575,10 +590,16 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
         import('@/app/actions/staff'),
       ]);
 
-      await Promise.all([
+      const [holidays, staff] = await Promise.all([
         holidaysMod.saveHolidays(data.holidays),
         staffMod.saveStaff(data.staff),
       ]);
+      if (!staff.success) {
+        throw new Error(staff.error);
+      }
+      if (!holidays.success) {
+        throw new Error(holidays.error);
+      }
 
       setSuccess('All settings saved successfully');
     } catch (e: any) {
@@ -680,12 +701,16 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
   };
 
   const openStaffModal = async () => {
+    if (staffWritesBlocked) {
+      return;
+    }
+    setAvailableServices([]);
     // Load services when opening modal
     try {
       const { loadServices } = await import('@/app/actions/services');
       const servicesRes = await loadServices();
       if (servicesRes?.success && Array.isArray(servicesRes.data)) {
-        setAvailableServices(servicesRes.data.map((s: any) => ({
+        setAvailableServices(servicesRes.data.filter(isAppointmentService).map(s => ({
           id: s.id,
           name: s.name,
           category: s.category,
@@ -700,16 +725,20 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
   };
 
   const editStaff = async (i: number) => {
+    if (staffWritesBlocked) {
+      return;
+    }
     const staffMember = data.staff[i];
     if (!staffMember) {
       return;
     }
+    setAvailableServices([]);
     // Load services when opening modal
     try {
       const { loadServices } = await import('@/app/actions/services');
       const servicesRes = await loadServices();
       if (servicesRes?.success && Array.isArray(servicesRes.data)) {
-        setAvailableServices(servicesRes.data.map((s: any) => ({
+        setAvailableServices(servicesRes.data.filter(isAppointmentService).map(s => ({
           id: s.id,
           name: s.name,
           category: s.category,
@@ -723,7 +752,30 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
     setShowStaffModal(true);
   };
 
+  const refreshSavedStaff = async () => {
+    setIsSavingStaff(true);
+    try {
+      const { loadStaff } = await import('@/app/actions/staff');
+      const result = await loadStaff();
+      if (!result.success || !result.data) {
+        throw new Error('Readback failed');
+      }
+      setData(prev => ({ ...prev, staff: normalizeStaff(result.data) }));
+      setStaffReadbackNeeded(false);
+      setShowStaffModal(false);
+      setEditingStaffIndex(null);
+      setError(null);
+    } catch {
+      setError('The staff list could not be verified. Refresh staff before making further changes.');
+    } finally {
+      setIsSavingStaff(false);
+    }
+  };
+
   const saveStaffRow = async () => {
+    if (staffWritesBlocked) {
+      return;
+    }
     if (!staffForm.name.trim()) {
       setError('Staff name is required');
       return;
@@ -733,41 +785,30 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
     setError(null);
     setSuccess(null);
 
-    // Update local state first
     const updated = editingStaffIndex !== null
       ? data.staff.map((r, i) => (i === editingStaffIndex ? staffForm : r))
       : [...data.staff, staffForm];
-    setData(prev => ({ ...prev, staff: updated }));
-
-    // Immediately persist to database
+    // A retry after an uncertain write must start from authoritative staff IDs.
     try {
-      const staffMod = await import('@/app/actions/staff');
-      const result = await staffMod.saveStaff(updated);
-
+      const { saveStaff } = await import('@/app/actions/staff');
+      setStaffReadbackNeeded(true);
+      const result = await saveStaff(updated);
       if (!result.success) {
+        setStaffReadbackNeeded(false);
         throw new Error(result.error || 'Failed to save staff');
       }
-
-      // Reload staff to get updated IDs and data
-      const loadResult = await staffMod.loadStaff();
-      if (loadResult.success && loadResult.data) {
-        const reloadedStaff = normalizeStaff(loadResult.data);
-        setData(prev => ({ ...prev, staff: reloadedStaff }));
-      }
-
-      setShowStaffModal(false);
-      setEditingStaffIndex(null);
-      setError(null);
-      setSuccess('Staff member saved successfully');
+      await refreshSavedStaff();
     } catch (e: any) {
       setError(e?.message || 'Failed to save staff member');
-      // Don't close modal on error so user can fix and retry
     } finally {
       setIsSavingStaff(false);
     }
   };
 
   const deleteStaff = (i: number) => {
+    if (staffWritesBlocked) {
+      return;
+    }
     setData(prev => ({ ...prev, staff: prev.staff.filter((_, idx) => idx !== i) }));
   };
 
@@ -1124,6 +1165,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
           <button
             type="button"
             onClick={openStaffModal}
+            disabled={staffWritesBlocked}
             className="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
             aria-label="Add new staff member"
           >
@@ -1355,6 +1397,9 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
         </div>
       )}
 
+      {!verified && !isLoading && (
+        <button type="button" onClick={retryLoad}>Refresh availability settings</button>
+      )}
       {(error || loadError) && <div className="mt-3 text-sm text-red-600" role="alert">{error || loadError}</div>}
       {success && <div className="mt-3 text-sm text-green-600" role="status">{success}</div>}
 
@@ -1417,7 +1462,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
       {/* Staff Modal */}
       {showStaffModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-          <button type="button" className="absolute inset-0" aria-label="Close dialog" onClick={() => setShowStaffModal(false)} />
+          <button type="button" className="absolute inset-0" aria-label="Close dialog" onClick={() => setShowStaffModal(false)} disabled={staffReadbackNeeded || isSavingStaff} />
           <div className="relative mx-4 max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border border-border bg-background p-6">
             <h3 className="mb-4 text-lg font-semibold">{editingStaffIndex !== null ? 'Edit Staff Member' : 'Add Staff Member'}</h3>
             <div className="space-y-4">
@@ -1607,11 +1652,14 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
                 </label>
               </div>
             </div>
+            {staffReadbackNeeded && (
+              <button type="button" onClick={() => void refreshSavedStaff()} disabled={isSavingStaff}>Refresh staff</button>
+            )}
             <div className="mt-6 flex gap-3">
               <button
                 type="button"
                 onClick={saveStaffRow}
-                disabled={isSavingStaff}
+                disabled={staffWritesBlocked}
                 className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label={editingStaffIndex !== null ? 'Update staff member' : 'Add staff member'}
               >
@@ -1620,6 +1668,7 @@ export default function GeneralAvailabilityForm(props: GeneralAvailabilityFormPr
               <button
                 type="button"
                 onClick={() => setShowStaffModal(false)}
+                disabled={staffReadbackNeeded || isSavingStaff}
                 className="flex-1 rounded-md bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80 focus:outline-none focus:ring-2 focus:ring-secondary focus:ring-offset-2"
                 aria-label="Cancel"
               >

@@ -1,31 +1,34 @@
 'use server';
 
-import { isDeepStrictEqual } from 'node:util';
-
+import { auth } from '@clerk/nextjs/server';
 import { and, eq, inArray } from 'drizzle-orm';
 
 import { db } from '@/libs/DB';
-import { bookingsSchema, catalogItemsSchema, knowledgeChunksSchema, organizationsSchema } from '@/models/Schema';
+import { bookingsSchema, catalogItemsSchema, organizationsSchema } from '@/models/Schema';
+import { catalogueServiceConfig } from '@/services/serviceCatalogueFields';
+import { refreshServiceIndex } from '@/services/serviceCatalogueIndex';
 import {
   categoryLabels,
   changeServiceCategory,
   invalidateServiceChunks,
   lockServiceCatalogue,
   organizationServiceScope,
-  serviceChunkScope,
   serviceLabelConflict,
 } from '@/services/serviceCategories';
 import { cleanImages, retireImages } from '@/services/serviceImages';
+import { supportsAppointments } from '@/services/serviceScheduling';
 import { getBusinessTypeForOrg } from '@/utils/businessType';
-import { embedBatch } from '@/utils/embeddings';
 import { getOrganization } from '@/utils/organization';
 import { categoryKey, categoryLabel } from '@/utils/serviceCategory';
 
-export async function saveServices(services: any[]) {
+export async function saveServices(services: any[], expected?: {
+  organizationId: number;
+  activeServices: { id: number; updatedAt: string }[];
+}) {
   try {
     const authenticated = await getOrganization();
-    if (!authenticated) {
-      return { success: false as const, error: 'Organization not found' };
+    if (!authenticated || (expected && expected.organizationId !== authenticated.id)) {
+      return { success: false as const, error: 'The active organization changed. Reload the service list.' };
     }
 
     const result = await db.transaction(async (tx) => {
@@ -37,6 +40,13 @@ export async function saveServices(services: any[]) {
 
       // Get existing services
       const existingServices = await tx.select().from(catalogItemsSchema).where(organizationServiceScope(organization.id));
+      if (expected) {
+        const active = existingServices.filter(service => service.isActive);
+        const versions = new Map(expected.activeServices.map(service => [service.id, service.updatedAt]));
+        if (active.length !== versions.size || active.some(service => versions.get(service.id) !== service.updatedAt.toISOString())) {
+          return { success: false as const, error: 'The service catalogue changed. Reload the service list before saving.' };
+        }
+      }
       const labels = new Map(categoryLabels(organization.serviceCategories, existingServices).map(label => [categoryKey(label), label]));
       const changedIndexInputs: number[] = [];
 
@@ -93,9 +103,7 @@ export async function saveServices(services: any[]) {
 
           return {
             id,
-            operation: previous && Object.hasOwn(previous.config, 'completionOperation')
-              ? { completionOperation: previous.config.completionOperation }
-              : {},
+            previousConfig: previous?.config,
             category,
             name,
             priceStr,
@@ -127,12 +135,14 @@ export async function saveServices(services: any[]) {
         const fields = {
           name: service.name,
           config: {
-            ...service.operation,
-            price: Number.parseFloat(service.priceStr) || 0,
-            durationMinutes: Number.parseInt(service.durationStr, 10) || 0,
-            details: service.details,
-            reservationFee: Number.parseFloat(service.reservationFeeStr) || 0,
-            ...(service.category === undefined ? {} : { category: service.category }),
+            ...service.previousConfig,
+            ...catalogueServiceConfig({
+              price: service.priceStr,
+              duration: service.durationStr,
+              details: service.details,
+              reservationFee: service.reservationFeeStr,
+              category: service.category,
+            }),
           },
           isActive: true,
         };
@@ -219,57 +229,6 @@ export async function saveServiceCategory(operation: 'create' | 'rename' | 'dele
   }
 }
 
-function refreshServiceIndex(organizationId: number) {
-  void indexServiceChunks(organizationId).catch(error =>
-    console.error('[services] Service index refresh failed:', error),
-  );
-}
-
-async function indexServiceChunks(organizationId: number) {
-  async function readRows(executor: Pick<typeof db, 'select'>) {
-    const services = await executor.select({
-      id: catalogItemsSchema.id,
-      name: catalogItemsSchema.name,
-      config: catalogItemsSchema.config,
-    }).from(catalogItemsSchema)
-      .where(and(organizationServiceScope(organizationId), eq(catalogItemsSchema.isActive, true)))
-      .orderBy(catalogItemsSchema.id);
-    return services.flatMap(({ id, name, config }) => {
-      if (typeof config.details !== 'string' || !config.details.trim()) {
-        return [];
-      }
-      const details = config.details.trim();
-      const parts = [`Service: ${name}`];
-      if (config.category) {
-        parts.push(`Category: ${config.category}`);
-      }
-      if (config.price) {
-        parts.push(`Price: ${config.price}`);
-      }
-      return [{ id, details, embedText: `[${parts.join(' | ')}]\n${details}` }];
-    });
-  }
-
-  const rows = await readRows(db);
-  const embeddings = rows.length ? await embedBatch(rows.map(row => row.embedText)) : [];
-  await db.transaction(async (tx) => {
-    await lockServiceCatalogue(tx, organizationId);
-    if (!isDeepStrictEqual(rows, await readRows(tx))) {
-      return;
-    }
-    await tx.delete(knowledgeChunksSchema).where(serviceChunkScope(organizationId));
-    if (rows.length) {
-      await tx.insert(knowledgeChunksSchema).values(rows.map((row, index) => ({
-        orgId: organizationId,
-        sourceType: 'service' as const,
-        sourceId: row.id,
-        content: row.details,
-        embedding: embeddings[index]!,
-      })));
-    }
-  });
-}
-
 export async function loadServices() {
   try {
     // Get organization
@@ -288,6 +247,8 @@ export async function loadServices() {
       );
     return {
       success: true,
+      organizationId: organization.id,
+      actorId: (await auth()).userId,
       data: services.map((service) => {
         const config = (service.config ?? {}) as Record<string, any>;
         return {
@@ -299,6 +260,10 @@ export async function loadServices() {
           details: config.details ?? '',
           reservationFee: config.reservationFee ?? '',
           category: categoryLabel(config.category),
+          isActive: service.isActive,
+          supportsAppointments: supportsAppointments(service.config),
+          completionOperation: config.completionOperation,
+          updatedAt: service.updatedAt.toISOString(),
         };
       }),
     };

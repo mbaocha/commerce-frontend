@@ -154,6 +154,9 @@ export async function saveOrganization(formData: FormData, settingsOrganizationI
     } else {
       existingOrg = await db.select().from(organizationsSchema)
         .where(eq(organizationsSchema.userId, userId)).limit(2);
+      if (existingOrg.length === 0) {
+        return { success: false, error: 'Select an organization before starting onboarding.' };
+      }
       if (existingOrg.length > 1 || existingOrg[0]?.clerkOrgId) {
         throw new Error('An active organization is required');
       }
@@ -267,6 +270,7 @@ export async function saveOrganization(formData: FormData, settingsOrganizationI
       success: true,
       message: 'Organization data saved successfully',
       data: {
+        id: savedOrganization.id,
         businessType: savedOrganization.businessType,
         businessName: savedOrganization.businessName,
         firstName: savedOrganization.firstName,
@@ -376,7 +380,7 @@ export async function saveStripeConnectAccount(accountId: string, status: string
 }
 
 // Save current onboarding step; if success, also stamp completion time and provision Stripe account
-export async function saveOnboardingStep(step: string) {
+export async function saveOnboardingStep(step: string, expectedOrganizationId?: number) {
   'use server';
   try {
     const { getOrganization } = await import('@/utils/organization');
@@ -385,6 +389,9 @@ export async function saveOnboardingStep(step: string) {
       throw new Error('Organization not found');
     }
 
+    if (expectedOrganizationId !== undefined && org.id !== expectedOrganizationId) {
+      throw new Error('The active organization changed');
+    }
     if (org.userId !== (await auth()).userId) {
       throw new Error('Unauthorized organization');
     }

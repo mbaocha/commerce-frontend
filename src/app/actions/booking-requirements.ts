@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { db } from '@/libs/DB';
 import { organizationMembersSchema, organizationsSchema } from '@/models/Schema';
 import {
+  confirmSchedulingReceipt,
   expectedSchemaVersion,
   inspectPublication,
   inspectPublicationAuthoring,
@@ -18,6 +19,8 @@ import {
   validatePublication,
   writePublication,
 } from '@/services/organizationEntityPublication';
+import { refreshServiceIndex } from '@/services/serviceCatalogueIndex';
+import { prepareSchedulingEdit, schedulingEditSchema } from '@/services/serviceSchedulingPublication';
 
 const revisionSchema = z.string().uuid().nullable();
 async function authorizedOwner() {
@@ -80,6 +83,54 @@ export async function publishBookingRequirements(document: unknown, expectedRevi
     document: draft(document),
     service_operations: serviceOperations.parse(operations),
   }, owner));
+}
+
+export async function saveServiceScheduling(input: unknown, expectedRevision: unknown) {
+  return action(async (owner) => {
+    const edit = schedulingEditSchema.parse(input);
+    const revision = revisionSchema.parse(expectedRevision);
+    if (edit.organizationId !== owner.organizationId) {
+      throw new PublicationError('forbidden', 'The active organization changed. Select the original organization before retrying.');
+    }
+    const first = await prepareSchedulingEdit(edit);
+    if (first.acknowledged) {
+      return confirmSchedulingReceipt(owner.organizationId, owner, first.acknowledged);
+    }
+
+    const current = await inspectPublication(owner.organizationId);
+    if (current.revision !== revision) {
+      throw new PublicationError('stale', 'The requirements changed. Reload before publishing the scheduling change.');
+    }
+    const { revision: _storedRevision, ...existing } = current.entity_configuration ?? {
+      schema_version: 1,
+      entities: {},
+      service_overrides: {},
+    };
+    const document = draft(existing);
+    const version = document.schema_version === 1 ? undefined : document.schema_version;
+    const { prepared } = first;
+    try {
+      await writePublication({
+        action: 'publish',
+        organization_id: owner.organizationId,
+        expected_revision: revision,
+        expected_schema_version: version,
+        document,
+        service_operations: [{ service_id: prepared.row.id, completion_operation: edit.operation }],
+      }, owner, prepared);
+    } catch (failure) {
+      if (!(failure instanceof PublicationError) || !['stale', 'changed'].includes(failure.code)) {
+        throw failure;
+      }
+      const result = await prepareSchedulingEdit(edit);
+      if (result.acknowledged) {
+        return confirmSchedulingReceipt(owner.organizationId, owner, result.acknowledged);
+      }
+      throw failure;
+    }
+    refreshServiceIndex(owner.organizationId);
+    return { serviceId: prepared.row.id };
+  });
 }
 
 export async function removeBookingRequirements(expectedRevision: unknown, expectedVersion?: unknown) {

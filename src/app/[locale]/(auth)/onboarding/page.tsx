@@ -1,10 +1,10 @@
 // Server component: fetch initial step and pass to client component to avoid flicker
 import { auth } from '@clerk/nextjs/server';
-import { eq } from 'drizzle-orm';
+import { redirect } from 'next/navigation';
 
 import DashboardIndexPage from '@/features/onboarding/DashboardIndexPage';
-import { db } from '@/libs/DB';
-import { organizationsSchema } from '@/models/Schema';
+import { getI18nPath } from '@/utils/Helpers';
+import { getOrganization } from '@/utils/organization';
 
 export default async function OnboardingIndexPage(props: {
   params: Promise<{ locale: string }>;
@@ -19,22 +19,11 @@ export default async function OnboardingIndexPage(props: {
     return <DashboardIndexPage initialStep={initialStep} />;
   }
 
-  // Otherwise, get from database
-  try {
-    const { userId } = await auth();
-    if (userId) {
-      const [org] = await db
-        .select({
-          currentOnboardingStep: organizationsSchema.currentOnboardingStep,
-          onboardingCompletedAt: organizationsSchema.onboardingCompletedAt,
-        })
-        .from(organizationsSchema)
-        .where(eq(organizationsSchema.userId, userId))
-        .limit(1);
-
-      const step = (org as any)?.currentOnboardingStep;
-      initialStep = step ?? null;
-    }
-  } catch {}
-  return <DashboardIndexPage initialStep={initialStep} />;
+  const { userId, orgId } = await auth();
+  const organization = userId ? await getOrganization() : null;
+  // Keep the existing appointment flow for an already-unlinked legacy profile.
+  if (userId && !orgId && (!organization || organization.clerkOrgId)) {
+    redirect(getI18nPath('/onboarding/organization-selection', (await props.params).locale));
+  }
+  return <DashboardIndexPage key={orgId ?? organization?.id} initialStep={organization?.currentOnboardingStep ?? null} />;
 }
